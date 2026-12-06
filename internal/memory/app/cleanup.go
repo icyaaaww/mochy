@@ -27,11 +27,6 @@ func (s *Service) Cleanup(ctx context.Context, in workapp.AttemptInput) workdoma
 	if err := s.settleGlobalDir(ctx, t.Owner, t.ScopeID, t.Epoch); err != nil && !errors.Is(err, domain.ErrEpochMismatch) {
 		return s.failed(ctx, err)
 	}
-	if t.Retract != "" {
-		if err := s.RetractBranch(ctx, t.Owner, t.ScopeID, t.Retract, t.Epoch); err != nil && !errors.Is(err, domain.ErrEpochMismatch) {
-			return s.failed(ctx, err)
-		}
-	}
 	if t.Succeeded {
 		if err := s.RefreshSummaries(ctx, t.Owner, t.ScopeID, t.Epoch); err != nil && !errors.Is(err, domain.ErrEpochMismatch) {
 			s.d.Log.WarnContext(ctx, "memory: post-maintenance summary refresh", "owner", t.Owner, "err", err)
@@ -59,19 +54,7 @@ func (s *Service) DrainLegacy(ctx context.Context, in workapp.AttemptInput) work
 		return invalidOutcome
 	}
 	now := s.d.Clock.Now()
-	// A queued generate item still owes the check of its run's sources the
-	// previous release made before learning from it.
-	tainted := false
-	if t.Branch != "" && t.Run != "" && s.cfg.DisableOnExternalContext {
-		nodes, err := s.readRunNodes(ctx, t.Owner, t.Branch, t.Run)
-		if err != nil && !isGone(err) {
-			return s.failed(ctx, err)
-		}
-		tainted = hasExternalSources(nodes)
-	}
-	var epoch int64
 	if err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-		epoch = 0
 		repos := s.d.Bind(tx)
 		if err := repos.V2.LockScope(t.Owner, t.ScopeID); err != nil {
 			return err
@@ -80,21 +63,15 @@ func (s *Service) DrainLegacy(ctx context.Context, in workapp.AttemptInput) work
 		if err != nil {
 			return err
 		}
-		epoch = st.ResetEpoch
 		var minDue *time.Time
 		if t.Branch != "" {
 			if err := s.ensureCursorIn(ctx, tx, repos, t.Owner, t.ScopeID, t.Branch); err != nil {
 				return err
 			}
-			if tainted {
-				if err := repos.State.Pollute(t.Owner, t.Branch); err != nil {
-					return err
-				}
-			}
 			if th, ok, err := repos.State.Thread(t.Owner, t.Branch); err != nil {
 				return err
-			} else if tainted || ok && legacyGated(th) {
-				minDue, err = repos.V2.MarkCursorTainted(t.Owner, t.ScopeID, t.Branch)
+			} else if ok && legacyClosed(th) {
+				minDue, err = repos.V2.MarkCursorClosed(t.Owner, t.ScopeID, t.Branch)
 				if err != nil {
 					return err
 				}
@@ -113,11 +90,6 @@ func (s *Service) DrainLegacy(ctx context.Context, in workapp.AttemptInput) work
 		return nil
 	}); err != nil {
 		return s.failed(ctx, err)
-	}
-	if tainted {
-		if err := s.RetractBranch(ctx, t.Owner, t.ScopeID, t.Branch, epoch); err != nil && !errors.Is(err, domain.ErrEpochMismatch) {
-			return s.failed(ctx, err)
-		}
 	}
 	return succeededOutcome
 }

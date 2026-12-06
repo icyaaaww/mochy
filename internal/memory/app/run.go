@@ -240,30 +240,14 @@ func recalledInCurrentEpoch(entries []wire.PathEntry) map[string]bool {
 
 // ResolvePathPolicy returns the per-run toolrt.PathPolicy:
 //   - KindMemoryMaintenance: fail-closed jail restricted strictly to <mem_root>.
-//   - Tainted foreground branch: DenyWrite on <mem_root> (blocks Write, Edit, cloud_push).
-//   - Clean foreground branch: nil (no extra restriction).
-func (s *Service) ResolvePathPolicy(ctx context.Context, req toolrt.PathPolicyReq) (*toolrt.PathPolicy, error) {
-	rule := s.memRootRule()
-	if req.RunKind == string(rundomain.KindMemoryMaintenance) {
-		p := toolrt.AllowOnlyPaths(rule)
-		p.Commit = s.slotCheck(req.Owner, req.Run)
-		return p, nil
+//   - Foreground runs: nil (no extra restriction).
+func (s *Service) ResolvePathPolicy(_ context.Context, req toolrt.PathPolicyReq) (*toolrt.PathPolicy, error) {
+	if req.RunKind != string(rundomain.KindMemoryMaintenance) {
+		return nil, nil
 	}
-	tainted := s.cfg.DisableOnExternalContext && hasExternalSourcesInEntries(req.Entries)
-	if !tainted {
-		err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) (err error) {
-			tainted = false
-			tainted, err = s.branchTainted(ctx, tx, s.d.Bind(tx), req.Owner, req.Branch)
-			return err
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-	if tainted {
-		return toolrt.DenyWritePaths(rule), nil
-	}
-	return nil, nil
+	p := toolrt.AllowOnlyPaths(s.memRootRule())
+	p.Commit = s.slotCheck(req.Owner, req.Run)
+	return p, nil
 }
 
 // slotCheck is the commit check of a librarian run's writes: run must still
@@ -304,60 +288,15 @@ func holdsSlot(st domain.MemoryState, run kernel.RunID) bool {
 	return run != "" && st.ActiveRunID == run
 }
 
-// branchTainted reports whether b may not feed or write memory: its cursor is
-// tainted; or it has none yet and a branch on its fork path has a tainted one;
-// or the previous release marked it disabled or polluted.
-func (s *Service) branchTainted(ctx context.Context, tx store.Tx, r Repos, o kernel.OwnerID, b kernel.BranchID) (bool, error) {
-	cur, found, err := r.V2.GetCursor(o, domain.DefaultScopeID, b)
-	if err != nil || found && cur.Tainted {
-		return found && cur.Tainted, err
-	}
-	if !found && s.d.Conv != nil {
-		v, err := s.d.Conv.Bind(tx, nil).Branches().WriteView(ctx, b)
-		if err != nil && !isGone(err) {
-			return false, err
-		}
-		for _, seg := range v.Path {
-			if seg.Branch == b {
-				continue
-			}
-			anc, ok, err := r.V2.GetCursor(o, domain.DefaultScopeID, seg.Branch)
-			if err != nil || ok && anc.Tainted {
-				return ok && anc.Tainted, err
-			}
-		}
-	}
-	th, ok, err := r.State.Thread(o, b)
-	return ok && legacyGated(th), err
-}
-
-// legacyGated is the previous release's gate: a session it marked disabled or
-// polluted stays out of memory.
-func legacyGated(th Thread) bool { return th.Mode == ModePolluted || th.Mode == ModeDisabled }
+// legacyClosed is the previous release's disabled-session gate: a session it
+// marked disabled stays out of automatic extraction.
+func legacyClosed(th Thread) bool { return th.Mode == ModeDisabled }
 
 func (s *Service) memRootRule() toolrt.PathRule {
 	if local := s.d.Cloud.LocalRoot(); local != "" {
 		return toolrt.PathRule{Space: toolrt.PathSpaceWorld, Prefix: local}
 	}
 	return toolrt.PathRule{Space: toolrt.PathSpaceCloud, Prefix: domain.CloudRoot}
-}
-
-func hasExternalSources(nodes []wire.Node) bool {
-	for _, n := range nodes {
-		if !n.Superseded && len(n.Annotations.Sources) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func hasExternalSourcesInEntries(entries []wire.PathEntry) bool {
-	for _, e := range entries {
-		if n, ok := e.Entry.(wire.Node); ok && !n.Superseded && len(n.Annotations.Sources) > 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // OnRunEnded reacts strictly inside tx (ZERO file I/O, ZERO nested transactions).
@@ -368,7 +307,7 @@ func hasExternalSourcesInEntries(entries []wire.PathEntry) bool {
 //   - Foreground runs: updates dual-segment memory_cursors (due_at + last_run_model),
 //     wakes backoff on Succeeded, schedules KindMaintain via RescheduleTx, and
 //     enqueues async KindPostRun for heat stats, explicit card routing refresh,
-//     taint detection, and ΔL due refinement.
+//     and ΔL due refinement.
 func (s *Service) OnRunEnded(ctx context.Context, tx store.Tx, e rundomain.RunEnded) error {
 	if e.Kind == rundomain.KindMemoryMaintenance {
 		return s.onMaintenanceEnded(ctx, tx, e)
@@ -391,12 +330,7 @@ func (s *Service) onForegroundEnded(ctx context.Context, tx store.Tx, e rundomai
 	}
 	now := s.d.Clock.Now()
 	if !st.Enabled() {
-		if !s.cfg.DisableOnExternalContext {
-			return nil
-		}
-		return s.enqueue(ctx, tx, KindPostRun, workdomain.DedupeKey(e.Run), Task{
-			Owner: e.Owner, ScopeID: scope, Branch: e.Branch, Run: e.Run, Model: e.Model, Succeeded: e.Succeeded,
-		}, now)
+		return nil
 	}
 	if err := repos.V2.LockScope(e.Owner, scope); err != nil {
 		return err
@@ -457,24 +391,10 @@ func (s *Service) onMaintenanceEnded(ctx context.Context, tx store.Tx, e rundoma
 		return err
 	}
 	holder := holdsSlot(st, e.Run)
-	var retract kernel.BranchID
-	if holder && st.Active.Branch != "" {
-		// A source tainted while the run read it keeps no progress and loses
-		// what the run wrote, whether the run succeeded or not.
-		cur, found, err := repos.V2.GetCursor(e.Owner, scope, st.Active.Branch)
-		if err != nil {
-			return err
-		}
-		if found && cur.Tainted {
-			retract = st.Active.Branch
-		}
-	}
 	switch {
 	case holder && e.Succeeded:
-		if retract == "" {
-			if err := s.commitIncrement(ctx, tx, repos.V2, e, st); err != nil {
-				return err
-			}
+		if err := s.commitIncrement(ctx, tx, repos.V2, e, st); err != nil {
+			return err
 		}
 		if err := repos.V2.RecordRunSuccess(e.Owner, scope, now); err != nil {
 			return err
@@ -504,7 +424,7 @@ func (s *Service) onMaintenanceEnded(ctx context.Context, tx store.Tx, e rundoma
 	}
 	return s.enqueue(ctx, tx, KindCleanup, workdomain.DedupeKey(e.Run), Task{
 		Owner: e.Owner, ScopeID: scope, Epoch: st.ResetEpoch, Branch: e.Branch, Run: e.Run,
-		Succeeded: holder && e.Succeeded, Retract: retract,
+		Succeeded: holder && e.Succeeded,
 	}, now)
 }
 
@@ -573,10 +493,9 @@ func (s *Service) finalReplyIn(ctx context.Context, tx store.Tx, o kernel.OwnerI
 }
 
 // ensureCursorIn starts b's cursor inside tx when it has none: a fork inherits
-// its parent's coverage up to the fork point and its taint, a branch whose
-// fork path the previous release marked disabled or polluted anywhere stays
-// tainted, and a sub-agent's branch, or any branch with generate_memories off,
-// is never due.
+// its parent's coverage up to the fork point, a branch whose fork path the
+// previous release marked disabled anywhere starts closed, and a sub-agent's
+// branch, or any branch with generate_memories off, is never due.
 func (s *Service) ensureCursorIn(ctx context.Context, tx store.Tx, repos Repos, o kernel.OwnerID, scope string, b kernel.BranchID) error {
 	if _, found, err := repos.V2.GetCursor(o, scope, b); err != nil || found {
 		return err
@@ -620,8 +539,8 @@ func (s *Service) ensureCursorIn(ctx context.Context, tx store.Tx, repos Repos, 
 		if err != nil {
 			return err
 		}
-		if ok && legacyGated(th) {
-			_, err = repos.V2.MarkCursorTainted(o, scope, b)
+		if ok && legacyClosed(th) {
+			_, err = repos.V2.MarkCursorClosed(o, scope, b)
 			return err
 		}
 	}

@@ -1,7 +1,6 @@
 package data_test
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -67,31 +66,44 @@ func TestSettleGenerationOffLeavesNewSessionsUnextracted(t *testing.T) {
 	})
 }
 
-// A source tainted while its librarian ran is not advanced, and the run's
-// cleanup is asked to retract it.
-func TestSettleTaintedSourceIsRetractedNotAdvanced(t *testing.T) {
+// Completing a librarian run always clears the owner's maintenance slot: on
+// success it advances the source cursor; on failure it leaves the cursor alone
+// and records backoff.
+func TestSettleClearsMaintenanceSlotOnSuccessAndFailure(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f, _ := fenceFx(t, db)
 		b := fenceBranch("src")
 		fenceForeground(f, b)
-		run := fenceRun("lib")
-		if !fenceAcquire(f, run, domain.ActiveTarget{Branch: b, ToSeq: 6}, 0) {
-			t.Fatal("slot not acquired")
+
+		runOK := fenceRun("lib-ok")
+		if !fenceAcquire(f, runOK, domain.ActiveTarget{Branch: b, ToSeq: 6}, 0) {
+			t.Fatal("slot not acquired for succeeding run")
 		}
-		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.MarkCursorTainted(f.owner, domain.DefaultScopeID, b)
-			return err
-		})
-		must(t, "librarian end", fenceEnd(f, fenceLibrarian(f, run, true)))
-		if c, _ := fenceCursor(f, b); c.BranchUpToSeq != 0 {
-			t.Fatalf("tainted source advanced to %d", c.BranchUpToSeq)
-		}
-		if task := fenceCleanup(f, run); task.Retract != b {
-			t.Fatalf("cleanup retracts %q, want the tainted source %q", task.Retract, b)
+		must(t, "librarian end success", fenceEnd(f, fenceLibrarian(f, runOK, true)))
+		if c, _ := fenceCursor(f, b); c.BranchUpToSeq != 6 {
+			t.Fatalf("source cursor after success = %d, want 6", c.BranchUpToSeq)
 		}
 		if st := f.state(); st.ActiveRunID != "" {
-			t.Fatalf("slot still held by %q", st.ActiveRunID)
+			t.Fatalf("slot still held after success by %q", st.ActiveRunID)
+		}
+		if task := fenceCleanup(f, runOK); !task.Succeeded {
+			t.Fatalf("cleanup task after success = %+v, want Succeeded=true", task)
+		}
+
+		runFail := fenceRun("lib-fail")
+		if !fenceAcquire(f, runFail, domain.ActiveTarget{Branch: b, ToSeq: 9}, 0) {
+			t.Fatal("slot not acquired for failing run")
+		}
+		must(t, "librarian end failure", fenceEnd(f, fenceLibrarian(f, runFail, false)))
+		if c, _ := fenceCursor(f, b); c.BranchUpToSeq != 6 {
+			t.Fatalf("source cursor after failure = %d, want unchanged 6", c.BranchUpToSeq)
+		}
+		if st := f.state(); st.ActiveRunID != "" || st.FailCount != 1 || st.BackoffUntil == nil {
+			t.Fatalf("state after failure = %+v, want cleared slot and backoff", st)
+		}
+		if task := fenceCleanup(f, runFail); task.Succeeded {
+			t.Fatalf("cleanup task after failure = %+v, want Succeeded=false", task)
 		}
 	})
 }

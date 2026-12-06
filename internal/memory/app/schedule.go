@@ -38,9 +38,6 @@ type Task struct {
 	Model       string          `json:"model,omitempty"`
 	Succeeded   bool            `json:"succeeded,omitempty"`
 	FirstEnable bool            `json:"first_enable,omitempty"`
-	// Retract is a source branch tainted while a librarian run read it, for
-	// cleanup to retract.
-	Retract kernel.BranchID `json:"retract,omitempty"`
 }
 
 // ParseTask decodes a memory work payload; a payload without an owner is invalid.

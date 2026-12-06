@@ -9,7 +9,6 @@ import (
 	"github.com/mochyai/mochy/internal/inject"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/domain"
-	"github.com/mochyai/mochy/internal/msg/wire"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/toolrt"
 )
@@ -39,8 +38,7 @@ func (fakeStateRepo) Clear(kernel.OwnerID) error                 { return nil }
 func (fakeStateRepo) Thread(kernel.OwnerID, kernel.BranchID) (Thread, bool, error) {
 	return Thread{}, false, nil
 }
-func (fakeStateRepo) Pollute(kernel.OwnerID, kernel.BranchID) error { return nil }
-func (fakeStateRepo) Restore(RestoredState) error                   { return nil }
+func (fakeStateRepo) Restore(RestoredState) error { return nil }
 func (fakeStateRepo) ListLegacyOutputs(kernel.OwnerID) ([]domain.Stage1Output, error) {
 	return nil, nil
 }
@@ -80,9 +78,6 @@ func (fakeV2Repo) ScheduleBranchDue(kernel.OwnerID, string, kernel.BranchID, tim
 	return nil, nil
 }
 func (fakeV2Repo) AdvanceCursor(kernel.OwnerID, string, kernel.BranchID, kernel.Seq, *time.Time, int64) (*time.Time, error) {
-	return nil, nil
-}
-func (fakeV2Repo) MarkCursorTainted(kernel.OwnerID, string, kernel.BranchID) (*time.Time, error) {
 	return nil, nil
 }
 func (fakeV2Repo) MarkCursorClosed(kernel.OwnerID, string, kernel.BranchID) (*time.Time, error) {
@@ -141,7 +136,6 @@ func TestEpochContributorPreRecallAndPathPolicyGates(t *testing.T) {
 
 	cfg := domain.DefaultConfig()
 	cfg.Enabled = true
-	cfg.DisableOnExternalContext = true
 	svc := New(cfg, Deps{Cloud: fakeCloud{}})
 
 	// Pre-recall defaults off and short-circuits without touching DB.
@@ -164,15 +158,11 @@ func TestEpochContributorPreRecallAndPathPolicyGates(t *testing.T) {
 		t.Fatalf("maintenance jail rejected writing inside memory root: %v", err)
 	}
 
-	// Foreground run with external source node gets DenyWrite on .agents/memories.
-	taintedPol, err := svc.ResolvePathPolicy(t.Context(), toolrt.PathPolicyReq{
+	// Foreground run gets no memory path policy restriction.
+	fgPol, err := svc.ResolvePathPolicy(t.Context(), toolrt.PathPolicyReq{
 		Owner: "o1", Branch: "b1", RunKind: string(rundomain.KindUser),
-		Entries: []wire.PathEntry{{Entry: wire.Node{Role: wire.RoleTool, Annotations: wire.Annotations{Sources: []wire.SourceID{"web:https://example.com"}}}}},
 	})
-	if err != nil || taintedPol == nil {
-		t.Fatalf("tainted ResolvePathPolicy = (%v, %v)", taintedPol, err)
-	}
-	if err := taintedPol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/global/cards/x.md"); err == nil {
-		t.Fatal("tainted foreground policy allowed writing to memory root")
+	if err != nil || fgPol != nil {
+		t.Fatalf("foreground ResolvePathPolicy = (%v, %v), want (nil, nil)", fgPol, err)
 	}
 }

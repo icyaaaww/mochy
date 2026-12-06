@@ -455,27 +455,20 @@ func TestGlobalMoveKeepsPendingSummaryEdits(t *testing.T) {
 	})
 }
 
-// A branch judged untrusted before the first maintenance pass has its cards
-// retracted from the old directory too: the job settles the layout first,
-// and the card does not come back with the move.
-func TestRetractionBeforeTheFirstMaintenanceReachesOldCards(t *testing.T) {
+// A cleanup job before the first maintenance pass settles the legacy global
+// directory layout first, moving _global/ into global/ before maintenance runs.
+func TestCleanupBeforeFirstMaintenanceSettlesGlobalDir(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		m := newMoveFx(t, db)
-		c := editCard("c-t")
-		c.Sources = []domain.CardSource{{BranchID: "b-bad"}}
-		m.putCard(moveOld+"cards/tainted.md", c)
-
-		if out := m.cleanup(app.Task{Retract: "b-bad"}); out.Kind != workdomain.OutcomeSucceeded {
+		if out := m.cleanup(app.Task{}); out.Kind != workdomain.OutcomeSucceeded {
 			t.Fatalf("cleanup = %+v", out)
+		}
+		if left := upgradeFiles(m.fx, moveOld); len(left) != 0 {
+			t.Fatalf("cleanup left files in legacy global dir: %v", left)
 		}
 		if out := m.maintain(); out.Kind != workdomain.OutcomeSucceeded {
 			t.Fatalf("maintain = %+v", out)
-		}
-		for _, p := range []string{moveOld + "cards/tainted.md", moveNew + "cards/tainted.md"} {
-			if _, ok := m.file(p); ok {
-				t.Fatalf("retracted card at %s", p)
-			}
 		}
 		m.wantMoved()
 	})

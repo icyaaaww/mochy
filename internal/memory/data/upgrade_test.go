@@ -23,16 +23,18 @@ const (
 	upgradeNoteB    = domain.NotesDir + "/travel.md"
 )
 
+const legacyModePolluted = "polluted"
+
 // upgradeLegacy is one owner's state as the previous release left it: an
-// enabled, a polluted and a disabled session, two un-consolidated stage-1
-// outputs, the legacy summary, MEMORY.md and one ad-hoc note.
+// enabled, a historically polluted and a disabled session, two un-consolidated
+// stage-1 outputs, the legacy summary, MEMORY.md and one ad-hoc note.
 func upgradeLegacy(o kernel.OwnerID) app.RestoredState {
 	slug := "deploy-notes"
 	return app.RestoredState{
 		Owner: o,
 		Threads: []app.Thread{
 			{Owner: o, Branch: "b-ok", Source: "s-ok-" + uniq(), Mode: app.ModeEnabled},
-			{Owner: o, Branch: "b-bad", Source: "s-bad-" + uniq(), Mode: app.ModePolluted},
+			{Owner: o, Branch: "b-bad", Source: "s-bad-" + uniq(), Mode: legacyModePolluted},
 			{Owner: o, Branch: "b-off", Source: "s-off-" + uniq(), Mode: app.ModeDisabled, Delegate: true, Context: []string{"ctx"}},
 		},
 		Outputs: []app.RestoredOutput{
@@ -99,11 +101,11 @@ func upgradeCursor(f *fx, b kernel.BranchID) (domain.Cursor, bool) {
 	return c, ok
 }
 
-func upgradeWantTainted(f *fx, b kernel.BranchID) {
+func upgradeWantClosed(f *fx, b kernel.BranchID) {
 	f.t.Helper()
 	c, ok := upgradeCursor(f, b)
-	if !ok || !c.Tainted || c.DueAt != nil {
-		f.t.Fatalf("cursor %s = %+v (found %v), want tainted and not due", b, c, ok)
+	if !ok || !c.Closed || c.DueAt != nil {
+		f.t.Fatalf("cursor %s = %+v (found %v), want closed and not due", b, c, ok)
 	}
 }
 
@@ -120,9 +122,9 @@ func upgradeSeedThreads(f *fx, threads ...app.Thread) {
 }
 
 // Restoring a legacy state writes its rows and files as the previous release
-// keeps them, gates its polluted and disabled sessions, and leaves migrating
-// the files to maintenance.
-func TestUpgradeRestoreKeepsLegacyAndTaintsPolluted(t *testing.T) {
+// keeps them, closes its disabled sessions (without freezing historically
+// polluted sessions), and leaves migrating the files to maintenance.
+func TestUpgradeRestoreKeepsLegacyAndClosesDisabled(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
@@ -163,8 +165,10 @@ func TestUpgradeRestoreKeepsLegacyAndTaintsPolluted(t *testing.T) {
 			}
 			return nil
 		})
-		upgradeWantTainted(f, "b-bad")
-		upgradeWantTainted(f, "b-off")
+		upgradeWantClosed(f, "b-off")
+		if c, ok := upgradeCursor(f, "b-bad"); ok {
+			t.Fatalf("historically polluted session got closed cursor %+v", c)
+		}
 		if c, ok := upgradeCursor(f, "b-ok"); ok {
 			t.Fatalf("enabled session got cursor %+v", c)
 		}
@@ -274,26 +278,31 @@ func TestUpgradeAfterRollbackPicksUpNewNotesOnly(t *testing.T) {
 	})
 }
 
-// Legacy sessions the previous release marked polluted or disabled are tainted
-// by migration, also when a cursor already had them due; enabled ones are left
-// alone.
-func TestUpgradeMigrateTaintsPollutedLegacyThreads(t *testing.T) {
+// Legacy sessions the previous release marked disabled are closed by
+// migration, also when a cursor already had them due; historically polluted
+// and enabled ones are left alone.
+func TestUpgradeMigrateClosesDisabledLegacyThreads(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		upgradeSeedThreads(f,
 			app.Thread{Owner: f.owner, Branch: "b-ok", Source: "s-ok-" + uniq(), Mode: app.ModeEnabled},
-			app.Thread{Owner: f.owner, Branch: "b-bad", Source: "s-bad-" + uniq(), Mode: app.ModePolluted},
+			app.Thread{Owner: f.owner, Branch: "b-bad", Source: "s-bad-" + uniq(), Mode: legacyModePolluted},
 			app.Thread{Owner: f.owner, Branch: "b-off", Source: "s-off-" + uniq(), Mode: app.ModeDisabled},
 		)
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
+			if _, err := r.V2.ScheduleBranchDue(f.owner, domain.DefaultScopeID, "b-off", f.clock.Now(), ""); err != nil {
+				return err
+			}
 			_, err := r.V2.ScheduleBranchDue(f.owner, domain.DefaultScopeID, "b-bad", f.clock.Now(), "")
 			return err
 		})
 		upgradeMigrate(f)
 
-		upgradeWantTainted(f, "b-bad")
-		upgradeWantTainted(f, "b-off")
+		upgradeWantClosed(f, "b-off")
+		if c, ok := upgradeCursor(f, "b-bad"); !ok || c.Closed || c.DueAt == nil {
+			t.Fatalf("historically polluted session cursor = %+v (found %v), want active", c, ok)
+		}
 		if c, ok := upgradeCursor(f, "b-ok"); ok {
 			t.Fatalf("enabled session got cursor %+v", c)
 		}
@@ -341,7 +350,7 @@ func TestUpgradeDrainLegacyHandsBranchToCursors(t *testing.T) {
 				upgradeDrain(f, kind)
 
 				c, ok := upgradeCursor(f, "b-live")
-				if !ok || c.Tainted || c.DueAt == nil || c.DueAt.After(f.clock.Now()) {
+				if !ok || c.Closed || c.DueAt == nil || c.DueAt.After(f.clock.Now()) {
 					t.Fatalf("cursor = %+v (found %v), want due now", c, ok)
 				}
 				if _, ok := f.claim(app.KindMaintain); !ok {
@@ -366,31 +375,45 @@ func TestUpgradeDrainLegacyWithoutBranchSchedulesMaintenance(t *testing.T) {
 	})
 }
 
-// A queued legacy item for a session the previous release marked polluted
-// taints the session instead of making it due, and schedules no maintenance
-// for it.
-func TestUpgradeDrainLegacyTaintsPollutedBranch(t *testing.T) {
+// A queued legacy item for a session the previous release marked disabled
+// closes the session instead of making it due, and schedules no maintenance
+// for it; a historically polluted session is scheduled normally.
+func TestUpgradeDrainLegacyClosesDisabledBranch(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
-		upgradeSeedThreads(f, app.Thread{Owner: f.owner, Branch: "b-bad", Source: "s-bad-" + uniq(), Mode: app.ModePolluted})
+		upgradeSeedThreads(f,
+			app.Thread{Owner: f.owner, Branch: "b-off", Source: "s-off-" + uniq(), Mode: app.ModeDisabled},
+			app.Thread{Owner: f.owner, Branch: "b-pol", Source: "s-pol-" + uniq(), Mode: legacyModePolluted},
+		)
 		upgradeEnqueueLegacy(f, app.KindStage1, map[string]any{
-			"owner": string(f.owner), "epoch": 0, "branch": "b-bad", "thread": "src-2", "watermark": 3,
+			"owner": string(f.owner), "epoch": 0, "branch": "b-off", "thread": "src-2", "watermark": 3,
 		})
 		upgradeDrain(f, app.KindStage1)
 
-		upgradeWantTainted(f, "b-bad")
+		upgradeWantClosed(f, "b-off")
 		if live := f.live(app.KindMaintain); len(live) != 0 {
-			t.Fatalf("maintenance scheduled for a tainted-only backlog: %d items", len(live))
+			t.Fatalf("maintenance scheduled for a closed-only backlog: %d items", len(live))
+		}
+
+		upgradeEnqueueLegacy(f, app.KindStage1, map[string]any{
+			"owner": string(f.owner), "epoch": 0, "branch": "b-pol", "thread": "src-3", "watermark": 4,
+		})
+		upgradeDrain(f, app.KindStage1)
+		if c, ok := upgradeCursor(f, "b-pol"); !ok || c.Closed || c.DueAt == nil {
+			t.Fatalf("historically polluted cursor = %+v (found %v), want due", c, ok)
+		}
+		if _, ok := f.claim(app.KindMaintain); !ok {
+			t.Fatal("maintenance not scheduled for historically polluted branch")
 		}
 	})
 }
 
 // Stage-1 outputs the last consolidation already took in, at the version it
 // took, are in MEMORY.md and are not migrated again; an output re-generated
-// after its selection is. Outputs of sessions marked polluted or disabled are
-// never migrated: their facts would come back as clean cards.
-func TestUpgradeMigratesOnlyUnconsolidatedCleanOutputs(t *testing.T) {
+// after its selection is. Outputs of sessions marked disabled are never
+// migrated; historically polluted sessions are no longer excluded.
+func TestUpgradeMigratesOnlyUnconsolidatedNonDisabledOutputs(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
@@ -399,7 +422,7 @@ func TestUpgradeMigratesOnlyUnconsolidatedCleanOutputs(t *testing.T) {
 		s.Outputs = []app.RestoredOutput{
 			{ThreadID: "taken", SourceUpdatedAt: 100, Summary: "already in MEMORY.md", GeneratedAt: 1, Selected: 1, SelectedSourceUpdatedAt: new(int64(100))},
 			{ThreadID: "regenerated", SourceUpdatedAt: 200, Summary: "newer than its selection", GeneratedAt: 2, Selected: 1, SelectedSourceUpdatedAt: &at},
-			{ThreadID: s.Threads[1].Source, SourceUpdatedAt: 300, Summary: "from a polluted session", GeneratedAt: 3},
+			{ThreadID: s.Threads[1].Source, SourceUpdatedAt: 300, Summary: "from a historically polluted session", GeneratedAt: 3},
 			{ThreadID: s.Threads[2].Source, SourceUpdatedAt: 400, Summary: "from a disabled session", GeneratedAt: 4},
 		}
 		upgradeRestore(f, s)
@@ -408,8 +431,10 @@ func TestUpgradeMigratesOnlyUnconsolidatedCleanOutputs(t *testing.T) {
 		for _, p := range upgradeFiles(f, domain.GlobalCardsPrefix+"legacy-s1-") {
 			got = append(got, strings.TrimSpace(upgradeCard(f, p).Body))
 		}
-		if !slices.Equal(got, []string{"newer than its selection"}) {
-			t.Fatalf("migrated stage-1 outputs = %q, want only the re-generated clean one", got)
+		slices.Sort(got)
+		want := []string{"from a historically polluted session", "newer than its selection"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("migrated stage-1 outputs = %q, want %q", got, want)
 		}
 	})
 }

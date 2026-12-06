@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -30,5 +31,67 @@ func TestMemoryConfig(t *testing.T) {
 	}
 	if _, err := loadMemory(path); err == nil {
 		t.Fatal("a malformed block loaded")
+	}
+}
+
+func TestMemoryDisableOnExternalContextWarning(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	warnCases := []struct {
+		name, file, body string
+	}{
+		{"yaml true", "true.yaml", "memories:\n  enabled: true\n  disable_on_external_context: true\n"},
+		{"yaml false", "false.yaml", "memories:\n  enabled: true\n  disable_on_external_context: false\n"},
+		{"json true", "true.json", `{"memories":{"enabled":true,"disable_on_external_context":true}}`},
+		{"json false", "false.json", `{"memories":{"enabled":true,"disable_on_external_context":false}}`},
+	}
+	for _, tc := range warnCases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := write(tc.file, tc.body)
+			memCfg, err := loadMemory(p)
+			if err != nil || !memCfg.Enabled {
+				t.Fatalf("loadMemory = (%+v, %v), want enabled without error", memCfg, err)
+			}
+			cfg, err := parseConfig([]string{"--state-dir", dir, "-conf", p}, func(string) string { return "" }, io.Discard)
+			if err != nil {
+				t.Fatalf("parseConfig: %v", err)
+			}
+			if len(cfg.Warnings) != 1 {
+				t.Fatalf("warnings = %q, want 1", cfg.Warnings)
+			}
+			wantWarning(t, cfg, "memories.disable_on_external_context")
+		})
+	}
+
+	quietCases := []struct {
+		name, file, body string
+	}{
+		{"yaml omitted", "omit.yaml", "memories:\n  enabled: true\n"},
+		{"yaml null", "null.yaml", "memories:\n  enabled: true\n  disable_on_external_context: null\n"},
+		{"json omitted", "omit.json", `{"memories":{"enabled":true}}`},
+		{"json null", "null.json", `{"memories":{"enabled":true,"disable_on_external_context":null}}`},
+	}
+	for _, tc := range quietCases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := write(tc.file, tc.body)
+			if _, err := loadMemory(p); err != nil {
+				t.Fatalf("loadMemory: %v", err)
+			}
+			cfg, err := parseConfig([]string{"--state-dir", dir, "-conf", p}, func(string) string { return "" }, io.Discard)
+			if err != nil {
+				t.Fatalf("parseConfig: %v", err)
+			}
+			if len(cfg.Warnings) != 0 {
+				t.Fatalf("unexpected warnings %q", cfg.Warnings)
+			}
+		})
 	}
 }

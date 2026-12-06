@@ -14,24 +14,20 @@ import (
 	"github.com/mochyai/mochy/internal/toolrt"
 )
 
-type taintPolicyResolver struct {
-	prefix string
-	err    error
-	calls  int
+type testPolicyResolver struct {
+	prefix     string
+	err        error
+	calls      int
+	jailAtCall int
 }
 
-func (r *taintPolicyResolver) ResolvePathPolicy(_ context.Context, req toolrt.PathPolicyReq) (*toolrt.PathPolicy, error) {
+func (r *testPolicyResolver) ResolvePathPolicy(_ context.Context, req toolrt.PathPolicyReq) (*toolrt.PathPolicy, error) {
 	r.calls++
 	if r.err != nil {
 		return nil, r.err
 	}
-	if req.RunKind == "memory_maintenance" {
+	if req.RunKind == "memory_maintenance" || (r.jailAtCall > 0 && r.calls >= r.jailAtCall) {
 		return toolrt.AllowOnlyPaths(toolrt.PathRule{Space: toolrt.PathSpaceCloud, Prefix: r.prefix}), nil
-	}
-	for _, e := range req.Entries {
-		if n, ok := e.Entry.(wire.Node); ok && len(n.Annotations.Sources) > 0 {
-			return toolrt.DenyWritePaths(toolrt.PathRule{Space: toolrt.PathSpaceCloud, Prefix: r.prefix}), nil
-		}
 	}
 	return nil, nil
 }
@@ -57,16 +53,16 @@ func (c *countingBoundaryContrib) Contribute(context.Context, inject.Req) ([]wir
 	}}, nil
 }
 
-func TestLoopWiresPathPolicyFromResolverAndRespectsMidRunTaint(t *testing.T) {
+func TestLoopWiresPathPolicyFromResolverPerRound(t *testing.T) {
 	t.Parallel()
 	h := newMemHarness(t,
-		// Round 1: fetch external content -> commits Sources on result node.
+		// Round 1: resolver returns nil.
 		turn{calls: []schema.ToolCall{call("c1", "fetch", "{}")}, stop: "tool_calls"},
-		// Round 2: attempt to write protected path -> resolver sees taint from round 1.
+		// Round 2: resolver returns an AllowOnly policy dynamically on re-query.
 		turn{calls: []schema.ToolCall{call("c2", "write_mem", "{}")}, stop: "tool_calls"},
 		turn{text: "done", stop: "stop"},
 	)
-	resolver := &taintPolicyResolver{prefix: ".agents/memories"}
+	resolver := &testPolicyResolver{prefix: ".agents/memories", jailAtCall: 2}
 	h.pathPolicy = resolver
 
 	var policies []*toolrt.PathPolicy
@@ -79,11 +75,14 @@ func TestLoopWiresPathPolicyFromResolverAndRespectsMidRunTaint(t *testing.T) {
 	})
 	h.tool("write_mem", idem, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 		policies = append(policies, inv.PathPolicy)
-		if err := inv.PathPolicy.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/global/summary.md"); !errors.Is(err, toolrt.ErrPathDenied) {
-			t.Errorf("tainted write_mem Check = %v, want ErrPathDenied", err)
+		if err := inv.PathPolicy.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, "outside/file.md"); !errors.Is(err, toolrt.ErrPathDenied) {
+			t.Errorf("round 2 write_mem Check = %v, want ErrPathDenied", err)
+		}
+		if err := inv.PathPolicy.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/global/summary.md"); err != nil {
+			t.Errorf("round 2 write_mem Check inside jail = %v, want nil", err)
 		}
 		return toolrt.Outcome{
-			Result: &schema.ToolResult{Parts: []schema.ToolOutputPart{{Type: schema.ToolPartTypeText, Text: "blocked"}}},
+			Result: &schema.ToolResult{Parts: []schema.ToolOutputPart{{Type: schema.ToolPartTypeText, Text: "ok"}}},
 		}, nil
 	})
 
@@ -91,14 +90,14 @@ func TestLoopWiresPathPolicyFromResolverAndRespectsMidRunTaint(t *testing.T) {
 	if err != nil || res.Kind != app.Ended {
 		t.Fatalf("drive = (%+v, %v), want Ended", res, err)
 	}
-	if len(policies) != 2 {
-		t.Fatalf("observed %d tool calls, want 2", len(policies))
+	if len(policies) != 2 || resolver.calls != 2 {
+		t.Fatalf("observed %d tool calls / %d resolver calls, want 2/2", len(policies), resolver.calls)
 	}
 	if policies[0] != nil {
-		t.Fatalf("round 1 clean policy = %+v, want nil", policies[0])
+		t.Fatalf("round 1 policy = %+v, want nil", policies[0])
 	}
 	if policies[1] == nil {
-		t.Fatal("round 2 tainted policy = nil, want DenyWrite policy")
+		t.Fatal("round 2 policy = nil, want AllowOnly policy")
 	}
 }
 
@@ -109,7 +108,7 @@ func TestLoopPathPolicyResolverFailsClosed(t *testing.T) {
 		turn{text: "unreachable", stop: "stop"},
 	)
 	wantErr := errors.New("policy store unavailable")
-	h.pathPolicy = &taintPolicyResolver{err: wantErr}
+	h.pathPolicy = &testPolicyResolver{err: wantErr}
 
 	called := false
 	h.tool("write_mem", idem, func(context.Context, toolrt.Invocation) (toolrt.Outcome, error) {
@@ -141,7 +140,7 @@ func TestLoopMaintenanceRunUsesMaintenanceWorldAndSkipsEpochContributors(t *test
 	h.epochContrib = []inject.EpochContributor{ec}
 	h.contrib = []inject.Contributor{bc}
 	h.maintenanceWorld = rw
-	h.pathPolicy = &taintPolicyResolver{prefix: ".agents/memories"}
+	h.pathPolicy = &testPolicyResolver{prefix: ".agents/memories"}
 	h.spec = func(sp *app.AttemptSpec) {
 		sp.Kind = "memory_maintenance"
 		sp.Maintenance = true

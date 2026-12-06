@@ -84,7 +84,7 @@ func TestV2DualSegmentForkCursorAndEpochFence(t *testing.T) {
 			child1, err = v2.InitForkCursor(o, scope, "child1", "parent", 6)
 			return err
 		})
-		if child1.InheritedParentBranch != "parent" || child1.InheritedUpToSeq != 6 || child1.BranchUpToSeq != 0 || child1.Tainted {
+		if child1.InheritedParentBranch != "parent" || child1.InheritedUpToSeq != 6 || child1.BranchUpToSeq != 0 || child1.Closed {
 			t.Fatalf("unexpected child1 cursor: %+v", child1)
 		}
 
@@ -126,34 +126,37 @@ func TestV2DualSegmentForkCursorAndEpochFence(t *testing.T) {
 			return nil
 		})
 
-		// Taint parent -> child3 inherits taint and ignores future scheduling.
+		// Closing a branch prevents scheduling; historically tainted rows remain
+		// preserved on reset for lossless N-1 rollback while closed branches stay closed.
 		v2Tx(t, db, func(v2 *memorydata.V2Store) error {
-			if _, err := v2.MarkCursorTainted(o, scope, "parent"); err != nil {
+			if _, err := v2.MarkCursorClosed(o, scope, "parent"); err != nil {
 				return err
 			}
-			c3, err := v2.InitForkCursor(o, scope, "child3", "parent", 5)
+			if _, err := v2.ScheduleBranchDue(o, scope, "parent", t1, "model-b"); err != nil {
+				return err
+			}
+			got, _, err := v2.GetCursor(o, scope, "parent")
 			if err != nil {
 				return err
 			}
-			if !c3.Tainted {
-				t.Fatalf("expected child3 tainted: %+v", c3)
-			}
-			if _, err := v2.ScheduleBranchDue(o, scope, "child3", t1, "model-b"); err != nil {
-				return err
-			}
-			got, _, err := v2.GetCursor(o, scope, "child3")
-			if err != nil {
-				return err
-			}
-			if got.DueAt != nil {
-				t.Fatalf("tainted branch must not be scheduled, got due_at=%v", got.DueAt)
+			if !got.Closed || got.DueAt != nil {
+				t.Fatalf("closed branch must stay closed and unscheduled, got %+v", got)
 			}
 			return nil
 		})
+		// Seed a historically tainted (non-closed) cursor directly to verify ResetScope
+		// preserves its tainted bit for lossless N-1 rollback while resetting progress.
+		must(t, "seed historical tainted", db.InTx(t.Context(), func(_ context.Context, tx store.Tx) error {
+			_, err := query.Of(tx).Exec(`INSERT INTO memory_cursors
+(owner, scope_id, branch_id, branch_up_to_seq, due_at, tainted, closed, reset_epoch)
+VALUES (?, ?, ?, ?, NULL, ?, ?, ?)`, string(o), scope, "hist-tainted", 7, true, false, 0)
+			return err
+		}))
 
 		// Reset bumps epoch; stale expectedEpoch must fail AdvanceCursor with ErrEpochMismatch.
-		// Untainted cursors are removed, while tainted cursors survive with progress/due cleared
-		// and reset_epoch updated so polluted branches stay gated and still propagate taint on fork.
+		// Non-tainted cursors (including ordinary closed ones) are deleted; historically
+		// tainted cursors survive with progress/due cleared and tainted=true untouched
+		// so N-1 rollback remains lossless.
 		var newEpoch int64
 		v2Tx(t, db, func(v2 *memorydata.V2Store) error {
 			var err error
@@ -171,36 +174,36 @@ func TestV2DualSegmentForkCursorAndEpochFence(t *testing.T) {
 			t.Fatalf("stale AdvanceCursor err = %v, want ErrEpochMismatch", err)
 		}
 		v2Tx(t, db, func(v2 *memorydata.V2Store) error {
-			if _, found, err := v2.GetCursor(o, scope, "child1"); err != nil || found {
-				t.Fatalf("untainted child1 should be deleted on reset, found=%v err=%v", found, err)
-			}
-			for _, id := range []kernel.BranchID{"parent", "child3"} {
-				got, found, err := v2.GetCursor(o, scope, id)
-				if err != nil || !found {
-					t.Fatalf("tainted %s missing after reset: found=%v err=%v", id, found, err)
-				}
-				if !got.Tainted || got.BranchUpToSeq != 0 || got.InheritedUpToSeq != 0 || got.DueAt != nil || got.ResetEpoch != newEpoch {
-					t.Fatalf("tainted %s after reset = %+v", id, got)
+			for _, id := range []kernel.BranchID{"child1", "parent"} {
+				if _, found, err := v2.GetCursor(o, scope, id); err != nil || found {
+					t.Fatalf("non-tainted %s should be deleted on reset, found=%v err=%v", id, found, err)
 				}
 			}
-			// Tainted branch stays unschedulable after reset.
-			if minDue, err := v2.ScheduleBranchDue(o, scope, "parent", t1, "model-c"); err != nil || minDue != nil {
-				t.Fatalf("ScheduleBranchDue on tainted parent after reset = %v, %v, want nil", minDue, err)
+			// Historically tainted (non-closed) cursor survived with progress cleared and is
+			// schedulable again under the new release while keeping tainted=true in SQL.
+			gotHist, found, err := v2.GetCursor(o, scope, "hist-tainted")
+			if err != nil || !found || gotHist.Closed || gotHist.BranchUpToSeq != 0 || gotHist.DueAt != nil || gotHist.ResetEpoch != newEpoch {
+				t.Fatalf("hist-tainted after reset = (%+v, found=%v, err=%v)", gotHist, found, err)
 			}
-			gotParent, _, err := v2.GetCursor(o, scope, "parent")
-			if err != nil || gotParent.DueAt != nil || !gotParent.Tainted {
-				t.Fatalf("tainted parent mutated by schedule after reset: %+v, err=%v", gotParent, err)
-			}
-			// Forking from tainted parent after reset still propagates Tainted == true.
-			postFork, err := v2.InitForkCursor(o, scope, "child4-post-reset", "parent", 5)
-			if err != nil {
-				return err
-			}
-			if !postFork.Tainted || postFork.InheritedUpToSeq != 0 || postFork.BranchUpToSeq != 0 || postFork.ResetEpoch != newEpoch {
-				t.Fatalf("post-reset fork from tainted parent = %+v", postFork)
+			if minDue, err := v2.ScheduleBranchDue(o, scope, "hist-tainted", t1, "model-c"); err != nil || minDue == nil {
+				t.Fatalf("ScheduleBranchDue on hist-tainted after reset = %v, %v, want scheduled", minDue, err)
 			}
 			return nil
 		})
+		// Verify raw tainted bit on hist-tainted is still true after reset + schedule.
+		must(t, "check raw tainted", db.Read(t.Context(), func(_ context.Context, h store.Snapshot) error {
+			var tainted bool
+			if err := query.Of(h).QueryRow(
+				`SELECT tainted FROM memory_cursors WHERE owner = ? AND scope_id = ? AND branch_id = ?`,
+				string(o), scope, "hist-tainted",
+			).Scan(&tainted); err != nil {
+				return err
+			}
+			if !tainted {
+				t.Fatal("hist-tainted bit was cleared, breaking lossless N-1 rollback")
+			}
+			return nil
+		}))
 	})
 }
 

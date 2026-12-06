@@ -20,7 +20,7 @@ import (
 // Port of external_context_test.go TestExternalContextCapabilityMarksResults
 // and chat_web_fetch_meta_test.go TestAttachWebFetchMeta: a result's
 // external sources and display metadata are stored on its node, the
-// sources as its annotations for memory to judge taint; the display goes
+// sources as its annotations for downstream consumers; the display goes
 // live in tool_result_metadata after the result and never to the model.
 // A result without either stores and sends neither.
 func TestToolResultSourcesAndDisplay(t *testing.T) {

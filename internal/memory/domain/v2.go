@@ -80,7 +80,6 @@ type Cursor struct {
 	BranchUpToSeq         kernel.Seq
 	LastRunModel          string
 	DueAt                 *time.Time
-	Tainted               bool
 	Closed                bool
 	ResetEpoch            int64
 }
@@ -88,8 +87,8 @@ type Cursor struct {
 // ForkCursor derives a child branch's initial dual-segment cursor from its fork
 // branch's cursor (which may be nil when the fork branch has never been tracked).
 // The child's own BranchUpToSeq always starts at 0 because child seqs restart at
-// 1. Taint always propagates from parent to child; inherited extraction coverage
-// propagates only within the same resetEpoch and is clamped to forkSeq.
+// 1. Inherited extraction coverage propagates only within the same resetEpoch
+// and is clamped to forkSeq.
 func ForkCursor(parent *Cursor, owner kernel.OwnerID, scopeID string, child, forkBranch kernel.BranchID, forkSeq kernel.Seq, resetEpoch int64) Cursor {
 	c := Cursor{
 		Owner:                 owner,
@@ -102,7 +101,6 @@ func ForkCursor(parent *Cursor, owner kernel.OwnerID, scopeID string, child, for
 	if parent == nil {
 		return c
 	}
-	c.Tainted = parent.Tainted
 	if parent.ResetEpoch == resetEpoch && forkSeq > 0 {
 		c.InheritedUpToSeq = min(parent.BranchUpToSeq, forkSeq)
 	}

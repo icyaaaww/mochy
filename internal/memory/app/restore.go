@@ -33,7 +33,7 @@ type RestoredOutput struct {
 }
 
 // Restore writes restored legacy states and files as the previous release
-// keeps them, and gates their polluted branches in memory_cursors. The next
+// keeps them, and closes their disabled branches in memory_cursors. The next
 // maintenance pass migrates the legacy files into global/ (MigrateLegacy), the
 // one owner of that rule.
 type Restore struct {
@@ -59,8 +59,8 @@ func (u *Restore) Do(ctx context.Context, s RestoredState) error {
 			return err
 		}
 		for _, th := range s.Threads {
-			if legacyGated(th) {
-				if _, err := r.V2.MarkCursorTainted(s.Owner, scope, th.Branch); err != nil {
+			if legacyClosed(th) {
+				if _, err := r.V2.MarkCursorClosed(s.Owner, scope, th.Branch); err != nil {
 					return err
 				}
 			}

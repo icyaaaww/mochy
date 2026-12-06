@@ -1,8 +1,8 @@
 // Package app implements Memory v2 use cases: Epoch L0 summary assembly,
 // optional L1 vector pre-recall, per-run PathPolicy resolution, RunEnded
 // dual-segment cursor updates, single-owner background librarian dispatch,
-// markerless manual-edit absorption, taint retraction, reset epoch fencing,
-// and idempotent legacy migration / restore bridging.
+// markerless manual-edit absorption, reset epoch fencing, and idempotent
+// legacy migration / restore bridging.
 package app
 
 import (
@@ -39,6 +39,11 @@ type Repos struct {
 // Binder returns the Repos bound to tx; memory/data's Binder is one.
 type Binder func(tx store.Tx) Repos
 
+// ReadBinder returns the V2Repo bound to an already-open read snapshot so
+// callers can read memory state atomically alongside other tables inside
+// store.DB.Read without taking write locks; memory/data's ReadBinder is one.
+type ReadBinder func(sn store.Snapshot) V2Repo
+
 type txRepos struct {
 	db store.DB
 	b  Binder
@@ -57,7 +62,7 @@ type SettingsRepo interface {
 }
 
 // Thread is the legacy memory_threads row kept during Release 1 for rollback
-// compatibility, taint inheritance on upgrade, and legacy restore.
+// compatibility, disabled-session inheritance on upgrade, and legacy restore.
 type Thread struct {
 	Owner    kernel.OwnerID
 	Branch   kernel.BranchID
@@ -71,7 +76,6 @@ type Thread struct {
 const (
 	ModeEnabled  = "enabled"
 	ModeDisabled = "disabled"
-	ModePolluted = "polluted"
 )
 
 // StateRepo holds the Release 1 legacy compatibility queries (kept so rollback
@@ -81,7 +85,6 @@ type StateRepo interface {
 	MaxThreadCount(o kernel.OwnerID) (int, error)
 	Clear(o kernel.OwnerID) error
 	Thread(o kernel.OwnerID, b kernel.BranchID) (Thread, bool, error)
-	Pollute(o kernel.OwnerID, b kernel.BranchID) error
 	Restore(s RestoredState) error
 	ListLegacyOutputs(o kernel.OwnerID) ([]domain.Stage1Output, error)
 	ListLegacyThreads(o kernel.OwnerID) ([]Thread, error)
@@ -104,7 +107,6 @@ type V2Repo interface {
 	InitForkCursor(o kernel.OwnerID, scopeID string, childBranch, forkBranch kernel.BranchID, forkSeq kernel.Seq) (domain.Cursor, error)
 	ScheduleBranchDue(o kernel.OwnerID, scopeID string, branchID kernel.BranchID, dueAt time.Time, lastRunModel string) (*time.Time, error)
 	AdvanceCursor(o kernel.OwnerID, scopeID string, branchID kernel.BranchID, newBranchUpToSeq kernel.Seq, nextDueAt *time.Time, expectedEpoch int64) (*time.Time, error)
-	MarkCursorTainted(o kernel.OwnerID, scopeID string, branchID kernel.BranchID) (*time.Time, error)
 	MarkCursorClosed(o kernel.OwnerID, scopeID string, branchID kernel.BranchID) (*time.Time, error)
 	MinDueAt(o kernel.OwnerID, scopeID string) (*time.Time, error)
 	ListDueCursors(o kernel.OwnerID, scopeID string, asOf time.Time, oldestFirst bool, limit int) ([]domain.Cursor, error)

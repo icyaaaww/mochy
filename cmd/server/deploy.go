@@ -62,6 +62,11 @@ type deployFile struct {
 	ConversationImport importSection         `yaml:"conversation_import"`
 	Machines           machinesSection       `yaml:"machines"`
 	Executions         executionsSection     `yaml:"executions"`
+	Memories           struct {
+		// disable_on_external_context was removed; keep accepting old files and
+		// warn at startup so existing configs do not fail to load.
+		DisableOnExternalContext yaml.Node `yaml:"disable_on_external_context"`
+	} `yaml:"memories"`
 }
 
 type channelFile struct {
@@ -171,6 +176,14 @@ func retryWarnings(f *deployFile) []string {
 		}
 	}
 	return out
+}
+
+func memoryWarnings(f *deployFile) []string {
+	raw := f.Memories.DisableOnExternalContext
+	if raw.Kind != 0 && raw.Tag != "!!null" {
+		return []string{"memories.disable_on_external_context is removed and ignored; external context no longer blocks memory"}
+	}
+	return nil
 }
 
 // layered is getenv with the file's env section below it.

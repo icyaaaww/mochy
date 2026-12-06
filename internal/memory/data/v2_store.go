@@ -18,16 +18,21 @@ import (
 // memory_state via LockScope so PostgreSQL READ COMMITTED transactions never
 // race on min(due_at), active_run_id, or reset_epoch.
 type V2Store struct {
-	tx     store.Tx
+	h      store.Snapshot
 	engine store.Engine
 }
 
 // NewV2Store binds a V2Store to tx on engine.
 func NewV2Store(tx store.Tx, engine store.Engine) *V2Store {
-	return &V2Store{tx: tx, engine: engine}
+	return &V2Store{h: tx, engine: engine}
 }
 
-func (s *V2Store) q() query.Q { return query.Of(s.tx) }
+// NewV2Reader binds a read-only V2Store to snapshot h on engine.
+func NewV2Reader(h store.Snapshot, engine store.Engine) *V2Store {
+	return &V2Store{h: h, engine: engine}
+}
+
+func (s *V2Store) q() query.Q { return query.Of(s.h) }
 
 // LockScope seeds the (owner, scope_id) row in memory_state if absent and takes
 // a row-level FOR UPDATE lock on PostgreSQL (SQLite serializes writers natively).
@@ -249,9 +254,9 @@ func (s *V2Store) RecordRunFailure(o kernel.OwnerID, scopeID string, backoffUnti
 
 // ResetScope atomically advances reset_epoch, clears active_run_id, baselines,
 // and backoff state, wipes card stats, read dedup entries, vectors, and
-// untainted cursors for (owner, scope_id), and resets progress on tainted
-// cursors while preserving tainted=true so polluted branches stay gated after
-// reset. Returns the new reset_epoch.
+// non-tainted cursors for (owner, scope_id), and resets progress on
+// historically tainted cursors while preserving tainted=true so N-1 rollback
+// remains lossless. Returns the new reset_epoch.
 func (s *V2Store) ResetScope(o kernel.OwnerID, scopeID string) (int64, error) {
 	sc := domain.NormalizeScopeID(scopeID)
 	if err := s.LockScope(o, sc); err != nil {

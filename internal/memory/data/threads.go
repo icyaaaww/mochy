@@ -60,8 +60,3 @@ func contextJSON(c []string) (any, error) {
 	b, err := json.Marshal(c)
 	return string(b), err
 }
-
-func (r state) Pollute(o kernel.OwnerID, b kernel.BranchID) error {
-	_, err := r.q().Exec(`UPDATE memory_threads SET mode = ? WHERE owner = ? AND branch = ?`, app.ModePolluted, string(o), string(b))
-	return wrap("pollute thread", err)
-}

@@ -57,3 +57,10 @@ func Binder(db store.DB) app.Binder {
 		}
 	}
 }
+
+// ReadBinder returns the app.ReadBinder of db for consistent read-only snapshots.
+func ReadBinder(db store.DB) app.ReadBinder {
+	return func(sn store.Snapshot) app.V2Repo {
+		return NewV2Reader(sn, db.Engine())
+	}
+}

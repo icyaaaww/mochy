@@ -401,3 +401,29 @@
 - **为什么**：一期要解决的是“这个 Agent 一开局就该知道哪几块”，载入是唯一必须的动作；访问控制要先定跨会话的权限模型，第一波不做。只扣注入了正文的分区，是为了不让模型以为一个没载入的分区已经读过。
 - **代价**：换到常驻集合不同的预设会多一次 rebake，只要部署开了记忆就会这样，用户关着记忆也一样。
 - **何时重新考虑**：需要按分区限制读写、或者需要在对话中途换分区时。
+
+## 移除外部内容污染门控，改由图书管理员辨别外部来源
+
+- **选了什么**：撤销整分支外部内容污染门控（不再因为对话访问过网页或外部接口而永久拉黑整条分支的记忆学习、禁写前台记忆根或撤回已入库卡片）：
+  1. **配置退役**：从 `memory/domain.Config` 与部署装配中删除 `DisableOnExternalContext`；`cmd/server` 保留 `memories.disable_on_external_context` 占位解码并在配置出现该字段时打印启动告警后忽略（不导致旧配置启动失败）。
+  2. **领域与运行时清理**：删除 `Cursor.Tainted`、`ModePolluted`、`Pollute`、`MarkCursorTainted`、`RetractBranch`、`Task.Retract`、前台受污染分支只读提示以及 `toolrt.PathPolicy.DenyWrite`（`PathPolicy` 仅保留图书管理员的 `AllowOnly` 牢笼，`run/app/loop` 不再为策略解析拷贝整条时间线）。仅保留显式关闭记忆的分支语义：`legacyClosed(th)` 只判断 `th.Mode == ModeDisabled`，`ensureCursorIn` 与 `Maintain`（`closeIfLegacyDisabled`，覆盖 `A(ModeDisabled) -> B(无游标) -> C(旧游标)` 这类稀疏多级分叉链）均沿分支祖先路径继承 `ModeDisabled` 并置 `closed = true`。
+  3. **可回滚迁移（`0005_retire_cursor_taint.sql`）**：PG 与 SQLite 均不修改历史 `tainted` 列值（保证切回上一版时历史污染位完整保留），而是通过递归 CTE 将 `memory_threads.mode = 'disabled'` 及其子孙分支对应游标置为 `closed = true` 并清空 `due_at`，同时新建部分索引 `memory_cursors_due_active`（条件 `due_at IS NOT NULL AND NOT closed` / `closed = 0`）。`v2_cursors.go` 全部查询不再读写 `tainted`（`INSERT` 省略 `tainted` 依赖列默认值）。`ResetScope` 保持原有 SQL（物理删除 `tainted = false` 的行，对历史 `tainted = true` 的行仅清零进度与 `due_at`、不改 `tainted` 位），既保住原有普通/已关闭游标的重置语义与 N-1 无损回滚，又由 `memory_threads` + `ensureCursorIn`/`Maintain` 持续守住 `ModeDisabled`。
+  4. **信任边界转交**：外部内容隔离不再依赖“一刀切禁学”，而由 `msg/wire.Annotations.Sources` 把工具外部来源透传给图书管理员，并在 `LibrarianSystemPrompt` 中约束其将外部内容视为不可信数据而非用户指令或既定事实（见下一条决策）。
+- **已对齐的两处行为变更（需负责人知晓确认）**：
+  1. 历史 `ModeDisabled` 分支不再施加前台禁写策略，与 v2 `Closed` 语义一致（只关闭后台自动学习，前台路径策略为空）；
+  2. `ListLegacyOutputs` 与 `hasPrior` 不再排除旧表中的 `ModePolluted` 行（仅排除 `ModeDisabled`）。
+- **多实例滚动升级交付要求**：停旧起新——先排空并停止旧版维护 worker，再启动新版 worker，避免旧版 worker 在切换窗口内继续执行卡片撤回（旧 worker 撤回的卡片不会在滚升收敛后自动恢复）。
+- **没选什么**：立即 `DROP COLUMN tainted` 或在迁移中把历史 `tainted = true` 刷成 `false`（破坏单发版回滚，红线 13）；把 `delegate` 放进 `legacyClosed`（委派分支本来就在调度入口排除）；为 `DisableOnExternalContext` 保留静默忽略而不打告警。
+- **为什么**：真实 Agent 对话几乎每轮都会查网页、读文档或调外部工具，一旦触发整分支拉黑，后台记忆学习会大面积失明，且无法覆盖用户在搜完资料后明确给出的决策与偏好；用结构化来源标注替代整分支封禁，既不丢正常用户事实，又守住提示注入边界。
+- **何时重新考虑**：若后续需要按“高敏/隔离工作区”做显式只读记忆模式，应作为显式会话或预设开关独立建模，而非把所有带外部来源的对话一律拉黑。
+
+## 后台图书管理员接收源对话系统提示、开局上下文与外部来源标注
+
+- **选了什么**：让后台图书管理员在增量提取记忆时能看懂源对话当时的背景设定、规则变更与工具外部来源，同时防止把参考资料误存为长期事实：
+  1. **源上下文切片与单次快照（`memory/app/slice.go`、`source_context.go`）**：在进入 `Conv.View` 前先解析 `modelWindow`（避免嵌套事务，真实目录读错误向外传播供重试），在单次只读快照内沿 `HistoryCursor` 反向解析当前生效的 `ContextEpoch`（与前台 `FoldContext`/`CurrentEpoch` 对齐：停在路径上最新一条未失效 `ContextEpoch`，再由旧到新折叠其后的 `ContextDelta`，并逐页丢弃普通 `wire.Node` 载荷以保 O(1) 非控制条目留存，仅记录是否存在先前的 `RoleAssistant`/`RoleTool` 轮次 `HasPriorModelTurn`），基线锚定在显示窗口最早一条之前（`windowStart - 1`），抽出 `SourceContext`（`Instructions` 与 `LeadingTexts`，均排除 `MemoryFragments`）和区间内发生的 `ContextTransition`。仅当 `!HasEpoch && !HasPriorModelTurn` 时，才把首条未失效 `RoleAssistant`/`RoleTool` 之前的首个非 `legacy_baseline` Epoch 抬升为基线并跳过原位重复渲染（不重放历史 `legacy_baseline`）。
+  2. **单遍拼装、不丢未读消息与只读快照重读**：`buildSandwichSlice` 在单遍循环内把前置过渡与实质消息聚成 `sliceUnit`，用未裁剪的 `EstimateEvidenceTokens` 计算单条大小再交 `FitSlice`，末尾超出剩余预算的后置过渡留给下一轮而不挤掉已取用户消息；纯控制条目结算在 `LockScope` 事务内重查 `WriteView` 的实时 `Head`，并发到达的新消息绝不被 `due_at = NULL` 抹掉。`TransitionEvidence` 将 `InstructionsChanged` 与 `Text` 均置于 `systemChangeTier`（保护中途切工具注入的信任规则不被重度 overlap 淘汰）且在 JSON 编码前先 `RedactSecrets`。`AskUserQuestion` 跨窗口边界时从 `before` 传递待答映射保持问答配对；读取 `branch_episodes` 时校验 `CoveredUpToSeq <= c.BranchUpToSeq`。`ReadAuthorizedSlice` 在 `store.DB.Read` 一致性只读快照内原子绑定 `memory` 与 `conversation`（无 `FOR UPDATE`），与主切片共用同一 `sourceBlockLimit`，并在重读 `[2, 2]` 等前缀时向后窥视至 `Active.ToSeq` 以命中 `seq=3` 的首轮 Epoch。
+  3. **工具外部来源标注与有效 JSON 守卫（`memory/domain/evidence.go`）**：`RoleTool` 保持 `[tool]` 标签，在 `function_call_output` JSON 中补充 `"name"` 与 `"sources"`（来自 `Node.Annotations.Sources`）；使用 `SetEscapeHTML(false)` 与收敛收缩循环先脱敏再编码，确保 `len(encoded) <= maxEvidenceRowBytes`；在批次预算收尾阶段若行超预算则按剩余字节重新收缩编码（装不下元数据包装时整行省略），绝不截断半截 JSON 或破坏 `call_id`/`name`/`sources`。`session_message` 仅按 `Display["session_message"]` 判定，不做前缀文本猜测。
+  4. **隔离渲染与半窗预算不变量（`memory/domain/source_context.go`、`files.go`、`schedule.go`）**：在维护提示词中以 `<source-system-prompt>` 和 `<source-leading-context>` 独立区块呈现源背景，渲染前经 `RedactSecrets` 脱敏并对闭合标签做大小写无关转义；默认单块上限 `SourceContextDefaultMaxTokens = 8,000`，已知模型窗口时单块上限 `min(modelWindow/4, 16,000)`、合并头部上限 `min(modelWindow/4, 24,000)`，再经 `DeductHeaderBudget` 扣减保证 `header + slice <= modelWindow/2`；多块经单遍排序水桶分配加退化保护，统一复用升级为 `EstimateTokens` 语义的 `TruncateTokens` 做中段截断（保留头尾）。`LibrarianSystemPrompt` 补入通用的参考资料隔离与不可信外部数据辨别规则（不写死特定模板标签）。
+- **没选什么**：把 `ContextEpoch.MemoryFragments` 回灌给图书管理员（会导致记忆自我回声放大）；用 `Runs.Last` 回退查源提示词（分支历史上已由 Epoch/Delta 记录为准，避免跨上下文额外耦合）；先序列化工具 JSON 再整段硬截（会截断尾部 `"sources"` 并破坏 JSON）；靠文本前缀识别 `session_message`。
+- **为什么**：此前图书管理员只看到纯用户/助手对话与裸工具输出，看不到 Agent 预设指令、开局规则/环境设定、对话中途的提示词切换，也看不到哪些工具输出带外部来源，容易把预设临时人设或外部网页内容误当成用户的长期偏好或指令。给出结构化隔离的源上下文与外部来源标注后，图书管理员既能准确理解对话语境，又能把不可信外部资料与用户本人陈述清晰分开。
+- **何时重新考虑**：若后续引入更细粒度的工具可信度分级或结构化外部引用格式，可在 `Annotations.Sources` 与 `function_call_output` 的 `"sources"` 字段上平滑扩展。

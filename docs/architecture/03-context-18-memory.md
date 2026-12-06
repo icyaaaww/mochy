@@ -3,6 +3,8 @@
 > **新一代设计见 [`memory-v2.md`](memory-v2.md)**：Mochy Memory v2 将记忆重构为「真实 Markdown 知识库（`global/` + `sections/`）+ 通用单文件工具直达云空间（`Grep` 留给执行环境）+ 极简标记隐藏图书管理员 `run` + 轻状态表」架构，并包含两版本平滑回滚方案与 PR 4 集成蓝图。本文件保留早期设计与现行流水线参考，不再删除。
 
 > 负责人 12-04 改定（记忆 v2 一期）：Agent 预设可勾选常驻分区，只管开局载入它们的摘要；Chat 模式的请求不带记忆、不做预召回，Chat 对话照常被学习。详见 `memory-v2.md` §2、§3.2 的改定注和 `docs/decisions.md`。
+>
+> 后续改定（移除污染门控与图书管理员源上下文）：已移除外部内容污染门控（不再因访问网页/外部工具拉黑分支、禁写记忆根或撤回卡片，仅保留显式关闭记忆 `ModeDisabled` 的 `closed` 语义与回滚兼容 `tainted` 列）；后台图书管理员改为接收隔离的源对话系统提示、开局上下文（不含 `MemoryFragments`）、中途规则变更及工具外部来源标注，在提示词规则下自行辨别外部不可信数据。详见 `memory-v2.md` §5.3、§6.2 及 `docs/decisions.md`。
 
 > MP-39（11-08）按负责人 11-07 的决定改为一比一复刻 Codex v2（旧系统 internal/memories），本节下文描述的新系统自有设计（观察日志、游标、Lane、文档头、Epoch 重置、注入戳）已整块删掉，只作历史参考；现行形状见 06-decisions 的 D-mp39-1 到 D-mp39-12，代码在 `internal/memory`：`domain` 是模板、取材、脱敏、摘要校验、记忆文件和工具、内存工作区和 diff；`app` 是开关、每个 run 的用法与作为 system 指令给模型的上下文（`inject.Instructor`）、四个工作项（generate、stage1、consolidate、reset）和它们在 work 上的调度、readiness、reset；`data` 是状态表和云空间、会话的适配；`data/llm` 是两次内部模型调用；`tool` 是 `memories_*` 工具；`worker` 是工作项登记。memory 在 L8。
 

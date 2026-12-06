@@ -14,7 +14,6 @@ type memoriesSection struct {
 	GenerateMemories               *bool   `yaml:"generate_memories"`
 	UseMemories                    *bool   `yaml:"use_memories"`
 	DedicatedTools                 *bool   `yaml:"dedicated_tools"`
-	DisableOnExternalContext       *bool   `yaml:"disable_on_external_context"`
 	VectorPreRecall                *bool   `yaml:"vector_pre_recall"`
 	MaxRolloutsPerStartup          *int    `yaml:"max_rollouts_per_startup"`
 	MaxRolloutAgeDays              *int    `yaml:"max_rollout_age_days"`
@@ -45,7 +44,6 @@ func loadMemory(path string) (memorydomain.Config, error) {
 	set(&cfg.GenerateMemories, m.GenerateMemories)
 	set(&cfg.UseMemories, m.UseMemories)
 	set(&cfg.DedicatedTools, m.DedicatedTools)
-	set(&cfg.DisableOnExternalContext, m.DisableOnExternalContext)
 	set(&cfg.VectorPreRecall, m.VectorPreRecall)
 	set(&cfg.MaxRolloutsPerStartup, m.MaxRolloutsPerStartup)
 	set(&cfg.MaxRolloutAgeDays, m.MaxRolloutAgeDays)

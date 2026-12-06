@@ -59,7 +59,6 @@ func TestForkCursorDualSegment(t *testing.T) {
 		ScopeID:       DefaultScopeID,
 		BranchID:      "parent",
 		BranchUpToSeq: 10,
-		Tainted:       false,
 		ResetEpoch:    3,
 	}
 
@@ -71,9 +70,6 @@ func TestForkCursorDualSegment(t *testing.T) {
 	if c1.InheritedParentBranch != "parent" || c1.InheritedUpToSeq != 6 || c1.BranchUpToSeq != 0 {
 		t.Fatalf("unexpected child1 cursor: %+v", c1)
 	}
-	if c1.Tainted {
-		t.Fatal("child1 should not be tainted")
-	}
 
 	// Fork at seq 15 when parent only extracted up to 10: inherited stays 10.
 	c2 := ForkCursor(parent, owner, "s1", "child2", "parent", 15, 3)
@@ -81,16 +77,15 @@ func TestForkCursorDualSegment(t *testing.T) {
 		t.Fatalf("unexpected child2 cursor: %+v", c2)
 	}
 
-	// Tainted parent propagates taint even across reset epoch mismatch; stale coverage does not propagate.
-	parent.Tainted = true
+	// Across a reset epoch mismatch, stale coverage does not propagate.
 	c3 := ForkCursor(parent, owner, "s1", "child3", "parent", 8, 4)
-	if !c3.Tainted || c3.InheritedUpToSeq != 0 || c3.BranchUpToSeq != 0 || c3.ResetEpoch != 4 {
+	if c3.InheritedUpToSeq != 0 || c3.BranchUpToSeq != 0 || c3.ResetEpoch != 4 {
 		t.Fatalf("unexpected child3 cursor: %+v", c3)
 	}
 
 	// Nil parent starts clean.
 	c4 := ForkCursor(nil, owner, "s1", "child4", "parent", 8, 4)
-	if c4.Tainted || c4.InheritedUpToSeq != 0 || c4.BranchUpToSeq != 0 || c4.InheritedParentBranch != "parent" {
+	if c4.InheritedUpToSeq != 0 || c4.BranchUpToSeq != 0 || c4.InheritedParentBranch != "parent" {
 		t.Fatalf("unexpected child4 cursor: %+v", c4)
 	}
 }

@@ -4,8 +4,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/mochyai/mochy/internal/kernel"
 )
 
 func TestCardRoundTripAndValidation(t *testing.T) {
@@ -70,18 +68,6 @@ func TestCardRoundTripAndValidation(t *testing.T) {
 	badSrc.Sources = []CardSource{{TreeID: "space:/t1", BranchID: "b1", FromSeq: 1, ToSeq: 2}}
 	if _, err := FormatCard(badSrc); err == nil {
 		t.Fatal("expected error for pseudo-URI source")
-	}
-
-	// Taint source retraction helpers.
-	if HasOnlySourceBranch(got, "b1") {
-		t.Fatal("card backed by b1 and b2 must not be HasOnlySourceBranch(b1)")
-	}
-	stripped, changed := RemoveSourceBranch(got, "b1")
-	if !changed || len(stripped.Sources) != 1 || stripped.Sources[0].BranchID != "b2" {
-		t.Fatalf("RemoveSourceBranch(b1) = (%+v, %v)", stripped.Sources, changed)
-	}
-	if !HasOnlySourceBranch(stripped, kernel.BranchID("b2")) {
-		t.Fatal("card now solely backed by b2 must be HasOnlySourceBranch(b2)")
 	}
 }
 
@@ -240,7 +226,7 @@ func TestEpochKeepsSectionsAndGuideOverAHugeSummary(t *testing.T) {
 }
 
 // Sources written as a flow list of maps are read like the block form, so a
-// card's provenance, and its retraction, do not depend on the YAML style.
+// card's provenance does not depend on the YAML style.
 func TestCardFlowStyleSources(t *testing.T) {
 	raw := "---\nid: c-x\ntitle: X\nsummary: x\nsources: [{tree_id: t1, branch_id: b1, from_seq: 2, to_seq: 5}, {branch_id: b2}]\n---\nbody\n"
 	c, err := ParseCard([]byte(raw))
@@ -249,9 +235,6 @@ func TestCardFlowStyleSources(t *testing.T) {
 	}
 	if len(c.Sources) != 2 || c.Sources[0].BranchID != "b1" || c.Sources[0].ToSeq != 5 || c.Sources[1].BranchID != "b2" {
 		t.Fatalf("sources = %+v", c.Sources)
-	}
-	if HasOnlySourceBranch(c, "b1") {
-		t.Fatal("a card with two source branches counted as backed by one")
 	}
 }
 

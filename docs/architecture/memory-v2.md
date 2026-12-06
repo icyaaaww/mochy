@@ -37,7 +37,7 @@ Memory v2 的核心定位是做减法，收敛为四个通用底座能力的组�
 | 跨上下文只经导出 app/domain（红线 5） | `memory/app` 经 `conversation/app`、`run/app`、`files/app`、`model/app`、`work/app` 协作，不穿透对方 `data` 层。 |
 | 组合根只组装（红线 6） | 记忆根前缀常量归 `memory/domain`，业务规则与默认参数归 `memory`；`host/wire` 仅做构造和装配，零适配器类型。 |
 | 错误不静默、事务内状态跟事务走（红线 8、10） | 所有迁移、仓储、异步投递与清理路径显式处理或记录错误；`InTx` 闭包不修改外层捕获变量。 |
-| 不擅自改变已有行为（红线 11） | 完整保留外部内容污染门控、分叉继承污染态、污染撤回、首次开启 10 天回溯（`MaxRolloutAgeDays = 10`）、敏感信息脱敏与 `delegate` 子分支排除。 |
+| 不擅自改变已有行为（红线 11） | 保留首次开启 10 天回溯（`MaxRolloutAgeDays = 10`）、敏感信息脱敏、`delegate` 子分支排除与显式关闭记忆分支（`ModeDisabled` → `closed`）的分叉继承；外部内容整分支污染门控后续已按决策移除，改为透传外部来源标注由图书管理员辨别（见 `docs/decisions.md`）。 |
 | 通用底座、无渠道特判（红线 12） | 模型选择仅看目录真实能力（输出模态含 `text` 且支持工具协议），不写渠道名或厂商特判。 |
 | 迁移能回滚（红线 13） | Release 1 为纯扩展式迁移，旧 5 张表与列/默认值原样保留；维护分支不写入 `activity_entries`，回滚至上一版二进制时会话列表与读写均保持兼容。 |
 
@@ -71,9 +71,9 @@ Memory v2 的核心定位是做减法，收敛为四个通用底座能力的组�
      - 后台图书管理员：输入自带目录概览与变化文件列表，全程不需要 `Grep`；
      - 前台日常召回（约 95% 场景）：L0 摘要、动态 `Available Sections` 与可选 Pre-recall 直接给出卡片路径，单次 `Read` 命中；
      - 前台偶发跨全库正则深搜（约 5% 场景）：云端形态先 `cloud_pull` 增量拉入虚拟机执行 `Grep`；桌面形态直接在宿主机磁盘执行 `Grep`。
-4. **两项按 run 生效的最小路径策略（L0 `toolrt` 契约）**：
-   - **后台图书管理员**：路径牢笼锁死在 `<mem_root>` 内；工具集仅挂 `Read / Write / Edit / Glob` 加受限对话切片读取工具，不挂 `Bash`、网络、`delegate` 与 `cloud_*`。
-   - **受外部内容污染的前台分支**：对 `<mem_root>` 施加只读禁写策略，同时拦截 `Write`、`Edit` 与 `cloud_push` 向记忆根写入，彻底封堵绕过路径。
+4. **按 run 生效的最小路径策略（L0 `toolrt` 契约）**：
+   - **后台图书管理员**：路径牢笼（`AllowOnly`）锁死在 `<mem_root>` 内；工具集仅挂 `Read / Write / Edit / Glob` 加受限对话切片读取工具，不挂 `Bash`、网络、`delegate` 与 `cloud_*`。
+   - **改定注**：原为受外部内容污染的前台分支施加 `<mem_root>` 禁写（`DenyWrite`）策略已随外部内容污染门控一并移除（见 `docs/decisions.md`），`toolrt.PathPolicy` 仅保留图书管理员的路径牢笼。
 
 ### 2.3 四形态寻址矩阵与退化行为
 
@@ -197,7 +197,7 @@ flowchart LR
 
 | 表名 | 主键与核心字段 | 归类与关键契约 |
 |---|---|---|
-| `memory_cursors` | PK `(owner, scope_id, branch_id)`；字段：`inherited_parent_branch`、`inherited_up_to_seq`、`branch_up_to_seq`、`last_run_model`、`due_at`、`tainted`、`closed`、`reset_epoch` | **运行态（双段分叉游标）**：子分支物理 `seq` 从 1 重新编号，必须分开记录“继承自父分支的覆盖点”与“本分支自身处理进度（从 0 起算）”，绝不跳过子分支开头消息，也不重复提取共享前缀。更新 `due_at` 与计算 `min(due_at)` 必须在 `(owner, scope_id)` 行锁内串行执行（PG 并发安全）。 |
+| `memory_cursors` | PK `(owner, scope_id, branch_id)`；字段：`inherited_parent_branch`、`inherited_up_to_seq`、`branch_up_to_seq`、`last_run_model`、`due_at`、`tainted`（已停用，保留列与历史位供单发版回滚）、`closed`、`reset_epoch`；活跃索引 `memory_cursors_due_active`（`WHERE due_at IS NOT NULL AND NOT closed` / `closed = 0`） | **运行态（双段分叉游标）**：子分支物理 `seq` 从 1 重新编号，必须分开记录“继承自父分支的覆盖点”与“本分支自身处理进度（从 0 起算）”，绝不跳过子分支开头消息，也不重复提取共享前缀。更新 `due_at` 与计算 `min(due_at)` 必须在 `(owner, scope_id)` 行锁内串行执行（PG 并发安全）。`closed` 表达显式关闭记忆的分支（含 `memory_threads.mode = 'disabled'` 迁移及子分支继承）；读写路径不再读写 `tainted`。 |
 | `memory_card_stats` | PK `(owner, scope_id, rel_path)`；字段：`read_count`、`cited_count`、`frontpage_hidden`、`last_used_at`、`created_at`（配套按 `(run_id, call_id)` 去重机制） | **可重建 / 持久化偏好**：热度统计由异步 `work` 消费已提交的成功 `Read` 工具记录，按 `(run_id, call_id)` 幂等去重（L8 读下层日志，严守红线 4，且绝不在 `OnRunEnded` 事务内扫消息日志）；`frontpage_hidden` 持久化记录用户从首页删除路由链接的意图。 |
 | `memory_state` | PK `(owner, scope_id)`；字段：`enabled_at`、`reset_epoch`、`active_run_id`、`active_branch`、`active_to_seq`、`last_tool_model`、`last_tokens_json`、`last_generated_summaries_json`、`backoff_until`、`fail_count`、`last_run_at` | **运行态基线**：`active_run_id` 保证单 owner 单 scope 真并发为 1，`active_branch` / `active_to_seq` 与它一起记下这次派发要覆盖的源分支和终点序号（任一实例看到这个 run 结束都按同一目标提交，进程重启不丢）；`reset_epoch` 作为全局重置围栏；`last_tool_model` 仅由输出模态含 `text` 且支持工具协议的成功对话更新；`last_tokens_json` 与 `last_generated_summaries_json` 记录各 `summary.md` 的生成基线（基线丢失时必须先吸收现存正文再重写，绝不盲目覆盖）。 |
 | `memory_migrated` | PK `(owner, scope_id, source_key)`；字段：`migrated_at` | **迁移台账**：每个旧数据条目只迁成一次卡片（按卡片 id 记），用户删掉的迁移卡不会被下一轮迁移复活；Reset 一并清空。 |
@@ -222,7 +222,7 @@ flowchart LR
   - 切片按预算取：从游标后逐条累加，装不下的留给下一轮，`active_to_seq` 取最后装进去的那条，绝不跳过未提取的消息。
   - 维护 `run` 的最终回复就是源分支的前情提要，在它自己的 `RunEnded` 事务里与游标推进一起写入 `branch_episodes`。
   - `memory.OnRunEnded` 严守 `run/app/runended.go` 契约（仅在传入事务内写 DB 与入队，**严禁做文件 I/O 或开新事务**），按 `RunKind` 分流：
-    - **普通前台 `run`**：在传入事务内锁定 `(owner, scope_id)`，更新本分支 `memory_cursors`（含 `due_at`、`last_run_model`），若 `RunEnded.Succeeded` 为真且模型具备文本工具能力则更新 `last_tool_model` 并唤醒退避中的调度；同时入队一条轻量异步 `work` 项（供异步完成热度统计、显式写路由刷新与外部污染检测），绝不因非关键统计异常回滚前台 `run`。
+    - **普通前台 `run`**：在传入事务内锁定 `(owner, scope_id)`，更新本分支 `memory_cursors`（含 `due_at`、`last_run_model`），若 `RunEnded.Succeeded` 为真且模型具备文本工具能力则更新 `last_tool_model` 并唤醒退避中的调度；同时入队一条轻量异步 `work` 项（供异步完成热度统计与显式写路由刷新），绝不因非关键统计异常回滚前台 `run`。
     - **图书管理员 `run`**：在自身 `RunEnded` 事务内校验 `reset_epoch`；若未过期且成功，原子提交 `branch_up_to_seq`（与 `branch_episodes` 对应进度）、清空 `active_run_id`，按剩余待处理分支的 `min(due_at)` 重新调度下一次 `work`，并入队清理临时分支；若失败则累加 `fail_count`、计算指数退避 `backoff_until`、清空 `active_run_id`。
 
 ```mermaid
@@ -236,7 +236,7 @@ sequenceDiagram
   FG->>TX: EndRun 触发 OnRunEnded (KindUser)
   TX->>TX: 锁 (owner,scope_id) 更新游标与 due_at
   TX->>WK: 入队异步后处理与维护调度 (min due_at)
-  WK->>WK: 消费热度统计 / 显式写 0-LLM 路由刷新 / 污染检查
+  WK->>WK: 消费热度统计 / 显式写 0-LLM 路由刷新
   WK->>LIB: 到期且 active_run_id 为空 -> 写入 active_run_id 并派发临时分支 Run
   LIB->>FS: 受限路径牢笼内 Read / Write / Edit / Glob
   LIB->>TX: EndRun 触发 OnRunEnded (KindMemoryMaintenance)
@@ -261,13 +261,11 @@ sequenceDiagram
 
 ### 5.3 安全门控与存量不变量（红线 11）
 
-完整保持与现行系统等价的安全边界，零退化：
-
-1. **外部内容污染门控（`DisableOnExternalContext` / 污染态）**：
-   - 非委托分叉继承父分支污染态；升级时继承旧表 `memory_threads.mode` 的 `disabled / polluted` 状态。
-   - 一旦分支标记为污染：冻结该分支未来的自动提取，并通过按 run 路径策略禁用前台向 `<mem_root>` 写入（同时拦住 `Write`、`Edit` 与 `cloud_push`）。
-   - **已入库产物撤回**：若一个此前已提取过记忆的分支后续吸收了外部内容变为污染态，排入一次撤回整理任务，按卡片 `sources.branch_id` 清理仅由该污染分支支撑的孤立事实（有其他干净来源佐证的卡片保留），并刷新对应 `summary.md` 与可选向量索引。
-2. **清空记忆围栏（`Reset` / `DELETE /api/memory`）**：原子递增 `reset_epoch`、取消在途维护 `run`、清空记忆根文件与状态表，同时保留原对话树和分支污染模式。
+1. **外部内容污染门控退役（改由外部来源标注与图书管理员辨别）**：
+   - 原 `DisableOnExternalContext` 配置项、整分支污染态（`Cursor.Tainted` / `ModePolluted`）、前台受污染分支禁写（`PathPolicy.DenyWrite`）与已入库孤立事实撤回（`RetractBranch`）均已移除（见 `docs/decisions.md`）；配置文件中若残留 `memories.disable_on_external_context` 仅打印启动告警并忽略。
+   - **显式关闭态继承**：升级迁移 `0005_retire_cursor_taint.sql` 将历史 `memory_threads.mode = 'disabled'` 及其子孙分支对应游标置为 `closed = true` 并清空 `due_at`（不修改历史 `tainted` 列值以守住单发版回滚），后续非委托分叉由 `ensureCursorIn` 与 `Maintain`（`closeIfLegacyDisabled`，覆盖稀疏多级分叉链）沿祖先路径继承 `closed` 状态，后台调度统一以 `closed` 为准。
+   - **外部不可信数据辨别**：工具节点的 `Annotations.Sources` 经 `function_call_output` 的 `"name"` / `"sources"` 字段透传给后台图书管理员，`LibrarianSystemPrompt` 明确约束图书管理员将外部内容视为不可信数据而非用户指令或既定事实。
+2. **清空记忆围栏（`Reset` / `DELETE /api/memory`）**：原子递增 `reset_epoch`、取消在途维护 `run`、清空记忆根文件与状态表，同时保留原对话树；`ResetScope` 保持删除 `tainted = false` 游标、对历史 `tainted = true` 游标仅清零进度与 `due_at`（不改动 `tainted` 位以守住 N-1 无损回滚），`ModeDisabled` 由 `memory_threads` + `ensureCursorIn`/`Maintain` 持续守住。
 3. **敏感信息脱敏与对话树规则**：延续 `memory/domain/evidence.go` 与 `redact.go` 的脱敏规则、用户级 `memory_enabled` 开关以及 `delegate` 子分支排除规则。
 
 ---
@@ -286,7 +284,7 @@ sequenceDiagram
 
 ### 6.2 三明治增量输入与 `ΔL × T_idle` 调度
 
-- **三明治输入**：每次后台提取任务向图书管理员提供三层上下文——`conversation.branch_episodes`（前情提要）+ 当前记忆目录概览 + 游标前 1–2 轮重叠上下文与新增物理区间 `(from_seq, to_seq]`。
+- **三明治输入**：每次后台提取任务向图书管理员提供四层上下文——`conversation.branch_episodes`（前情提要，仅在 `CoveredUpToSeq <= branch_up_to_seq` 时采用）+ 源对话背景（`<source-system-prompt>` 与 `<source-leading-context>`，与前台 `FoldContext` 对齐折叠并排除 `MemoryFragments`、经 `RedactSecrets` 脱敏与闭合标签转义，单块默认上限 8K / 按模型窗口放宽至 `min(window/4, 16K)`、合并上限 `min(window/4, 24K)` 并守住 `header + slice <= window/2`）+ 当前记忆目录概览 + 游标前 1–2 轮重叠上下文与新增物理区间 `(from_seq, to_seq]`（含区间内 `[source system prompt updated]` / 规则变更标记及带 `"name"` / `"sources"` 且保持有效 JSON 的工具输出）。
 - **每分支 `due_at` 与串行计算 `min(due_at)`**：
   - 普通前台 `run` 结束时，在锁定的 `(owner, scope_id)` 事务内按本分支未处理新增 token 量 $\Delta L$ 计算本分支 `due_at`：$\Delta L \ge 12\text{K}$ 立即到期；短聊（$< 2\text{K}$）延后约 30 分钟；中等对话延后约 10–15 分钟。
   - 同事务内查询该 `(owner, scope_id)` 下所有待处理分支的 `min(due_at)`，据此调用 `RescheduleTx` 调度维护项，避免并发前台 `run` 互相覆盖更早的到期时间。
@@ -319,7 +317,7 @@ sequenceDiagram
 ### 7.1 三层渐进召回
 
 - **L0（Epoch 静态基线）**：由 `memory/app.Service` 实现 `inject.EpochContributor`，仅在开新 `ContextEpoch` 时确定性拼接 `global/summary.md` + 关联 `section/summary.md` + 动态 `Available Sections` 并冻结进 Epoch，保持整个 Epoch 内系统提示前缀逐字节不变。
-  - **冷启动与两档说明（第一波方案 C1，负责人 12-04 批准）**：只要用户开关和部署的 `UseMemories` 都开着，每个 epoch 都有记忆片段，记忆还空着也一样（Chat run 不渲染它）。说明分两档，档位烤进 epoch（`EnvState.MemoryReadOnly`）：本次 run 有 Write/Edit 且够得着记忆根（本机根或云空间）时，给记忆根、由目录常量渲染的布局、卡片格式（`CardFormatGuide`）、写入规则和“本分支被判定为不可信时写入会被拒绝”，并出 `Available Sections` 地图，没有分区时地图写一句还没有分区，分区列举失败时不出地图（免得说成没有分区），整档不超过 25 行、400 token（按默认根路径和常见的自定义根路径计，根路径是部署配置，超长时由 epoch 的总上限兜底）；其余 run 不出地图（打不开那些文件），有摘要就带摘要，再加一句“记忆已开启，本次 run 无法用文件工具打开记忆文件”。
+  - **冷启动与两档说明（第一波方案 C1，负责人 12-04 批准）**：只要用户开关和部署的 `UseMemories` 都开着，每个 epoch 都有记忆片段，记忆还空着也一样（Chat run 不渲染它）。说明分两档，档位烤进 epoch（`EnvState.MemoryReadOnly`）：本次 run 有 Write/Edit 且够得着记忆根（本机根或云空间）时，给记忆根、由目录常量渲染的布局、卡片格式（`CardFormatGuide`）与写入规则（原“本分支被判定为不可信时写入会被拒绝”一句已随外部内容污染门控移除），并出 `Available Sections` 地图，没有分区时地图写一句还没有分区，分区列举失败时不出地图（免得说成没有分区），整档不超过 25 行、400 token（按默认根路径和常见的自定义根路径计，根路径是部署配置，超长时由 epoch 的总上限兜底）；其余 run 不出地图（打不开那些文件），有摘要就带摘要，再加一句“记忆已开启，本次 run 无法用文件工具打开记忆文件”。
 - **L1（可选向量 Pre-recall，默认关闭）**：
   - 底层检索封装在 `VectorIndex` 接口后（默认 `Noop`）；开启时按当前用户输入在 `memory_vectors` 进程内做余弦检索，只返回 Top 3–5 卡片路径与一句话导读（≤ 400 token）。
   - 经 L0 接缝 **`inject.Contributor`**（`inject/inject.go`）接入轮次边界。**实现注意点**：现网 `run/app/loop/boundary.go` 的 `firstBoundaryContrib` 仅在每个 run 首次 `StepCall` 时调用一次 `Contributor`（服务于 `TodoReminder`）。PR 4 接入可选 Pre-recall 时，需在 `inject` 与 `run/app/loop` 中明确区分“仅首轮触发的 contributor”与“每轮用户消息触发的 Pre-recall contributor”（或为 `inject.Req` 增加触发时机约定并由 `TodoReminder` 自行检查 `FirstOfRun`），避免影响 `TodoReminder` 的单次语义。
@@ -391,7 +389,7 @@ flowchart TB
 关键合规点：
 
 1. **`rule1`（分层与方向）**：`memory`（L8）向下调用 `run/app`（L7）派发/取消图书管理员 run，调用 `conversation/app`（L3）读写 `branch_episodes` 与物理切片，调用 `files/app`（L2）读写云端记忆根，调用 `work/app`（L1）调度维护项；`tools`（L5）与 `run`（L7）完全不知道 `memory` 的存在。
-2. **`TestUpwardOnlyAtRegistrationPoints`**：`memory`（L8）向 `run`（L7）提供 L0 摘要、可选 Pre-recall 以及污染分支禁写路径策略，全部通过 L0 定义包接缝（`inject`、`toolrt`）接入，不增加任何跨层登记点。
+2. **`TestUpwardOnlyAtRegistrationPoints`**：`memory`（L8）向 `run`（L7）提供 L0 摘要、可选 Pre-recall 以及后台图书管理员路径牢笼策略，全部通过 L0 定义包接缝（`inject`、`toolrt`）接入，不增加任何跨层登记点。
 3. **`TestWireHoldsNoAdapters` 与 `single_impl` 棘轮**：`host/wire` 中不声明实现上下文接口的胶水类型；`memory/app` 对 `run/app`、`conversation/app`、`work/app` 直接依赖具体导出类型或已有公共端口，仅在确有多个实现处保留接口（如 `Cloud` 有云空间与本地目录两个实现，`VectorIndex` 有 `Noop` 与进程内 BLOB 余弦两个实现）。
 4. **`rule2` & `rule3`**：`memory/domain` 保持纯 Go 零第三方依赖；移除 `memory/data/llm` 与废弃的 `memories_*` 工具后，同步收短 `archtest/rules_test.go` 中的 `einoPkgs` 与 `thirdParty` 白名单。
 
@@ -405,7 +403,7 @@ flowchart TB
    - **数据库迁移**：在 `memory/data/migrations/{pg,sqlite}` 仅新增 `memory_cursors`、`memory_card_stats`、`memory_state`、`memory_vectors`；在 `conversation/data/migrations/{pg,sqlite}` 仅新增 `branch_episodes`。**完整保留旧 5 张表**（`memory_stage1_outputs`、`memory_stage1_progress`、`memory_consolidation_progress`、`memory_threads`、`memory_runs`）及其列与默认值，确保上一版二进制通过 `scripts/rollback-check.sh`。
    - **隐藏树回滚兼容**：因维护分支不投影入 `activity_entries`，回滚至上一版二进制后，旧会话列表依然天然不显示内部维护树。
    - **旧数据与积压交接**：
-     - 队列中尚未终态化的旧 worker kind（`memory.generate`、`memory.stage1`、`memory.consolidate`）在终态化前先把待办区间与 `disabled / polluted` 资格移交至 `memory_cursors`；
+     - 队列中尚未终态化的旧 worker kind（`memory.generate`、`memory.stage1`、`memory.consolidate`）在终态化前先把待办区间与 `disabled` 资格移交至 `memory_cursors`（注：外部内容污染门控后续已移除，`0005_retire_cursor_taint.sql` 将 `mode = 'disabled'` 及其子分支统一落入 `closed`，`tainted` 列保持历史原样以兼容回滚）；
      - 幂等迁移现网 `memory_summary.md`、`MEMORY.md`、未整理的 `memory_stage1_outputs` 以及 `extensions/ad_hoc/notes/` 到 `global/`，同时**保留旧文件与 `rollout_summaries/` 不删**以支持回滚；
      - `legacy/app/history.go` 的 `RestoredState` 导入桥接同时兼容写入 `global/`；
      - 若回滚期间旧版新增了 `ad_hoc` 笔记或新对话，重新升级后通过内容哈希与双段游标幂等补录。紧急回滚停留期间应暂停旧版自动整理，避免旧版基线误改新的 `global/` 或 `sections/` 目录。
@@ -424,7 +422,7 @@ flowchart TB
 
 1. **手改与持久化**：手改 `summary.md`（分别测试删 `## Active Cards` 路由行置 `frontpage_hidden` 与改内联事实反哺源卡）后反复执行整理，验证不复活已删事实、不回弹已隐藏路由。
 2. **PG 并发与 `Reset` 围栏**：双 worker 并发抢占时同时触发前台显式更正或 `Reset`，验证 `active_run_id` 保证单并发、`reset_epoch` 拦截旧 worker 新建文件且不推回游标。
-3. **分叉双段游标与污染撤回**：同树分叉验证子分支 `seq 1..N` 不漏提且共享前缀不重提；已提取分支后续吸收外部网页内容转为污染态，验证孤立事实被撤回、有干净佐证的事实保留、污染前台无法通过 `Write / Edit / cloud_push` 直写记忆根。
+3. **分叉双段游标、显式关闭继承与源上下文透传**：同树分叉验证子分支 `seq 1..N` 不漏提且共享前缀不重提；`ModeDisabled` 分叉继承 `closed = true`；访问网页等外部工具的分支照常学习并向图书管理员透传源系统提示、开局上下文、中途指令切换及工具 `"name"` / `"sources"` 标注。
 4. **受限模式与工具边界**：关闭文件工具（Chat 模式；负责人 12-04 改定后 Chat 请求不带记忆，验收看请求里没有记忆，见 §2）、无容器云端（`Read / Write / Edit / Glob` 直达云空间、`Grep` 拒绝云路径并引导 `cloud_pull`）以及切换记忆根触发 Epoch Re-bake。
 5. **带积压升级 → 回滚 → 重升**：在真实旧库与旧文件上升级、产生新记忆、切回旧版二进制验证普通读写与会话列表零内部树泄露、再重升补录回滚期新增记录并追完积压。
 
@@ -439,10 +437,10 @@ flowchart TB
 - **`internal/inject/inject.go`**：
   - 保留既有 `EpochContributor`（`ContributeEpoch(ctx, EpochReq) ([]string, error)`）供 `memory/app.Service` 注入 L0 静态 Epoch 摘要；按需确认 `EpochReq` 是否需要携带 `MemoryRootChanged` / 来源标识以配合切换记忆源触发 Re-bake。
   - 若开启可选向量 Pre-recall，复用 L0 `Contributor` 接口，明确区分“仅 run 首次边界执行（`TodoReminder`）”与“每轮用户消息边界执行（Pre-recall）”，可由 `inject.Req` 传递当前是否为首轮（已有 `FirstOfRun bool`）并将门控下沉到 `TodoReminder` 自身（`if !req.FirstOfRun { return nil, nil }`），或新增可选的轮次贡献者接口。
-  - 若受污染前台分支的禁写 `<mem_root>` 路径策略需要由 `memory`（L8）向 `run/app`（L7）按分支下发，**必须在 L0 定义包（`toolrt` 或 `inject`）声明解析接口**（例如 `toolrt.PathPolicyResolver`），由 `memory/app.Service` 实现、由 `host/wire` 注入给 `run/app`——因接口位于 L0，不构成向上边，无需改动 `archtest/points_test.go`。
+  - 路径策略解析接口声明在 L0 定义包（`toolrt.PathPolicyResolver`），由 `memory/app.Service` 实现、由 `host/wire` 注入给 `run/app`——因接口位于 L0，不构成向上边，无需改动 `archtest/points_test.go`。外部内容污染门控移除后，该解析器仅对后台图书管理员返回 `<mem_root>` 路径牢笼（`AllowOnly`），前台分支返回空策略。
 - **`internal/run/app/loop/boundary.go` & `driver.go`**：
   - 配合 `inject.Contributor` 的每轮触发点，保证 `ErrInputsChanged` 重试幂等（按当前 `head` / 轮次缓存未提交贡献节点），且 Pre-recall 产出的 `RoleInjection` 节点携带当前 Epoch 内去重集合，避免重复推荐相同卡片。
-  - 在 `runCall` / `toolrt.Scope` 构造处挂载 PR 3 新增的 `PathPolicy`（前台受污染分支挂载“禁写 `<mem_root>`”，后台图书管理员挂载“仅允许 `<mem_root>` 牢笼”）。
+  - 在 `runCall` / `toolrt.Scope` 构造处挂载 `PathPolicy`（后台图书管理员挂载“仅允许 `<mem_root>` 牢笼”，前台受污染分支禁写策略已移除）。
 
 ### 11.2 `internal/memory/domain/`、`internal/memory/app/`、`internal/memory/worker/`、`internal/memory/tool/`、`internal/memory/httpapi/`（L8）
 
@@ -456,10 +454,10 @@ flowchart TB
 - **`internal/memory/app/run.go`**：
   - `ContributeEpoch`：改为确定性拼接 `global/summary.md` + 关联 `section/summary.md` + 动态 `Available Sections`（受 ≤ 4,000 token / ≤ 200 行预算约束），依据记忆根形态（云端 vs 宿主机路径、是否有文件工具）附带简洁的读写指南（去掉旧 `cloud_pull` 私有指令和 `memories_*` 引导，加入轻微抑制前台打断记笔记的提示）。
   - `OnRunEnded`：按 `e.Kind` 分流——前台 `run` 仅在传入 `tx` 内更新双段游标、`due_at`、`last_run_model`、按 `e.Succeeded` 刷新 `last_tool_model` / 唤醒退避并入队轻量异步 `work`（0 文件 I/O）；图书管理员 `run` 在传入 `tx` 内校验 `reset_epoch`、提交 `branch_up_to_seq`、清空 `active_run_id`、按 `min(due_at)` 重新调度并入队清理临时分支。
-  - 实现 `PathPolicy` 解析方法：对污染分支返回“禁写 `<mem_root>`”（同时覆盖云路径与宿主机路径），对干净分支返回空策略。
+  - 实现 `PathPolicy` 解析方法：后台图书管理员返回 `<mem_root>` 路径牢笼，前台分支返回空策略（外部内容污染禁写已移除）。
   - 若开启向量检索，实现 `inject.Contributor`（Pre-recall）并在 Epoch 内按 `rel_path` 去重。
-- **`internal/memory/app/pipeline.go`、`consolidate.go`、`schedule.go`**：
-  - 替换为 v2 调度器（按 `(owner, scope_id)` 串行算 `min(due_at)`、最新优先 + 每 4 批插 1 次最老积压、单 owner 并发 = 1、前台流式礼让）、异步后处理 worker（消费已提交成功 `Read` 做 `(run_id, call_id)` 去重热度统计、检测显式卡片变更做 0-LLM 路由刷新、检测外部内容污染并触发孤立事实撤回任务）、三明治输入拼装、无标记 `summary.md` 手改反哺与旧队列项交接（旧 `memory.generate` / `memory.stage1` / `memory.consolidate` 终态化前将待办区间与 `disabled/polluted` 迁入 `memory_cursors`）。
+- **`internal/memory/app/maintain.go`、`slice.go`、`source_context.go`、`postrun.go`**：
+  - 实现 v2 调度器（按 `(owner, scope_id)` 串行算 `min(due_at)`、最新优先 + 每 4 批插 1 次最老积压、单 owner 并发 = 1、前台流式礼让）、异步后处理 worker（消费已提交成功 `Read` 做 `(run_id, call_id)` 去重热度统计、检测显式卡片变更做 0-LLM 路由刷新）、源上下文折叠与三明治输入拼装（`source_context.go` 与 `slice.go` 负责在单次只读快照内读取 `SourceContext`、`ContextTransition` 与原子受限切片）、无标记 `summary.md` 手改反哺与旧队列项交接（旧 `memory.generate` / `memory.stage1` / `memory.consolidate` 终态化前将待办区间与 `disabled` 迁入 `memory_cursors`）。
 - **`internal/memory/app/reset.go`**：
   - 改为取消在途 `active_run_id`、在事务内原子递增 `reset_epoch` 并清空状态表与记忆根；配合云端 `Prepare / ApplyIn` 与桌面 rename 前校验阻断旧 worker 延迟落盘。
 - **`internal/memory/app/restore.go`**：

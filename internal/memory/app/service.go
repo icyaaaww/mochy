@@ -25,6 +25,7 @@ import (
 type Deps struct {
 	DB           store.DB
 	Bind         Binder
+	ReadBind     ReadBinder
 	Work         *workapp.Queue
 	Cloud        Cloud
 	Vectors      domain.VectorIndex
@@ -220,7 +221,11 @@ func (s *Service) fitOf(ctx context.Context, o kernel.OwnerID, modelName string)
 	if s.d.Models == nil {
 		return modelText, nil
 	}
-	caps, err := s.d.Models.Capabilities(ctx, o, s.resolveModelID(ctx, o, modelName))
+	id, err := s.resolveModelID(ctx, o, modelName)
+	if err != nil {
+		return modelUnknown, err
+	}
+	caps, err := s.d.Models.Capabilities(ctx, o, id)
 	if errors.Is(err, modelapp.ErrNotFound) {
 		return modelUnknown, nil
 	}
@@ -239,30 +244,39 @@ func (s *Service) isTextToolModel(ctx context.Context, o kernel.OwnerID, modelNa
 	return fit == modelText, err
 }
 
-func (s *Service) modelWindow(ctx context.Context, o kernel.OwnerID, modelName string) int {
+// modelWindow resolves modelName's context window from the catalog, returning
+// (0, nil) when unnamed or missing from the catalog and propagating real
+// catalog/store errors so maintenance retries instead of silently downgrading.
+func (s *Service) modelWindow(ctx context.Context, o kernel.OwnerID, modelName string) (int, error) {
 	if modelName == "" || s.d.Models == nil {
-		return 0
+		return 0, nil
 	}
-	id := s.resolveModelID(ctx, o, modelName)
-	caps, err := s.d.Models.Capabilities(ctx, o, id)
+	id, err := s.resolveModelID(ctx, o, modelName)
 	if err != nil {
-		return 0
+		return 0, err
 	}
-	return caps.ContextWindow
+	caps, err := s.d.Models.Capabilities(ctx, o, id)
+	if errors.Is(err, modelapp.ErrNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return caps.ContextWindow, nil
 }
 
-func (s *Service) resolveModelID(ctx context.Context, o kernel.OwnerID, name string) modeldomain.ModelID {
+func (s *Service) resolveModelID(ctx context.Context, o kernel.OwnerID, name string) (modeldomain.ModelID, error) {
 	if s.d.Models == nil || name == "" {
-		return modeldomain.ModelID(name)
+		return modeldomain.ModelID(name), nil
 	}
 	entries, err := s.d.Models.List(ctx, o)
 	if err != nil {
-		return modeldomain.ModelID(name)
+		return "", err
 	}
 	if e := modelapp.FindModel(entries, name); e != nil {
-		return e.ID
+		return e.ID, nil
 	}
-	return modeldomain.ModelID(name)
+	return modeldomain.ModelID(name), nil
 }
 
 // emptyRoot deletes every file of o's memory root.

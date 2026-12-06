@@ -18,8 +18,8 @@ const resetTakeover = 45 * time.Second
 
 // Reset cancels any active librarian maintenance run, atomically increments
 // reset_epoch (fencing all in-flight writes), wipes v2 & legacy pipeline state
-// while preserving tainted branch gates, clears vector embeddings, and empties
-// the owner's memory root.
+// while preserving closed branch gates and historical cursor rows for rollback,
+// clears vector embeddings, and empties the owner's memory root.
 func (s *Service) Reset(ctx context.Context, o kernel.OwnerID) error {
 	ctx = context.WithoutCancel(ctx)
 	const scope = domain.DefaultScopeID

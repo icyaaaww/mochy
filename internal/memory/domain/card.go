@@ -9,8 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/mochyai/mochy/internal/kernel"
 )
 
 // Card origins and valid dimension kinds.
@@ -513,43 +511,4 @@ func FormatCard(c Card) ([]byte, error) {
 
 func yamlQuote(s string) string {
 	return strconv.Quote(s)
-}
-
-// HasOnlySourceBranch reports whether c has at least one source entry and
-// every source belongs solely to branchID (eligible for full deletion on taint
-// retraction).
-func HasOnlySourceBranch(c Card, branchID kernel.BranchID) bool {
-	if len(c.Sources) == 0 || branchID == "" {
-		return false
-	}
-	target := string(branchID)
-	for _, s := range c.Sources {
-		if s.BranchID != target {
-			return false
-		}
-	}
-	return true
-}
-
-// RemoveSourceBranch returns a copy of c with all sources from branchID removed.
-// changed is true if at least one source entry was removed.
-func RemoveSourceBranch(c Card, branchID kernel.BranchID) (Card, bool) {
-	if len(c.Sources) == 0 || branchID == "" {
-		return c, false
-	}
-	target := string(branchID)
-	kept := make([]CardSource, 0, len(c.Sources))
-	removed := false
-	for _, s := range c.Sources {
-		if s.BranchID == target {
-			removed = true
-			continue
-		}
-		kept = append(kept, s)
-	}
-	if !removed {
-		return c, false
-	}
-	c.Sources = kept
-	return c, true
 }

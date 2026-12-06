@@ -76,16 +76,15 @@ func (r state) Clear(o kernel.OwnerID) error {
 
 // ListLegacyOutputs lists the legacy stage-1 outputs the last consolidation
 // has not taken in (never selected, or selected at an older version of the
-// session), leaving out sessions the previous release marked disabled or
-// polluted: those facts must not come back as clean cards.
+// session), leaving out sessions the previous release marked disabled.
 func (r state) ListLegacyOutputs(o kernel.OwnerID) ([]domain.Stage1Output, error) {
 	rows, err := r.q().Query(`SELECT thread_id, source_updated_at, raw_memory, rollout_summary, rollout_slug, generated_at
 FROM memory_stage1_outputs
 WHERE owner = ?
 	AND (selected_for_phase2 = 0 OR selected_for_phase2_source_updated_at IS NULL
 		OR selected_for_phase2_source_updated_at <> source_updated_at)
-	AND thread_id NOT IN (SELECT source FROM memory_threads WHERE owner = ? AND mode IN (?, ?))
-ORDER BY source_updated_at ASC, thread_id ASC`, string(o), string(o), app.ModeDisabled, app.ModePolluted)
+	AND thread_id NOT IN (SELECT source FROM memory_threads WHERE owner = ? AND mode = ?)
+ORDER BY source_updated_at ASC, thread_id ASC`, string(o), string(o), app.ModeDisabled)
 	if err != nil {
 		return nil, wrap("list legacy outputs", err)
 	}

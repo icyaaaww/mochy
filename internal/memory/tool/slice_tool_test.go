@@ -23,7 +23,7 @@ import (
 // other than the slot's source.
 func TestMaintenanceSliceToolMetadataAndAuthorization(t *testing.T) {
 	matrix.Run(t, []store.Migrations{memorydata.Migrations()}, func(t *testing.T, db store.DB) {
-		svc := app.New(domain.DefaultConfig(), app.Deps{DB: db, Bind: memorydata.Binder(db)})
+		svc := app.New(domain.DefaultConfig(), app.Deps{DB: db, Bind: memorydata.Binder(db), ReadBind: memorydata.ReadBinder(db)})
 		tools := tool.MaintenanceTools(svc)
 		if len(tools) != 1 {
 			t.Fatalf("MaintenanceTools len = %d, want 1", len(tools))

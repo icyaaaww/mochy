@@ -56,6 +56,10 @@ type SummaryEditDiff struct {
 	InlineDiff         string
 }
 
+func estimatedTokens(asciiBytes, nonASCII int) int {
+	return (asciiBytes+3)/4 + (nonASCII*3+1)/2
+}
+
 // EstimateTokens returns a deterministic conservative token estimate for text.
 // ASCII characters count at ~1 token per 4 chars; CJK/non-ASCII runes count ~1.5 tokens.
 func EstimateTokens(text string) int {
@@ -70,7 +74,7 @@ func EstimateTokens(text string) int {
 			nonASCII++
 		}
 	}
-	return (asciiBytes+3)/4 + (nonASCII*3+1)/2
+	return estimatedTokens(asciiBytes, nonASCII)
 }
 
 // Superseded is the set of card IDs that another card's supersedes names: a
@@ -708,7 +712,7 @@ func tokenPrefix(s string, maxTokens int) string {
 		} else {
 			other++
 		}
-		if (ascii+3)/4+(other*3+1)/2 > maxTokens {
+		if estimatedTokens(ascii, other) > maxTokens {
 			return s[:i]
 		}
 	}

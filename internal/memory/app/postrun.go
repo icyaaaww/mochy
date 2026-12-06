@@ -21,13 +21,12 @@ import (
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
 
-// PostRun is a foreground run's follow-up (KindPostRun). External content in
-// the run taints its branch and retracts what the branch fed, whatever the
-// epoch: taint is about the content. The rest applies only while memory is on
-// and no reset came after the run: last_tool_model, Read heat and citations,
-// the routing refresh after an explicit card write, the branch's due time from
-// its measured increment, and on first enablement the backfill and the legacy
-// migration.
+// PostRun is a foreground run's follow-up (KindPostRun). While memory is on
+// and no reset came after the run, it settles any legacy global directory
+// layout, records last_tool_model, Read heat and citations, refreshes section
+// routing after an explicit card write, refines the branch's due time from its
+// measured increment, and on first enablement runs cold-start backfill and
+// legacy migration.
 func (s *Service) PostRun(ctx context.Context, in workapp.AttemptInput) workdomain.Outcome {
 	t, err := ParseTask(in.Payload)
 	if err != nil {
@@ -38,7 +37,6 @@ func (s *Service) PostRun(ctx context.Context, in workapp.AttemptInput) workdoma
 	if err != nil && !isGone(err) {
 		return s.failed(ctx, err)
 	}
-	tainted := s.cfg.DisableOnExternalContext && hasExternalSources(runNodes)
 	var (
 		on       bool
 		st       domain.MemoryState
@@ -73,23 +71,12 @@ func (s *Service) PostRun(ctx context.Context, in workapp.AttemptInput) workdoma
 			}
 			hasPrior = consolidated > 0 || len(outs) > 0
 		}
-		if !tainted {
-			return nil
-		}
-		if _, err := r.V2.MarkCursorTainted(t.Owner, t.ScopeID, t.Branch); err != nil {
-			return err
-		}
-		return r.State.Pollute(t.Owner, t.Branch)
+		return nil
 	}); err != nil {
 		return s.failed(ctx, err)
 	}
 	if err := s.settleGlobalDir(ctx, t.Owner, t.ScopeID, st.ResetEpoch); err != nil && !errors.Is(err, domain.ErrEpochMismatch) {
 		return s.failed(ctx, err)
-	}
-	if tainted {
-		if err := s.RetractBranch(ctx, t.Owner, t.ScopeID, t.Branch, st.ResetEpoch); err != nil && !errors.Is(err, domain.ErrEpochMismatch) {
-			return s.failed(ctx, err)
-		}
 	}
 	if !on || t.Epoch != st.ResetEpoch {
 		return succeededOutcome
@@ -97,7 +84,7 @@ func (s *Service) PostRun(ctx context.Context, in workapp.AttemptInput) workdoma
 	if err := s.recordUse(ctx, t, runNodes, now); err != nil {
 		return s.failed(ctx, err)
 	}
-	if !tainted && s.d.Conv != nil {
+	if s.d.Conv != nil {
 		if err := s.refineBranchDue(ctx, t.Owner, t.ScopeID, t.Branch, upTo, t.Model, st.ResetEpoch, now); err != nil {
 			s.d.Log.WarnContext(ctx, "memory: refine branch due_at", "owner", t.Owner, "branch", t.Branch, "err", err)
 		}

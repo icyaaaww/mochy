@@ -680,7 +680,7 @@ CREATE TABLE files_spaces (
    - `memory/app.Service` 实现 `inject.EpochContributor`：
      - 仅在 Reconciler 开新 Epoch（首轮或压缩后 Re-bake）时被调用；
      - 读取 `memory_settings.enabled`，若开启且 `cfg.UseMemories`，读 `.agents/memories/memory_summary.md` 并根据 `cfg.DedicatedTools` / `r.HasCloudSpace` 选择访问指引（无云空间且开 `DedicatedTools` 时用 `toolsMapping`，不再强绑定 `cloud_pull`/`cloud_push`），返回片段交由 Reconciler 冻结进 `ContextEpoch.MemoryFragments`；
-     - 同步确保 `memory_threads` 行存在（记录 `mode` / `delegate`，用于提取与 taint 门控），**停止写 `memory_threads.context`**（列保留，下版收缩）；
+     - 同步确保 `memory_threads` 行存在（原用于兼容旧表与 `ModeDisabled` 状态；后续已移除外部内容污染门控，改为在 `memory_cursors.closed` 统一维护显式关闭态，详见 `docs/decisions.md`），**停止写 `memory_threads.context`**（列保留，下版收缩）；
      - `OnRunEnded` 不再依赖每轮写 `memory_runs` 表，直接在结束事务中读 `memory_settings` + `memory_threads` 决定是否入队 `memory.generate`（子分支尚未建 `memory_threads` 行时，交由 `memory.generate` worker 按父分支 `Lineage` 继承 `Mode`）；`memory_runs` 表结构保留停写以兼容单发版回滚，下版再收缩。
      - **同步更新 `internal/memory/tool/run.go`**：当前 `runTool.InvokableRun`（`run.go:49-55`）通过 `t.svc.RunUse(ctx, sc.RootRun)` 查 `memory_runs` 决定是否允许 `memories_*` 专用工具；停写 `memory_runs` 后必须同步改为调用新增的 `t.svc.ToolsAllowed(ctx, sc.Owner)`（校验 `s.cfg.UseMemories && s.cfg.DedicatedTools` 并读取 `memory_settings.Get(ctx, sc.Owner)` 的 `Enabled()` 实时开关，未开启时同样返回 `app.ErrOff`），避免所有 `memories_*` 工具失效。
    - 桌面端通过 `wire.Options.Memory.Enabled = true` 与 `wire.Options.MemoryDir = ~/.agents/memories`（可用 `--memories-dir` / `MOCHY_MEMORIES_DIR` 覆盖）启用本机记忆：`memory/data.Local` 基于 `os.Root` + SHA-256 CAS 原子读写本机 Markdown 文件（多用户认证部署拒绝平面 `MemoryDir`），`Service` 在 `LocalRoot != ""` 时将 `read_path_v2` 的 `base_path` 指向本机目录且不输出 `cloud_pull`/`cloud_push` 指引；用户开关 `memory_enabled` 仍默认关闭，未开启时不创建目录、不运行提取。
@@ -727,7 +727,7 @@ CREATE TABLE files_spaces (
 7. **`Read` 与 `WebSearch` 描述中立化**：`Read` 静态描述不再硬编码 `space:/`（改由有云空间时的 EnvState 说明）；`WebSearch` 静态描述不再硬编码启动年月（改由 EnvState 说明）。
 8. **中途改提示词/切预设的非阻塞前端提示**：在有历史消息的分支上切换预设或修改指令时，输入区显示非阻塞缓存重建提示；后端直接替换顶层 `system` 保持与旧行为一致。
 9. **记忆在压缩后刷新，且 `memories_*` 工具权限实时读取用户开关**：记忆摘要从整个分支一生只钉一次（`memory_threads.context`）改为按 Epoch 钉住——分支内未压缩时同样全程不变，压缩开启新 Epoch 时可吸收新整合的记忆摘要；同时因停写 `memory_runs`，`memories_*` 专用工具的执行权限由原本冻结在 `memory_runs` 改为实时读取 `memory_settings.Enabled()`（即用户在运行中途开关记忆会立刻影响同一 run 后续 `memories_*` 工具调用，而本 Epoch 已注入的 `MemoryFragments` 保持不变）。
-10. **Epoch/Delta 不再进入记忆抽取证据**：它们是环境、工具、技能与预设目录，不是对话事实；旧格式节点与原生条目一律排除（`memory/domain.MessageEvidence`），`TodoReminder`、`FileNotice`、子 agent 上下文照旧作为 `[harness context]`。
+10. **Epoch/Delta 与记忆抽取的边界**：`ContextEpoch` / `ContextDelta` 不再作为普通对话消息混入证据正文（`memory/domain.MessageEvidence` 仍排除其原始条目与 `MemoryFragments`）；后台图书管理员改为通过独立的 `SourceContext`（`<source-system-prompt>`、`<source-leading-context>`）与 `ContextTransition` 接收源对话的系统提示、开局冻结环境/规则及中途变更，供其理解对话语境而不将参考资料误存为用户事实（详见 `docs/decisions.md`）。`TodoReminder`、`FileNotice`、子 agent 上下文照旧作为 `[harness context]`。
 11. **Reconciler 的活状态先按落盘的 NUL 规则规范化**：技能描述、预设或指令含 NUL 时，不再每个边界都判成“已更新”多追加一条 Delta（升级后的分支最多再多发一条，之后不再）；指令含 NUL 时 `instructions_hash` 按清洗后的指令计算，与实际发给模型的 system 一致。
 12. **`GET /api/branches/{id}/history` 原始条目种类变更**：新写入的上下文基线与增量的 `kind` 由 `"node"` 变为 `"context_epoch"` / `"context_delta"`；存量旧格式条目保持不变，`/messages`、`/trees/{id}/messages`、`/v1/sessions/{id}` 的响应形状不变。
 13. **后续消息编号 `No` 不再为上下文条目递增**：既有消息的 `No` 不变且仍可寻址（`ForkAtNo` / `Regenerate`）；原生 `context_epoch` / `context_delta` 不再消耗 `conv_node_seq`，此后分配的消息编号不再跳过隐藏上下文条目。

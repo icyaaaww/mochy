@@ -12,6 +12,7 @@ import (
 
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
+	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
@@ -136,6 +137,13 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 		waiting bool
 	)
 	for _, c := range due {
+		closed, err := s.closeIfLegacyDisabled(ctx, t.Owner, t.ScopeID, c.BranchID)
+		if err != nil {
+			return s.failed(ctx, err)
+		}
+		if closed {
+			continue
+		}
 		m, skip, err := s.extractionModel(ctx, t.Owner, chosen, c.LastRunModel, st.LastToolModel)
 		if err != nil {
 			return s.failed(ctx, err)
@@ -162,13 +170,31 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 		if skip || p.to <= c.BranchUpToSeq || p.text == "" {
 			// Nothing new past the cursor, nothing in it to read, or a range its
 			// own model (one that writes no text) produced: settle it without
-			// extraction.
+			// extraction. Inside the commit transaction, re-check the live branch
+			// head so a concurrent message appended after the read snapshot keeps
+			// the branch due instead of being wiped by due_at = NULL.
 			settleTo := p.to
 			if skip {
 				settleTo = p.head
 			}
-			if err := s.tx.do(ctx, func(r Repos) error {
-				_, err := r.V2.AdvanceCursor(t.Owner, t.ScopeID, c.BranchID, settleTo, nil, st.ResetEpoch)
+			if err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+				r := s.d.Bind(tx)
+				if err := r.V2.LockScope(t.Owner, t.ScopeID); err != nil {
+					return err
+				}
+				var nextDue *time.Time
+				if !skip && settleTo < p.head {
+					nextDue = &now
+				} else if s.d.Conv != nil {
+					v, err := s.d.Conv.Bind(tx, nil).Branches().WriteView(ctx, c.BranchID)
+					if err != nil && !isGone(err) {
+						return err
+					}
+					if err == nil && v.Head > settleTo {
+						nextDue = &now
+					}
+				}
+				_, err := r.V2.AdvanceCursor(t.Owner, t.ScopeID, c.BranchID, settleTo, nextDue, st.ResetEpoch)
 				return err
 			}); err != nil && !errors.Is(err, domain.ErrEpochMismatch) {
 				return s.failed(ctx, err)
@@ -194,6 +220,53 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 		return s.failed(ctx, err)
 	}
 	return succeededOutcome
+}
+
+// closeIfLegacyDisabled walks b's fork path against legacy memory_threads and
+// closes b's cursor if any ancestor carries ModeDisabled. This covers sparse
+// pre-upgrade fork chains (e.g. disabled A -> cursor-less B -> C) that the SQL
+// migration's cursor-only recursion could not traverse without crossing
+// contexts.
+func (s *Service) closeIfLegacyDisabled(ctx context.Context, o kernel.OwnerID, scope string, b kernel.BranchID) (closed bool, err error) {
+	path := []kernel.BranchID{b}
+	if s.d.Conv != nil {
+		if err := s.d.Conv.View(ctx, func(ctx context.Context, r convapp.Reads) error {
+			path = []kernel.BranchID{b}
+			v, err := r.Branches().WriteView(ctx, b)
+			if isGone(err) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			for _, seg := range v.Path {
+				if seg.Branch != b {
+					path = append(path, seg.Branch)
+				}
+			}
+			return nil
+		}); err != nil {
+			return false, err
+		}
+	}
+	err = s.tx.do(ctx, func(r Repos) error {
+		closed = false
+		for _, br := range path {
+			th, ok, err := r.State.Thread(o, br)
+			if err != nil {
+				return err
+			}
+			if ok && legacyClosed(th) {
+				if _, err := r.V2.MarkCursorClosed(o, scope, b); err != nil {
+					return err
+				}
+				closed = true
+				return nil
+			}
+		}
+		return nil
+	})
+	return closed, err
 }
 
 // retryAt sets the owner's maintain item to at.
@@ -303,97 +376,6 @@ func (s *Service) foregroundBusy(ctx context.Context, o kernel.OwnerID) (bool, e
 	return slices.ContainsFunc(rs, func(r rundomain.Record) bool { return r.Kind != rundomain.KindMemoryMaintenance }), nil
 }
 
-// slicePlan is one branch's sandwich input for a librarian pass: the prior
-// episode, a few entries before the cursor as context, and the new entries
-// [from, to] that fit the slice budget. head is the branch's head when read.
-type slicePlan struct {
-	tree     kernel.TreeID
-	branch   kernel.BranchID
-	from, to kernel.Seq
-	head     kernel.Seq
-	episode  string
-	overlap  string
-	text     string
-}
-
-// buildSandwichSlice plans c's next increment, reading the branch page by
-// page only as far as the budget needs. alive is false when the source branch
-// is gone. The plan's to is the last entry that fit, so what did not fit stays
-// past the cursor for the next pass instead of being skipped.
-func (s *Service) buildSandwichSlice(ctx context.Context, o kernel.OwnerID, c domain.Cursor, model string, backlogDepth int) (slicePlan, bool, error) {
-	p := slicePlan{branch: c.BranchID, from: c.BranchUpToSeq + 1, to: c.BranchUpToSeq}
-	if s.d.Conv == nil {
-		return p, false, nil
-	}
-	before, err := s.d.Conv.ReadPhysicalRange(ctx, o, c.BranchID, max(p.from-domain.OverlapEntries, 2), p.from-1)
-	if isGone(err) {
-		return p, false, nil
-	}
-	if err != nil {
-		return p, false, err
-	}
-	p.tree, p.head = before.TreeID, before.Head
-	if p.head < p.from {
-		return p, true, nil
-	}
-	ep, found, err := s.d.Conv.GetEpisode(ctx, c.BranchID)
-	if err != nil {
-		return p, false, err
-	}
-	if found {
-		p.episode = ep.SummaryText
-	}
-	last, err := s.d.Conv.ReadPhysicalRange(ctx, o, c.BranchID, p.head, p.head)
-	if err != nil {
-		return p, false, err
-	}
-	var age time.Duration
-	if len(last.Entries) > 0 && !last.Entries[0].At.IsZero() {
-		age = s.d.Clock.Now().Sub(last.Entries[0].At)
-	}
-	budget := domain.CoarsenedSliceBudget(s.modelWindow(ctx, o, model), backlogDepth, age)
-	type entry struct {
-		seq kernel.Seq
-		ev  []domain.Evidence
-	}
-	var (
-		fresh []entry
-		sizes []int
-		used  int
-	)
-	err = s.pages(ctx, o, c.BranchID, p.from, func(entries []convdomain.PhysicalEntry) bool {
-		for _, e := range entries {
-			p.to = e.Ref.Seq
-			n, ok := e.Entry.(wire.Node)
-			if !ok {
-				continue
-			}
-			ev := domain.MessageEvidence(n)
-			size := domain.EstimateTokens(domain.SerializeEvidence(ev, budget))
-			fresh, sizes, used = append(fresh, entry{e.Ref.Seq, ev}), append(sizes, size), used+size
-		}
-		return used <= budget
-	})
-	if err != nil || len(fresh) == 0 {
-		// Entries past the cursor that are no messages settle it as read.
-		return p, err == nil, err
-	}
-	fresh = fresh[:domain.FitSlice(sizes, budget)]
-	var taken, overlap []domain.Evidence
-	for _, e := range fresh {
-		taken = append(taken, e.ev...)
-	}
-	for _, e := range before.Entries {
-		if n, ok := e.Entry.(wire.Node); ok {
-			overlap = append(overlap, domain.MessageEvidence(n)...)
-		}
-	}
-	p.to = fresh[len(fresh)-1].seq
-	p.overlap = domain.SerializeEvidence(overlap, domain.OverlapTokens)
-	p.text = domain.SerializeEvidence(taken, budget)
-	return p, true, nil
-}
-
 // pages reads b's entries from from on, a page at a time, while fn wants more
 // and the head is not reached.
 func (s *Service) pages(ctx context.Context, o kernel.OwnerID, b kernel.BranchID, from kernel.Seq, fn func([]convdomain.PhysicalEntry) bool) error {
@@ -448,6 +430,7 @@ func (s *Service) buildMaintenancePrompt(ctx context.Context, o kernel.OwnerID, 
 		b.WriteString("There is no new conversation to extract in this pass; apply the edits above, then reply with one line saying what changed.\n")
 		return b.String()
 	}
+	b.WriteString(domain.FormatSourceContextHeader(p.sourceSystemPrompt, p.sourceLeadingContext))
 	if p.episode != "" {
 		b.WriteString("## Prior Branch Episode Summary\n")
 		b.WriteString(p.episode)
@@ -518,8 +501,12 @@ func (s *Service) dispatchLibrarian(ctx context.Context, o kernel.OwnerID, scope
 		})
 		return errors.Join(cause, err)
 	}
+	modelID, err := s.resolveModelID(ctx, o, model)
+	if err != nil {
+		return release(err)
+	}
 	rc := agentdomain.RunConfig{
-		Model:        agentdomain.CatalogModelID(s.resolveModelID(ctx, o, model)),
+		Model:        agentdomain.CatalogModelID(modelID),
 		Mode:         agentdomain.ModeAgent,
 		Instructions: domain.LibrarianSystemPrompt(s.d.Cloud.LocalRoot()),
 		ToolGroups:   []string{toolsapp.GroupFS, toolsdomain.GroupInternal},
@@ -555,35 +542,4 @@ func (s *Service) cancelRun(ctx context.Context, o kernel.OwnerID, run kernel.Ru
 	if _, err := s.d.Exec.Cancel(ctx, execapp.CancelCmd{Owner: o, ID: kernel.ExecID(run), Reason: execdomain.UserStop}); err != nil {
 		s.d.Log.WarnContext(ctx, "memory: cancel librarian run", "owner", o, "run", run, "err", err)
 	}
-}
-
-// ReadAuthorizedSlice serves the librarian-only memory_read_slice tool: the
-// calling run must hold the owner's maintenance slot, reads stay on the slot's
-// source branch at or below its target sequence, and the result is redacted
-// evidence.
-func (s *Service) ReadAuthorizedSlice(ctx context.Context, owner kernel.OwnerID, run kernel.RunID, branch kernel.BranchID, from, to kernel.Seq) (string, error) {
-	var st domain.MemoryState
-	if err := s.tx.do(ctx, func(r Repos) (err error) {
-		st, _, err = r.V2.GetState(owner, domain.DefaultScopeID)
-		return err
-	}); err != nil {
-		return "", err
-	}
-	if run == "" || st.ActiveRunID != run || st.Active.Branch == "" || st.Active.Branch != branch || s.d.Conv == nil {
-		return "", ErrUnauthorizedSlice
-	}
-	if to <= 0 || to > st.Active.ToSeq {
-		to = st.Active.ToSeq
-	}
-	sl, err := s.d.Conv.ReadPhysicalRange(ctx, owner, branch, from, to)
-	if err != nil {
-		return "", err
-	}
-	var evs []domain.Evidence
-	for _, e := range sl.Entries {
-		if n, ok := e.Entry.(wire.Node); ok {
-			evs = append(evs, domain.MessageEvidence(n)...)
-		}
-	}
-	return domain.SerializeEvidence(evs, domain.NormalSliceTokens), nil
 }

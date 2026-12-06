@@ -26,7 +26,6 @@ type Config struct {
 	GenerateMemories               bool
 	UseMemories                    bool
 	DedicatedTools                 bool
-	DisableOnExternalContext       bool
 	VectorPreRecall                bool
 	MaxRolloutsPerStartup          int
 	MaxRolloutAgeDays              int

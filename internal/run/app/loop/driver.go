@@ -170,9 +170,8 @@ type Options struct {
 	// unexpected drift; nil logs a warning.
 	OnPrefixDrift func(PrefixDrift)
 	// PathPolicy resolves the per-run PathPolicy wired onto toolrt.Scope for
-	// each tool call (e.g. root jail for maintenance runs or write denial on
-	// tainted foreground branches). Nil leaves Scope.PathPolicy unset unless
-	// AttemptSpec.PathPolicy is set.
+	// each tool call (e.g. root jail for maintenance runs). Nil leaves
+	// Scope.PathPolicy unset unless AttemptSpec.PathPolicy is set.
 	PathPolicy toolrt.PathPolicyResolver
 	// MaintenanceWorld, when set, is bound to Maintenance runs instead of
 	// resolving a branch environment focus (for example, a restricted host root

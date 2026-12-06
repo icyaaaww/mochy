@@ -75,56 +75,22 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 		return o
 	}
 
-	// 1. Tainted foreground branch: DenyWrite on cloud .agents/memories and world mem/
-	deny := toolrt.DenyWritePaths(
-		toolrt.PathRule{Space: toolrt.PathSpaceCloud, Prefix: ".agents/memories"},
-		toolrt.PathRule{Space: toolrt.PathSpaceWorld, Prefix: worldDir + "/mem"},
-	)
-
-	// Reading memory is still allowed for tainted foreground branches.
-	readOut := call(deny, nil, app.ToolReadFile, map[string]any{"file_path": "space:/.agents/memories/global/summary.md"})
-	if readOut.IsError {
-		t.Fatalf("tainted Read cloud memory failed: %v", readOut.Err)
-	}
-	// Cloud Write / Edit into .agents/memories MUST be denied.
-	if o := call(deny, nil, app.ToolWriteFile, map[string]any{"file_path": "space:/.agents/memories/global/new.md", "content": "x"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
-		t.Fatalf("tainted cloud Write = %+v, want ErrPathDenied", o)
-	}
-	fc := tool.Collect([]tool.FileResult{{CallID: "c1", State: readOut.File}})
-	if o := call(deny, fc, app.ToolEditFile, map[string]any{
-		"file_path": "space:/.agents/memories/global/summary.md", "old_string": "hello", "new_string": "hacked",
-	}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
-		t.Fatalf("tainted cloud Edit = %+v, want ErrPathDenied", o)
-	}
-	// Cloud Write to non-memory path is still permitted.
-	if o := call(deny, nil, app.ToolWriteFile, map[string]any{"file_path": "space:/notes/new.txt", "content": "ok"}); o.IsError {
-		t.Fatalf("tainted cloud Write outside memory failed: %v", o.Err)
-	}
-	// World Write / Edit into mem/ MUST be denied.
-	if o := call(deny, nil, app.ToolWriteFile, map[string]any{"file_path": worldDir + "/mem/new.md", "content": "x"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
-		t.Fatalf("tainted world Write = %+v, want ErrPathDenied", o)
-	}
-	// cloud_push targeting .agents/memories MUST be denied.
-	if o := call(deny, nil, string(domain.ToolCloudPush), map[string]any{"path": worldDir + "/other/note.txt", "dest": ".agents/memories/global/hacked.md"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
-		t.Fatalf("tainted cloud_push to memory = %+v, want ErrPathDenied", o)
-	}
-	// cloud_pull targeting world mem/ MUST be denied (write into mem/).
-	if o := call(deny, nil, string(domain.ToolCloudPull), map[string]any{"path": "notes/todo.txt", "dest": worldDir + "/mem"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
-		t.Fatalf("tainted cloud_pull into world mem = %+v, want ErrPathDenied", o)
-	}
-
-	// delete_object of a memory file MUST be denied.
-	if o := call(deny, nil, string(domain.ToolDeleteObject), map[string]any{"s3_key": ".agents/memories/global/summary.md"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
-		t.Fatalf("tainted delete_object of memory = %+v, want ErrPathDenied", o)
-	}
-
-	// 2. Librarian jail: AllowOnly on cloud .agents/memories and world mem/
+	// 1. Librarian jail: AllowOnly on cloud .agents/memories and world mem/
+	// covers reads, writes, edits, deletes, and both endpoints of cloud_push/cloud_pull.
 	jail := toolrt.AllowOnlyPaths(
 		toolrt.PathRule{Space: toolrt.PathSpaceCloud, Prefix: ".agents/memories"},
 		toolrt.PathRule{Space: toolrt.PathSpaceWorld, Prefix: worldDir + "/mem"},
 	)
+
+	// Reads outside the jail are denied; reads inside succeed.
 	if o := call(jail, nil, app.ToolReadFile, map[string]any{"file_path": "space:/notes/todo.txt"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
 		t.Fatalf("jailed cloud Read outside root = %+v, want ErrPathDenied", o)
+	}
+	if o := call(jail, nil, app.ToolReadFile, map[string]any{"file_path": worldDir + "/other/note.txt"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+		t.Fatalf("jailed world Read outside root = %+v, want ErrPathDenied", o)
+	}
+	if o := call(jail, nil, app.ToolReadFile, map[string]any{"file_path": "space:/.agents/memories/global/summary.md"}); o.IsError {
+		t.Fatalf("jailed cloud Read inside root failed: %v", o.Err)
 	}
 	if o := call(jail, nil, app.ToolGlob, map[string]any{"path": "space:/notes", "pattern": "**/*"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
 		t.Fatalf("jailed cloud Glob outside root = %+v, want ErrPathDenied", o)
@@ -147,7 +113,63 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 		t.Fatalf("jailed cloud_tree inside root failed: %v", o.Err)
 	}
 
-	// 3. A commit check that refuses: the write is reported as refused by the
+	// Write outside cloud and world roots is denied; Write inside succeeds.
+	if o := call(jail, nil, app.ToolWriteFile, map[string]any{"file_path": "space:/notes/new.txt", "content": "x"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+		t.Fatalf("jailed cloud Write outside root = %+v, want ErrPathDenied", o)
+	}
+	if o := call(jail, nil, app.ToolWriteFile, map[string]any{"file_path": worldDir + "/other/new.txt", "content": "x"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+		t.Fatalf("jailed world Write outside root = %+v, want ErrPathDenied", o)
+	}
+	if o := call(jail, nil, app.ToolWriteFile, map[string]any{"file_path": "space:/.agents/memories/global/new.md", "content": "ok"}); o.IsError {
+		t.Fatalf("jailed cloud Write inside root failed: %v", o.Err)
+	}
+	if o := call(jail, nil, app.ToolWriteFile, map[string]any{"file_path": worldDir + "/mem/new.md", "content": "ok"}); o.IsError {
+		t.Fatalf("jailed world Write inside root failed: %v", o.Err)
+	}
+
+	// Edit outside cloud and world roots is denied even when file state is already read.
+	outsideCloudRead := call(nil, nil, app.ToolReadFile, map[string]any{"file_path": "space:/notes/todo.txt"})
+	outsideWorldRead := call(nil, nil, app.ToolReadFile, map[string]any{"file_path": worldDir + "/other/note.txt"})
+	if outsideCloudRead.IsError || outsideWorldRead.IsError {
+		t.Fatalf("unrestricted precondition reads failed: cloud=%v world=%v", outsideCloudRead.Err, outsideWorldRead.Err)
+	}
+	fc := tool.Collect([]tool.FileResult{
+		{CallID: "c-cloud", State: outsideCloudRead.File},
+		{CallID: "c-world", State: outsideWorldRead.File},
+	})
+	if o := call(jail, fc, app.ToolEditFile, map[string]any{
+		"file_path": "space:/notes/todo.txt", "old_string": "buy", "new_string": "skip",
+	}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+		t.Fatalf("jailed cloud Edit outside root = %+v, want ErrPathDenied", o)
+	}
+	if o := call(jail, fc, app.ToolEditFile, map[string]any{
+		"file_path": worldDir + "/other/note.txt", "old_string": "other", "new_string": "changed",
+	}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+		t.Fatalf("jailed world Edit outside root = %+v, want ErrPathDenied", o)
+	}
+
+	// delete_object outside cloud root is denied.
+	if o := call(jail, nil, string(domain.ToolDeleteObject), map[string]any{"s3_key": "notes/todo.txt"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+		t.Fatalf("jailed delete_object outside root = %+v, want ErrPathDenied", o)
+	}
+
+	// cloud_push: directional single-bad-endpoint checks (both source and dest enforced).
+	if o := call(jail, nil, string(domain.ToolCloudPush), map[string]any{"path": worldDir + "/mem/card.md", "dest": "notes/pushed.md"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+		t.Fatalf("jailed cloud_push valid world -> outside cloud = %+v, want ErrPathDenied", o)
+	}
+	if o := call(jail, nil, string(domain.ToolCloudPush), map[string]any{"path": worldDir + "/other/note.txt", "dest": ".agents/memories/global/pushed.md"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+		t.Fatalf("jailed cloud_push outside world -> valid cloud = %+v, want ErrPathDenied", o)
+	}
+
+	// cloud_pull: directional single-bad-endpoint checks (both source and dest enforced).
+	if o := call(jail, nil, string(domain.ToolCloudPull), map[string]any{"path": ".agents/memories/global/summary.md", "dest": worldDir + "/other"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+		t.Fatalf("jailed cloud_pull valid cloud -> outside world = %+v, want ErrPathDenied", o)
+	}
+	if o := call(jail, nil, string(domain.ToolCloudPull), map[string]any{"path": "notes/todo.txt", "dest": worldDir + "/mem"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+		t.Fatalf("jailed cloud_pull outside cloud -> valid world = %+v, want ErrPathDenied", o)
+	}
+
+	// 2. A commit check that refuses: the write is reported as refused by the
 	// policy, not as a file changed since read, and nothing lands.
 	refused := toolrt.AllowOnlyPaths(
 		toolrt.PathRule{Space: toolrt.PathSpaceCloud, Prefix: ".agents/memories"},

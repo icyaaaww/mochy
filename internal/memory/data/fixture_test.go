@@ -70,7 +70,7 @@ func newFxWith(t *testing.T, db store.DB, with func(app.Deps) app.Deps, edit ...
 
 // deps are the service's dependencies this fixture provides.
 func (f *fx) deps() app.Deps {
-	return app.Deps{DB: f.db, Bind: memorydata.Binder(f.db), Work: f.queue, Cloud: f.clouds, Clock: f.clock}
+	return app.Deps{DB: f.db, Bind: memorydata.Binder(f.db), ReadBind: memorydata.ReadBinder(f.db), Work: f.queue, Cloud: f.clouds, Clock: f.clock}
 }
 
 func (f *fx) ctx() context.Context { return context.Background() }

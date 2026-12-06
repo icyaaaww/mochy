@@ -10,7 +10,7 @@ import (
 )
 
 const cursorCols = `owner, scope_id, branch_id, inherited_parent_branch, inherited_up_to_seq,
-	branch_up_to_seq, last_run_model, due_at, tainted, closed, reset_epoch`
+	branch_up_to_seq, last_run_model, due_at, closed, reset_epoch`
 
 func scanCursor(sc interface{ Scan(...any) error }) (domain.Cursor, error) {
 	var (
@@ -21,7 +21,7 @@ func scanCursor(sc interface{ Scan(...any) error }) (domain.Cursor, error) {
 	)
 	err := sc.Scan(
 		&owner, &c.ScopeID, &branch, &parent, &c.InheritedUpToSeq,
-		&c.BranchUpToSeq, &c.LastRunModel, &c.DueAt, &c.Tainted, &c.Closed, &c.ResetEpoch,
+		&c.BranchUpToSeq, &c.LastRunModel, &c.DueAt, &c.Closed, &c.ResetEpoch,
 	)
 	if err != nil {
 		return domain.Cursor{}, err
@@ -71,12 +71,12 @@ func (s *V2Store) InitForkCursor(o kernel.OwnerID, scopeID string, childBranch, 
 	child := domain.ForkCursor(parentPtr, o, sc, childBranch, forkBranch, forkSeq, epoch)
 	if _, err := s.q().Exec(`INSERT INTO memory_cursors
 (owner, scope_id, branch_id, inherited_parent_branch, inherited_up_to_seq, branch_up_to_seq,
- last_run_model, due_at, tainted, closed, reset_epoch)
-VALUES (?, ?, ?, ?, ?, ?, '', NULL, ?, ?, ?)
+ last_run_model, due_at, closed, reset_epoch)
+VALUES (?, ?, ?, ?, ?, ?, '', NULL, ?, ?)
 ON CONFLICT (owner, scope_id, branch_id) DO NOTHING`,
 		string(child.Owner), child.ScopeID, string(child.BranchID),
 		string(child.InheritedParentBranch), child.InheritedUpToSeq, child.BranchUpToSeq,
-		child.Tainted, child.Closed, child.ResetEpoch,
+		child.Closed, child.ResetEpoch,
 	); err != nil {
 		return domain.Cursor{}, wrap("init fork cursor", err)
 	}
@@ -86,8 +86,8 @@ ON CONFLICT (owner, scope_id, branch_id) DO NOTHING`,
 
 // ScheduleBranchDue serializes on (owner, scope_id) via LockScope, sets the
 // branch's due_at (the latest activity decides how long the branch idles;
-// tainted and closed branches stay unscheduled), updates last_run_model when
-// non-empty, and computes the scope-wide min(due_at) under the same lock.
+// closed branches stay unscheduled), updates last_run_model when non-empty,
+// and computes the scope-wide min(due_at) under the same lock.
 func (s *V2Store) ScheduleBranchDue(o kernel.OwnerID, scopeID string, branchID kernel.BranchID, dueAt time.Time, lastRunModel string) (*time.Time, error) {
 	sc := domain.NormalizeScopeID(scopeID)
 	if err := s.LockScope(o, sc); err != nil {
@@ -98,17 +98,17 @@ func (s *V2Store) ScheduleBranchDue(o kernel.OwnerID, scopeID string, branchID k
 		return nil, err
 	}
 	if _, err := s.q().Exec(`INSERT INTO memory_cursors
-(owner, scope_id, branch_id, last_run_model, due_at, tainted, closed, reset_epoch)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+(owner, scope_id, branch_id, last_run_model, due_at, closed, reset_epoch)
+VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (owner, scope_id, branch_id) DO UPDATE SET
 	last_run_model = CASE WHEN excluded.last_run_model <> '' THEN excluded.last_run_model ELSE memory_cursors.last_run_model END,
 	due_at = CASE
-		WHEN memory_cursors.closed = ? AND memory_cursors.tainted = ? THEN excluded.due_at
+		WHEN memory_cursors.closed = ? THEN excluded.due_at
 		ELSE NULL
 	END,
 	reset_epoch = excluded.reset_epoch`,
-		string(o), sc, string(branchID), lastRunModel, dueAt, false, false, epoch,
-		false, false,
+		string(o), sc, string(branchID), lastRunModel, dueAt, false, epoch,
+		false,
 	); err != nil {
 		return nil, wrap("schedule branch due", err)
 	}
@@ -117,8 +117,8 @@ ON CONFLICT (owner, scope_id, branch_id) DO UPDATE SET
 
 // AdvanceCursor commits librarian extraction progress for branchID fenced by
 // expectedEpoch, under LockScope. branch_up_to_seq advances monotonically,
-// due_at is updated to nextDueAt (nil when caught up; forced nil if tainted or
-// closed), and the remaining scope-wide min(due_at) is returned.
+// due_at is updated to nextDueAt (nil when caught up; forced nil if closed),
+// and the remaining scope-wide min(due_at) is returned.
 func (s *V2Store) AdvanceCursor(o kernel.OwnerID, scopeID string, branchID kernel.BranchID, newBranchUpToSeq kernel.Seq, nextDueAt *time.Time, expectedEpoch int64) (*time.Time, error) {
 	sc := domain.NormalizeScopeID(scopeID)
 	if err := s.LockScope(o, sc); err != nil {
@@ -132,46 +132,22 @@ func (s *V2Store) AdvanceCursor(o kernel.OwnerID, scopeID string, branchID kerne
 		return nil, domain.ErrEpochMismatch
 	}
 	if _, err := s.q().Exec(`INSERT INTO memory_cursors
-(owner, scope_id, branch_id, branch_up_to_seq, due_at, tainted, closed, reset_epoch)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+(owner, scope_id, branch_id, branch_up_to_seq, due_at, closed, reset_epoch)
+VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (owner, scope_id, branch_id) DO UPDATE SET
 	branch_up_to_seq = CASE
 		WHEN excluded.branch_up_to_seq > memory_cursors.branch_up_to_seq THEN excluded.branch_up_to_seq
 		ELSE memory_cursors.branch_up_to_seq
 	END,
 	due_at = CASE
-		WHEN memory_cursors.closed = ? AND memory_cursors.tainted = ? THEN excluded.due_at
+		WHEN memory_cursors.closed = ? THEN excluded.due_at
 		ELSE NULL
 	END,
 	reset_epoch = excluded.reset_epoch`,
-		string(o), sc, string(branchID), newBranchUpToSeq, nextDueAt, false, false, expectedEpoch,
-		false, false,
+		string(o), sc, string(branchID), newBranchUpToSeq, nextDueAt, false, expectedEpoch,
+		false,
 	); err != nil {
 		return nil, wrap("advance cursor", err)
-	}
-	return s.MinDueAt(o, sc)
-}
-
-// MarkCursorTainted freezes automatic extraction on branchID, clears its due_at,
-// and returns the remaining scope-wide min(due_at).
-func (s *V2Store) MarkCursorTainted(o kernel.OwnerID, scopeID string, branchID kernel.BranchID) (*time.Time, error) {
-	sc := domain.NormalizeScopeID(scopeID)
-	if err := s.LockScope(o, sc); err != nil {
-		return nil, err
-	}
-	epoch, err := s.currentEpoch(o, sc)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := s.q().Exec(`INSERT INTO memory_cursors
-(owner, scope_id, branch_id, due_at, tainted, closed, reset_epoch)
-VALUES (?, ?, ?, NULL, ?, ?, ?)
-ON CONFLICT (owner, scope_id, branch_id) DO UPDATE SET
-	tainted = ?,
-	due_at = NULL`,
-		string(o), sc, string(branchID), true, false, epoch, true,
-	); err != nil {
-		return nil, wrap("mark cursor tainted", err)
 	}
 	return s.MinDueAt(o, sc)
 }
@@ -188,26 +164,26 @@ func (s *V2Store) MarkCursorClosed(o kernel.OwnerID, scopeID string, branchID ke
 		return nil, err
 	}
 	if _, err := s.q().Exec(`INSERT INTO memory_cursors
-(owner, scope_id, branch_id, due_at, tainted, closed, reset_epoch)
-VALUES (?, ?, ?, NULL, ?, ?, ?)
+(owner, scope_id, branch_id, due_at, closed, reset_epoch)
+VALUES (?, ?, ?, NULL, ?, ?)
 ON CONFLICT (owner, scope_id, branch_id) DO UPDATE SET
 	closed = ?,
 	due_at = NULL`,
-		string(o), sc, string(branchID), false, true, epoch, true,
+		string(o), sc, string(branchID), true, epoch, true,
 	); err != nil {
 		return nil, wrap("mark cursor closed", err)
 	}
 	return s.MinDueAt(o, sc)
 }
 
-// MinDueAt returns the earliest due_at among active (non-closed, non-tainted)
-// cursors in (owner, scope_id), or nil when none are scheduled.
+// MinDueAt returns the earliest due_at among active (non-closed) cursors in
+// (owner, scope_id), or nil when none are scheduled.
 func (s *V2Store) MinDueAt(o kernel.OwnerID, scopeID string) (*time.Time, error) {
 	sc := domain.NormalizeScopeID(scopeID)
 	var minDue *time.Time
 	err := s.q().QueryRow(
-		`SELECT MIN(due_at) FROM memory_cursors WHERE owner = ? AND scope_id = ? AND due_at IS NOT NULL AND closed = ? AND tainted = ?`,
-		string(o), sc, false, false,
+		`SELECT MIN(due_at) FROM memory_cursors WHERE owner = ? AND scope_id = ? AND due_at IS NOT NULL AND closed = ?`,
+		string(o), sc, false,
 	).Scan(&minDue)
 	if err != nil {
 		return nil, wrap("min due_at", err)
@@ -229,9 +205,9 @@ func (s *V2Store) ListDueCursors(o kernel.OwnerID, scopeID string, asOf time.Tim
 	}
 	rows, err := s.q().Query(
 		`SELECT `+cursorCols+` FROM memory_cursors
-WHERE owner = ? AND scope_id = ? AND due_at IS NOT NULL AND due_at <= ? AND closed = ? AND tainted = ?
+WHERE owner = ? AND scope_id = ? AND due_at IS NOT NULL AND due_at <= ? AND closed = ?
 `+order+` LIMIT ?`,
-		string(o), sc, asOf, false, false, int64(limit),
+		string(o), sc, asOf, false, int64(limit),
 	)
 	if err != nil {
 		return nil, wrap("list due cursors", err)

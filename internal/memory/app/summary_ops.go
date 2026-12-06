@@ -311,78 +311,6 @@ func (s *Service) saveSingleBaseline(ctx context.Context, o kernel.OwnerID, scop
 	})
 }
 
-// RetractBranch removes facts solely backed by taintedBranch (via card
-// sources.branch_id), strips taintedBranch from multi-source cards (keeping
-// facts corroborated by clean branches), and refreshes affected summaries and
-// vector embeddings.
-func (s *Service) RetractBranch(ctx context.Context, o kernel.OwnerID, scopeID string, taintedBranch kernel.BranchID, expectedEpoch int64) error {
-	listed, err := s.d.Cloud.List(ctx, o)
-	if err != nil {
-		return err
-	}
-	affectedSections := map[string]bool{}
-	var paths []string
-	for p := range listed {
-		if domain.IsCardRelPath(p) {
-			paths = append(paths, p)
-		}
-	}
-	slices.Sort(paths)
-	for _, p := range paths {
-		raw, tok, rerr := s.d.Cloud.Read(ctx, o, p)
-		if errors.Is(rerr, fs.ErrNotExist) {
-			continue
-		}
-		if rerr != nil {
-			return rerr
-		}
-		card, perr := domain.ParseCard(raw)
-		if perr != nil {
-			s.d.Log.WarnContext(ctx, "memory: retraction skips an unreadable card", "owner", o, "path", p, "err", perr)
-			continue
-		}
-		if domain.HasOnlySourceBranch(card, taintedBranch) {
-			if err := s.verifyEpoch(ctx, o, scopeID, expectedEpoch); err != nil {
-				return err
-			}
-			if derr := s.d.Cloud.Delete(ctx, o, p, tok); derr != nil && !errors.Is(derr, fs.ErrNotExist) {
-				return derr
-			}
-			if err := s.tx.do(ctx, func(r Repos) error {
-				return r.V2.DeleteCardStats(o, scopeID, p)
-			}); err != nil {
-				return err
-			}
-			if err := s.d.Vectors.Delete(ctx, o, scopeID, p); err != nil {
-				s.d.Log.WarnContext(ctx, "memory: delete retracted vector", "owner", o, "path", p, "err", err)
-			}
-			if sec := domain.SectionOfRelPath(p); sec != "" {
-				affectedSections[sec] = true
-			}
-			continue
-		}
-		if updated, changed := domain.RemoveSourceBranch(card, taintedBranch); changed {
-			updated.UpdatedAt = s.d.Clock.Now().UTC()
-			encoded, ferr := domain.FormatCard(updated)
-			if ferr != nil {
-				return ferr
-			}
-			if err := s.writeFenced(ctx, o, scopeID, p, encoded, tok, expectedEpoch); err != nil {
-				return err
-			}
-			if sec := domain.SectionOfRelPath(p); sec != "" {
-				affectedSections[sec] = true
-			}
-		}
-	}
-	for _, sec := range slices.Sorted(maps.Keys(affectedSections)) {
-		if err := s.RefreshSummary(ctx, o, scopeID, sec, expectedEpoch); err != nil {
-			return err
-		}
-	}
-	return s.SyncVectors(ctx, o, scopeID)
-}
-
 func (s *Service) verifyEpoch(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) error {
 	return s.tx.do(ctx, func(r Repos) error {
 		st, _, err := r.V2.GetState(o, scopeID)
@@ -449,7 +377,7 @@ func (s *Service) SyncVectors(ctx context.Context, o kernel.OwnerID, scopeID str
 
 // MigrateLegacy idempotently migrates legacy memory files (memory_summary.md,
 // MEMORY.md, extensions/ad_hoc/notes/*.md), un-consolidated memory_stage1_outputs,
-// and disabled/polluted legacy memory_threads into Memory v2 global/ and
+// and disabled legacy memory_threads into Memory v2 global/ and
 // memory_cursors without deleting any legacy files or tables (Red Line 13).
 func (s *Service) MigrateLegacy(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) error {
 	var (
@@ -466,8 +394,8 @@ func (s *Service) MigrateLegacy(ctx context.Context, o kernel.OwnerID, scopeID s
 			return err
 		}
 		for _, th := range legacyThreads {
-			if legacyGated(th) {
-				if _, err := r.V2.MarkCursorTainted(o, scopeID, th.Branch); err != nil {
+			if legacyClosed(th) {
+				if _, err := r.V2.MarkCursorClosed(o, scopeID, th.Branch); err != nil {
 					return err
 				}
 			}

@@ -47,6 +47,11 @@ func (s *Service) View(ctx context.Context, fn func(ctx context.Context, r Reads
 	return s.view.View(ctx, fn)
 }
 
+// ReadBind binds conversation reads to an already-open read snapshot so a
+// caller can read conversation tables atomically alongside its own tables
+// under DB.Read without opening a write transaction.
+func (s *Service) ReadBind(sn store.Snapshot) Reads { return s.view.ReadBind(sn) }
+
 // HistoryAt reads the visible path from the same snapshot as a caller's other facts.
 func (s *Service) HistoryAt(sn store.Snapshot) ReadHistory {
 	return NewReadHistory(s.view.ReadBind(sn).Branches())
