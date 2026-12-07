@@ -238,3 +238,47 @@ func clearBlobKeyExtra(extra map[string]any) map[string]any {
 	delete(out, BlobKeyExtra)
 	return out
 }
+
+// inputNoticeKey marks a user-role message carrying a system notice or hidden
+// injection so downstream model media handling knows it is not the user's
+// newest real turn. ClearInputNotice strips it before upstream serialization.
+const inputNoticeKey = "mochy.input_notice"
+
+// MarkInputNotice returns a shallow copy of m tagged as a notice/injection
+// message without mutating m or its Extra map.
+func MarkInputNotice(m *schema.Message) *schema.Message {
+	if m == nil {
+		return nil
+	}
+	c := *m
+	c.Extra = maps.Clone(m.Extra)
+	if c.Extra == nil {
+		c.Extra = map[string]any{}
+	}
+	c.Extra[inputNoticeKey] = true
+	return &c
+}
+
+// IsInputNotice reports whether m was tagged by MarkInputNotice.
+func IsInputNotice(m *schema.Message) bool {
+	if m == nil {
+		return false
+	}
+	v, _ := m.Extra[inputNoticeKey].(bool)
+	return v
+}
+
+// ClearInputNotice removes the internal notice tag from a shallow copy of m.
+func ClearInputNotice(m *schema.Message) *schema.Message {
+	if !IsInputNotice(m) {
+		return m
+	}
+	c := *m
+	if len(m.Extra) == 1 {
+		c.Extra = nil
+		return &c
+	}
+	c.Extra = maps.Clone(m.Extra)
+	delete(c.Extra, inputNoticeKey)
+	return &c
+}

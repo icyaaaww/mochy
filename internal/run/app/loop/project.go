@@ -37,6 +37,12 @@ func (a *attempt) hasAttachmentRead() bool {
 	return a.acceptsImage() && ok
 }
 
+// hasCloudPull reports whether cloud_pull is active in this run's tool set.
+func (a *attempt) hasCloudPull() bool {
+	_, ok := a.activeTraits[toolsdomain.ToolCloudPull]
+	return ok
+}
+
 // projectionMode returns the Stage 1 image projection strategy for this run.
 // Caller holds mu (or owns a alone).
 func (a *attempt) projectionMode() domain.ImageProjectionMode {
@@ -140,34 +146,45 @@ func (a *attempt) renderProjected(entries []domain.ProjectedEntry, headerCut int
 	out := make([]*schema.Message, 0, len(entries))
 	for _, e := range entries {
 		dropHeader := headerCut >= 0 && e.Shown.Index < headerCut
+		var m *schema.Message
+		var node wire.Node
+		hasNode := false
 		if !e.Modified {
-			if dropHeader && e.Shown.Kind == domain.ShowNode {
-				if n, ok := a.entries[e.Shown.Index].Entry.(wire.Node); ok && a.d.registry.HasHeaderBound(n.Extras) {
-					n.Extras = a.d.registry.DropHeaderBound(n.Extras)
-					if converted, err := msg.FromWire(a.d.registry, n); err == nil {
-						out = append(out, converted.Msg)
-						continue
-					} else {
-						a.d.log.Warn("loop: header-unbound node conversion failed; falling back to original",
-							"run", a.spec.Run, "node", n.ID, "err", err)
-					}
+			if e.Shown.Kind == domain.ShowNode {
+				node, hasNode = a.entries[e.Shown.Index].Entry.(wire.Node)
+			}
+			if dropHeader && hasNode && a.d.registry.HasHeaderBound(node.Extras) {
+				n := node
+				n.Extras = a.d.registry.DropHeaderBound(n.Extras)
+				if converted, err := msg.FromWire(a.d.registry, n); err == nil {
+					m = converted.Msg
+				} else {
+					a.d.log.Warn("loop: header-unbound node conversion failed; falling back to original",
+						"run", a.spec.Run, "node", n.ID, "err", err)
 				}
 			}
-			out = append(out, a.renderOne(e.Shown))
-			continue
+			if m == nil {
+				m = a.renderOne(e.Shown)
+			}
+		} else {
+			node, hasNode = e.Node, true
+			e.Node.Extras = a.d.registry.DropPartBound(e.Node.Extras)
+			if dropHeader {
+				e.Node.Extras = a.d.registry.DropHeaderBound(e.Node.Extras)
+			}
+			converted, err := msg.FromWire(a.d.registry, e.Node)
+			if err != nil {
+				a.d.log.Warn("loop: projected node conversion failed; falling back to original",
+					"run", a.spec.Run, "node", e.Node.ID, "err", err)
+				m = a.renderOne(e.Shown)
+			} else {
+				m = converted.Msg
+			}
 		}
-		e.Node.Extras = a.d.registry.DropPartBound(e.Node.Extras)
-		if dropHeader {
-			e.Node.Extras = a.d.registry.DropHeaderBound(e.Node.Extras)
+		if hasNode && (node.Role == wire.RoleInjection || wire.IsNotice(node.Display)) {
+			m = msg.MarkInputNotice(m)
 		}
-		converted, err := msg.FromWire(a.d.registry, e.Node)
-		if err != nil {
-			a.d.log.Warn("loop: projected node conversion failed; falling back to original",
-				"run", a.spec.Run, "node", e.Node.ID, "err", err)
-			out = append(out, a.renderOne(e.Shown))
-			continue
-		}
-		out = append(out, converted.Msg)
+		out = append(out, m)
 	}
 	return out
 }

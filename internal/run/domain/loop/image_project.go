@@ -62,10 +62,14 @@ type ImageProjectionInput struct {
 	// DisableReadHint suppresses Read("attachment:/...") hints on folded quoted
 	// images (used by compaction summaries where tool calls are forbidden).
 	DisableReadHint bool
-	Entries         []wire.PathEntry
-	Body            []Shown
-	ImageSizes      map[string]int64
-	MissingImages   map[string]bool
+	// HasCloudPull reports whether cloud_pull is active in this run (and tool
+	// hints are enabled) so >32 MiB stored/quoted images direct the model to
+	// cloud_pull instead of dead-end omissions.
+	HasCloudPull  bool
+	Entries       []wire.PathEntry
+	Body          []Shown
+	ImageSizes    map[string]int64
+	MissingImages map[string]bool
 }
 
 // ProjectedEntry is one Body entry after Stage 1 image projection. When
@@ -167,7 +171,7 @@ func projectTextOnly(in ImageProjectionInput) ImageProjectionResult {
 				actions[pIdx] = fold
 			}
 		}
-		entries[i] = projectNode(s, n, actions, false)
+		entries[i] = projectNode(s, n, actions, false, false)
 	}
 	return ImageProjectionResult{Entries: entries}
 }
@@ -210,6 +214,7 @@ func projectAgentLazyRead(in ImageProjectionInput) ImageProjectionResult {
 		isCurrent := isCurrentUserNode(in, i, lastUserIdx, n)
 		pureInput := n.Role == wire.RoleUser && n.Origin.Run != "" && n.Origin.Run != in.CurrentRun && pureRuns[n.Origin.Run]
 		actions := make(map[int]imageAction)
+		pullHint := in.HasCloudPull && !in.DisableReadHint
 		for pIdx, p := range n.Parts {
 			img, ok := p.(wire.Image)
 			if !ok {
@@ -219,12 +224,12 @@ func projectAgentLazyRead(in ImageProjectionInput) ImageProjectionResult {
 			missing := img.Key != "" && in.MissingImages[img.Key]
 			mustInline := !in.LinksImages || n.Role == wire.RoleTool || img.Key == ""
 			act := agentImageAction(n, img, pureInput, isCurrent, mustInline, raw, missing)
-			if act == imgDegradeOversized {
+			if act == imgDegradeOversized && (!pullHint || img.Key == "") {
 				oversized++
 			}
 			actions[pIdx] = act
 		}
-		entries[i] = projectNode(s, n, actions, !in.DisableReadHint)
+		entries[i] = projectNode(s, n, actions, !in.DisableReadHint, pullHint)
 	}
 	return ImageProjectionResult{Entries: entries, OversizedCount: oversized}
 }
@@ -399,7 +404,7 @@ func projectVisionChat(in ImageProjectionInput) ImageProjectionResult {
 			continue
 		}
 		n, _ := in.Entries[s.Index].Entry.(wire.Node)
-		entries[i] = projectNode(s, n, m, false)
+		entries[i] = projectNode(s, n, m, false, false)
 	}
 	return ImageProjectionResult{Entries: entries, OversizedCount: oversized}
 }
@@ -416,8 +421,9 @@ func foldAction(o imgOcc) imageAction {
 // all stay goes out untouched: its provider Extras are bound to those
 // parts. A user or tool node is rewritten even then, to label the images
 // it keeps (labelled). quoteHint says, in the note of a quoted image that
-// folds, how to Read it.
-func projectNode(s Shown, n wire.Node, actions map[int]imageAction, quoteHint bool) ProjectedEntry {
+// folds, how to Read it; pullHint directs oversized stored/quoted images to
+// cloud_pull when active.
+func projectNode(s Shown, n wire.Node, actions map[int]imageAction, quoteHint, pullHint bool) ProjectedEntry {
 	changed := labelled(n.Role)
 	for _, a := range actions {
 		changed = changed || a != imgKeep
@@ -425,7 +431,7 @@ func projectNode(s Shown, n wire.Node, actions map[int]imageAction, quoteHint bo
 	if !changed {
 		return ProjectedEntry{Shown: s}
 	}
-	return ProjectedEntry{Shown: s, Modified: true, Node: applyImageActions(n, actions, quoteHint)}
+	return ProjectedEntry{Shown: s, Modified: true, Node: applyImageActions(n, actions, quoteHint, pullHint)}
 }
 
 // imageNodeOf is the node s shows when it holds an image.

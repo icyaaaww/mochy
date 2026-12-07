@@ -76,6 +76,16 @@ func checkImage(display string, data []byte) error {
 	return nil
 }
 
+// readFitError keeps a clean model-facing error string while preserving the
+// underlying files/domain cause for callers checking errors.Is / errors.As.
+type readFitError struct {
+	msg   string
+	cause error
+}
+
+func (e *readFitError) Error() string { return e.msg }
+func (e *readFitError) Unwrap() error { return e.cause }
+
 // fitImage delegates image fitting to files/app.FitImage with Read's own
 // 2000px / 512KB / 8000px limits and maps its errors to Read's wording.
 func fitImage(ctx context.Context, data []byte) (filesapp.FittedImage, error) {
@@ -84,12 +94,17 @@ func fitImage(ctx context.Context, data []byte) (filesapp.FittedImage, error) {
 		var pe *filesdomain.ImagePixelsError
 		switch {
 		case errors.As(err, &pe):
-			return filesapp.FittedImage{}, fmt.Errorf("image is %dx%d; the largest Read accepts is %dx%d",
-				pe.Width, pe.Height, maxImageDecodeDim, maxImageDecodeDim)
+			return filesapp.FittedImage{}, &readFitError{
+				msg:   fmt.Sprintf("image is %dx%d; the largest Read accepts is %dx%d", pe.Width, pe.Height, maxImageDecodeDim, maxImageDecodeDim),
+				cause: err,
+			}
 		case errors.Is(err, filesdomain.ErrImageDecode):
 			return filesapp.FittedImage{}, fmt.Errorf("cannot decode image: %w", err)
 		case errors.Is(err, filesdomain.ErrImageIncompressible):
-			return filesapp.FittedImage{}, errImageIncompressible
+			return filesapp.FittedImage{}, &readFitError{
+				msg:   errImageIncompressible.Error(),
+				cause: errors.Join(errImageIncompressible, err),
+			}
 		default:
 			return filesapp.FittedImage{}, err
 		}

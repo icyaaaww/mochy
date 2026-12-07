@@ -58,6 +58,7 @@ type wakePlan struct {
 	config   []byte
 	headID   inboxdomain.ItemID
 	headSeq  inboxdomain.Seq
+	isolated bool
 }
 
 // WakeOnFacts admits a wake run when the branch is idle and inbox items
@@ -123,6 +124,7 @@ func (u *Wakes) WakeOnFacts(ctx context.Context, j WakeJob, item string) error {
 			wakeHead:   plan.headID,
 			wakeSeq:    plan.headSeq,
 			wakeConfig: plan.config,
+			isolated:   plan.isolated,
 			sendMount:  sendMount,
 		})
 		if errors.Is(err, errWakeHeadChanged) {
@@ -160,6 +162,7 @@ func planWakeBatch(items []inboxdomain.Item, last *domain.Record) (wakePlan, boo
 			config:   it.Config(),
 			headID:   it.ID(),
 			headSeq:  it.Seq(),
+			isolated: true,
 		}, true
 	}
 	idxs := inboxdomain.SelectClaimableAdmission(items, 0, true)

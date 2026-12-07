@@ -36,10 +36,12 @@ var _ Space = (*filesapp.Space)(nil)
 // one transferred file (the old storage.max_file_size); Delete registers
 // delete_object, which the old deployment never turned on.
 type CloudDeps struct {
-	Space       Space
-	Clock       kernel.Clock
-	MaxFileSize int64
-	Delete      bool
+	Space        Space
+	Images       ImageStore
+	Conversation ConversationImages
+	Clock        kernel.Clock
+	MaxFileSize  int64
+	Delete       bool
 }
 
 // CloudTools returns cloud_pull, cloud_push and cloud_tree, in the file
@@ -70,9 +72,10 @@ func startsInBackground(name tool.ToolName) bool {
 }
 
 const (
-	cloudPullDesc = "Sync files from cloud storage to the active environment. Supports single files or recursive " +
-		"directories. Incremental: skips files with matching size and SHA-256 content hash. " +
-		"An environment is auto-created on first call."
+	cloudPullDesc = "Sync files from cloud storage or pull a lossless conversation attachment (attachment:/<node_id>/<n>) " +
+		"to the active environment. Cloud storage sync supports single files or recursive directories and skips files " +
+		"with matching size and SHA-256 content hash. Conversation attachments pull the lossless original file into " +
+		"/attachments (or dest) for cropping, resizing, or full-resolution inspection. An environment is auto-created on first call."
 	cloudPushDesc = "Sync files from the active environment to cloud storage. Supports single files or recursive " +
 		"directories. Incremental: skips files with matching size and SHA-256 content hash. Paths under " +
 		"/cloud/ auto-map to cloud relative paths. An environment is auto-created on first call."
@@ -115,8 +118,8 @@ func resultJSON(v any) (string, error) {
 func cloudPull(d CloudDeps) outcomeTool {
 	return outcomeTool{
 		info: info(domain.ToolCloudPull, cloudPullDesc+domain.SpillNote+domain.AutoBackgroundNote, map[string]*schema.ParameterInfo{
-			"path":                 str("cloud relative path (file or dir). Empty = sync all user files"),
-			"dest":                 str("destination directory in environment. Files are placed relative to their position under the path prefix. Default: /cloud"),
+			"path":                 str("cloud relative path (file or dir), empty to sync all user files, or an attachment:/<node_id>/<n> conversation attachment URI"),
+			"dest":                 str("destination directory in environment. Default: /cloud for cloud files, /attachments for attachment:/ URIs"),
 			domain.RunInBackground: boolean(runInBackground),
 		}),
 		traits: cloudTraits(),

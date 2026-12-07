@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"container/list"
 	"sync"
+
+	"github.com/mochyai/mochy/internal/files/domain"
 )
 
 // inlineCacheMaxBytes caps the in-process LRU of fitted inline images so
 // multi-turn conversations avoid re-decoding large historical images every
 // round while keeping memory bounded.
-const inlineCacheMaxBytes int64 = 64 << 20
+const (
+	inlineCacheMaxBytes int64 = 64 << 20
+	inlineCacheErrCost  int64 = 128
+)
 
 type inlineCacheKey struct {
 	key       string
@@ -19,8 +24,9 @@ type inlineCacheKey struct {
 
 type inlineCacheEntry struct {
 	k    inlineCacheKey
-	data []byte
-	mime string
+	img  FittedImage
+	err  error
+	cost int64
 }
 
 type inlineCache struct {
@@ -39,44 +45,56 @@ func newInlineCache(limit int64) *inlineCache {
 	}
 }
 
-func (c *inlineCache) get(k inlineCacheKey) ([]byte, string, bool) {
+func (c *inlineCache) get(k inlineCacheKey) (FittedImage, error, bool) {
 	if c == nil {
-		return nil, "", false
+		return FittedImage{}, nil, false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	el, ok := c.items[k]
 	if !ok {
-		return nil, "", false
+		return FittedImage{}, nil, false
 	}
 	c.order.MoveToFront(el)
 	e := el.Value.(*inlineCacheEntry)
-	return e.data, e.mime, true
+	return e.img, e.err, true
 }
 
-func (c *inlineCache) put(k inlineCacheKey, data []byte, mime string) {
+func (c *inlineCache) put(k inlineCacheKey, img FittedImage) {
 	if c == nil || c.limit <= 0 {
 		return
 	}
-	sz := int64(len(data))
+	sz := int64(len(img.Data))
 	if sz <= 0 || sz > c.limit {
 		return
 	}
-	if cap(data) > len(data) {
-		data = bytes.Clone(data)
+	if cap(img.Data) > len(img.Data) {
+		img.Data = bytes.Clone(img.Data)
 	}
+	c.store(inlineCacheEntry{k: k, img: img, cost: sz})
+}
+
+func (c *inlineCache) putErr(k inlineCacheKey, err error) {
+	if c == nil || c.limit <= 0 || !domain.IsFitLimitError(err) {
+		return
+	}
+	c.store(inlineCacheEntry{k: k, err: err, cost: inlineCacheErrCost})
+}
+
+func (c *inlineCache) store(next inlineCacheEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if el, ok := c.items[k]; ok {
+	if el, ok := c.items[next.k]; ok {
 		e := el.Value.(*inlineCacheEntry)
-		c.used -= int64(len(e.data))
-		e.data, e.mime = data, mime
-		c.used += sz
+		c.used -= e.cost
+		*e = next
+		c.used += next.cost
 		c.order.MoveToFront(el)
 	} else {
-		el := c.order.PushFront(&inlineCacheEntry{k: k, data: data, mime: mime})
-		c.items[k] = el
-		c.used += sz
+		e := next
+		el := c.order.PushFront(&e)
+		c.items[next.k] = el
+		c.used += next.cost
 	}
 	for c.used > c.limit {
 		back := c.order.Back()
@@ -86,6 +104,6 @@ func (c *inlineCache) put(k inlineCacheKey, data []byte, mime string) {
 		e := back.Value.(*inlineCacheEntry)
 		c.order.Remove(back)
 		delete(c.items, e.k)
-		c.used -= int64(len(e.data))
+		c.used -= e.cost
 	}
 }

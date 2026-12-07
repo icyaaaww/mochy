@@ -102,7 +102,8 @@ func (s Stores) inputNodes(ctx context.Context, l *actapp.Listing, p AdmissionPl
 	}
 	var items []inboxdomain.Item
 	var err error
-	if p.PureImage {
+	isolated := p.Isolated || p.PureImage
+	if isolated {
 		if p.Message != nil || r.Kind != domain.KindWake {
 			return nodes, nil
 		}
@@ -119,12 +120,12 @@ func (s Stores) inputNodes(ctx context.Context, l *actapp.Listing, p AdmissionPl
 	}
 	if r.Kind == domain.KindWake {
 		if len(items) == 0 {
-			if p.PureImage {
+			if isolated {
 				return nil, errWakeHeadChanged
 			}
 			return nil, errWakeNothingClaimed
 		}
-		if p.PureImage && items[0].Kind() != inboxdomain.Turn {
+		if isolated && items[0].Kind() != inboxdomain.Turn {
 			return nil, errWakeHeadChanged
 		}
 		if p.WakeHead != "" && (items[0].ID() != p.WakeHead || items[0].Seq() != p.WakeSeq) {

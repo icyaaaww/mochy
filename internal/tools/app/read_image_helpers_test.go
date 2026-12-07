@@ -62,6 +62,14 @@ func (f *imageFiles) Stat(ctx context.Context, o kernel.OwnerID, key string) (fi
 	return filesapp.ObjectMeta{Key: key, MediaType: mime, Size: int64(len(b))}, err
 }
 
+func (f *imageFiles) Open(ctx context.Context, o kernel.OwnerID, key string) (filesapp.ObjectMeta, io.ReadCloser, error) {
+	b, mime, err := f.ReadBounded(ctx, o, key, math.MaxInt64)
+	if err != nil {
+		return filesapp.ObjectMeta{}, nil, err
+	}
+	return filesapp.ObjectMeta{Key: key, MediaType: mime, Size: int64(len(b)), Hash: filesdomain.HashOf(b)}, io.NopCloser(bytes.NewReader(b)), nil
+}
+
 func newImageSession(t *testing.T) (*session, *imageFiles) {
 	t.Helper()
 	files := &imageFiles{stored: map[string][]byte{}, mimes: map[string]string{}}

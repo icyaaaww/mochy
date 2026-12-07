@@ -12,6 +12,7 @@ import (
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/runevent"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
 // runAgent builds a fresh ChatModelAgent over plan's compiled CAS tool
@@ -97,10 +98,15 @@ func (a *attempt) runAgent(ctx context.Context, plan *domain.CompiledPlan) error
 // callSpec is a model call of the attempt for purpose: the run's model,
 // lineage and lease, its retries and switches announced on the stream.
 func (a *attempt) callSpec(purpose string) modelapp.CallSpec {
+	pullHint := ""
+	if purpose != PurposeCompaction && !a.isPureImage() && a.hasCloudPull() {
+		pullHint = fmt.Sprintf("use %s with the attachment:/ URI above to inspect or crop the lossless original", toolsdomain.ToolCloudPull)
+	}
 	return modelapp.CallSpec{Owner: a.spec.Owner, Tree: a.spec.Tree, Branch: a.spec.Branch,
 		Run: a.spec.Run, Root: a.spec.RootRun, Parent: a.spec.ParentRun, RunExec: a.spec.Exec, Lease: a.spec.Lease,
 		Admit: a.spec.AdmitKey, Purpose: purpose, Model: modeldomain.ModelID(a.spec.Config.Model),
-		Thinking: a.spec.Config.Thinking, AllowSalvage: purpose == PurposeRun, ImageParams: a.spec.Config.ImageParams, Notices: a}
+		Thinking: a.spec.Config.Thinking, AllowSalvage: purpose == PurposeRun, ImageParams: a.spec.Config.ImageParams,
+		AttachmentPullHint: pullHint, SuppressImageNotes: purpose == PurposeCompaction, Notices: a}
 }
 
 func drain(s *schema.StreamReader[*schema.Message]) {

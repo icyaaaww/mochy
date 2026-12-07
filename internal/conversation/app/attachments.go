@@ -37,6 +37,31 @@ func (s *Service) ResolveAttachment(ctx context.Context, owner kernel.OwnerID, b
 	return img, err
 }
 
+// StoredAttachment is a stored conversation attachment (image or file) resolved
+// on a branch path. For a scaled image copy whose SourceRef points to the root
+// original, Key and Mime refer to that root original.
+type StoredAttachment struct {
+	Key  string
+	Name string
+	Mime string
+}
+
+// ResolveStoredAttachment resolves any stored conversation attachment (image or
+// file) named by {node, idx} on branch's path, enforcing owner and ancestor
+// visibility. Scaled image copies resolve one hop to their root original.
+func (s *Service) ResolveStoredAttachment(ctx context.Context, owner kernel.OwnerID, branch kernel.BranchID, node kernel.NodeID, idx int) (StoredAttachment, error) {
+	var out StoredAttachment
+	err := s.view.View(ctx, func(ctx context.Context, r Reads) error {
+		p, err := ownedPath(ctx, r.Branches(), owner, branch)
+		if err != nil {
+			return err
+		}
+		out, err = p.storedAttachment(ctx, resourceuri.AttachmentRef{Node: node, Index: idx})
+		return err
+	})
+	return out, err
+}
+
 // ResolvedAttachment is one reference ResolveAttachments found: the image
 // and its wire.ImageOriginKey, a copy's original looked up on the same
 // path.
@@ -262,6 +287,41 @@ func (p *pathNodes) image(ctx context.Context, ref resourceuri.AttachmentRef) (w
 		return wire.Image{}, ErrImageNotFound
 	}
 	return storedImage(n.Parts, ref.Index)
+}
+
+// storedAttachment resolves any stored image or file attachment on the path,
+// tracing a scaled image copy one hop back to its root original.
+func (p *pathNodes) storedAttachment(ctx context.Context, ref resourceuri.AttachmentRef) (StoredAttachment, error) {
+	if !ref.Valid() {
+		return StoredAttachment{}, ErrImageNotFound
+	}
+	n, err := p.node(ctx, ref.Node)
+	if err != nil {
+		return StoredAttachment{}, err
+	}
+	if n == nil {
+		return StoredAttachment{}, ErrImageNotFound
+	}
+	part, _ := wire.AttachmentAt(n.Parts, ref.Index)
+	switch v := part.(type) {
+	case wire.File:
+		if v.Key != "" {
+			return StoredAttachment{Key: v.Key, Name: v.Name, Mime: v.Mime}, nil
+		}
+	case wire.Image:
+		if v.Key == "" {
+			break
+		}
+		if !v.SourceRef.IsZero() {
+			orig, oerr := p.image(ctx, v.SourceRef)
+			if oerr != nil {
+				return StoredAttachment{}, oerr
+			}
+			return StoredAttachment{Key: orig.Key, Mime: orig.Mime}, nil
+		}
+		return StoredAttachment{Key: v.Key, Mime: v.Mime}, nil
+	}
+	return StoredAttachment{}, ErrImageNotFound
 }
 
 // storedImage is the stored image attachment idx of parts is; a file there

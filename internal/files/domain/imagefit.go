@@ -1,6 +1,9 @@
 package domain
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // Image fitting and inlining limits shared across files, tools, model and run.
 //
@@ -59,3 +62,13 @@ func (e *ImagePixelsError) Error() string {
 }
 
 func (e *ImagePixelsError) Unwrap() error { return ErrImagePixelsTooLarge }
+
+// IsFitLimitError reports whether err is a deterministic inline-image fitting
+// limit failure (source byte cap, decode pixel/side cap, or incompressible).
+// Transient I/O, cancellation, decode corruption, and authorization errors
+// return false.
+func IsFitLimitError(err error) bool {
+	return errors.Is(err, ErrTooLarge) ||
+		errors.Is(err, ErrImagePixelsTooLarge) ||
+		errors.Is(err, ErrImageIncompressible)
+}

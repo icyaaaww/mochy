@@ -37,9 +37,14 @@ func IsCloudTool(name string) bool {
 // whenever it had an object store.
 const GroupS3 = "s3"
 
-// CloudDir is where cloud_pull puts files and the prefix cloud_push takes
-// off a path to name its cloud destination.
-const CloudDir = "/cloud"
+// CloudDir is where cloud_pull puts cloud space files and the prefix cloud_push
+// takes off a path to name its cloud destination. AttachmentsDir is the default
+// destination for conversation attachments pulled via attachment:/ references
+// so cloud_push /cloud never uploads conversation attachments to cloud space.
+const (
+	CloudDir       = "/cloud"
+	AttachmentsDir = "/attachments"
+)
 
 // MaxTreeLines bounds cloud_tree's tree, so a huge space stays usable as
 // a tool result.

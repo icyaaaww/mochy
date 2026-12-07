@@ -55,7 +55,13 @@ func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, 
 	tools := toolsapp.GeneralTools(toolsapp.GeneralDeps{Images: s.Files.Keys, CloudSpace: cloudSpace, Conversation: s.Conv,
 		Sessions: bg, Reads: bg, Worlds: s.Worlds, Clock: s.Clock, TaskStopper: monitortool.Stopper{Svc: s.Monitor}})
 	if !opt.DisableCloudSpace {
-		tools = append(tools, toolsapp.CloudTools(toolsapp.CloudDeps{Space: s.Files.Space, Clock: s.Clock, MaxFileSize: plan.Cfg.MaxFileSize})...)
+		tools = append(tools, toolsapp.CloudTools(toolsapp.CloudDeps{
+			Space:        s.Files.Space,
+			Images:       s.Files.Keys,
+			Conversation: s.Conv,
+			Clock:        s.Clock,
+			MaxFileSize:  plan.Cfg.MaxFileSize,
+		})...)
 	}
 	tools = append(tools, toolsapp.NewWebTools(s.Web)...)
 	reads := runapp.SessionReads{DB: s.DB, Exec: s.Exec, Inbox: s.InboxSvc, Activity: actapp.NewGetSessions(s.Activity.SessionEntries), Conversation: s.Conv}

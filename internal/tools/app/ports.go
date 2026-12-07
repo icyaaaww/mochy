@@ -70,6 +70,7 @@ type ImageStore interface {
 	PutImage(ctx context.Context, owner kernel.OwnerID, mime string, r io.Reader) (string, error)
 	ReadBounded(ctx context.Context, owner kernel.OwnerID, key string, limit int64) ([]byte, string, error)
 	Stat(ctx context.Context, owner kernel.OwnerID, key string) (filesapp.ObjectMeta, error)
+	Open(ctx context.Context, owner kernel.OwnerID, key string) (filesapp.ObjectMeta, io.ReadCloser, error)
 }
 
 // CloudSpace is the owner's file space as Read, Write, Edit and Glob reach
@@ -93,6 +94,7 @@ type CloudSpace interface {
 // satisfies it.
 type ConversationImages interface {
 	ResolveAttachment(ctx context.Context, owner kernel.OwnerID, branch kernel.BranchID, node kernel.NodeID, idx int) (wire.Image, error)
+	ResolveStoredAttachment(ctx context.Context, owner kernel.OwnerID, branch kernel.BranchID, node kernel.NodeID, idx int) (convapp.StoredAttachment, error)
 }
 
 // ImageModelRunner invokes an image-capable model through model routing.

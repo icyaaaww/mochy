@@ -222,7 +222,7 @@ func (s Stores) queueTurn(ctx context.Context, l *actapp.Listing, p AdmissionPla
 			}
 		}
 	}
-	body.Isolated = p.PureImage
+	body.Isolated = p.Isolated || p.PureImage
 	mode := p.Mode
 	if mode == "" {
 		mode = inboxdomain.NextCall

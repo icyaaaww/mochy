@@ -104,13 +104,39 @@ func (k *Keys) Read(ctx context.Context, owner kernel.OwnerID, key string) ([]by
 	return k.ReadBounded(ctx, owner, key, MaxInlineBytes)
 }
 
+// Open verifies owner's access to key (committing any staged upload) and opens
+// its underlying blob as a stream without reading it into memory. For legacy
+// unrecorded keys whose ObjectMeta lacks Size or MediaType, those fields are
+// populated from the blob store's info.
+func (k *Keys) Open(ctx context.Context, owner kernel.OwnerID, key string) (ObjectMeta, io.ReadCloser, error) {
+	m, err := k.access(ctx, owner, key)
+	if err != nil {
+		return ObjectMeta{}, nil, forbidden(err)
+	}
+	rc, info, err := openInfo(ctx, k.blobs, key, 0, blob.Whole.Length, k.cfg.policy.ReadDeadline)
+	if err != nil {
+		return ObjectMeta{}, nil, forbidden(err)
+	}
+	if m.Size <= 0 {
+		m.Size = info.Size
+	}
+	if m.MediaType == "" {
+		m.MediaType = info.ContentType
+	}
+	if m.Key == "" {
+		m.Key = key
+	}
+	return m, rc, nil
+}
+
 // ReadForInline reads an owner's image attachment for inline model delivery,
 // fitting it within maxBytes when it exceeds passthrough bounds and is at most
 // domain.MaxFitSourceBytes. Pure-image reference calls (pureImage=true) use
 // PureImageFitLimits so model byte caps apply without chat's 8000px/3072^2
-// caps. Returned MIME is the actual MIME of the fitted bytes. Fitted results
-// are cached in an in-process LRU keyed by (key, maxBytes, pureImage).
-func (k *Keys) ReadForInline(ctx context.Context, owner kernel.OwnerID, key string, maxBytes int64, pureImage bool) ([]byte, string, error) {
+// caps. Fitted results (with dimensions and passthrough state) and
+// deterministic fit-limit failures are cached in an in-process LRU keyed by
+// (key, maxBytes, pureImage); owner access is always checked before cache use.
+func (k *Keys) ReadForInline(ctx context.Context, owner kernel.OwnerID, key string, maxBytes int64, pureImage bool) (FittedImage, error) {
 	if maxBytes <= 0 {
 		if pureImage {
 			maxBytes = domain.MaxInlineBytes
@@ -120,30 +146,34 @@ func (k *Keys) ReadForInline(ctx context.Context, owner kernel.OwnerID, key stri
 	}
 	m, err := k.access(ctx, owner, key)
 	if err != nil {
-		return nil, "", forbidden(err)
+		return FittedImage{}, forbidden(err)
 	}
 	if m.Size > domain.MaxFitSourceBytes {
-		return nil, "", &domain.ImageTooLargeError{Size: m.Size, Limit: domain.MaxFitSourceBytes}
+		return FittedImage{}, &domain.ImageTooLargeError{Size: m.Size, Limit: domain.MaxFitSourceBytes}
 	}
 	ck := inlineCacheKey{key: key, maxBytes: maxBytes, pureImage: pureImage}
-	if data, mime, ok := k.fitCache.get(ck); ok {
-		return data, mime, nil
+	if cached, cerr, ok := k.fitCache.get(ck); ok {
+		return cached, cerr
 	}
 	rc, info, err := openInfo(ctx, k.blobs, key, 0, blob.Whole.Length, k.cfg.policy.ReadDeadline)
 	if err != nil {
-		return nil, "", forbidden(err)
+		return FittedImage{}, forbidden(err)
 	}
 	if info.Size > domain.MaxFitSourceBytes {
 		_ = rc.Close()
-		return nil, "", &domain.ImageTooLargeError{Size: info.Size, Limit: domain.MaxFitSourceBytes}
+		tooLarge := &domain.ImageTooLargeError{Size: info.Size, Limit: domain.MaxFitSourceBytes}
+		k.fitCache.putErr(ck, tooLarge)
+		return FittedImage{}, tooLarge
 	}
 	raw, err := io.ReadAll(io.LimitReader(rc, domain.MaxFitSourceBytes+1))
 	_ = rc.Close()
 	if err != nil {
-		return nil, "", err
+		return FittedImage{}, err
 	}
 	if int64(len(raw)) > domain.MaxFitSourceBytes {
-		return nil, "", &domain.ImageTooLargeError{Size: 0, Limit: domain.MaxFitSourceBytes}
+		tooLarge := &domain.ImageTooLargeError{Size: 0, Limit: domain.MaxFitSourceBytes}
+		k.fitCache.putErr(ck, tooLarge)
+		return FittedImage{}, tooLarge
 	}
 	limits := InlineFitLimits(maxBytes)
 	if pureImage {
@@ -151,10 +181,11 @@ func (k *Keys) ReadForInline(ctx context.Context, owner kernel.OwnerID, key stri
 	}
 	fitted, err := FitImage(ctx, raw, limits)
 	if err != nil {
-		return nil, "", err
+		k.fitCache.putErr(ck, err)
+		return FittedImage{}, err
 	}
-	k.fitCache.put(ck, fitted.Data, fitted.MIME)
-	return fitted.Data, fitted.MIME, nil
+	k.fitCache.put(ck, fitted)
+	return fitted, nil
 }
 
 // ProbeImage opens the owner's image attachment as a stream and verifies its

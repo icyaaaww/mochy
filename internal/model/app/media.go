@@ -151,7 +151,16 @@ type mediaCacheKey struct {
 	pureImage bool
 }
 
-type inlined struct{ b64, mime string }
+type inlined struct {
+	b64        string
+	mime       string
+	width      int
+	height     int
+	origWidth  int
+	origHeight int
+	resized    bool
+	err        error
+}
 
 func (s *mediaState) refuse(ch domain.ChannelID) {
 	s.mu.Lock()
@@ -194,7 +203,8 @@ func (c *call) readFile(ctx context.Context, key string) (inlined, error) {
 }
 
 // readImage returns an image attachment fitted for inline delivery as base64
-// along with its actual output MIME, reading/fitting it at most once per call.
+// along with its actual output MIME and dimensions, reading/fitting it at most
+// once per call. Deterministic fit-limit errors are also remembered per call.
 func (c *call) readImage(ctx context.Context, key string, maxBytes int64, pureImage bool) (inlined, error) {
 	ck := mediaCacheKey{key: key, maxBytes: maxBytes, pureImage: pureImage}
 	s := &c.media
@@ -202,13 +212,29 @@ func (c *call) readImage(ctx context.Context, key string, maxBytes int64, pureIm
 	v, ok := s.data[ck]
 	s.mu.Unlock()
 	if ok {
-		return v, nil
+		return v, v.err
 	}
-	data, mime, err := c.r.images.ReadForInline(ctx, c.spec.Owner, key, maxBytes, pureImage)
+	fitted, err := c.r.images.ReadForInline(ctx, c.spec.Owner, key, maxBytes, pureImage)
 	if err != nil {
+		if filesdomain.IsFitLimitError(err) {
+			s.mu.Lock()
+			if s.data == nil {
+				s.data = map[mediaCacheKey]inlined{}
+			}
+			s.data[ck] = inlined{err: err}
+			s.mu.Unlock()
+		}
 		return inlined{}, err
 	}
-	v = inlined{b64: base64.StdEncoding.EncodeToString(data), mime: mime}
+	v = inlined{
+		b64:        base64.StdEncoding.EncodeToString(fitted.Data),
+		mime:       fitted.MIME,
+		width:      fitted.Width,
+		height:     fitted.Height,
+		origWidth:  fitted.OrigWidth,
+		origHeight: fitted.OrigHeight,
+		resized:    fitted.Resized(),
+	}
 	s.mu.Lock()
 	if s.data == nil {
 		s.data = map[mediaCacheKey]inlined{}
@@ -248,19 +274,50 @@ func (c *call) prepare(ctx context.Context, cand domain.Candidate, input []*sche
 	inline := mustInline || cand.InlineImages
 	maxBytes := c.inlineImageBudget()
 	out = shapeForModel(input)
+	lastUserIdx := -1
+	for i := len(out) - 1; i >= 0; i-- {
+		if out[i].Role == schema.User && !msg.IsInputNotice(out[i]) {
+			lastUserIdx = i
+			break
+		}
+	}
+	suppressNotes := pureImage || c.spec.SuppressImageNotes
+	pullHint := ""
+	if !suppressNotes && c.caps.ToolsSupported() {
+		pullHint = c.spec.AttachmentPullHint
+	}
 	copied := false
 	for i, m := range out {
+		notice := msg.IsInputNotice(m)
 		if !needsMedia(m) {
+			if notice {
+				if !copied {
+					out, copied = slices.Clone(out), true
+				}
+				out[i] = msg.ClearInputNotice(m)
+			}
 			continue
 		}
 		if !copied {
 			out, copied = slices.Clone(out), true
 		}
+		if notice {
+			m = msg.ClearInputNotice(m)
+		}
 		if m.Role == schema.Tool {
 			out[i] = c.toolShape(ctx, m, maxBytes)
 			continue
 		}
-		u := &userMedia{c: c, mustInline: mustInline, inline: inline, maxBytes: maxBytes, pureImage: pureImage}
+		u := &userMedia{
+			c:             c,
+			mustInline:    mustInline,
+			inline:        inline,
+			maxBytes:      maxBytes,
+			pureImage:     pureImage,
+			suppressNotes: suppressNotes,
+			pullHint:      pullHint,
+			historical:    i < lastUserIdx,
+		}
 		if out[i], err = rewrite(ctx, m, u); err != nil {
 			return nil, false, err
 		}
@@ -277,12 +334,15 @@ func (r *Router) linksImages(cand domain.Candidate) bool {
 }
 
 type userMedia struct {
-	c          *call
-	mustInline bool
-	inline     bool
-	maxBytes   int64
-	pureImage  bool
-	linked     bool
+	c             *call
+	mustInline    bool
+	inline        bool
+	maxBytes      int64
+	pureImage     bool
+	suppressNotes bool
+	pullHint      string
+	historical    bool
+	linked        bool
 }
 
 func isDefinitiveLocalImageErr(err error) bool {
@@ -292,16 +352,71 @@ func isDefinitiveLocalImageErr(err error) bool {
 		errors.Is(err, filesdomain.ErrImageDecode)
 }
 
+func fitLimitReason(err error) string {
+	var tooLarge *filesdomain.ImageTooLargeError
+	var pixErr *filesdomain.ImagePixelsError
+	switch {
+	case errors.As(err, &tooLarge):
+		if tooLarge.Limit > 0 {
+			return fmt.Sprintf("exceeds %s inline image limit", formatImageSize(tooLarge.Limit))
+		}
+		return "exceeds inline image size limit"
+	case errors.Is(err, filesdomain.ErrTooLarge):
+		return fmt.Sprintf("exceeds %s inline image limit", formatImageSize(filesdomain.MaxFitSourceBytes))
+	case errors.As(err, &pixErr):
+		if pixErr.MaxDim > 0 {
+			return fmt.Sprintf("dimensions %dx%d exceed %dpx inline limit", pixErr.Width, pixErr.Height, pixErr.MaxDim)
+		}
+		return fmt.Sprintf("dimensions %dx%d exceed inline pixel limit", pixErr.Width, pixErr.Height)
+	case errors.Is(err, filesdomain.ErrImagePixelsTooLarge):
+		return "exceeds inline pixel limit"
+	case errors.Is(err, filesdomain.ErrImageIncompressible):
+		return "could not be compressed within inline byte limit"
+	default:
+		return "cannot be sent inline"
+	}
+}
+
+func resizedImageNote(v inlined, pullHint string) string {
+	if !v.resized {
+		return ""
+	}
+	if pullHint != "" {
+		return fmt.Sprintf("[image resized for delivery: original %dx%d -> %dx%d; %s]",
+			v.origWidth, v.origHeight, v.width, v.height, pullHint)
+	}
+	return fmt.Sprintf("[image resized for delivery: original %dx%d -> %dx%d]",
+		v.origWidth, v.origHeight, v.width, v.height)
+}
+
 // resolveImage resolves one stored image part (key) into inline fitted bytes or
-// a signed URL. Any unresolvable image returns *ImageUndeliverable.
-func (u *userMedia) resolveImage(ctx context.Context, p *schema.MessagePartCommon, key string, index int) error {
+// a signed URL. When allowUserNotes is true (non-pure-image user input), it
+// also returns an optional resize note or degrades fit-limit failures into an
+// explanatory omission note when pullHint is set (or for historical over-pixel
+// images) so large images do not interrupt or lock a branch.
+func (u *userMedia) resolveImage(ctx context.Context, p *schema.MessagePartCommon, key string, index int, allowUserNotes bool) (note string, omitted bool, err error) {
+	handleFitErr := func(rerr error) (string, bool, error) {
+		if allowUserNotes && !u.pureImage && filesdomain.IsFitLimitError(rerr) {
+			if u.pullHint != "" {
+				return fmt.Sprintf("[image omitted: %s; %s]", fitLimitReason(rerr), u.pullHint), true, nil
+			}
+			if u.historical && errors.Is(rerr, filesdomain.ErrImagePixelsTooLarge) {
+				return fmt.Sprintf("[image omitted: %s]", fitLimitReason(rerr)), true, nil
+			}
+		}
+		return "", false, wrapImageUndeliverable(ctx, index, u.maxBytes, rerr)
+	}
 	var rerr error
 	if u.inline {
-		if rerr = u.inlineImagePart(ctx, p, key); rerr == nil {
-			return nil
+		var v inlined
+		if v, rerr = u.inlineImagePart(ctx, p, key); rerr == nil {
+			if allowUserNotes && !u.suppressNotes {
+				return resizedImageNote(v, u.pullHint), false, nil
+			}
+			return "", false, nil
 		}
-		if u.mustInline || isDefinitiveLocalImageErr(rerr) {
-			return wrapImageUndeliverable(ctx, index, u.maxBytes, rerr)
+		if u.mustInline || isDefinitiveLocalImageErr(rerr) || (u.pullHint != "" && errors.Is(rerr, filesdomain.ErrImagePixelsTooLarge)) {
+			return handleFitErr(rerr)
 		}
 		// Channel merely preferred InlineImages on a link-capable route and
 		// inline delivery hit a size/fit limit or transient read error: fall
@@ -309,49 +424,53 @@ func (u *userMedia) resolveImage(ctx context.Context, p *schema.MessagePartCommo
 		url, serr := u.c.r.images.SignedURL(ctx, u.c.spec.Owner, key, signedURLTTL)
 		if serr == nil {
 			p.URL, u.linked = &url, true
-			return nil
+			return "", false, nil
 		}
-		return wrapImageUndeliverable(ctx, index, u.maxBytes, rerr)
+		return handleFitErr(rerr)
 	}
 	url, err := u.c.r.images.SignedURL(ctx, u.c.spec.Owner, key, signedURLTTL)
 	if err == nil {
 		p.URL, u.linked = &url, true
-		return nil
+		return "", false, nil
 	}
-	if rerr = u.inlineImagePart(ctx, p, key); rerr != nil {
-		return wrapImageUndeliverable(ctx, index, u.maxBytes, rerr)
+	var v inlined
+	if v, rerr = u.inlineImagePart(ctx, p, key); rerr != nil {
+		return handleFitErr(rerr)
 	}
-	return nil
+	if allowUserNotes && !u.suppressNotes {
+		return resizedImageNote(v, u.pullHint), false, nil
+	}
+	return "", false, nil
 }
 
 // fitBareBase64 validates and fits a bare base64 image without allocating past
 // MaxFitSourceBytes and canonicalizes non-standard (URL-safe/unpadded/data-URI)
 // encodings into standard padded base64 for downstream protocol encoders.
-func fitBareBase64(ctx context.Context, rawIn string, maxBytes int64, pureImage bool, index int) (string, string, error) {
+func fitBareBase64(ctx context.Context, rawIn string, maxBytes int64, pureImage bool, index int) (inlined, error) {
 	rawB64 := strings.TrimSpace(rawIn)
 	hasPrefix := false
 	if strings.HasPrefix(rawB64, "data:") {
 		_, data, ok := strings.Cut(rawB64, ",")
 		if !ok {
-			return "", "", &ImageUndeliverable{Index: index, Reason: ImageReasonDecodeFailed}
+			return inlined{}, &ImageUndeliverable{Index: index, Reason: ImageReasonDecodeFailed}
 		}
 		rawB64 = data
 		hasPrefix = true
 	}
 	if rawB64 == "" {
-		return "", "", &ImageUndeliverable{Index: index, Reason: ImageReasonDecodeFailed}
+		return inlined{}, &ImageUndeliverable{Index: index, Reason: ImageReasonDecodeFailed}
 	}
 	// Bound decoded size before allocating the decoded byte slice.
 	est := base64UpperBound(rawB64)
 	if est > filesdomain.MaxFitSourceBytes {
-		return "", "", &ImageUndeliverable{Index: index, Reason: ImageReasonTooLarge, Size: est, Limit: filesdomain.MaxFitSourceBytes}
+		return inlined{}, &ImageUndeliverable{Index: index, Reason: ImageReasonTooLarge, Size: est, Limit: filesdomain.MaxFitSourceBytes}
 	}
 	raw, err := kernel.DecodeBase64(rawB64)
 	if err != nil || len(raw) == 0 {
-		return "", "", &ImageUndeliverable{Index: index, Reason: ImageReasonDecodeFailed}
+		return inlined{}, &ImageUndeliverable{Index: index, Reason: ImageReasonDecodeFailed}
 	}
 	if int64(len(raw)) > filesdomain.MaxFitSourceBytes {
-		return "", "", &ImageUndeliverable{Index: index, Reason: ImageReasonTooLarge, Size: int64(len(raw)), Limit: filesdomain.MaxFitSourceBytes}
+		return inlined{}, &ImageUndeliverable{Index: index, Reason: ImageReasonTooLarge, Size: int64(len(raw)), Limit: filesdomain.MaxFitSourceBytes}
 	}
 	limits := filesapp.InlineFitLimits(maxBytes)
 	if pureImage {
@@ -359,12 +478,21 @@ func fitBareBase64(ctx context.Context, rawIn string, maxBytes int64, pureImage 
 	}
 	fitted, err := filesapp.FitImage(ctx, raw, limits)
 	if err != nil {
-		return "", "", wrapImageUndeliverable(ctx, index, maxBytes, err)
+		return inlined{}, wrapImageUndeliverable(ctx, index, maxBytes, err)
 	}
+	b64 := rawB64
 	if !fitted.Passthrough || hasPrefix || !isStdBase64(rawB64) {
-		return base64.StdEncoding.EncodeToString(fitted.Data), fitted.MIME, nil
+		b64 = base64.StdEncoding.EncodeToString(fitted.Data)
 	}
-	return rawB64, fitted.MIME, nil
+	return inlined{
+		b64:        b64,
+		mime:       fitted.MIME,
+		width:      fitted.Width,
+		height:     fitted.Height,
+		origWidth:  fitted.OrigWidth,
+		origHeight: fitted.OrigHeight,
+		resized:    fitted.Resized(),
+	}, nil
 }
 
 func base64UpperBound(s string) int64 {
@@ -387,20 +515,25 @@ func isStdBase64(s string) bool {
 }
 
 // resolveBareBase64 validates and fits an inline base64 image that has no blob
-// key so it cannot bypass fitting or pixel/format validation.
-func (u *userMedia) resolveBareBase64(ctx context.Context, p *schema.MessagePartCommon, index int) error {
+// key so it cannot bypass fitting or pixel/format validation. Because bare
+// base64 images have no attachment URI, any resize note omits pullHint.
+func (u *userMedia) resolveBareBase64(ctx context.Context, p *schema.MessagePartCommon, index int, allowUserNotes bool) (string, error) {
 	rawIn := ""
 	if p.Base64Data != nil {
 		rawIn = *p.Base64Data
 	}
-	b64, mime, err := fitBareBase64(ctx, rawIn, u.maxBytes, u.pureImage, index)
+	v, err := fitBareBase64(ctx, rawIn, u.maxBytes, u.pureImage, index)
 	if err != nil {
-		return err
+		return "", err
 	}
+	b64 := v.b64
 	p.Base64Data = &b64
 	p.URL = nil
-	p.MIMEType = mime
-	return nil
+	p.MIMEType = v.mime
+	if allowUserNotes && !u.suppressNotes {
+		return resizedImageNote(v, ""), nil
+	}
+	return "", nil
 }
 
 // resolveFile preserves the existing non-image file attachment contract using
@@ -433,12 +566,13 @@ func (u *userMedia) placeFile(ctx context.Context, p *schema.MessagePartCommon, 
 	return nil
 }
 
-func (u *userMedia) inlineImagePart(ctx context.Context, p *schema.MessagePartCommon, key string) error {
+func (u *userMedia) inlineImagePart(ctx context.Context, p *schema.MessagePartCommon, key string) (inlined, error) {
 	v, err := u.c.readImage(ctx, key, u.maxBytes, u.pureImage)
 	if err == nil {
-		p.URL, p.Base64Data, p.MIMEType = nil, &v.b64, v.mime
+		b64 := v.b64
+		p.URL, p.Base64Data, p.MIMEType = nil, &b64, v.mime
 	}
-	return err
+	return v, err
 }
 
 func (u *userMedia) inlineFilePart(ctx context.Context, p *schema.MessagePartCommon, key string) error {
@@ -471,14 +605,15 @@ func (c *call) toolShape(ctx context.Context, m *schema.Message, maxBytes int64)
 			key, ok := msg.InputBlobKey(p)
 			if !ok {
 				if p.Image.Base64Data != nil {
-					b64, mime, err := fitBareBase64(ctx, *p.Image.Base64Data, maxBytes, false, len(images)+1)
+					v, err := fitBareBase64(ctx, *p.Image.Base64Data, maxBytes, false, len(images)+1)
 					if err != nil {
 						text.WriteString(textImageLost)
 						continue
 					}
+					b64 := v.b64
 					images = append(images, schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL,
 						Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{
-							Base64Data: &b64, MIMEType: mime}}})
+							Base64Data: &b64, MIMEType: v.mime}}})
 					continue
 				}
 				images = append(images, p)
@@ -534,42 +669,64 @@ func needsMedia(m *schema.Message) bool {
 
 // rewrite copies m deep enough that u may resolve its media parts, clearing
 // internal blob keys on both input and output parts before resolving so they
-// can never leak to an upstream model.
+// can never leak to an upstream model. For user input messages, a fresh parts
+// slice is built so downscale notes or pullable omissions preserve part order
+// without mutating m across retries.
 func rewrite(ctx context.Context, m *schema.Message, u *userMedia) (*schema.Message, error) {
 	c := *m
 	if len(m.UserInputMultiContent) > 0 {
-		c.UserInputMultiContent = slices.Clone(m.UserInputMultiContent)
+		allowUserNotes := m.Role == schema.User
+		parts := make([]schema.MessageInputPart, 0, len(m.UserInputMultiContent))
 		imgIdx := 0
-		for i := range c.UserInputMultiContent {
-			p := &c.UserInputMultiContent[i]
+		for _, orig := range m.UserInputMultiContent {
+			p := orig
 			if p.Image != nil {
 				imgIdx++
 			}
-			key, hasKey := msg.InputBlobKey(*p)
+			key, hasKey := msg.InputBlobKey(p)
 			if hasKey {
-				msg.ClearInputBlobKey(p)
+				msg.ClearInputBlobKey(&p)
 				if p.Image != nil {
 					img := *p.Image
-					if err := u.resolveImage(ctx, &img.MessagePartCommon, key, imgIdx); err != nil {
+					note, omitted, err := u.resolveImage(ctx, &img.MessagePartCommon, key, imgIdx, allowUserNotes)
+					if err != nil {
 						return nil, err
 					}
+					if omitted {
+						parts = append(parts, schema.MessageInputPart{Type: schema.ChatMessagePartTypeText, Text: note})
+						continue
+					}
 					p.Image = &img
+					parts = append(parts, p)
+					if note != "" {
+						parts = append(parts, schema.MessageInputPart{Type: schema.ChatMessagePartTypeText, Text: note})
+					}
+					continue
 				}
 				if p.File != nil {
 					file := *p.File
 					u.resolveFile(ctx, &file.MessagePartCommon, key)
 					p.File = &file
 				}
+				parts = append(parts, p)
 				continue
 			}
 			if p.Image != nil && p.Image.Base64Data != nil {
 				img := *p.Image
-				if err := u.resolveBareBase64(ctx, &img.MessagePartCommon, imgIdx); err != nil {
+				note, err := u.resolveBareBase64(ctx, &img.MessagePartCommon, imgIdx, allowUserNotes)
+				if err != nil {
 					return nil, err
 				}
 				p.Image = &img
+				parts = append(parts, p)
+				if note != "" {
+					parts = append(parts, schema.MessageInputPart{Type: schema.ChatMessagePartTypeText, Text: note})
+				}
+				continue
 			}
+			parts = append(parts, p)
 		}
+		c.UserInputMultiContent = parts
 	}
 	if len(m.AssistantGenMultiContent) > 0 {
 		c.AssistantGenMultiContent = slices.Clone(m.AssistantGenMultiContent)
@@ -584,7 +741,7 @@ func rewrite(ctx context.Context, m *schema.Message, u *userMedia) (*schema.Mess
 				msg.ClearOutputBlobKey(p)
 				if p.Image != nil {
 					img := *p.Image
-					if err := u.resolveImage(ctx, &img.MessagePartCommon, key, imgIdx); err != nil {
+					if _, _, err := u.resolveImage(ctx, &img.MessagePartCommon, key, imgIdx, false); err != nil {
 						return nil, err
 					}
 					p.Image = &img
@@ -593,7 +750,7 @@ func rewrite(ctx context.Context, m *schema.Message, u *userMedia) (*schema.Mess
 			}
 			if p.Image != nil && p.Image.Base64Data != nil {
 				img := *p.Image
-				if err := u.resolveBareBase64(ctx, &img.MessagePartCommon, imgIdx); err != nil {
+				if _, err := u.resolveBareBase64(ctx, &img.MessagePartCommon, imgIdx, false); err != nil {
 					return nil, err
 				}
 				p.Image = &img

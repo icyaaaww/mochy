@@ -46,6 +46,11 @@ type FittedImage struct {
 	Passthrough bool
 }
 
+// Resized reports whether FitImage actually downscaled the source image.
+func (f FittedImage) Resized() bool {
+	return !f.Passthrough && (f.Width != f.OrigWidth || f.Height != f.OrigHeight)
+}
+
 // ImageProbe is the header metadata verified by ProbeImageStream / ProbeImageBytes.
 type ImageProbe struct {
 	Format string

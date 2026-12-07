@@ -585,4 +585,57 @@ func TestProjectVisionChatOversizedSingleImage(t *testing.T) {
 	if got := base64RawLen(exact32Padded); got != exact32MiB {
 		t.Fatalf("base64RawLen(exact 32 MiB padded) = %d, want %d", got, exact32MiB)
 	}
+
+	// In Agent Lazy Read with HasCloudPull=true, oversized (>32 MiB) historical
+	// and quoted stored images guide to cloud_pull without inflating OversizedCount;
+	// DisableReadHint=true (compaction) suppresses cloud_pull guidance.
+	agentNodes := []wire.Node{
+		{ID: "u_big", Role: wire.RoleUser, Origin: wire.Origin{Run: "r1"}, Parts: wire.Parts{
+			wire.Text{Text: "big"},
+			wire.Image{Key: "u/o1/huge40.png", Mime: "image/png"},
+		}},
+		{ID: "t_big", Role: wire.RoleTool, Origin: wire.Origin{Run: "r1"}, Parts: wire.Parts{
+			wire.ToolResult{CallID: "c1", Name: toolsdomain.ToolRead, Content: "tool output", Status: wire.ToolOK},
+			wire.Image{Key: "u/o1/huge40_tool.png", Mime: "image/png"},
+		}},
+		{ID: "u_quote", Role: wire.RoleUser, Origin: wire.Origin{Run: "r2"}, Parts: wire.Parts{
+			wire.Text{Text: "recheck"},
+			wire.Image{Key: "u/o1/huge40.png", Mime: "image/png", QuotedRef: resourceuri.AttachmentRef{Node: "u_big", Index: 0}},
+		}},
+	}
+	pullRes := ProjectContextImages(ImageProjectionInput{
+		Mode:         ProjectAgentLazyRead,
+		CurrentRun:   "r2",
+		HasCloudPull: true,
+		Entries:      timeline(agentNodes...),
+		Body:         shownOf(agentNodes),
+		ImageSizes:   map[string]int64{"u/o1/huge40.png": 40 << 20, "u/o1/huge40_tool.png": 40 << 20},
+	})
+	if pullRes.OversizedCount != 0 {
+		t.Fatalf("pullable OversizedCount = %d, want 0", pullRes.OversizedCount)
+	}
+	if !strings.Contains(textOf(pullRes.Entries[0].Node), `cloud_pull(path="attachment:/u_big/0")`) {
+		t.Fatalf("historical oversized note = %q, want cloud_pull hint", textOf(pullRes.Entries[0].Node))
+	}
+	if tr, _ := pullRes.Entries[1].Node.Result(); !strings.Contains(tr.Content, `cloud_pull(path="attachment:/t_big/0")`) {
+		t.Fatalf("tool oversized note = %q, want cloud_pull hint", tr.Content)
+	}
+	if !strings.Contains(textOf(pullRes.Entries[2].Node), `cloud_pull(path="attachment:/u_big/0")`) {
+		t.Fatalf("quoted oversized note = %q, want cloud_pull hint naming root ref", textOf(pullRes.Entries[2].Node))
+	}
+
+	compactPullRes := ProjectContextImages(ImageProjectionInput{
+		Mode:            ProjectAgentLazyRead,
+		CurrentRun:      "r2",
+		HasCloudPull:    true,
+		DisableReadHint: true,
+		Entries:         timeline(agentNodes...),
+		Body:            shownOf(agentNodes),
+		ImageSizes:      map[string]int64{"u/o1/huge40.png": 40 << 20, "u/o1/huge40_tool.png": 40 << 20},
+	})
+	if strings.Contains(textOf(compactPullRes.Entries[0].Node), "cloud_pull") ||
+		strings.Contains(textOf(compactPullRes.Entries[2].Node), "cloud_pull") {
+		t.Fatalf("compaction must suppress cloud_pull hints: e0=%q e2=%q",
+			textOf(compactPullRes.Entries[0].Node), textOf(compactPullRes.Entries[2].Node))
+	}
 }

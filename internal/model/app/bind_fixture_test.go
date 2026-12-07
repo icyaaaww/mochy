@@ -13,6 +13,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	egressdomain "github.com/mochyai/mochy/internal/egress/domain"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/domain"
 )
@@ -215,21 +216,21 @@ func (f *fakeImages) Read(_ context.Context, o kernel.OwnerID, key string) ([]by
 	return []byte("file:" + key), "application/pdf", nil
 }
 
-func (f *fakeImages) ReadForInline(_ context.Context, o kernel.OwnerID, key string, maxBytes int64, pureImage bool) ([]byte, string, error) {
+func (f *fakeImages) ReadForInline(_ context.Context, o kernel.OwnerID, key string, maxBytes int64, pureImage bool) (filesapp.FittedImage, error) {
 	f.lastMaxBytes = maxBytes
 	_ = pureImage
 	if o != owner || f.missing[key] {
-		return nil, "", ErrNotFound
+		return filesapp.FittedImage{}, ErrNotFound
 	}
 	if f.readErr != nil {
-		return nil, "", f.readErr
+		return filesapp.FittedImage{}, f.readErr
 	}
 	f.reads++
 	mime := "image/png"
 	if m, ok := f.inlineMIME[key]; ok {
 		mime = m
 	}
-	return []byte("img:" + key), mime, nil
+	return filesapp.FittedImage{Data: []byte("img:" + key), MIME: mime, Passthrough: true}, nil
 }
 
 func (f *fakeImages) SignedURL(_ context.Context, o kernel.OwnerID, key string, _ time.Duration) (string, error) {

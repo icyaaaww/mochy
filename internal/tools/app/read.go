@@ -56,7 +56,8 @@ func readFile(images ImageStore, space CloudSpace, conv ConversationImages) tool
 			case err != nil:
 				return fileOutput{}, nil, err
 			case ref.Kind == resourceuri.KindAttachment:
-				out, err := readAttachment(ctx, images, conv, sc, a.FilePath, ref.Attachment)
+				canPull := domain.AgentPullsAttachments(sc.Selection, space != nil)
+				out, err := readAttachment(ctx, images, conv, sc, a.FilePath, ref.Attachment, canPull)
 				return out, nil, err
 			case ref.Kind == resourceuri.KindSpace:
 				if !domain.HasGroup(sc.Selection, GroupFS) {

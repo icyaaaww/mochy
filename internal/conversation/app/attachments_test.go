@@ -342,3 +342,39 @@ func TestRowAttachmentsLongPath(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveStoredAttachment(t *testing.T) {
+	_, svc := attachmentFixture(t)
+	ctx := context.Background()
+
+	// Stored image resolves directly.
+	img, err := svc.ResolveStoredAttachment(ctx, "o", "b1", "u1", 0)
+	if err != nil || img.Key != "u/o/img-u0" || img.Mime != "image/png" {
+		t.Fatalf("ResolveStoredAttachment(image) = (%+v, %v)", img, err)
+	}
+
+	// Stored file resolves with Name and Mime intact.
+	file, err := svc.ResolveStoredAttachment(ctx, "o", "b1", "u1", 1)
+	if err != nil || file.Key != "u/o/doc" || file.Name != "a.pdf" || file.Mime != "application/pdf" {
+		t.Fatalf("ResolveStoredAttachment(file) = (%+v, %v)", file, err)
+	}
+
+	// Scaled tool copy traces SourceRef one hop back to root original a1/0.
+	orig, err := svc.ResolveStoredAttachment(ctx, "o", "b1", "tr1", 0)
+	if err != nil || orig.Key != "u/o/img-a0" || orig.Mime != "image/jpeg" {
+		t.Fatalf("ResolveStoredAttachment(SourceRef copy) = (%+v, %v), want root a1/0", orig, err)
+	}
+
+	// Inline-only image has no stored blob key -> ErrImageNotFound.
+	if _, err := svc.ResolveStoredAttachment(ctx, "o", "b1", "u_inline", 0); !errors.Is(err, ErrImageNotFound) {
+		t.Fatalf("ResolveStoredAttachment(inline) = %v, want ErrImageNotFound", err)
+	}
+
+	// Sibling branch node and foreign owner are rejected.
+	if _, err := svc.ResolveStoredAttachment(ctx, "o", "b2", "a1", 0); !errors.Is(err, ErrImageNotFound) {
+		t.Fatalf("ResolveStoredAttachment(after fork) = %v, want ErrImageNotFound", err)
+	}
+	if _, err := svc.ResolveStoredAttachment(ctx, "other", "b1", "u1", 0); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("ResolveStoredAttachment(foreign) = %v, want ErrForbidden", err)
+	}
+}

@@ -6,15 +6,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"mime"
 	"path"
 	"slices"
+	"strings"
 	"sync"
+	"time"
+	"unicode/utf8"
 
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/semaphore"
 
+	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	"github.com/mochyai/mochy/internal/execenv"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
@@ -30,8 +37,16 @@ type pullItem struct {
 func pullSize(it pullItem) int64 { return it.entry.Size }
 
 // pull copies the cloud files at path, a file or everything below a
-// folder, into dest (default /cloud), skipping those already there.
+// folder, into dest (default /cloud), or streams a conversation attachment
+// (attachment:/<node_id>/<n>) into dest (default /attachments).
 func (x *transfer) pull(src, dest string) (PullOutput, error) {
+	if resourceuri.HasAttachmentPrefix(src) {
+		parsed, err := resourceuri.Parse(src)
+		if err != nil {
+			return PullOutput{}, err
+		}
+		return x.pullAttachment(src, parsed.Attachment, dest)
+	}
 	if src != "" && !domain.SafeCloudPath(src) {
 		return PullOutput{}, domain.UnsafePathError(src)
 	}
@@ -156,68 +171,123 @@ type fetched struct {
 	weight int64
 }
 
-// streamPull reads the items concurrently and writes them into root as one
-// tar stream. A file that cannot be read is counted and skipped; a failed
-// extraction fails the pull.
+// streamPull writes cloud items into root as one tar stream. Small files in a
+// multi-file pull are prefetched concurrently within BulkMemory; single-file
+// pulls and large files (> BulkMemory/4) stream directly from Space.Read into
+// the tar pipe with O(1) memory. A file that cannot be read before its tar
+// header is written is counted and skipped; a failed extraction fails the pull.
 func (x *transfer) streamPull(tr execenv.Trees, root execenv.Target, dest string, items []pullItem) error {
 	ctx, cancel := context.WithCancel(x.ctx)
 	defer cancel()
 	pr, pw := io.Pipe()
 	copyErr := make(chan error, 1)
 	go func() {
-		err := tr.Extract(ctx, root, pr)
-		pr.CloseWithError(err) // unblock the writer when extraction stops early
-		copyErr <- err
-	}()
-	sem := semaphore.NewWeighted(domain.BulkMemory)
-	results := make(chan fetched)
-	go func() {
-		defer close(results)
-		var wg sync.WaitGroup
-		slots := make(chan struct{}, domain.BulkConcurrency)
-		for _, it := range items {
-			w := domain.MemWeight(it.entry.Size)
-			if sem.Acquire(ctx, w) != nil {
-				break
+		var err error
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("extract panic: %v", r)
 			}
-			slots <- struct{}{}
-			wg.Go(func() {
-				defer func() { <-slots }()
-				data, err := x.readRemote(ctx, it.entry.Path)
-				if err != nil {
-					sem.Release(w)
-					x.stats.fail()
-					x.progress.add(1, it.entry.Size)
-					return
-				}
-				select {
-				case results <- fetched{item: it, data: data, weight: w}:
-				case <-ctx.Done():
-					sem.Release(w)
-				}
-			})
-		}
-		wg.Wait()
+			pr.CloseWithError(err) // unblock the writer when extraction stops early
+			copyErr <- err
+		}()
+		err = tr.Extract(ctx, root, pr)
 	}()
+	const streamDirectThreshold = domain.BulkMemory / 4
+	var small, large []pullItem
+	if len(items) == 1 {
+		large = items
+	} else {
+		for _, it := range items {
+			if it.entry.Size > streamDirectThreshold {
+				large = append(large, it)
+			} else {
+				small = append(small, it)
+			}
+		}
+	}
 	tw := tar.NewWriter(pw)
 	now := x.d.Clock.Now()
 	var written []pullItem
 	var writeErr error
-	for f := range results {
-		if writeErr == nil {
-			writeErr = tw.WriteHeader(&tar.Header{Name: f.item.rel, Size: int64(len(f.data)), Mode: 0o644,
-				Typeflag: tar.TypeReg, ModTime: now})
-			if writeErr == nil {
-				_, writeErr = tw.Write(f.data)
+	if len(small) > 0 {
+		sem := semaphore.NewWeighted(domain.BulkMemory)
+		results := make(chan fetched)
+		go func() {
+			defer close(results)
+			var wg sync.WaitGroup
+			slots := make(chan struct{}, domain.BulkConcurrency)
+			for _, it := range small {
+				w := domain.MemWeight(it.entry.Size)
+				if sem.Acquire(ctx, w) != nil {
+					break
+				}
+				slots <- struct{}{}
+				wg.Go(func() {
+					defer func() { <-slots }()
+					data, err := x.readRemote(ctx, it.entry.Path)
+					if err != nil {
+						sem.Release(w)
+						x.stats.fail()
+						x.progress.add(1, it.entry.Size)
+						return
+					}
+					select {
+					case results <- fetched{item: it, data: data, weight: w}:
+					case <-ctx.Done():
+						sem.Release(w)
+					}
+				})
 			}
+			wg.Wait()
+		}()
+		for f := range results {
 			if writeErr == nil {
-				written = append(written, f.item)
-				x.progress.add(1, int64(len(f.data)))
-			} else {
-				cancel() // the archive is broken; stop reading
+				writeErr = tw.WriteHeader(&tar.Header{Name: f.item.rel, Size: int64(len(f.data)), Mode: 0o644,
+					Typeflag: tar.TypeReg, ModTime: now})
+				if writeErr == nil {
+					_, writeErr = tw.Write(f.data)
+				}
+				if writeErr == nil {
+					written = append(written, f.item)
+					x.progress.add(1, int64(len(f.data)))
+				} else {
+					cancel() // the archive is broken; stop reading
+				}
 			}
+			sem.Release(f.weight)
 		}
-		sem.Release(f.weight)
+	}
+	for _, it := range large {
+		if writeErr != nil || ctx.Err() != nil {
+			break
+		}
+		ev, rc, err := x.d.Space.Read(ctx, x.sc.Owner, it.entry.Path, 0, -1)
+		if err != nil {
+			x.stats.fail()
+			x.progress.add(1, it.entry.Size)
+			continue
+		}
+		sz := ev.Size
+		if sz == 0 && it.entry.Size > 0 {
+			sz = it.entry.Size
+		}
+		if x.tooLarge(sz) {
+			rc.Close()
+			x.stats.fail()
+			x.progress.add(1, sz)
+			continue
+		}
+		writeErr = writeTarEntry(tw, it.rel, sz, now, rc)
+		closeErr := rc.Close()
+		if writeErr == nil && closeErr != nil {
+			writeErr = closeErr
+		}
+		if writeErr == nil {
+			written = append(written, it)
+			x.progress.add(1, sz)
+		} else {
+			cancel()
+		}
 	}
 	if writeErr == nil {
 		writeErr = tw.Close()
@@ -234,6 +304,32 @@ func (x *transfer) streamPull(tr execenv.Trees, root execenv.Target, dest string
 	}
 	for _, it := range written {
 		x.stats.record(it.update, path.Join(dest, it.rel))
+	}
+	return nil
+}
+
+// writeTarEntry streams exactly expectedSize bytes from rc into tw under name.
+// tar.Writer enforces the upper bound (returning tar.ErrWriteTooLong if rc
+// yields more bytes) and copied != expectedSize catches truncated streams.
+func writeTarEntry(tw *tar.Writer, name string, expectedSize int64, modTime time.Time, rc io.Reader) error {
+	if expectedSize < 0 {
+		return fmt.Errorf("stream size unknown")
+	}
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     name,
+		Size:     expectedSize,
+		Mode:     0o644,
+		Typeflag: tar.TypeReg,
+		ModTime:  modTime,
+	}); err != nil {
+		return err
+	}
+	copied, err := io.Copy(tw, rc)
+	if err != nil {
+		return err
+	}
+	if copied != expectedSize {
+		return io.ErrUnexpectedEOF
 	}
 	return nil
 }
@@ -310,4 +406,283 @@ func sortedRels[V any](m map[string]V) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// pullAttachment resolves attachment:/<node_id>/<n> on the caller's branch
+// (tracing scaled image copies back to their lossless original) and writes it
+// into dest (default /attachments) at a reference-scoped path. Metadata checks,
+// path policy, and single-node deduplication run before opening the object
+// stream; worlds with execenv.Trees receive a direct tar stream with O(1) RAM.
+func (x *transfer) pullAttachment(rawURI string, ref resourceuri.AttachmentRef, dest string) (PullOutput, error) {
+	if x.d.Conversation == nil || x.d.Images == nil {
+		return PullOutput{}, errNoImageStore
+	}
+	if x.sc.Branch == "" {
+		return PullOutput{}, fmt.Errorf("%s requires an active conversation branch", rawURI)
+	}
+	att, err := x.d.Conversation.ResolveStoredAttachment(x.ctx, x.sc.Owner, x.sc.Branch, ref.Node, ref.Index)
+	switch {
+	case errors.Is(err, convapp.ErrImageNotFound):
+		return PullOutput{}, fmt.Errorf("%s is not a stored attachment on this conversation branch", rawURI)
+	case err != nil:
+		return PullOutput{}, err
+	}
+	meta, err := x.d.Images.Stat(x.ctx, x.sc.Owner, att.Key)
+	if err != nil {
+		return PullOutput{}, fmt.Errorf("stat %s: %w", rawURI, err)
+	}
+	if x.tooLarge(meta.Size) {
+		return PullOutput{}, domain.FileTooLargeTransfer(rawURI, meta.Size, x.d.MaxFileSize)
+	}
+	if dest == "" {
+		dest = domain.AttachmentsDir
+	}
+	if err := x.worldFS(); err != nil {
+		return PullOutput{}, err
+	}
+	root, err := x.fs.Resolve(x.ctx, dest)
+	if err != nil {
+		return PullOutput{}, err
+	}
+	name := att.Name
+	if name == "" {
+		name = meta.Name
+	}
+	mediaType := att.Mime
+	if mediaType == "" {
+		mediaType = meta.MediaType
+	}
+	fileName := attachmentFileName(ref.Index, name, mediaType)
+	nodeDir := child(root, string(ref.Node))
+	dst := child(nodeDir, fileName)
+	if err := x.sc.PathPolicy.Check(toolrt.PathSpaceWorld, toolrt.PathWrite, root.Path); err != nil {
+		return PullOutput{}, err
+	}
+	if err := x.sc.PathPolicy.Check(toolrt.PathSpaceWorld, toolrt.PathWrite, dst.Path); err != nil {
+		return PullOutput{}, err
+	}
+	if st, serr := x.fs.Stat(x.ctx, root); serr == nil && !st.IsDir {
+		return PullOutput{}, fmt.Errorf("dest %q is a file; expected a directory", dest)
+	} else if serr != nil && !errors.Is(serr, fs.ErrNotExist) {
+		return PullOutput{}, fmt.Errorf("stat dest %q: %w", dest, serr)
+	}
+	if st, serr := x.fs.Stat(x.ctx, nodeDir); serr == nil && !st.IsDir {
+		return PullOutput{}, fmt.Errorf("dest %q is a file; expected a directory", nodeDir.DisplayPath)
+	} else if serr != nil && !errors.Is(serr, fs.ErrNotExist) {
+		return PullOutput{}, fmt.Errorf("stat dest %q: %w", nodeDir.DisplayPath, serr)
+	}
+	if st, serr := x.fs.Stat(x.ctx, dst); serr == nil && st.IsDir {
+		return PullOutput{}, fmt.Errorf("target %q is a directory; expected a file", dst.DisplayPath)
+	} else if serr != nil && !errors.Is(serr, fs.ErrNotExist) {
+		return PullOutput{}, fmt.Errorf("stat target %q: %w", dst.DisplayPath, serr)
+	}
+	locals, trees, err := x.listed(nodeDir)
+	if err != nil {
+		return PullOutput{}, err
+	}
+	fullPath := path.Join(dest, string(ref.Node), fileName)
+	local, exists := locals[fileName]
+	if exists && meta.Hash != (filesdomain.ContentHash{}) && x.sameAs(local, filesdomain.EntryView{Size: meta.Size, Hash: meta.Hash}) {
+		x.stats.same()
+		out := x.pulled(dest)
+		out.Details = fmt.Sprintf("unchanged: %s (%s)", fullPath, formatBytes(meta.Size))
+		return out, nil
+	}
+	openMeta, rc, err := x.d.Images.Open(x.ctx, x.sc.Owner, att.Key)
+	if err != nil {
+		return PullOutput{}, fmt.Errorf("open %s: %w", rawURI, err)
+	}
+	defer rc.Close()
+
+	size := openMeta.Size
+	if size == 0 && meta.Size > 0 {
+		size = meta.Size
+	}
+	if x.tooLarge(size) {
+		return PullOutput{}, domain.FileTooLargeTransfer(rawURI, size, x.d.MaxFileSize)
+	}
+	x.progress = newProgress(x.sc, x.d.Clock, 1, size)
+	defer x.progress.finish()
+
+	var written int64
+	if trees != nil {
+		written, err = x.streamAttachmentTar(trees, nodeDir, fileName, size, rc)
+	} else {
+		written, err = x.writeAttachmentFile(dst, size, rc)
+	}
+	if err != nil {
+		return PullOutput{}, err
+	}
+	x.progress.add(1, written)
+	x.stats.record(exists, fmt.Sprintf("%s (%s)", fullPath, formatBytes(written)))
+	return x.pulled(dest), nil
+}
+
+// streamAttachmentTar streams rc into dir/fileName as a single-entry tar
+// archive without buffering the attachment in memory.
+func (x *transfer) streamAttachmentTar(tr execenv.Trees, dir execenv.Target, fileName string, expectedSize int64, rc io.Reader) (int64, error) {
+	if expectedSize < 0 {
+		return 0, fmt.Errorf("attachment size unknown for streaming extraction")
+	}
+	ctx, cancel := context.WithCancel(x.ctx)
+	defer cancel()
+	pr, pw := io.Pipe()
+	extractErr := make(chan error, 1)
+	go func() {
+		var err error
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("extract panic: %v", r)
+			}
+			pr.CloseWithError(err)
+			extractErr <- err
+		}()
+		err = tr.Extract(ctx, dir, pr)
+	}()
+	tw := tar.NewWriter(pw)
+	writeErr := writeTarEntry(tw, fileName, expectedSize, x.d.Clock.Now(), rc)
+	if writeErr == nil {
+		writeErr = tw.Close()
+	} else {
+		cancel()
+	}
+	pw.CloseWithError(writeErr)
+	if err := <-extractErr; err != nil {
+		if writeErr != nil && (errors.Is(err, context.Canceled) || errors.Is(err, writeErr)) {
+			return 0, fmt.Errorf("stream attachment: %w", writeErr)
+		}
+		return 0, fmt.Errorf("copy into environment: %w", err)
+	}
+	if writeErr != nil {
+		return 0, fmt.Errorf("stream attachment: %w", writeErr)
+	}
+	if err := x.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return expectedSize, nil
+}
+
+func (x *transfer) writeAttachmentFile(dst execenv.Target, expectedSize int64, rc io.Reader) (int64, error) {
+	limit := x.d.MaxFileSize
+	if limit <= 0 {
+		limit = 1<<63 - 2
+	}
+	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
+	if err != nil {
+		return 0, fmt.Errorf("read attachment: %w", err)
+	}
+	if int64(len(data)) > limit {
+		return 0, domain.FileTooLargeTransfer(dst.DisplayPath, int64(len(data)), x.d.MaxFileSize)
+	}
+	if expectedSize >= 0 && int64(len(data)) != expectedSize {
+		return 0, fmt.Errorf("attachment size mismatch: got %d, expected %d", len(data), expectedSize)
+	}
+	if _, err := x.fs.Write(x.ctx, dst, data, execenv.Any()); err != nil {
+		return 0, fmt.Errorf("write %s: %w", dst.DisplayPath, err)
+	}
+	return int64(len(data)), nil
+}
+
+const (
+	maxAttachmentFilenameBytes = 200
+	maxAttachmentExtBytes      = 16
+)
+
+// attachmentFileName formats "<index>-<safeName>" bounded to 200 UTF-8 bytes
+// (safely under ext4/APFS/NTFS 255-byte single-component limits).
+func attachmentFileName(index int, rawName, mediaType string) string {
+	prefix := fmt.Sprintf("%d-", index)
+	clean := safeAttachmentFilename(rawName, mediaType)
+	ext := path.Ext(clean)
+	if len(ext) > maxAttachmentExtBytes {
+		ext = ""
+	}
+	stem := strings.TrimSuffix(clean, ext)
+	maxStem := max(maxAttachmentFilenameBytes-len(prefix)-len(ext), 1)
+	if len(stem) > maxStem {
+		stem = truncateUTF8Bytes(stem, maxStem)
+		stem = strings.TrimRight(stem, " .")
+		if stem == "" {
+			stem = "a"
+		}
+	}
+	return prefix + stem + ext
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := 0
+	for _, r := range s {
+		rl := utf8.RuneLen(r)
+		if n+rl > maxBytes {
+			break
+		}
+		n += rl
+	}
+	return s[:n]
+}
+
+func safeAttachmentFilename(rawName, mediaType string) string {
+	base := path.Base(strings.ReplaceAll(strings.TrimSpace(rawName), "\\", "/"))
+	var b strings.Builder
+	for _, r := range base {
+		switch {
+		case r < 0x20 || r == 0x7f || r == '/' || r == '\\' || r == ':' || r == '*' || r == '?' || r == '"' || r == '<' || r == '>' || r == '|':
+			b.WriteByte('_')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	clean := strings.Trim(strings.TrimSpace(b.String()), ".")
+	if clean == "" || clean == "_" {
+		clean = "attachment" + extForMIME(mediaType)
+	}
+	if isWindowsReservedName(clean) {
+		clean = "_" + clean
+	}
+	if ext := path.Ext(clean); ext == "" {
+		if inferred := extForMIME(mediaType); inferred != "" {
+			clean += inferred
+		}
+	}
+	return clean
+}
+
+func extForMIME(mediaType string) string {
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "image/png":
+		return ".png"
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	case "image/gif":
+		return ".gif"
+	case "application/pdf":
+		return ".pdf"
+	case "text/plain":
+		return ".txt"
+	default:
+		if exts, err := mime.ExtensionsByType(mediaType); err == nil && len(exts) > 0 {
+			return exts[0]
+		}
+		return ""
+	}
+}
+
+func isWindowsReservedName(name string) bool {
+	stem := name
+	if i := strings.IndexByte(stem, '.'); i >= 0 {
+		stem = stem[:i]
+	}
+	switch strings.ToUpper(stem) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	default:
+		return false
+	}
 }

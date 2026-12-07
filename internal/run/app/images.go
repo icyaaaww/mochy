@@ -20,6 +20,7 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/run/domain"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
 // ImageKeys is files' key-access and image-header probe port: Allowed checks
@@ -96,27 +97,42 @@ func imagesOf(m *msg.Message) ([]domain.ImageInput, error) {
 	return out, nil
 }
 
+type imageCheck struct {
+	count           int
+	oversizedPixels error
+}
+
+// canPullAttachments reports whether a run configured with cfg can pull
+// lossless attachments into an execution environment via cloud_pull.
+func (a *Admission) canPullAttachments(cfg agentdomain.RunConfig) bool {
+	caps := cfg.ModelFacts.Capabilities()
+	return !caps.IsPureImage() && caps.ToolsSupported() && toolsdomain.AgentPullsAttachments(agentapp.SelectionOf(cfg), a.cloudSpaceEnabled)
+}
+
 // checkImages applies the admission image limits to m, checks each stored key's
 // access, and probes newly submitted (non-quoted) images for format validity
-// and pixel bounds (deduplicated per key within the request).
-func (a *Admission) checkImages(ctx context.Context, owner kernel.OwnerID, m *msg.Message) (int, error) {
+// and pixel bounds (deduplicated per key within the request). Stored images
+// that exceed MaxDecodePixels are returned via imageCheck.oversizedPixels so
+// callers can exempt agents that have cloud_pull without altering error order.
+func (a *Admission) checkImages(ctx context.Context, owner kernel.OwnerID, m *msg.Message) (imageCheck, error) {
 	images, err := imagesOf(m)
 	if err != nil || len(images) == 0 {
-		return 0, err
+		return imageCheck{}, err
 	}
 	keys, err := domain.CheckImages(images)
 	if err != nil {
-		return len(images), err
+		return imageCheck{count: len(images)}, err
 	}
 	for _, k := range keys {
 		ok, err := a.keys.Allowed(ctx, owner, k)
 		if err != nil {
-			return len(images), err
+			return imageCheck{count: len(images)}, err
 		}
 		if !ok {
-			return len(images), domain.ErrImageKeyForbidden
+			return imageCheck{count: len(images)}, domain.ErrImageKeyForbidden
 		}
 	}
+	out := imageCheck{count: len(images)}
 	probed := make(map[string]bool, len(keys))
 	for _, img := range images {
 		if img.Quoted {
@@ -130,19 +146,25 @@ func (a *Admission) checkImages(ctx context.Context, owner kernel.OwnerID, m *ms
 			}
 			probed[k] = true
 			if _, err := a.keys.ProbeImage(ctx, owner, k); err != nil {
-				return len(images), mapProbeError(err)
+				if a.cloudSpaceEnabled && errors.Is(err, filesdomain.ErrImagePixelsTooLarge) {
+					if out.oversizedPixels == nil {
+						out.oversizedPixels = mapProbeError(err)
+					}
+					continue
+				}
+				return out, mapProbeError(err)
 			}
 		case domain.ImageBinary:
 			raw, _, err := domain.DecodeImage(img.Data, img.MIME)
 			if err != nil {
-				return len(images), err
+				return out, err
 			}
 			if _, err := filesapp.ProbeImageBytes(raw); err != nil {
-				return len(images), mapProbeError(err)
+				return out, mapProbeError(err)
 			}
 		}
 	}
-	return len(images), nil
+	return out, nil
 }
 
 func mapProbeError(err error) error {

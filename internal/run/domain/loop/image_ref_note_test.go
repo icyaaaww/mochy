@@ -44,7 +44,7 @@ func TestImageNotesNameAttachments(t *testing.T) {
 	}
 
 	big := imageNote{node: nodes[0], attach: 2, img: wire.Image{Mime: "image/png", Data: "R0lGOD=="}}
-	if got := big.oversized(); !strings.HasPrefix(got, "[image (inline, unaddressable) |") {
+	if got := big.oversized(true); !strings.HasPrefix(got, "[image (inline, unaddressable) |") || strings.Contains(got, "cloud_pull") {
 		t.Fatalf("oversized inline note = %q", got)
 	}
 	if got := (imageNote{node: wire.Node{Role: wire.RoleUser}, img: wire.Image{Key: "k"}}).text(false); got != "[image (inline, unaddressable) | user attachment]" {

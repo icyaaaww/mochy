@@ -103,6 +103,9 @@ type AdmissionPlan struct {
 	Mode inboxdomain.Mode
 	// PureImage marks an isolated single-turn pure-image run or queued turn.
 	PureImage bool
+	// Isolated marks a turn that must run alone under its own resolved config
+	// (pure-image turns and >64M-pixel turns relying on cloud_pull exemption).
+	Isolated bool
 	// WakeHead, WakeSeq, and WakeConfig carry the expected head item and turn
 	// config planned by WakeOnFacts so admission verifies them inside the Tx.
 	WakeHead   inboxdomain.ItemID

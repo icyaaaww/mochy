@@ -104,6 +104,25 @@ func CutSpace(raw string) (rest string, ok bool) {
 	return rest, true
 }
 
+// HasAttachmentPrefix reports whether raw starts with the attachment scheme
+// (single- or double-slash) or its retired predecessor ("image://"), without
+// treating arbitrary colon-containing paths (such as "report:2026.pdf") as
+// attachment URIs.
+func HasAttachmentPrefix(raw string) bool {
+	scheme, after, ok := splitScheme(raw)
+	if !ok {
+		return false
+	}
+	name := strings.ToLower(scheme)
+	if name == SchemeAttachment {
+		return strings.HasPrefix(after, "/")
+	}
+	if target, ok := retired[name]; ok && target == SchemeAttachment {
+		return strings.HasPrefix(after, "//")
+	}
+	return false
+}
+
 // FormatSpace writes the space path rel ("" for the root, one trailing '/'
 // for a directory) as a space reference. rel must be a valid space path
 // (files/domain.Path); Parse reads the result back to it.

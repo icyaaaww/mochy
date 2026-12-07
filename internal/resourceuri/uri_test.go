@@ -142,3 +142,25 @@ func TestCutSpace(t *testing.T) {
 		}
 	}
 }
+
+func TestHasAttachmentPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"attachment:/n1/0", true},
+		{"ATTACHMENT:/n1/0", true},
+		{"attachment://n1/0", true},
+		{"image://n1/0", true},
+		{"IMAGE://n1/0", true},
+		{"report:2026.pdf", false},
+		{"space:/a/b.png", false},
+		{"C:/images/a.png", false},
+		{"foo/attachment:/n1/0", false},
+		{"", false},
+	} {
+		if got := HasAttachmentPrefix(tc.raw); got != tc.want {
+			t.Errorf("HasAttachmentPrefix(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}

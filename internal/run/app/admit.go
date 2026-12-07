@@ -25,16 +25,17 @@ import (
 
 // Admission holds the admission use cases: Send, AdmitRun, ContinueRun.
 type Admission struct {
-	runs     RunStore
-	branches BranchReader
-	config   ConfigResolver
-	stores   Stores
-	clock    kernel.Clock
-	keys     ImageKeys
-	models   ImageModels
-	first    FirstAttempt
-	mounts   *envapp.SessionMachine
-	router   *modelapp.Router
+	runs              RunStore
+	branches          BranchReader
+	config            ConfigResolver
+	stores            Stores
+	clock             kernel.Clock
+	keys              ImageKeys
+	models            ImageModels
+	first             FirstAttempt
+	mounts            *envapp.SessionMachine
+	router            *modelapp.Router
+	cloudSpaceEnabled bool
 }
 
 // NewAdmission admits on s's stores; runs and branches are the reads
@@ -49,6 +50,12 @@ func NewAdmission(runs RunStore, branches BranchReader, config ConfigResolver, s
 
 // Option configures an Admission beyond its required ports.
 type Option func(*Admission)
+
+// WithCloudSpace records whether cloud_pull is registered on this deployment so
+// admission allows >64M-pixel stored images for agents that can pull originals.
+func WithCloudSpace(enabled bool) Option {
+	return func(a *Admission) { a.cloudSpaceEnabled = enabled }
+}
 
 // AdmitOutput reports the admitted (or replayed) run. Queued means the
 // message went to the inbox of a busy branch as receipt Item and no run was
@@ -243,6 +250,7 @@ type admission struct {
 	wakeHead   inboxdomain.ItemID
 	wakeSeq    inboxdomain.Seq
 	wakeConfig []byte
+	isolated   bool
 	// mount is the machine the request mounts on the run's branch: nil
 	// keeps the mount, "" unmounts. sendMount, when set, is a mount change
 	// already prepared when the turn was queued.
@@ -298,7 +306,7 @@ func (a *Admission) admitOnce(ctx context.Context, in admission, hash, sentHash 
 	if err != nil {
 		return AdmitOutput{}, err
 	}
-	imageCount, err := a.checkImages(ctx, in.owner, message)
+	ic, err := a.checkImages(ctx, in.owner, message)
 	if err != nil {
 		return AdmitOutput{}, err
 	}
@@ -334,9 +342,12 @@ func (a *Admission) admitOnce(ctx context.Context, in admission, hash, sentHash 
 		return AdmitOutput{}, domain.ErrCompactionUnsupported
 	}
 	// A request naming no agent reuses a stored config (configOf).
-	run, err := a.validateRun(ctx, in.owner, req.Config, imageCount, in.agent == nil)
+	run, err := a.validateRun(ctx, in.owner, req.Config, ic.count, in.agent == nil)
 	if err != nil {
 		return AdmitOutput{}, err
+	}
+	if ic.oversizedPixels != nil && !a.canPullAttachments(run.cfg) {
+		return AdmitOutput{}, ic.oversizedPixels
 	}
 	anchorNo, err := a.checkRegenerateAnchor(ctx, in.owner, in.target, run)
 	if err != nil {
@@ -347,9 +358,12 @@ func (a *Admission) admitOnce(ctx context.Context, in admission, hash, sentHash 
 	}
 	plan.Config = req.Config
 	plan.PureImage = run.pure
-	// A pure-image turn runs alone, and a pure-image run has no round
-	// boundary to deliver at: either way a queued turn waits for a run end.
-	if plan.PureImage || active != nil && pureImage(active.Config) {
+	plan.Isolated = run.pure || ic.oversizedPixels != nil || in.isolated
+	// A pure-image turn runs alone, a pure-image run has no round boundary to
+	// deliver at, and a >64M-pixel turn relying on cloud_pull runs isolated
+	// under its own config: all wait for a run end and never merge into
+	// another run's batch.
+	if plan.Isolated || active != nil && pureImage(active.Config) {
 		plan.Mode = inboxdomain.Queued
 	}
 	if d == domain.SendEnqueue || in.queue {

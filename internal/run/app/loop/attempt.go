@@ -304,6 +304,7 @@ func (a *attempt) materializeWith(p *domain.CompiledPlan, links, disableReadHint
 		AllowHistoricalAnchor: a.spec.AllowHistoricalAnchor,
 		LinksImages:           links,
 		DisableReadHint:       disableReadHint,
+		HasCloudPull:          a.hasCloudPull(),
 		Entries:               a.timeline(),
 		Body:                  p.ProjectionBody(),
 		ImageSizes:            a.imageSizes,

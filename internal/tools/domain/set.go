@@ -95,6 +95,14 @@ func AgentReadsAttachments(sel tool.Selection) bool {
 	return sel.Mode == "agent" && (sel.MainAcceptsImages || HasGroup(sel, GroupImage))
 }
 
+// AgentPullsAttachments reports whether an agent run can pull conversation
+// attachments into its execution environment via cloud_pull: cloud space tools
+// are enabled on the deployment, the run is in agent mode, and it selected the
+// fs tool group (directly or via the legacy runner alias).
+func AgentPullsAttachments(sel tool.Selection, cloudSpaceEnabled bool) bool {
+	return cloudSpaceEnabled && sel.Mode == "agent" && HasGroup(sel, GroupFS)
+}
+
 // GroupDelegation is the group of the sub-agent tool (old "agent").
 const GroupDelegation = "delegation"
 

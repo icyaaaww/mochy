@@ -13,6 +13,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/mochyai/mochy/internal/egress"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/domain"
 )
@@ -186,7 +187,7 @@ type Failure struct {
 // must cover one request.
 type Images interface {
 	Read(ctx context.Context, owner kernel.OwnerID, key string) (data []byte, mime string, err error)
-	ReadForInline(ctx context.Context, owner kernel.OwnerID, key string, maxBytes int64, pureImage bool) (data []byte, mime string, err error)
+	ReadForInline(ctx context.Context, owner kernel.OwnerID, key string, maxBytes int64, pureImage bool) (filesapp.FittedImage, error)
 	SignedURL(ctx context.Context, owner kernel.OwnerID, key string, ttl time.Duration) (string, error)
 }
 
@@ -221,6 +222,15 @@ type CallSpec struct {
 	// ImageParams are the per-request image generation options (zero for
 	// non-image calls or "auto" defaults). Comparable so CallSpec stays comparable.
 	ImageParams domain.ImageParams
+	// AttachmentPullHint, when non-empty, names the caller's guidance for
+	// pulling lossless conversation attachments into an active environment.
+	// Applied only to stored user images on non-pure-image calls when an image
+	// is downscaled inline or exceeds inline size/pixel caps.
+	AttachmentPullHint string
+	// SuppressImageNotes disables inline downscale dimension notes and pull
+	// hints (used for compaction summaries, which have no tools and must not
+	// receive extra image prompt text).
+	SuppressImageNotes bool
 	// Notices, when set, hears each retry of a call on its channel and
 	// each move to another channel. RetrySlowTTFT may fire from the
 	// first-frame timer goroutine while Stream waits for the first output

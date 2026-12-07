@@ -56,7 +56,7 @@ func (s *stack) buildUseCases(ctx context.Context, tx runapp.Stores, plan hostdo
 	cfg := runapp.Configs{Agents: resolve, Runs: s.Runs, FgWindow: opt.FgWindow}
 	s.Admission = runapp.NewAdmission(s.Runs, branches, cfg, tx, s.Files.Keys, s.Model.Models,
 		runapp.WithFirstAttempt(s.localClaim()), runapp.WithMounts(envapp.NewSessionMachine(s.Env, machines, s.Clock)),
-		runapp.WithRouter(s.Model.Router))
+		runapp.WithRouter(s.Model.Router), runapp.WithCloudSpace(!opt.DisableCloudSpace))
 	if s.Memory != nil {
 		s.Memory.SetAdmission(s.Admission)
 	}

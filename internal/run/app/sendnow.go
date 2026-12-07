@@ -54,11 +54,17 @@ func (u *SendNow) once(ctx context.Context, p kernel.Principal, in SendInput) (A
 	if err != nil {
 		return AdmitOutput{}, err
 	}
-	if imageCount, err := u.admission.checkImages(ctx, p.Owner, joined); err != nil {
+	ic, err := u.admission.checkImages(ctx, p.Owner, joined)
+	if err != nil {
 		return AdmitOutput{}, err
-	} else if imageCount > 0 {
-		if _, err := u.admission.validateRun(ctx, p.Owner, active.Config, imageCount, true); err != nil {
+	}
+	if ic.count > 0 {
+		run, err := u.admission.validateRun(ctx, p.Owner, active.Config, ic.count, true)
+		if err != nil {
 			return AdmitOutput{}, err
+		}
+		if ic.oversizedPixels != nil && !u.admission.canPullAttachments(run.cfg) {
+			return AdmitOutput{}, ic.oversizedPixels
 		}
 	}
 	hash, sentHash, err := requestHashes(sendAdmission(p, in))

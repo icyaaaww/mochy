@@ -29,6 +29,10 @@ func (fileConv) ResolveAttachment(context.Context, kernel.OwnerID, kernel.Branch
 	return wire.Image{}, convapp.ErrAttachmentNotImage
 }
 
+func (fileConv) ResolveStoredAttachment(context.Context, kernel.OwnerID, kernel.BranchID, kernel.NodeID, int) (convapp.StoredAttachment, error) {
+	return convapp.StoredAttachment{Key: "u/o1/report.pdf", Name: "report.pdf", Mime: "application/pdf"}, nil
+}
+
 // readCatalog is Read and generate_image over blobs and conv.
 func readCatalog(t *testing.T, blobs *fakeImageBlobs, conv app.ConversationImages) *app.Catalog {
 	t.Helper()

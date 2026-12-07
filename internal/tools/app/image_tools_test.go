@@ -115,6 +115,21 @@ func (f *fakeImageBlobs) Stat(_ context.Context, _ kernel.OwnerID, key string) (
 	return filesapp.ObjectMeta{Key: key, MediaType: mime, Size: size}, nil
 }
 
+func (f *fakeImageBlobs) Open(_ context.Context, _ kernel.OwnerID, key string) (filesapp.ObjectMeta, io.ReadCloser, error) {
+	f.mu.Lock()
+	b, ok := f.stored[key]
+	mime := f.mimes[key]
+	size, hasSize := f.sizes[key]
+	f.mu.Unlock()
+	if !ok {
+		return filesapp.ObjectMeta{}, nil, errors.New("blob not found")
+	}
+	if !hasSize {
+		size = int64(len(b))
+	}
+	return filesapp.ObjectMeta{Key: key, MediaType: mime, Size: size, Hash: filesdomain.HashOf(b)}, io.NopCloser(bytes.NewReader(b)), nil
+}
+
 func (f *fakeImageBlobs) seed(key, mime string, data []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -150,6 +165,23 @@ func (c *fakeConvImages) ResolveAttachment(_ context.Context, owner kernel.Owner
 		return wire.Image{}, convapp.ErrImageNotFound
 	}
 	return wire.Image{Key: v.key, Mime: v.mime, SourceRef: v.sourceRef}, nil
+}
+
+func (c *fakeConvImages) ResolveStoredAttachment(_ context.Context, owner kernel.OwnerID, branch kernel.BranchID, node kernel.NodeID, idx int) (convapp.StoredAttachment, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	k := fmt.Sprintf("%s|%s|%s|%d", owner, branch, node, idx)
+	v, ok := c.entries[k]
+	if !ok {
+		return convapp.StoredAttachment{}, convapp.ErrImageNotFound
+	}
+	if !v.sourceRef.IsZero() {
+		rk := fmt.Sprintf("%s|%s|%s|%d", owner, branch, v.sourceRef.Node, v.sourceRef.Index)
+		if root, rok := c.entries[rk]; rok {
+			return convapp.StoredAttachment{Key: root.key, Mime: root.mime}, nil
+		}
+	}
+	return convapp.StoredAttachment{Key: v.key, Mime: v.mime}, nil
 }
 
 type instantClock struct {

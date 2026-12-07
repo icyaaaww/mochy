@@ -10,6 +10,7 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/runevent"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
 // A note is the single line of text an image becomes, or is labelled with,
@@ -99,7 +100,10 @@ func (r imageNote) text(readHint bool) string {
 
 // oversized is the note of a single historical image that exceeds
 // MaxFitSourceBytes (32 MiB) when the model cannot take it as a link.
-func (r imageNote) oversized() string {
+func (r imageNote) oversized(pullHint bool) string {
+	if pullHint && r.img.Key != "" {
+		return fmt.Sprintf("%s | omitted: exceeds 32 MiB inline size limit; use %s(path=%q) to pull the original file]", r.head(), toolsdomain.ToolCloudPull, r.ref())
+	}
 	return r.head() + " | omitted: exceeds 32 MiB size limit and cannot be sent inline]"
 }
 
@@ -110,7 +114,10 @@ func (r imageNote) missing() string {
 
 // quotedOversized is the note of a quoted image in Agent mode whose original
 // exceeds MaxFitSourceBytes (32 MiB) and cannot be read with Read.
-func (r imageNote) quotedOversized() string {
+func (r imageNote) quotedOversized(pullHint bool) string {
+	if pullHint && r.img.Key != "" {
+		return fmt.Sprintf("%s | omitted: exceeds 32 MiB size limit and cannot be read with Read; use %s(path=%q) to pull the original file]", r.head(), toolsdomain.ToolCloudPull, r.ref())
+	}
 	return r.head() + " | omitted: exceeds 32 MiB size limit and cannot be read]"
 }
 
@@ -185,9 +192,9 @@ func singleLine(s string, maxRunes int) string {
 // applyImageActions rewrites n's images by actions (absent: keep): one
 // that stays keeps its pixels, behind its note when n is labelled; one
 // that folds becomes its note. readHint is imageNote.text's.
-func applyImageActions(n wire.Node, actions map[int]imageAction, readHint bool) wire.Node {
+func applyImageActions(n wire.Node, actions map[int]imageAction, readHint, pullHint bool) wire.Node {
 	if n.Role == wire.RoleTool {
-		return applyToolImageActions(n, actions)
+		return applyToolImageActions(n, actions, pullHint)
 	}
 	attach := wire.AttachmentIndices(n.Parts)
 	ordinals := imageOrdinals(n)
@@ -211,11 +218,11 @@ func applyImageActions(n wire.Node, actions map[int]imageAction, readHint bool) 
 		case imgFoldRef:
 			parts = append(parts, wire.Text{Text: note.text(readHint)})
 		case imgDegradeOversized:
-			parts = append(parts, wire.Text{Text: note.oversized()})
+			parts = append(parts, wire.Text{Text: note.oversized(pullHint)})
 		case imgDegradeMissing, imgQuotedMissing:
 			parts = append(parts, wire.Text{Text: note.missing()})
 		case imgQuotedOversized:
-			parts = append(parts, wire.Text{Text: note.quotedOversized()})
+			parts = append(parts, wire.Text{Text: note.quotedOversized(pullHint)})
 		case imgDropDisplayOnly:
 			// Omitted; text content already carries canonical reference.
 		}
@@ -228,7 +235,7 @@ func applyImageActions(n wire.Node, actions map[int]imageAction, readHint bool) 
 // applyToolImageActions puts the notes of a tool result's images in its
 // text, unless the receipt already names the image; the images that stay
 // keep their pixels.
-func applyToolImageActions(n wire.Node, actions map[int]imageAction) wire.Node {
+func applyToolImageActions(n wire.Node, actions map[int]imageAction, pullHint bool) wire.Node {
 	res, ok := n.Result()
 	if !ok {
 		return n
@@ -253,11 +260,11 @@ func applyToolImageActions(n wire.Node, actions map[int]imageAction) wire.Node {
 				parts = append(parts, img)
 			}
 		case imgDegradeOversized:
-			notes = append(notes, note.oversized())
+			notes = append(notes, note.oversized(pullHint))
 		case imgDegradeMissing, imgQuotedMissing:
 			notes = append(notes, note.missing())
 		case imgQuotedOversized:
-			notes = append(notes, note.quotedOversized())
+			notes = append(notes, note.quotedOversized(pullHint))
 		case imgDropDisplayOnly:
 			// Plain-text receipt already carries attachment:/<node_id>/<n>.
 		}
