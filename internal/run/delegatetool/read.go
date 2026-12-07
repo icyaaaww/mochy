@@ -12,6 +12,10 @@ import (
 	"github.com/mochyai/mochy/internal/toolrt"
 )
 
+// sessionsGroup is tools/domain.GroupSessions, spelled here because run's entry
+// does not import tools.
+const sessionsGroup = "sessions"
+
 type ListSessions struct{ Reads runapp.SessionReads }
 type ReadSession struct{ Reads runapp.SessionReads }
 
@@ -24,17 +28,19 @@ func (ListSessions) Info(context.Context) (*schema.ToolInfo, error) {
 }
 
 func (ReadSession) Info(context.Context) (*schema.ToolInfo, error) {
-	return &schema.ToolInfo{Name: "ReadSession", Desc: "Read a session’s latest state and recent turns without opening it. Use the returned pagination cursor to read older turns.", ParamsOneOf: toolrt.Params(map[string]*schema.ParameterInfo{
+	return &schema.ToolInfo{Name: "ReadSession", Desc: "Read a session’s latest state and recent turns without opening it, or read a chronological physical sequence range with from_seq (and optional to_seq). Use the returned pagination cursor or nextFromSeq to continue.", ParamsOneOf: toolrt.Params(map[string]*schema.ParameterInfo{
 		"session_id":            {Type: schema.String, Required: true, Desc: "Session ID to read."},
-		"cursor":                {Type: schema.String, Desc: "Cursor for older turns."},
-		"turnLimit":             {Type: schema.Integer, Desc: "Number of turns (1–10, default 1)."},
+		"cursor":                {Type: schema.String, Desc: "Cursor for older turns (turn mode)."},
+		"turnLimit":             {Type: schema.Integer, Desc: "Number of turns (1–10, default 1, turn mode)."},
+		"from_seq":              {Type: schema.Integer, Desc: "Starting physical sequence number (>= 1) for chronological range reading (redacted). Mutually exclusive with cursor and turnLimit."},
+		"to_seq":                {Type: schema.Integer, Desc: "Optional inclusive ending physical sequence number for range reading (0 or omitted reads to session head)."},
 		"includeOutputs":        {Type: schema.Boolean, Desc: "Include tool and command output bodies (default false)."},
 		"maxOutputCharsPerItem": {Type: schema.Integer, Desc: "Maximum characters of each output or argument preview (0–20000, default 2000)."},
 	})}, nil
 }
 
 func (ListSessions) Traits() tool.Traits {
-	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, Group: group}
+	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, Group: sessionsGroup}
 }
 
 func (ReadSession) Traits() tool.Traits { return ListSessions{}.Traits() }

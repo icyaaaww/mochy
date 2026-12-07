@@ -47,15 +47,6 @@ type SectionInfo struct {
 	Summary     string
 }
 
-// SummaryEditDiff classifies a markerless manual edit between the last
-// generated summary baseline and the current summary file content.
-type SummaryEditDiff struct {
-	RemovedActivePaths []string
-	ReorderedActive    bool
-	InlineChanged      bool
-	InlineDiff         string
-}
-
 func estimatedTokens(asciiBytes, nonASCII int) int {
 	return (asciiBytes+3)/4 + (nonASCII*3+1)/2
 }
@@ -104,26 +95,50 @@ func SelectActiveCards(cards []CardEntry, stats map[string]CardStats, now time.T
 		return nil
 	}
 	type scored struct {
-		entry  CardEntry
-		score  float64
-		recent bool
-		pinned bool
+		entry   CardEntry
+		score   float64
+		recent  bool
+		pinned  bool
+		recency time.Time
 	}
 	var pinnedList, rest []scored
 	superseded := Superseded(cards)
+	clampNow := func(t time.Time) time.Time {
+		if !t.IsZero() && t.After(now) {
+			return now
+		}
+		return t
+	}
 	for _, c := range cards {
 		st := stats[c.RelPath]
-		if c.Card.FrontpageHidden || st.FrontpageHidden || superseded[c.Card.ID] {
+		if c.Card.FrontpageHidden || superseded[c.Card.ID] {
 			continue
 		}
 		heat := float64(st.ReadCount) + 2.0*float64(st.CitedCount) + 1.0
-		refTime := c.Card.UpdatedAt
-		if st.LastUsedAt != nil && st.LastUsedAt.After(refTime) {
-			refTime = *st.LastUsedAt
+		// Future card timestamps never gain decay immunity: when stored stats
+		// carry a grounded timestamp, prefer it over a future UpdatedAt, and
+		// clamp all effective timestamps to <= now.
+		cardUpdated := c.Card.UpdatedAt
+		if cardUpdated.After(now) {
+			if st.LastUsedAt != nil {
+				cardUpdated = clampNow(*st.LastUsedAt)
+			} else if !st.CreatedAt.IsZero() {
+				cardUpdated = clampNow(st.CreatedAt)
+			} else {
+				cardUpdated = now
+			}
+		}
+		refTime := cardUpdated
+		if st.LastUsedAt != nil {
+			lu := clampNow(*st.LastUsedAt)
+			if lu.After(refTime) {
+				refTime = lu
+			}
 		}
 		if refTime.IsZero() && !st.CreatedAt.IsZero() {
-			refTime = st.CreatedAt
+			refTime = clampNow(st.CreatedAt)
 		}
+		refTime = clampNow(refTime)
 		ageDays := 0.0
 		if !refTime.IsZero() && now.After(refTime) {
 			ageDays = now.Sub(refTime).Hours() / 24.0
@@ -133,12 +148,13 @@ func SelectActiveCards(cards []CardEntry, stats map[string]CardStats, now time.T
 		if math.IsNaN(sc) || math.IsInf(sc, 0) {
 			sc = 0
 		}
-		created := c.Card.UpdatedAt
+		created := cardUpdated
 		if !st.CreatedAt.IsZero() {
-			created = st.CreatedAt
+			created = clampNow(st.CreatedAt)
 		}
-		isRecent := !created.IsZero() && now.Sub(created) <= recentCardWindow && now.Sub(created) >= -24*time.Hour
-		item := scored{entry: c, score: sc, recent: isRecent, pinned: c.Card.Pinned}
+		created = clampNow(created)
+		isRecent := !created.IsZero() && now.Sub(created) <= recentCardWindow && now.Sub(created) >= 0
+		item := scored{entry: c, score: sc, recent: isRecent, pinned: c.Card.Pinned, recency: created}
 		if c.Card.Pinned {
 			pinnedList = append(pinnedList, item)
 		} else {
@@ -179,8 +195,8 @@ func SelectActiveCards(cards []CardEntry, stats map[string]CardStats, now time.T
 		}
 	}
 	slices.SortFunc(recentCandidates, func(a, b scored) int {
-		if !a.entry.Card.UpdatedAt.Equal(b.entry.Card.UpdatedAt) {
-			if a.entry.Card.UpdatedAt.After(b.entry.Card.UpdatedAt) {
+		if !a.recency.Equal(b.recency) {
+			if a.recency.After(b.recency) {
 				return -1
 			}
 			return 1
@@ -224,95 +240,35 @@ func SelectActiveCards(cards []CardEntry, stats map[string]CardStats, now time.T
 	return out
 }
 
-// SplitSummary splits a markerless summary.md into its upper inline body and
-// the ordered list of card relative paths referenced under ## Active Cards.
-func SplitSummary(content string) (string, []string) {
+// CardOnlySummary strips any legacy N-1 inline prose above "## Active Cards",
+// returning only the card-list portion of a summary. For card-only summaries
+// produced by RenderSummary, CardOnlySummary returns the input unchanged.
+func CardOnlySummary(content string) string {
 	norm := strings.ReplaceAll(content, "\r\n", "\n")
 	lines := strings.Split(norm, "\n")
-	idx := -1
 	for i, line := range lines {
 		if strings.TrimSpace(line) == ActiveCardsHeading {
-			idx = i
-			break
+			return strings.Join(lines[i:], "\n")
 		}
 	}
-	if idx < 0 {
-		// Without the heading, the trailing run of card links is still the
-		// list: an owner who deleted only the heading removed no card.
-		end := len(lines)
-		var paths []string
-		for i := len(lines) - 1; i >= 0; i-- {
-			trimmed := strings.TrimSpace(lines[i])
-			if trimmed == "" {
-				continue
-			}
-			p, ok := parseActiveCardLink(trimmed)
-			if !ok {
-				break
-			}
-			paths, end = append([]string{p}, paths...), i
-		}
-		return strings.TrimSpace(strings.Join(lines[:end], "\n")), paths
-	}
-	inline := strings.TrimSpace(strings.Join(lines[:idx], "\n"))
-	var paths []string
-	for _, line := range lines[idx+1:] {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "## ") {
-			break
-		}
-		if p, ok := parseActiveCardLink(trimmed); ok {
-			paths = append(paths, p)
-		}
-	}
-	return inline, paths
+	return ""
 }
 
-// parseActiveCardLink extracts the target relPath from "- [Title](rel/path.md) — Summary".
-func parseActiveCardLink(line string) (string, bool) {
-	if !strings.HasPrefix(line, "- ") && !strings.HasPrefix(line, "* ") {
-		return "", false
-	}
-	openBracket := strings.Index(line, "](")
-	if openBracket < 0 {
-		return "", false
-	}
-	rest := line[openBracket+2:]
-	closeParen := strings.IndexByte(rest, ')')
-	if closeParen <= 0 {
-		return "", false
-	}
-	target := strings.TrimSpace(rest[:closeParen])
-	if err := ValidateRelPath(target); err != nil {
-		return "", false
-	}
-	return target, true
-}
-
-// RenderSummary renders a clean markerless summary.md (zero HTML comments)
-// under maxTokens and maxLines, preserving core inline facts before trimming
-// lower-priority Active Cards entries.
-func RenderSummary(inlineBody string, activeCards []CardEntry, maxTokens, maxLines int) string {
+// RenderSummary deterministically renders a card-only markerless summary.md
+// (zero HTML comments, pinned cards first as ordered by SelectActiveCards)
+// under maxTokens and maxLines.
+func RenderSummary(activeCards []CardEntry, maxTokens, maxLines int) string {
 	if maxTokens <= 0 {
 		maxTokens = SummaryMaxTokens
 	}
 	if maxLines <= 0 {
 		maxLines = SummaryMaxLines
 	}
-	inline := strings.TrimSpace(strings.ReplaceAll(inlineBody, "\r\n", "\n"))
-	inline = trimToBudget(inline, maxTokens, maxLines)
 	if len(activeCards) == 0 {
-		if inline == "" {
-			return ""
-		}
-		return inline + "\n"
+		return ""
 	}
 
 	var b strings.Builder
-	if inline != "" {
-		b.WriteString(inline)
-		b.WriteString("\n\n")
-	}
 	b.WriteString(ActiveCardsHeading)
 	b.WriteByte('\n')
 
@@ -332,10 +288,7 @@ func RenderSummary(inlineBody string, activeCards []CardEntry, maxTokens, maxLin
 		added++
 	}
 	if added == 0 {
-		if inline == "" {
-			return ""
-		}
-		return inline + "\n"
+		return ""
 	}
 	return b.String()
 }
@@ -350,97 +303,6 @@ func formatActiveCardLine(c CardEntry) string {
 		return fmt.Sprintf("- [%s](%s)", title, c.RelPath)
 	}
 	return fmt.Sprintf("- [%s](%s) — %s", title, c.RelPath, sum)
-}
-
-// ClassifySummaryEdit compares a previously generated summary baseline against
-// current file content without relying on HTML comment markers.
-func ClassifySummaryEdit(baseline, current string) SummaryEditDiff {
-	baseInline, baseActive := SplitSummary(baseline)
-	curInline, curActive := SplitSummary(current)
-
-	curSet := make(map[string]bool, len(curActive))
-	for _, p := range curActive {
-		curSet[p] = true
-	}
-	var removed []string
-	var keptBase []string
-	for _, p := range baseActive {
-		if !curSet[p] {
-			removed = append(removed, p)
-		} else {
-			keptBase = append(keptBase, p)
-		}
-	}
-	var keptCur []string
-	baseSet := make(map[string]bool, len(baseActive))
-	for _, p := range baseActive {
-		baseSet[p] = true
-	}
-	for _, p := range curActive {
-		if baseSet[p] {
-			keptCur = append(keptCur, p)
-		}
-	}
-	reordered := !slices.Equal(keptBase, keptCur)
-
-	inlineChanged := normalizeInline(baseInline) != normalizeInline(curInline)
-	inlineDiff := ""
-	if inlineChanged {
-		inlineDiff = buildLineDiff(baseInline, curInline)
-	}
-	return SummaryEditDiff{
-		RemovedActivePaths: removed,
-		ReorderedActive:    reordered,
-		InlineChanged:      inlineChanged,
-		InlineDiff:         inlineDiff,
-	}
-}
-
-func normalizeInline(s string) string {
-	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n")), "\n")
-	for i := range lines {
-		lines[i] = strings.TrimRight(lines[i], " \t")
-	}
-	return strings.Join(lines, "\n")
-}
-
-func buildLineDiff(before, after string) string {
-	bLines := nonEmptyLines(before)
-	aLines := nonEmptyLines(after)
-	aSet := make(map[string]int, len(aLines))
-	for _, l := range aLines {
-		aSet[l]++
-	}
-	bSet := make(map[string]int, len(bLines))
-	for _, l := range bLines {
-		bSet[l]++
-	}
-	var out []string
-	for _, l := range bLines {
-		if aSet[l] > 0 {
-			aSet[l]--
-		} else {
-			out = append(out, "- "+l)
-		}
-	}
-	for _, l := range aLines {
-		if bSet[l] > 0 {
-			bSet[l]--
-		} else {
-			out = append(out, "+ "+l)
-		}
-	}
-	return strings.Join(out, "\n")
-}
-
-func nonEmptyLines(s string) []string {
-	var out []string
-	for line := range strings.SplitSeq(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
-		if t := strings.TrimSpace(line); t != "" {
-			out = append(out, t)
-		}
-	}
-	return out
 }
 
 // AssembleEpochSummary deterministically combines the global summary, the

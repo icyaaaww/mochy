@@ -180,12 +180,12 @@ func TestMemoryLibrarianExtractsOnWorker(t *testing.T) {
 			t.Fatalf("upstream requests = %d, want chat + two librarian rounds", len(reqs))
 		}
 		lib := string(reqs[1].Body)
-		for _, want := range []string{"I always indent with tabs.", `"name":"Write"`, `"name":"memory_read_slice"`, "memory librarian"} {
+		for _, want := range []string{"I always indent with tabs.", `"name":"Write"`, `"name":"ListSessions"`, `"name":"ReadSession"`, "memory librarian"} {
 			if !strings.Contains(lib, want) {
 				t.Fatalf("librarian request lacks %q: %.2000s", want, lib)
 			}
 		}
-		if strings.Contains(lib, "AskUserQuestion") || strings.Contains(lib, `"name":"exec_command"`) {
+		if strings.Contains(lib, "AskUserQuestion") || strings.Contains(lib, `"name":"exec_command"`) || strings.Contains(lib, `"name":"Agent"`) || strings.Contains(lib, `"name":"SendMessage"`) {
 			t.Fatalf("librarian request offers a tool a hidden run cannot use: %.2000s", lib)
 		}
 		testkit.EventuallyNoError(t, "the card and the summary routing to it", testkit.Patience, func() error {

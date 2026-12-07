@@ -22,15 +22,20 @@ const fenceScope = domain.DefaultScopeID
 // the gap between a caller's read and its fenced write.
 type fenceCloud struct {
 	app.Cloud
-	onRead func(p string)
-	onList func()
+	onRead    func(p string)
+	afterRead func(p string)
+	onList    func()
 }
 
 func (c *fenceCloud) Read(ctx context.Context, o kernel.OwnerID, p string) ([]byte, string, error) {
 	if c.onRead != nil {
 		c.onRead(p)
 	}
-	return c.Cloud.Read(ctx, o, p)
+	b, tok, err := c.Cloud.Read(ctx, o, p)
+	if c.afterRead != nil {
+		c.afterRead(p)
+	}
+	return b, tok, err
 }
 
 func (c *fenceCloud) List(ctx context.Context, o kernel.OwnerID) (map[string]string, error) {
@@ -81,7 +86,7 @@ func fenceAcquire(f *fx, run kernel.RunID, target domain.ActiveTarget, epoch int
 	f.t.Helper()
 	var won bool
 	f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) (err error) {
-		won, err = r.V2.TryAcquireActiveRun(f.owner, fenceScope, run, target, epoch)
+		won, err = r.V2.TryAcquireActiveRun(f.owner, fenceScope, run, target, nil, nil, epoch)
 		return err
 	})
 	return won

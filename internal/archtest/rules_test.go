@@ -124,7 +124,7 @@ func pureLanguage(p string) bool {
 // monitor's tools are eino's too.
 var einoPkgs = []string{
 	"msg", "toolrt", "model/app", "model/data/protocol", "run/app/loop",
-	"tools/app", "inbox/tool", "agent/skilltool", "memory/tool", "run/delegatetool",
+	"tools/app", "inbox/tool", "agent/skilltool", "run/delegatetool",
 	"monitor/tool",
 }
 
@@ -151,10 +151,8 @@ var thirdParty = map[string][]string{
 	// Anthropic SDK's message service, which its root package holds.
 	"model/data/protocol": {"google.golang.org/genai", "github.com/openai/openai-go/v3",
 		"github.com/anthropics/anthropic-sdk-go"},
-	// Tool parameters close their objects on eino's JSON Schema type, as
-	// memory's tools' do.
-	"toolrt":      {"github.com/eino-contrib/jsonschema"},
-	"memory/tool": {"github.com/eino-contrib/jsonschema"},
+	// Tool parameters close their objects on eino's JSON Schema type.
+	"toolrt": {"github.com/eino-contrib/jsonschema"},
 	// The Redis hint bus is written on go-redis.
 	redisBus: {goRedis},
 	// The OIDC provider and its fake issuer sign and verify JWTs; the

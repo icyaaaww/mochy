@@ -27,11 +27,6 @@ func NewV2Store(tx store.Tx, engine store.Engine) *V2Store {
 	return &V2Store{h: tx, engine: engine}
 }
 
-// NewV2Reader binds a read-only V2Store to snapshot h on engine.
-func NewV2Reader(h store.Snapshot, engine store.Engine) *V2Store {
-	return &V2Store{h: h, engine: engine}
-}
-
 func (s *V2Store) q() query.Q { return query.Of(s.h) }
 
 // LockScope seeds the (owner, scope_id) row in memory_state if absent and takes
@@ -62,12 +57,15 @@ func (s *V2Store) GetState(o kernel.OwnerID, scopeID string) (domain.MemoryState
 		activeBranch  string
 		tokensJSON    string
 		summariesJSON string
+		handedJSON    string
 	)
 	err := s.q().QueryRow(`SELECT enabled_at, reset_epoch, active_run_id, active_branch, active_to_seq, last_tool_model,
-	last_tokens_json, last_generated_summaries_json, backoff_until, fail_count, last_run_at
+	last_tokens_json, last_generated_summaries_json, handed_edits_json,
+	dispatch_deadline, backoff_until, fail_count, last_run_at
 FROM memory_state WHERE owner = ? AND scope_id = ?`, string(o), sc).Scan(
 		&st.EnabledAt, &st.ResetEpoch, &activeRun, &activeBranch, &st.Active.ToSeq, &st.LastToolModel,
-		&tokensJSON, &summariesJSON, &st.BackoffUntil, &st.FailCount, &st.LastRunAt,
+		&tokensJSON, &summariesJSON, &handedJSON,
+		&st.DispatchDeadline, &st.BackoffUntil, &st.FailCount, &st.LastRunAt,
 	)
 	if errors.Is(err, store.ErrNotFound) {
 		return st, false, nil
@@ -87,6 +85,12 @@ FROM memory_state WHERE owner = ? AND scope_id = ?`, string(o), sc).Scan(
 		st.LastGeneratedSummaries = map[string]string{}
 		if err := json.Unmarshal([]byte(summariesJSON), &st.LastGeneratedSummaries); err != nil {
 			return domain.MemoryState{}, false, wrap("decode last_generated_summaries_json", err)
+		}
+	}
+	if handedJSON != "" && handedJSON != "{}" {
+		st.HandedEdits = map[string]domain.HandedEdit{}
+		if err := json.Unmarshal([]byte(handedJSON), &st.HandedEdits); err != nil {
+			return domain.MemoryState{}, false, wrap("decode handed_edits_json", err)
 		}
 	}
 	return st, true, nil
@@ -115,11 +119,12 @@ func (s *V2Store) EnsureEnabledAt(o kernel.OwnerID, scopeID string, at time.Time
 	return enabledAt, nil
 }
 
-// TryAcquireActiveRun atomically claims active_run_id = runID with target when
-// no librarian run is active and reset_epoch matches expectedEpoch. Returns
+// TryAcquireActiveRun atomically claims active_run_id = runID with target,
+// handed manual summary edits, and optional dispatch_deadline when no
+// librarian run is active and reset_epoch matches expectedEpoch. Returns
 // acquired=false without error when another run holds the slot or the epoch
 // moved.
-func (s *V2Store) TryAcquireActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, target domain.ActiveTarget, expectedEpoch int64) (bool, error) {
+func (s *V2Store) TryAcquireActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, target domain.ActiveTarget, handed map[string]domain.HandedEdit, dispatchDeadline *time.Time, expectedEpoch int64) (bool, error) {
 	if runID == "" {
 		return false, fmt.Errorf("memory: acquire active run: empty run id")
 	}
@@ -130,9 +135,42 @@ func (s *V2Store) TryAcquireActiveRun(o kernel.OwnerID, scopeID string, runID ke
 	); err != nil {
 		return false, wrap("seed memory state", err)
 	}
-	return s.affected("acquire active run", `UPDATE memory_state SET active_run_id = ?, active_branch = ?, active_to_seq = ?
+	// Preserve any Adopted entries awaiting Refresh for paths not re-handed now.
+	merged := map[string]domain.HandedEdit{}
+	var curHandedJSON string
+	if err := s.q().QueryRow(`SELECT handed_edits_json FROM memory_state WHERE owner = ? AND scope_id = ?`, string(o), sc).Scan(&curHandedJSON); err != nil {
+		return false, wrap("read handed_edits_json", err)
+	}
+	if curHandedJSON != "" && curHandedJSON != "{}" {
+		var existing map[string]domain.HandedEdit
+		if err := json.Unmarshal([]byte(curHandedJSON), &existing); err == nil {
+			for p, h := range existing {
+				if h.Adopted {
+					merged[p] = h
+				}
+			}
+		}
+	}
+	for p, h := range handed {
+		if err := domain.ValidateRelPath(p); err != nil {
+			return false, fmt.Errorf("memory: handed edit path %q: %w", p, err)
+		}
+		h.RunID = runID
+		h.Adopted = false
+		merged[p] = h
+	}
+	handedJSON := "{}"
+	if len(merged) > 0 {
+		b, err := json.Marshal(merged)
+		if err != nil {
+			return false, wrap("encode handed_edits_json", err)
+		}
+		handedJSON = string(b)
+	}
+	return s.affected("acquire active run", `UPDATE memory_state
+SET active_run_id = ?, active_branch = ?, active_to_seq = ?, handed_edits_json = ?, dispatch_deadline = ?
 WHERE owner = ? AND scope_id = ? AND active_run_id = '' AND reset_epoch = ?`,
-		string(runID), string(target.Branch), int64(target.ToSeq), string(o), sc, expectedEpoch)
+		string(runID), string(target.Branch), int64(target.ToSeq), handedJSON, dispatchDeadline, string(o), sc, expectedEpoch)
 }
 
 func (s *V2Store) affected(what, stmt string, args ...any) (bool, error) {
@@ -147,12 +185,44 @@ func (s *V2Store) affected(what, stmt string, args ...any) (bool, error) {
 	return n == 1, nil
 }
 
-// ReleaseActiveRun clears active_run_id when it still matches runID and updates
-// last_run_at. Returns released=true if runID held the slot.
+// ReleaseActiveRun clears active_run_id, any pending (non-adopted) handed
+// edits, and dispatch_deadline when active_run_id still matches runID, and
+// updates last_run_at. Returns released=true if runID held the slot.
 func (s *V2Store) ReleaseActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, at time.Time) (bool, error) {
-	return s.affected("release active run", `UPDATE memory_state SET active_run_id = '', active_branch = '', active_to_seq = 0, last_run_at = ?
+	sc := domain.NormalizeScopeID(scopeID)
+	var curHandedJSON string
+	err := s.q().QueryRow(`SELECT handed_edits_json FROM memory_state WHERE owner = ? AND scope_id = ? AND active_run_id = ?`,
+		string(o), sc, string(runID)).Scan(&curHandedJSON)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, wrap("read handed edits on release", err)
+	}
+	keepJSON := "{}"
+	if curHandedJSON != "" && curHandedJSON != "{}" {
+		var existing map[string]domain.HandedEdit
+		if json.Unmarshal([]byte(curHandedJSON), &existing) == nil {
+			kept := map[string]domain.HandedEdit{}
+			for p, h := range existing {
+				if h.Adopted {
+					kept[p] = h
+				}
+			}
+			if len(kept) > 0 {
+				b, err := json.Marshal(kept)
+				if err != nil {
+					return false, wrap("encode adopted handed edits", err)
+				}
+				keepJSON = string(b)
+			}
+		}
+	}
+	return s.affected("release active run", `UPDATE memory_state
+SET active_run_id = '', active_branch = '', active_to_seq = 0,
+	handed_edits_json = ?, dispatch_deadline = NULL, last_run_at = ?
 WHERE owner = ? AND scope_id = ? AND active_run_id = ?`,
-		at, string(o), domain.NormalizeScopeID(scopeID), string(runID))
+		keepJSON, at, string(o), sc, string(runID))
 }
 
 // SetLastToolModel records the most recent successful text+tool-capable model
@@ -169,38 +239,25 @@ ON CONFLICT (owner, scope_id) DO UPDATE SET last_tool_model = excluded.last_tool
 }
 
 // SaveSummaryBaselines updates last_tokens_json and last_generated_summaries_json
-// fenced by reset_epoch == expectedEpoch. Every key must be a valid relative path.
+// with a single reset_epoch CAS (callers already hold LockScope). Every key
+// must be a valid relative path.
 func (s *V2Store) SaveSummaryBaselines(o kernel.OwnerID, scopeID string, expectedEpoch int64, tokens, summaries map[string]string) error {
-	for p := range tokens {
-		if err := domain.ValidateRelPath(p); err != nil {
-			return fmt.Errorf("memory: baseline token path %q: %w", p, err)
-		}
-	}
-	for p := range summaries {
-		if err := domain.ValidateRelPath(p); err != nil {
-			return fmt.Errorf("memory: baseline summary path %q: %w", p, err)
-		}
-	}
-	if tokens == nil {
-		tokens = map[string]string{}
-	}
-	if summaries == nil {
-		summaries = map[string]string{}
-	}
-	tokBytes, err := json.Marshal(tokens)
+	tokBytes, sumBytes, err := marshalBaselines(tokens, summaries)
 	if err != nil {
-		return wrap("encode last_tokens_json", err)
-	}
-	sumBytes, err := json.Marshal(summaries)
-	if err != nil {
-		return wrap("encode last_generated_summaries_json", err)
-	}
-	sc := domain.NormalizeScopeID(scopeID)
-	if err := s.LockScope(o, sc); err != nil {
 		return err
 	}
+	sc := domain.NormalizeScopeID(scopeID)
+	if expectedEpoch == 0 {
+		if _, err := s.q().Exec(
+			`INSERT INTO memory_state (owner, scope_id) VALUES (?, ?) ON CONFLICT (owner, scope_id) DO NOTHING`,
+			string(o), sc,
+		); err != nil {
+			return wrap("seed memory state", err)
+		}
+	}
 	res, err := s.q().Exec(
-		`UPDATE memory_state SET last_tokens_json = ?, last_generated_summaries_json = ?
+		`UPDATE memory_state
+SET last_tokens_json = ?, last_generated_summaries_json = ?
 WHERE owner = ? AND scope_id = ? AND reset_epoch = ?`,
 		string(tokBytes), string(sumBytes), string(o), sc, expectedEpoch,
 	)
@@ -211,9 +268,75 @@ WHERE owner = ? AND scope_id = ? AND reset_epoch = ?`,
 		if errors.Is(err, store.ErrVersionConflict) {
 			return domain.ErrEpochMismatch
 		}
-		return wrap("save summary baselines", err)
+		return wrap("save summary baselines rows", err)
 	}
 	return nil
+}
+
+// AdoptHandedEdits atomically advances last_tokens_json and
+// last_generated_summaries_json to match the handed edits and records Adopted
+// markers in handed_edits_json under a single reset_epoch CAS.
+func (s *V2Store) AdoptHandedEdits(o kernel.OwnerID, scopeID string, expectedEpoch int64, tokens, summaries map[string]string, adopted map[string]domain.HandedEdit) error {
+	tokBytes, sumBytes, err := marshalBaselines(tokens, summaries)
+	if err != nil {
+		return err
+	}
+	if adopted == nil {
+		adopted = map[string]domain.HandedEdit{}
+	}
+	for p := range adopted {
+		if err := domain.ValidateRelPath(p); err != nil {
+			return fmt.Errorf("memory: adopted edit path %q: %w", p, err)
+		}
+	}
+	handedBytes, err := json.Marshal(adopted)
+	if err != nil {
+		return wrap("encode adopted handed_edits_json", err)
+	}
+	res, err := s.q().Exec(
+		`UPDATE memory_state
+SET last_tokens_json = ?, last_generated_summaries_json = ?, handed_edits_json = ?
+WHERE owner = ? AND scope_id = ? AND reset_epoch = ?`,
+		string(tokBytes), string(sumBytes), string(handedBytes), string(o), domain.NormalizeScopeID(scopeID), expectedEpoch,
+	)
+	if err != nil {
+		return wrap("adopt handed edits", err)
+	}
+	if err := query.ExpectOne(res); err != nil {
+		if errors.Is(err, store.ErrVersionConflict) {
+			return domain.ErrEpochMismatch
+		}
+		return wrap("adopt handed edits rows", err)
+	}
+	return nil
+}
+
+func marshalBaselines(tokens, summaries map[string]string) ([]byte, []byte, error) {
+	for p := range tokens {
+		if err := domain.ValidateRelPath(p); err != nil {
+			return nil, nil, fmt.Errorf("memory: baseline token path %q: %w", p, err)
+		}
+	}
+	for p := range summaries {
+		if err := domain.ValidateRelPath(p); err != nil {
+			return nil, nil, fmt.Errorf("memory: baseline summary path %q: %w", p, err)
+		}
+	}
+	if tokens == nil {
+		tokens = map[string]string{}
+	}
+	if summaries == nil {
+		summaries = map[string]string{}
+	}
+	tokBytes, err := json.Marshal(tokens)
+	if err != nil {
+		return nil, nil, wrap("encode last_tokens_json", err)
+	}
+	sumBytes, err := json.Marshal(summaries)
+	if err != nil {
+		return nil, nil, wrap("encode last_generated_summaries_json", err)
+	}
+	return tokBytes, sumBytes, nil
 }
 
 // RecordRunSuccess clears failure backoff counters and records last_run_at.
@@ -269,6 +392,8 @@ SET reset_epoch = reset_epoch + 1,
 	active_to_seq = 0,
 	last_tokens_json = '{}',
 	last_generated_summaries_json = '{}',
+	handed_edits_json = '{}',
+	dispatch_deadline = NULL,
 	backoff_until = NULL,
 	fail_count = 0
 WHERE owner = ? AND scope_id = ?`, string(o), sc); err != nil {

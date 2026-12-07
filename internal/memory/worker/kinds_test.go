@@ -18,6 +18,8 @@ func TestKindsSpec(t *testing.T) {
 			Backoff: workdomain.BackoffPolicy{Base: 5 * time.Second, Cap: time.Minute}},
 		app.KindPostRun: {MaxAttempts: 3, Timeout: 2 * time.Minute, Retention: week,
 			Backoff: workdomain.BackoffPolicy{Base: time.Second, Cap: time.Minute}},
+		app.KindRefresh: {MaxAttempts: 3, Timeout: 2 * time.Minute, Retention: week,
+			Backoff: workdomain.BackoffPolicy{Base: time.Second, Cap: time.Minute}},
 		app.KindCleanup: {MaxAttempts: 3, Timeout: 2 * time.Minute, Retention: week,
 			Backoff: workdomain.BackoffPolicy{Base: time.Second, Cap: time.Minute}},
 		app.KindReset: {MaxAttempts: 3, Timeout: 10 * time.Minute, Retention: week,

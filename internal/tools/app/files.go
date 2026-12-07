@@ -46,11 +46,12 @@ func worldFS(sc toolrt.Scope) (execenv.FS, error) {
 
 // worldFile is a resolved path of the call's World and the world's key.
 type worldFile struct {
-	fs    execenv.FS
-	t     execenv.Target
-	world string
-	run   kernel.RunID
-	op    *fileOp
+	fs     execenv.FS
+	t      execenv.Target
+	world  string
+	run    kernel.RunID
+	op     *fileOp
+	policy *toolrt.PathPolicy
 	// commit publishes this file's writes under the run's commit check.
 	commit func(ctx context.Context, publish func() error) error
 }
@@ -71,7 +72,7 @@ func openWorldFile(ctx context.Context, sc toolrt.Scope, path string, opKind too
 		return worldFile{}, nil, err
 	}
 	f := worldFile{fs: fsys, t: t, world: worldKey(sc.World), run: sc.Run,
-		commit: sc.PathPolicy.CommitAround}
+		policy: sc.PathPolicy, commit: sc.PathPolicy.CommitAround}
 	op, unlock := lockFile(f.world, t.Path)
 	f.op = op
 	return f, unlock, nil

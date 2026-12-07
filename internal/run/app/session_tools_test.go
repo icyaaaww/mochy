@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -14,6 +15,8 @@ import (
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	activitydata "github.com/mochyai/mochy/internal/activity/data"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
+	convapp "github.com/mochyai/mochy/internal/conversation/app"
+	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/execenv"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -22,6 +25,7 @@ import (
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loop "github.com/mochyai/mochy/internal/run/app/loop"
 	"github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -363,6 +367,253 @@ func (m oneTurnModel) Stream(context.Context, []*schema.Message, ...einomodel.Op
 	frames = append(frames, &schema.Message{Role: schema.Assistant, ResponseMeta: &schema.ResponseMeta{FinishReason: "tool_calls"}})
 	return schema.StreamReaderFromArray(frames), nil
 }
+
+type noopSessionFacts struct{}
+
+func (noopSessionFacts) Publish(context.Context, ...wire.Fact) error { return nil }
+
 func (m oneTurnModel) WithTools([]*schema.ToolInfo) (einomodel.ToolCallingChatModel, error) {
 	return m, nil
+}
+
+// ReadSession applies identical secret redaction across both turnLimit and
+// from_seq/to_seq modes, preserves tool_result sources and session_message text,
+// enforces exact rendered char-budget pagination, owner authorization, and
+// hidden-branch exclusion on both SQLite and PostgreSQL.
+func TestReadSessionSeqRangeChronologicalRedactionAndPagination(t *testing.T) {
+	both(t, func(t *testing.T, d fx) {
+		imp := convapp.NewImport(convapp.Deps{Tx: d.DB, Bind: d.Conversation.Bind, Clock: d.Clock, Activity: d.Activity}, d.DB.Process(), 0)
+		apiKey := "sk-" + "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z"
+		bearer := "Bearer " + "eyJhbGciOiJIUzI1NiJ9.payloadtoken123456.sig123456"
+		seedNodes := []wire.Node{
+			{ID: "n1", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "use token " + apiKey}}},
+			{ID: "n2", Role: wire.RoleAssistant, Parts: wire.Parts{wire.ToolCall{CallID: "c1", Name: "WebFetch", Args: `{"auth":"` + bearer + `"}`}}},
+			{
+				ID:          "n3",
+				Role:        wire.RoleTool,
+				Annotations: wire.Annotations{Sources: []wire.SourceID{"web:exec-1"}},
+				Parts:       wire.Parts{wire.ToolResult{CallID: "c1", Name: "WebFetch", Content: `result password="top-secret-value" ok`}},
+			},
+			{
+				ID:      "n4",
+				Role:    wire.RoleUser,
+				Display: json.RawMessage(`{"system_reminder":{"type":"monitor","monitor_id":"m1","description":"watch ` + apiKey + `","output":"alert password=\"notice-secret\" tail"}}`),
+				Parts:   wire.Parts{wire.Text{Text: "notice fallback"}},
+			},
+			{
+				ID:      "n5",
+				Role:    wire.RoleUser,
+				Display: json.RawMessage(`{"session_message":{"from_session_id":"b-peer","message":"peer payload password=\"peer-secret\" done"}}`),
+				Parts:   wire.Parts{wire.Text{Text: `peer payload password="peer-secret" done`}},
+			},
+			{ID: "n6", Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "final reply"}}},
+		}
+		item := convapp.ImportItem{Key: "seq-range-session"}
+		for _, n := range seedNodes {
+			raw, err := wire.Encode(n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			item.Raw = append(item.Raw, raw)
+		}
+		rows, err := imp.Do(ctx, p1, "import", 1, func(context.Context, int) (convapp.ImportItem, error) { return item, nil })
+		if err != nil || len(rows) != 1 || rows[0].Err != nil {
+			t.Fatalf("import: %+v, %v", rows, err)
+		}
+		br := rows[0].Branch
+		reads := sessionReads(d)
+
+		// 1. Both from_seq mode and turnLimit mode share ONE identical redaction and
+		// metadata contract (sources on tool_result, redacted session_message text).
+		from2, to7 := int64(2), int64(7)
+		res, err := reads.Read(ctx, owner, runapp.ReadSessionOptions{
+			Session:        br,
+			FromSeq:        &from2,
+			ToSeq:          &to7,
+			IncludeOutputs: true,
+		})
+		if err != nil {
+			t.Fatalf("read seq range: %v", err)
+		}
+		page := res["page"].(map[string]any)
+		if page["order"] != "oldest_first" || page["hasMore"] != false {
+			t.Fatalf("page = %+v, want oldest_first hasMore=false", page)
+		}
+		items := res["items"].([]map[string]any)
+		if len(items) != 6 {
+			t.Fatalf("items count = %d, want 6", len(items))
+		}
+		for i, wantSeq := range []int64{2, 3, 4, 5, 6, 7} {
+			if items[i]["seq"] != wantSeq {
+				t.Fatalf("item[%d] seq = %v, want %d", i, items[i]["seq"], wantSeq)
+			}
+			if items[i]["at"] == "" {
+				t.Fatalf("item[%d] missing timestamp", i)
+			}
+		}
+		turnLimit := 10
+		turnRes, err := reads.Read(ctx, owner, runapp.ReadSessionOptions{
+			Session:        br,
+			TurnLimit:      &turnLimit,
+			IncludeOutputs: true,
+		})
+		if err != nil {
+			t.Fatalf("read turnLimit: %v", err)
+		}
+		for _, mode := range []struct {
+			name string
+			val  any
+		}{
+			{"from_seq", items},
+			{"turnLimit", turnRes["turns"]},
+		} {
+			rawJSON, err := json.Marshal(mode.val)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := string(rawJSON)
+			for _, leaked := range []string{"Ab3dEf6hIj9k", "eyJhbGciOiJIUzI1NiJ9", "top-secret-value", "notice-secret", "peer-secret"} {
+				if strings.Contains(body, leaked) {
+					t.Fatalf("%s mode leaked secret %q:\n%s", mode.name, leaked, body)
+				}
+			}
+			for _, want := range []string{"[REDACTED_SECRET]", `"sources":["web:exec-1"]`, "peer payload", "final reply"} {
+				if !strings.Contains(body, want) {
+					t.Fatalf("%s mode missing %q:\n%s", mode.name, want, body)
+				}
+			}
+		}
+
+		// 2. includeOutputs=false omits tool/notice outputs and session_message text.
+		noOut, err := reads.Read(ctx, owner, runapp.ReadSessionOptions{
+			Session:        br,
+			FromSeq:        &from2,
+			ToSeq:          &to7,
+			IncludeOutputs: false,
+		})
+		if err != nil {
+			t.Fatalf("read without outputs: %v", err)
+		}
+		for _, m := range noOut["items"].([]map[string]any) {
+			if m["type"] == "tool_result" || m["type"] == "task_notification" {
+				if _, has := m["output"]; has {
+					t.Fatalf("includeOutputs=false still returned output on %+v", m)
+				}
+			}
+			if m["type"] == "session_message" {
+				if _, has := m["text"]; has {
+					t.Fatalf("includeOutputs=false still returned text on %+v", m)
+				}
+			}
+		}
+
+		// 3. Hard 28KB JSON budget pagination returns exact nextFromSeq with zero
+		// skipped items, keeping every marshaled page strictly <= 30,000 bytes
+		// (including an oversized 42KB CJK single item).
+		bigItem := convapp.ImportItem{Key: "seq-range-paginated"}
+		for i := range 20 {
+			text := fmt.Sprintf("MARKER_%02d ", i) + strings.Repeat("x", 4000)
+			if i == 0 {
+				text = "HUGE_CJK " + strings.Repeat("中", 14000) // ~42KB UTF-8
+			}
+			n := wire.Node{
+				ID:    kernel.NodeID(fmt.Sprintf("big-%02d", i)),
+				Role:  wire.RoleUser,
+				Parts: wire.Parts{wire.Text{Text: text}},
+			}
+			raw, err := wire.Encode(n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bigItem.Raw = append(bigItem.Raw, raw)
+		}
+		bigRows, err := imp.Do(ctx, p1, "import", 1, func(context.Context, int) (convapp.ImportItem, error) { return bigItem, nil })
+		if err != nil || len(bigRows) != 1 || bigRows[0].Err != nil {
+			t.Fatalf("import big: %+v, %v", bigRows, err)
+		}
+		bigBr := bigRows[0].Branch
+		var seen []int64
+		curFrom := int64(2)
+		pages := 0
+		for {
+			pages++
+			if pages > 12 {
+				t.Fatalf("pagination did not terminate after %d pages (seen=%d)", pages, len(seen))
+			}
+			p, err := reads.Read(ctx, owner, runapp.ReadSessionOptions{
+				Session:        bigBr,
+				FromSeq:        &curFrom,
+				IncludeOutputs: true,
+			})
+			if err != nil {
+				t.Fatalf("page %d read: %v", pages, err)
+			}
+			marshaled, err := json.Marshal(p)
+			if err != nil {
+				t.Fatalf("marshal page %d: %v", pages, err)
+			}
+			if len(marshaled) > 28_000 {
+				t.Fatalf("page %d marshaled to %d bytes > 28000 hard budget (must stay under 30000 spill cap)", pages, len(marshaled))
+			}
+			for _, m := range p["items"].([]map[string]any) {
+				seen = append(seen, m["seq"].(int64))
+			}
+			next := p["page"].(map[string]any)["nextFromSeq"].(*int64)
+			if next == nil {
+				break
+			}
+			curFrom = *next
+		}
+		if pages < 3 {
+			t.Fatalf("expected multi-page 28KB-budget pagination, got %d pages", pages)
+		}
+		if len(seen) != 20 {
+			t.Fatalf("paginated read saw %d items, want 20 (seqs=%v)", len(seen), seen)
+		}
+		for i := range 20 {
+			if seen[i] != int64(i+2) {
+				t.Fatalf("paginated seq[%d] = %d, want %d (gap or duplicate)", i, seen[i], i+2)
+			}
+		}
+
+		// 4. Foreign owner and hidden maintenance branch (no activity row) are both rejected.
+		if _, err := reads.Read(ctx, p2.Owner, runapp.ReadSessionOptions{Session: br, FromSeq: &from2}); !errors.Is(err, convdomain.ErrBranchNotFound) {
+			t.Fatalf("foreign owner seq read err = %v, want ErrBranchNotFound", err)
+		}
+		hiddenBr := kernel.BranchID("b-hidden-maint")
+		held, release := d.DB.Process().Hold(ctx, kernel.WriterKey(hiddenBr))
+		defer release()
+		if err := d.DB.InTx(held, func(ctx context.Context, tx store.Tx) error {
+			r := d.Conversation.Bind(tx, noopSessionFacts{})
+			return convapp.NewOpenRoot().Do(ctx, r, owner, kernel.TreeID("t-hidden-maint"), hiddenBr, d.Clock.Now())
+		}); err != nil {
+			t.Fatalf("open hidden branch: %v", err)
+		}
+		if _, err := reads.Read(ctx, owner, runapp.ReadSessionOptions{Session: hiddenBr, FromSeq: &from2}); !errors.Is(err, convdomain.ErrBranchNotFound) {
+			t.Fatalf("hidden maintenance branch read err = %v, want ErrBranchNotFound", err)
+		}
+
+		// 5. Parameter validation rejects invalid seq ranges, negative to_seq, and mixed modes.
+		zero := int64(0)
+		neg := int64(-1)
+		oneInt := 1
+		if _, err := reads.Read(ctx, owner, runapp.ReadSessionOptions{Session: br, FromSeq: &zero}); err == nil {
+			t.Fatal("from_seq=0 accepted")
+		}
+		if _, err := reads.Read(ctx, owner, runapp.ReadSessionOptions{Session: br, ToSeq: &to7}); err == nil {
+			t.Fatal("to_seq without from_seq accepted")
+		}
+		if _, err := reads.Read(ctx, owner, runapp.ReadSessionOptions{Session: br, FromSeq: &from2, ToSeq: &neg}); err == nil {
+			t.Fatal("negative to_seq accepted")
+		}
+		if _, err := reads.Read(ctx, owner, runapp.ReadSessionOptions{Session: br, FromSeq: &to7, ToSeq: &from2}); err == nil {
+			t.Fatal("to_seq < from_seq accepted")
+		}
+		if _, err := reads.Read(ctx, owner, runapp.ReadSessionOptions{Session: br, FromSeq: &from2, TurnLimit: &oneInt}); err == nil {
+			t.Fatal("from_seq combined with turnLimit accepted")
+		}
+		if _, err := reads.Read(ctx, owner, runapp.ReadSessionOptions{Session: br, FromSeq: &from2, Cursor: "abc"}); err == nil {
+			t.Fatal("from_seq combined with cursor accepted")
+		}
+	})
 }

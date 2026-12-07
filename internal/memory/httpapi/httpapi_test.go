@@ -79,8 +79,8 @@ func (c *fakeCloud) Read(_ context.Context, o kernel.OwnerID, p string) ([]byte,
 
 func (c *fakeCloud) LocalRoot() string { return "" }
 
-func (c *fakeCloud) PrepareWrite(context.Context, kernel.OwnerID, string, []byte, string) (memoryapp.CloudWrite, error) {
-	return func(context.Context, store.Tx) error { return nil }, nil
+func (c *fakeCloud) PrepareWrite(context.Context, kernel.OwnerID, string, []byte, string) (memoryapp.CloudWrite, string, error) {
+	return func(context.Context, store.Tx) error { return nil }, "tok", nil
 }
 
 func (c *fakeCloud) Write(_ context.Context, o kernel.OwnerID, p string, data []byte, _ string) error {

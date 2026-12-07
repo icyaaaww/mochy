@@ -221,11 +221,11 @@ func (catalog) Capabilities(_ context.Context, _ kernel.OwnerID, m modeldomain.M
 
 var errUnknownGroup = errors.New("unknown tool group")
 
-// KnownGroups knows fs, shell, todo, delegation, interaction, and web.
+// KnownGroups knows fs, shell, todo, delegation, sessions, interaction, and web.
 func (catalog) KnownGroups(groups []string) error {
 	for _, g := range groups {
 		switch g {
-		case "fs", "shell", "todo", "delegation", "interaction", "web", "runner", "agent":
+		case "fs", "shell", "todo", "delegation", "sessions", "interaction", "web", "runner", "agent":
 		default:
 			return errUnknownGroup
 		}

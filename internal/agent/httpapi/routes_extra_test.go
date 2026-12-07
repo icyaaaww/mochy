@@ -91,7 +91,7 @@ func TestDefaultConfigAndModelResolution(t *testing.T) {
 	modelCat := modelapp.NewCatalog(nil, nil, fakeModelListing{
 		entries: []modelapp.ModelEntry{{ID: "mdl_1", Key: "gpt-6", Name: "GPT 6", Scope: modeldomain.OwnerScope(alice.Owner)}},
 	})
-	registered := []string{"delegation", "fs", "interaction", "s3", "shell", "todo", "web"}
+	registered := []string{"delegation", "fs", "interaction", "s3", "sessions", "shell", "todo", "web"}
 	defaults := app.NewDefaultConfig(app.WithAgentDefaults(
 		domain.AgentDefaults{Instructions: "Be helpful.", Thinking: kernel.ThinkingHigh},
 		registered, nil,

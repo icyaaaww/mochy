@@ -17,9 +17,10 @@ const GroupSkills = "skills"
 // GroupImage is the image-generation tool group.
 const GroupImage = "image"
 
-// GroupInternal is the group of internal background maintenance tools, hidden
-// from client tool registries and ordinary foreground selections.
-const GroupInternal = "internal"
+// GroupSessions is the read-only cross-session inspection group (ListSessions,
+// ReadSession), included in the "agent" alias for foreground runs and granted
+// directly to background maintenance runs without delegation/messaging tools.
+const GroupSessions = "sessions"
 
 // ToolActivateSkill is the skill activation tool's model-facing name.
 const ToolActivateSkill = "activate_skill"

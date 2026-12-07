@@ -17,6 +17,7 @@ import (
 	memorydata "github.com/mochyai/mochy/internal/memory/data"
 	"github.com/mochyai/mochy/internal/memory/domain"
 	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/query"
 	workapp "github.com/mochyai/mochy/internal/work/app"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
@@ -29,16 +30,43 @@ const (
 
 var errMoveInjected = errors.New("injected cloud failure")
 
-// moveVectors are the owner's vectors in scope as path -> section.
-func moveVectors(t *testing.T, idx *memorydata.BlobVectorIndex, o kernel.OwnerID, scope string) map[string]string {
+// moveVectors are the owner's rows in memory_vectors for scope as path -> section.
+func moveVectors(t *testing.T, db store.DB, o kernel.OwnerID, scope string) map[string]string {
 	t.Helper()
-	hits, err := idx.Search(t.Context(), domain.VectorQuery{Owner: o, ScopeID: scope, Embedding: []float32{1, 0}, TopK: 100, MinScore: -2})
-	must(t, "search vectors", err)
 	out := map[string]string{}
-	for _, h := range hits {
-		out[h.RelPath] = h.Section
-	}
+	must(t, "query vectors", db.Read(t.Context(), func(_ context.Context, sn store.Snapshot) error {
+		rows, err := query.Of(sn).Query(`SELECT rel_path, section FROM memory_vectors WHERE owner = ? AND scope_id = ?`, string(o), scope)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var p, sec string
+			if err := rows.Scan(&p, &sec); err != nil {
+				return err
+			}
+			out[p] = sec
+		}
+		return rows.Err()
+	}))
 	return out
+}
+
+func seedMoveVector(t *testing.T, db store.DB, o kernel.OwnerID, scope, relPath, token, section string) {
+	t.Helper()
+	must(t, "seed vector "+relPath, db.InTx(t.Context(), func(_ context.Context, tx store.Tx) error {
+		_, err := query.Of(tx).Exec(`INSERT INTO memory_vectors (owner, scope_id, rel_path, content_token, section, embedding)
+VALUES (?, ?, ?, ?, ?, ?)`, string(o), scope, relPath, token, section, []byte{0, 0, 128, 63})
+		return err
+	}))
+}
+
+func seedMoveHiddenStat(t *testing.T, tx store.Tx, o kernel.OwnerID, scope, relPath string) error {
+	t.Helper()
+	_, err := query.Of(tx).Exec(`INSERT INTO memory_card_stats
+(owner, scope_id, rel_path, read_count, cited_count, frontpage_hidden, last_used_at, created_at)
+VALUES (?, ?, ?, 0, 0, ?, NULL, ?)`, string(o), scope, relPath, true, start)
+	return err
 }
 
 func moveStats(f *fx, scope string) map[string]domain.CardStats {
@@ -62,16 +90,15 @@ func TestMoveGlobalRowsRekeysOneScope(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
-		idx := memorydata.NewBlobVectorIndex(db)
 		other := newOwner()
 		const scope = domain.DefaultScopeID
 		at := start
-		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
+		f.inTx(func(_ context.Context, tx store.Tx, r app.Repos) error {
 			for _, key := range []struct {
 				o     kernel.OwnerID
 				scope string
 			}{{f.owner, scope}, {other, scope}, {f.owner, "other-scope"}} {
-				if err := r.V2.SetFrontpageHidden(key.o, key.scope, moveOld+"cards/a.md", true, at); err != nil {
+				if err := seedMoveHiddenStat(t, tx, key.o, key.scope, moveOld+"cards/a.md"); err != nil {
 					return err
 				}
 			}
@@ -79,26 +106,22 @@ func TestMoveGlobalRowsRekeysOneScope(t *testing.T) {
 				return err
 			}
 			// The new path of b already has a row: it stays.
-			if err := r.V2.RecordCardCitation(f.owner, scope, moveNew+"cards/b.md", at); err != nil {
+			if err := r.V2.RecordCardCitation(f.owner, scope, moveNew+"cards/b.md", "run-move-1", at); err != nil {
 				return err
 			}
 			// "_" is a single-character wildcard in LIKE: a lookalike path must not move.
-			if err := r.V2.SetFrontpageHidden(f.owner, scope, "xglobal/cards/c.md", true, at); err != nil {
+			if err := seedMoveHiddenStat(t, tx, f.owner, scope, "xglobal/cards/c.md"); err != nil {
 				return err
 			}
 			return r.V2.SaveSummaryBaselines(f.owner, scope, 0,
 				map[string]string{moveOld + "summary.md": "tok-old", moveNew + "summary.md": "tok-new", "sections/work/summary.md": "tok-w"},
 				map[string]string{moveOld + "summary.md": "old text\n- [A](" + moveOld + "cards/a.md)", "sections/work/summary.md": "w text, see [A](" + moveOld + "cards/a.md)"})
 		})
-		for _, rec := range []domain.VectorRecord{
-			{Owner: f.owner, ScopeID: scope, RelPath: moveOld + "cards/a.md", Section: domain.GlobalSectionID, Embedding: []float32{1, 0}},
-			{Owner: f.owner, ScopeID: scope, RelPath: moveOld + "cards/b.md", Section: domain.GlobalSectionID, Embedding: []float32{1, 0}},
-			{Owner: f.owner, ScopeID: scope, RelPath: moveNew + "cards/b.md", ContentToken: "kept", Section: domain.GlobalSectionID, Embedding: []float32{1, 0}},
-			{Owner: f.owner, ScopeID: scope, RelPath: moveSection, Section: "work", Embedding: []float32{1, 0}},
-			{Owner: other, ScopeID: scope, RelPath: moveOld + "cards/a.md", Section: domain.GlobalSectionID, Embedding: []float32{1, 0}},
-		} {
-			must(t, "upsert vector", idx.Upsert(t.Context(), rec))
-		}
+		seedMoveVector(t, db, f.owner, scope, moveOld+"cards/a.md", "", domain.GlobalSectionID)
+		seedMoveVector(t, db, f.owner, scope, moveOld+"cards/b.md", "", domain.GlobalSectionID)
+		seedMoveVector(t, db, f.owner, scope, moveNew+"cards/b.md", "kept", domain.GlobalSectionID)
+		seedMoveVector(t, db, f.owner, scope, moveSection, "", "work")
+		seedMoveVector(t, db, other, scope, moveOld+"cards/a.md", "", domain.GlobalSectionID)
 
 		var mismatch error
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
@@ -131,16 +154,16 @@ func TestMoveGlobalRowsRekeysOneScope(t *testing.T) {
 		if _, ok := moveStats(f, "other-scope")[moveOld+"cards/a.md"]; !ok {
 			t.Fatal("another scope's stats moved")
 		}
-		var otherStats domain.CardStats
+		var otherStats []domain.CardStats
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) (err error) {
-			otherStats, _, err = r.V2.GetCardStats(other, scope, moveOld+"cards/a.md")
+			otherStats, err = r.V2.ListCardStats(other, scope)
 			return err
 		})
-		if !otherStats.FrontpageHidden {
-			t.Fatal("another owner's stats moved")
+		if len(otherStats) != 1 || otherStats[0].RelPath != moveOld+"cards/a.md" || !otherStats[0].FrontpageHidden {
+			t.Fatalf("another owner's stats moved: %+v", otherStats)
 		}
 
-		vecs := moveVectors(t, idx, f.owner, scope)
+		vecs := moveVectors(t, db, f.owner, scope)
 		want := map[string]string{moveNew + "cards/a.md": domain.GlobalSectionID, moveNew + "cards/b.md": domain.GlobalSectionID, moveSection: "work"}
 		if len(vecs) != len(want) {
 			t.Fatalf("vectors = %v, want %v", vecs, want)
@@ -150,7 +173,7 @@ func TestMoveGlobalRowsRekeysOneScope(t *testing.T) {
 				t.Fatalf("vectors = %v, want %v", vecs, want)
 			}
 		}
-		if _, ok := moveVectors(t, idx, other, scope)[moveOld+"cards/a.md"]; !ok {
+		if _, ok := moveVectors(t, db, other, scope)[moveOld+"cards/a.md"]; !ok {
 			t.Fatal("another owner's vectors moved")
 		}
 
@@ -175,29 +198,28 @@ func mapsEqual(a, b map[string]string) bool {
 	return true
 }
 
-// moveFx is an owner with memory on, real vectors, and the global part in the
-// old directory as the previous release left it: cards (one linking another,
-// one hidden from the frontpage, one that does not parse), a stray file, the
-// summary with its baseline, stats, vectors, a section card linking into the
-// old directory, and the legacy summary the first upgrade bridged from.
+// moveFx is an owner with memory on and the global part in the old directory
+// as the previous release left it: cards (one linking another, one hidden from
+// the frontpage, one that does not parse), a stray file, the summary with its
+// baseline, stats, legacy vector rows, a section card linking into the old
+// directory, and the legacy summary the first upgrade bridged from.
 type moveFx struct {
 	*fx
-	idx    *memorydata.BlobVectorIndex
 	inline string
 }
 
 func newMoveFx(t *testing.T, db store.DB, edit ...func(*domain.Config)) *moveFx {
 	t.Helper()
-	idx := memorydata.NewBlobVectorIndex(db)
-	f := newFxWith(t, db, func(d app.Deps) app.Deps { d.Vectors = idx; return d }, edit...)
+	f := newFxWith(t, db, func(d app.Deps) app.Deps { return d }, edit...)
 	f.enable(true)
-	m := &moveFx{fx: f, idx: idx, inline: "# Me\n\n- Likes green tea"}
+	m := &moveFx{fx: f, inline: "# Me\n\n- Likes green tea"}
 	card := func(id string, links ...string) domain.Card {
 		c := editCard(id)
 		c.Links = links
 		return c
 	}
 	a, b, hidden := card("c-a", moveOld+"cards/b.md", moveSection), card("c-b"), card("c-h")
+	hidden.FrontpageHidden = true
 	f.putCard(moveOld+"cards/a.md", a)
 	f.putCard(moveOld+"cards/b.md", b)
 	f.putCard(moveOld+"cards/hidden.md", hidden)
@@ -205,14 +227,14 @@ func newMoveFx(t *testing.T, db store.DB, edit ...func(*domain.Config)) *moveFx 
 	f.putFile(moveOld+"notes.txt", []byte("free text\n"))
 	f.putFile(domain.SummaryFile, []byte("The legacy summary.\n"))
 	f.putCard(moveSection, card("c-w", moveOld+"cards/a.md"))
-	summary := domain.RenderSummary(m.inline, []domain.CardEntry{
+	summary := m.inline + "\n\n" + domain.RenderSummary([]domain.CardEntry{
 		{RelPath: moveOld + "cards/a.md", Card: a}, {RelPath: moveOld + "cards/b.md", Card: b},
 	}, domain.SummaryMaxTokens, domain.SummaryMaxLines)
 	f.putFile(moveOld+"summary.md", []byte(summary))
 	_, tok, err := f.clouds.Read(f.ctx(), f.owner, moveOld+"summary.md")
 	must(t, "read old summary", err)
-	f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-		if err := r.V2.SetFrontpageHidden(f.owner, domain.DefaultScopeID, moveOld+"cards/hidden.md", true, start); err != nil {
+	f.inTx(func(_ context.Context, tx store.Tx, r app.Repos) error {
+		if err := seedMoveHiddenStat(t, tx, f.owner, domain.DefaultScopeID, moveOld+"cards/hidden.md"); err != nil {
 			return err
 		}
 		if _, err := r.V2.RecordCardRead(f.owner, domain.DefaultScopeID, moveOld+"cards/a.md", "run-1", "call-1", start); err != nil {
@@ -221,8 +243,7 @@ func newMoveFx(t *testing.T, db store.DB, edit ...func(*domain.Config)) *moveFx 
 		return r.V2.SaveSummaryBaselines(f.owner, domain.DefaultScopeID, 0,
 			map[string]string{moveOld + "summary.md": tok}, map[string]string{moveOld + "summary.md": summary})
 	})
-	must(t, "upsert vector", idx.Upsert(f.ctx(), domain.VectorRecord{Owner: f.owner, ScopeID: domain.DefaultScopeID,
-		RelPath: moveOld + "cards/a.md", Section: domain.GlobalSectionID, Embedding: []float32{1, 0}}))
+	seedMoveVector(t, db, f.owner, domain.DefaultScopeID, moveOld+"cards/a.md", "", domain.GlobalSectionID)
 	return m
 }
 
@@ -271,17 +292,19 @@ func (m *moveFx) wantMoved() {
 	upgradeCard(m.fx, moveNew+"cards/hidden.md")
 
 	sum := editSummary(m.fx, domain.GlobalSummaryRelPath)
-	if inline, _ := domain.SplitSummary(sum); strings.TrimSpace(inline) != m.inline {
-		t.Fatalf("global summary inline = %q, want the old one", inline)
+	if !strings.Contains(sum, m.inline) {
+		t.Fatalf("moved global summary lost inline prose %q:\n%s", m.inline, sum)
 	}
 	if strings.Contains(sum, domain.LegacyGlobalDir) || strings.Contains(sum, "legacy summary") {
 		t.Fatalf("global summary keeps an old path or took the legacy summary:\n%s", sum)
 	}
 	if !editLinked(sum, moveNew+"cards/a.md") || !editLinked(sum, moveNew+"cards/b.md") || editLinked(sum, moveNew+"cards/hidden.md") {
-		t.Fatalf("global Active Cards not regenerated on the new paths, hidden card kept off:\n%s", sum)
+		t.Fatalf("global Active Cards not relinked on the new paths, hidden card kept off:\n%s", sum)
 	}
-	editAssertBaseline(m.fx, domain.GlobalSummaryRelPath)
 	st := m.state()
+	if st.LastGeneratedSummaries[domain.GlobalSummaryRelPath] != sum {
+		t.Fatalf("baseline summary = %q, file = %q", st.LastGeneratedSummaries[domain.GlobalSummaryRelPath], sum)
+	}
 	for p := range st.LastTokens {
 		if strings.HasPrefix(p, moveOld) {
 			t.Fatalf("baseline still keyed by %s", p)
@@ -297,14 +320,18 @@ func (m *moveFx) wantMoved() {
 			t.Fatalf("stats still keyed by %s", p)
 		}
 	}
-	if vecs := moveVectors(t, m.idx, m.owner, domain.DefaultScopeID); len(vecs) != 1 || vecs[moveNew+"cards/a.md"] != domain.GlobalSectionID {
+	if vecs := moveVectors(t, m.db, m.owner, domain.DefaultScopeID); len(vecs) != 1 || vecs[moveNew+"cards/a.md"] != domain.GlobalSectionID {
 		t.Fatalf("vectors = %v, want the card's at its new path in the global section", vecs)
 	}
 
-	if diffs := editAbsorb(m.fx); len(diffs) != 0 {
-		t.Fatalf("the move reads as an owner's edit: %v", diffs)
+	// Legacy N-1 inline prose surfaces uniformly as + lines in the diff, while
+	// the relinked Active Cards lines themselves produce zero spurious diffs.
+	diffs := editAbsorb(m.fx)
+	if len(diffs) != 1 || !strings.Contains(diffs[0], "+- Likes green tea") ||
+		strings.Contains(diffs[0], "-- [Title") || strings.Contains(diffs[0], "+- [Title") ||
+		strings.Contains(diffs[0], domain.LegacyGlobalDir) {
+		t.Fatalf("moved legacy summary absorb = %q, want only inline prose diff with clean relinked cards", diffs)
 	}
-	editAssertBaseline(m.fx, domain.GlobalSummaryRelPath)
 }
 
 // The first maintenance pass after the rename moves the global part out of
@@ -389,7 +416,7 @@ func TestGlobalMoveOnLocalDiskRemovesTheOldDirectory(t *testing.T) {
 		card, err := domain.FormatCard(editCard("c-a"))
 		must(t, "format card", err)
 		must(t, "write card", local.Write(f.ctx(), f.owner, moveOld+"cards/a.md", card, ""))
-		summary := domain.RenderSummary("- Likes tea", []domain.CardEntry{{RelPath: moveOld + "cards/a.md", Card: editCard("c-a")}},
+		summary := domain.RenderSummary([]domain.CardEntry{{RelPath: moveOld + "cards/a.md", Card: editCard("c-a")}},
 			domain.SummaryMaxTokens, domain.SummaryMaxLines)
 		must(t, "write summary", local.Write(f.ctx(), f.owner, moveOld+"summary.md", []byte(summary), ""))
 		_, tok, err := local.Read(f.ctx(), f.owner, moveOld+"summary.md")
@@ -408,16 +435,17 @@ func TestGlobalMoveOnLocalDiskRemovesTheOldDirectory(t *testing.T) {
 		}
 		got, tok, err := local.Read(f.ctx(), f.owner, domain.GlobalSummaryRelPath)
 		must(t, "read moved summary", err)
-		if !editLinked(string(got), moveNew+"cards/a.md") || !strings.Contains(string(got), "- Likes tea") {
+		if !editLinked(string(got), moveNew+"cards/a.md") {
 			t.Fatalf("moved summary:\n%s", got)
 		}
-		if st := f.state(); st.LastTokens[domain.GlobalSummaryRelPath] != tok || st.LastGeneratedSummaries[domain.GlobalSummaryRelPath] != string(got) {
-			t.Fatalf("baseline does not match the moved summary: %+v", st)
-		}
-		diffs, err := f.svc.AbsorbManualEdits(f.ctx(), f.owner, domain.DefaultScopeID, f.state().ResetEpoch)
+		diffs, _, err := f.svc.AbsorbManualEdits(f.ctx(), f.owner, domain.DefaultScopeID, f.state().ResetEpoch)
 		must(t, "absorb", err)
 		if len(diffs) != 0 {
 			t.Fatalf("the move reads as an owner's edit: %v", diffs)
+		}
+		editRefresh(f, domain.GlobalSectionID)
+		if st := f.state(); st.LastTokens[domain.GlobalSummaryRelPath] != tok || st.LastGeneratedSummaries[domain.GlobalSummaryRelPath] != string(got) {
+			t.Fatalf("baseline does not match the moved summary: %+v", st)
 		}
 	})
 }
@@ -441,12 +469,12 @@ func TestGlobalMoveKeepsPendingSummaryEdits(t *testing.T) {
 			t.Fatalf("left in the old directory: %v", left)
 		}
 		diffs := editAbsorb(m.fx)
-		if len(diffs) != 1 || !strings.HasPrefix(diffs[0], "File: "+domain.GlobalSummaryRelPath+"\n") ||
-			!strings.Contains(diffs[0], "black tea") || strings.Contains(diffs[0], domain.LegacyGlobalDir) {
-			t.Fatalf("explicit diffs = %q, want the owner's inline change to the global summary", diffs)
+		if len(diffs) != 1 || !strings.Contains(diffs[0], "--- a/"+domain.GlobalSummaryRelPath+"\n+++ b/"+domain.GlobalSummaryRelPath) ||
+			!strings.Contains(diffs[0], "black tea") || !strings.Contains(diffs[0], moveNew+"cards/b.md") || strings.Contains(diffs[0], domain.LegacyGlobalDir) {
+			t.Fatalf("explicit diffs = %q, want unified diff of the owner's change to the global summary", diffs)
 		}
-		if !moveStats(m.fx, domain.DefaultScopeID)[moveNew+"cards/b.md"].FrontpageHidden {
-			t.Fatal("the card whose link the owner removed is not hidden at its new path")
+		if moveStats(m.fx, domain.DefaultScopeID)[moveNew+"cards/b.md"].FrontpageHidden {
+			t.Fatal("absorb must not prematurely hide a card before the librarian runs")
 		}
 		sum := editSummary(m.fx, domain.GlobalSummaryRelPath)
 		if !editLinked(sum, moveNew+"cards/a.md") || editLinked(sum, moveNew+"cards/b.md") || strings.Contains(sum, moveOld) {
@@ -507,22 +535,19 @@ func TestGlobalMoveAgainAfterARollback(t *testing.T) {
 	})
 }
 
-// With vector recall on and a legacy note still to import, the global cards
-// keep their vectors at the new paths: the import's vector sync runs after
-// the move, never between the files and their rows.
+// With a legacy note still to import, the global cards keep their existing
+// memory_vectors rows re-keyed to the new paths (no legacy paths remain).
 func TestGlobalMoveKeepsVectorsAcrossALegacyImport(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
-		m := newMoveFx(t, db, func(cfg *domain.Config) { cfg.VectorPreRecall = true })
+		m := newMoveFx(t, db)
 		m.putFile("extensions/ad_hoc/notes/n.md", []byte("A note from the old release.\n"))
 		if out := m.maintain(); out.Kind != workdomain.OutcomeSucceeded {
 			t.Fatalf("maintain = %+v", out)
 		}
-		vecs := moveVectors(t, m.idx, m.owner, domain.DefaultScopeID)
-		for _, p := range []string{moveNew + "cards/a.md", moveNew + "cards/b.md"} {
-			if vecs[p] != domain.GlobalSectionID {
-				t.Fatalf("vectors = %v, want %s in the global section", vecs, p)
-			}
+		vecs := moveVectors(t, m.db, m.owner, domain.DefaultScopeID)
+		if vecs[moveNew+"cards/a.md"] != domain.GlobalSectionID {
+			t.Fatalf("vectors = %v, want %scards/a.md in the global section", vecs, moveNew)
 		}
 		for p := range vecs {
 			if strings.HasPrefix(p, moveOld) {

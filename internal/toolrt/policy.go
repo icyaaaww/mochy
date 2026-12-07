@@ -45,6 +45,11 @@ type PathRule struct {
 // When AllowOnly is non-empty, every read and write must fall inside at least
 // one AllowOnly rule for the operation's PathSpace (fail-closed jail).
 //
+// WriteCheck, when set, runs on every PathWrite check (with data == nil) and
+// again right before write bytes are published (with the proposed data). A
+// non-nil error refuses the write (wrapping ErrPathDenied when appropriate)
+// without affecting reads.
+//
 // Commit, when set, must pass for each write the policy allows, at the
 // moment the write is published: inside the transaction that publishes a
 // cloud entry (tx set, publish nil), or around the step that puts a host
@@ -52,8 +57,22 @@ type PathRule struct {
 // while still holding what the check took. A refusal wraps ErrPathDenied
 // and the write does not land.
 type PathPolicy struct {
-	AllowOnly []PathRule
-	Commit    func(ctx context.Context, tx store.Tx, publish func() error) error
+	AllowOnly  []PathRule
+	WriteCheck func(ctx context.Context, space PathSpace, target string, data []byte) error
+	Commit     func(ctx context.Context, tx store.Tx, publish func() error) error
+}
+
+// CheckWrite runs p's WriteCheck hook, if any, with the proposed bytes before
+// a write is published.
+func (p *PathPolicy) CheckWrite(ctx context.Context, space PathSpace, target string, data []byte) error {
+	if p == nil || p.WriteCheck == nil {
+		return nil
+	}
+	cleanTarget, ok := cleanPolicyPath(space, target)
+	if !ok {
+		return fmt.Errorf("%w: invalid path %q", ErrPathDenied, target)
+	}
+	return p.WriteCheck(ctx, space, cleanTarget, data)
 }
 
 // CheckCommit runs p's Commit check, if any, in tx, the transaction that
@@ -81,29 +100,75 @@ func AllowOnlyPaths(rules ...PathRule) *PathPolicy {
 
 // Check verifies whether op on target in space is permitted by p.
 func (p *PathPolicy) Check(space PathSpace, op PathOp, target string) error {
-	if p == nil || len(p.AllowOnly) == 0 {
+	if p == nil || (len(p.AllowOnly) == 0 && p.WriteCheck == nil) {
 		return nil
 	}
 	if op != PathRead && op != PathWrite {
 		return fmt.Errorf("%w: unknown op %d", ErrPathDenied, op)
 	}
+	if len(p.AllowOnly) == 0 && op == PathRead {
+		return nil
+	}
 	cleanTarget, ok := cleanPolicyPath(space, target)
 	if !ok {
 		return fmt.Errorf("%w: invalid path %q", ErrPathDenied, target)
 	}
-	for _, rule := range p.AllowOnly {
-		if rule.Space != space {
-			continue
+	if len(p.AllowOnly) > 0 {
+		allowed := false
+		for _, rule := range p.AllowOnly {
+			if rule.Space != space {
+				continue
+			}
+			cleanPrefix, prefixOK := cleanPolicyPath(space, rule.Prefix)
+			if !prefixOK {
+				continue
+			}
+			if hasPathPrefix(cleanTarget, cleanPrefix) {
+				allowed = true
+				break
+			}
 		}
-		cleanPrefix, prefixOK := cleanPolicyPath(space, rule.Prefix)
-		if !prefixOK {
-			continue
-		}
-		if hasPathPrefix(cleanTarget, cleanPrefix) {
-			return nil
+		if !allowed {
+			return fmt.Errorf("%w: %q is outside allowed roots", ErrPathDenied, target)
 		}
 	}
-	return fmt.Errorf("%w: %q is outside allowed roots", ErrPathDenied, target)
+	if op == PathWrite && p.WriteCheck != nil {
+		return p.WriteCheck(context.Background(), space, cleanTarget, nil)
+	}
+	return nil
+}
+
+// RelUnderRoot normalizes target and root in space and returns target's path
+// relative to root when target lies inside root.
+func RelUnderRoot(space PathSpace, target, root string) (string, bool) {
+	cleanTarget, ok := cleanPolicyPath(space, target)
+	if !ok {
+		return "", false
+	}
+	cleanRoot, ok := cleanPolicyPath(space, root)
+	if !ok {
+		return "", false
+	}
+	return relUnderRoot(cleanTarget, cleanRoot)
+}
+
+func relUnderRoot(target, root string) (string, bool) {
+	if root == "" {
+		return target, true
+	}
+	if root == "/" {
+		if !strings.HasPrefix(target, "/") {
+			return "", false
+		}
+		return strings.TrimPrefix(target, "/"), true
+	}
+	if target == root {
+		return "", true
+	}
+	if rest, ok := strings.CutPrefix(target, root+"/"); ok {
+		return rest, true
+	}
+	return "", false
 }
 
 // PathPolicyReq is the read-only context passed to a PathPolicyResolver when

@@ -103,16 +103,16 @@ func writeRequest(o kernel.OwnerID, p string, data []byte, expected string) (fil
 	return filesapp.WriteRequest{Actor: actor(o), Path: ep, Data: data, MediaType: media, Expected: filesdomain.EntryToken(expected)}, nil
 }
 
-func (c Cloud) PrepareWrite(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) (app.CloudWrite, error) {
+func (c Cloud) PrepareWrite(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) (app.CloudWrite, string, error) {
 	req, err := writeRequest(o, p, data, expected)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	w, err := c.Writer.Prepare(ctx, req)
 	if err != nil {
-		return nil, cloudErr(p, err)
+		return nil, "", cloudErr(p, err)
 	}
-	return func(ctx context.Context, tx store.Tx) error { return cloudErr(p, w.ApplyIn(ctx, tx)) }, nil
+	return func(ctx context.Context, tx store.Tx) error { return cloudErr(p, w.ApplyIn(ctx, tx)) }, string(w.View().Token), nil
 }
 
 func (c Cloud) Write(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) error {

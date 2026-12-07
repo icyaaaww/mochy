@@ -66,7 +66,7 @@ func (c *clouds) Read(ctx context.Context, o kernel.OwnerID, p string) ([]byte, 
 	return c.of(o).Read(ctx, o, p)
 }
 
-func (c *clouds) PrepareWrite(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) (app.CloudWrite, error) {
+func (c *clouds) PrepareWrite(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) (app.CloudWrite, string, error) {
 	return c.of(o).PrepareWrite(ctx, o, p, data, expected)
 }
 
@@ -109,8 +109,33 @@ func (c *cloud) Read(_ context.Context, _ kernel.OwnerID, p string) ([]byte, str
 	return b, c.tokens[p], nil
 }
 
-func (c *cloud) PrepareWrite(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) (app.CloudWrite, error) {
-	return func(ctx context.Context, _ store.Tx) error { return c.Write(ctx, o, p, data, expected) }, nil
+func (c *cloud) PrepareWrite(_ context.Context, _ kernel.OwnerID, p string, data []byte, expected string) (app.CloudWrite, string, error) {
+	c.mu.Lock()
+	if err := c.check("prepare", p); err != nil {
+		c.mu.Unlock()
+		return nil, "", err
+	}
+	c.n++
+	sum := sha256.Sum256(data)
+	tok := fmt.Sprintf("%s-%d", hex.EncodeToString(sum[:4]), c.n)
+	c.mu.Unlock()
+	body := append([]byte(nil), data...)
+	return func(_ context.Context, _ store.Tx) error {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if err := c.check("write", p); err != nil {
+			return err
+		}
+		if c.tokens[p] == tok {
+			return nil
+		}
+		if c.tokens[p] != expected {
+			return app.ErrConflict
+		}
+		c.files[p], c.tokens[p] = body, tok
+		c.written = append(c.written, p)
+		return nil
+	}, tok, nil
 }
 
 func (c *cloud) Write(_ context.Context, _ kernel.OwnerID, p string, data []byte, expected string) error {

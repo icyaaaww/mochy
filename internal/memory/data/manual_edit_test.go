@@ -2,7 +2,6 @@ package data_test
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,9 +45,34 @@ func editRefresh(f *fx, sec string) {
 
 func editAbsorb(f *fx) []string {
 	f.t.Helper()
-	diffs, err := f.svc.AbsorbManualEdits(f.ctx(), f.owner, domain.DefaultScopeID, f.state().ResetEpoch)
+	diffs, _, err := f.svc.AbsorbManualEdits(f.ctx(), f.owner, domain.DefaultScopeID, f.state().ResetEpoch)
 	must(f.t, "absorb", err)
 	return diffs
+}
+
+func editAbsorbWithHanded(f *fx) ([]string, map[string]domain.HandedEdit) {
+	f.t.Helper()
+	diffs, handed, err := f.svc.AbsorbManualEdits(f.ctx(), f.owner, domain.DefaultScopeID, f.state().ResetEpoch)
+	must(f.t, "absorb", err)
+	return diffs, handed
+}
+
+// editCompleteHandedPass simulates a librarian pass that acquires the slot with
+// handed, succeeds (adopting handed in RunEnded), and runs Cleanup refresh.
+func editCompleteHandedPass(f *fx, handed map[string]domain.HandedEdit) {
+	f.t.Helper()
+	run := fenceRun("handed")
+	epoch := f.state().ResetEpoch
+	var acq bool
+	f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) (err error) {
+		acq, err = r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run, domain.ActiveTarget{}, handed, nil, epoch)
+		return err
+	})
+	if !acq {
+		f.t.Fatal("failed to acquire slot for handed pass")
+	}
+	must(f.t, "handed pass end", fenceEnd(f, fenceLibrarian(f, run, true)))
+	refreshAll(f)
 }
 
 // editSummary is the summary at p; the test fails when it is absent.
@@ -61,10 +85,9 @@ func editSummary(f *fx, p string) string {
 	return got
 }
 
-// editLinked reports whether summary links rel under ## Active Cards.
+// editLinked reports whether summary links rel in a Markdown link.
 func editLinked(summary, rel string) bool {
-	_, active := domain.SplitSummary(summary)
-	return slices.Contains(active, rel)
+	return strings.Contains(summary, "]("+rel+")")
 }
 
 // editDropLink removes the Active Cards line linking rel.
@@ -87,12 +110,7 @@ func editDropLink(f *fx, summary, rel string) string {
 
 func editHidden(f *fx, rel string) bool {
 	f.t.Helper()
-	var st domain.CardStats
-	var found bool
-	f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) (err error) {
-		st, found, err = r.V2.GetCardStats(f.owner, domain.DefaultScopeID, rel)
-		return err
-	})
+	st, found := cardStatsOf(f, rel)
 	return found && st.FrontpageHidden
 }
 
@@ -115,9 +133,10 @@ func editNoMarkers(f *fx, summary string) {
 	}
 }
 
-// Deleting an Active Cards link hides that card from the frontpage for good:
-// the card file stays, and neither later refreshes nor card rewrites put the
-// link back.
+// Deleting an Active Cards link emits a uniform unified diff without
+// prematurely mutating card stats; once the librarian marks the card
+// frontpage_hidden and the handed pass succeeds, the card file stays and
+// neither later refreshes nor card rewrites put the link back.
 func TestManualEditLinkDeletionHidesCard(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
@@ -130,27 +149,37 @@ func TestManualEditLinkDeletionHidesCard(t *testing.T) {
 			t.Fatalf("baseline summary misses a card:\n%s", sum)
 		}
 
-		f.putFile(domain.GlobalSummaryRelPath, []byte(editDropLink(f, sum, rels[0])))
-		if diffs := editAbsorb(f); len(diffs) != 0 {
-			t.Fatalf("a link deletion produced inline diffs %q", diffs)
+		edited := editDropLink(f, sum, rels[0])
+		f.putFile(domain.GlobalSummaryRelPath, []byte(edited))
+		diffs, handed := editAbsorbWithHanded(f)
+		if len(diffs) != 1 || !strings.Contains(diffs[0], rels[0]) {
+			t.Fatalf("link deletion diffs = %q, want unified diff naming %s", diffs, rels[0])
 		}
-		if !editHidden(f, rels[0]) {
-			t.Fatal("deleted link's card is not frontpage_hidden")
+		if editHidden(f, rels[0]) || editHidden(f, rels[1]) {
+			t.Fatal("absorb must not prematurely set frontpage_hidden before the librarian runs")
 		}
-		if editHidden(f, rels[1]) {
-			t.Fatal("kept link's card became frontpage_hidden")
+		// Refresh must stay strictly read-only on an unhanded owner edit.
+		editRefresh(f, domain.GlobalSectionID)
+		if got := editSummary(f, domain.GlobalSummaryRelPath); got != edited {
+			t.Fatalf("refresh overwrote unhanded link deletion:\n%s", got)
 		}
+
+		// Librarian processes the diff by marking alpha frontpage_hidden in its card.
+		hiddenAlpha := editCard("c-alpha")
+		hiddenAlpha.FrontpageHidden = true
+		f.putCard(rels[0], hiddenAlpha)
+		editCompleteHandedPass(f, handed)
+
 		if _, ok := f.file(rels[0]); !ok {
 			t.Fatal("hiding a link deleted the card file")
 		}
 		editAssertBaseline(f, domain.GlobalSummaryRelPath)
 
-		// Later maintenance: the hidden card is rewritten as fresh, a new card
-		// arrives, time passes; every refresh must still leave it off.
+		// Later maintenance: a new card arrives, time passes; every refresh must
+		// still leave the hidden card off the frontpage.
 		f.advance(time.Hour)
-		c := editCard("c-alpha")
-		c.UpdatedAt = f.clock.Now()
-		f.putCard(rels[0], c)
+		hiddenAlpha.UpdatedAt = f.clock.Now()
+		f.putCard(rels[0], hiddenAlpha)
 		gamma := editPutCards(f, domain.GlobalCardsPrefix, "gamma")[0]
 		for range 3 {
 			editRefresh(f, domain.GlobalSectionID)
@@ -170,38 +199,38 @@ func TestManualEditLinkDeletionHidesCard(t *testing.T) {
 	})
 }
 
-// Editing or deleting an inline fact line hands consolidation an explicit
-// diff and leaves the user's text and the baseline alone: every pass reports
-// the correction again until a librarian run that got it succeeds, whose
-// cleanup refreshes the summary, keeps the user's text and moves the baseline.
+// Editing or adding text in a summary hands consolidation one uniform unified
+// diff (with at most 3 context lines per hunk, omitting distant unchanged
+// lines) and leaves the user's text and the baseline alone until a librarian
+// run that received handed succeeds, updates cards, adopts the handed baseline
+// in RunEnded, and Cleanup rebuilds the deterministic card-only summary.
 func TestManualEditInlineFactsReturnDiff(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
-		rels := editPutCards(f, domain.GlobalCardsPrefix, "alpha")
-		f.putFile(domain.GlobalSummaryRelPath, []byte("- Lives in Paris\n- Prefers tea\n- Works remotely\n"))
+		rels := editPutCards(f, domain.GlobalCardsPrefix, "alpha", "bravo", "charlie", "delta", "echo", "foxtrot")
 		editRefresh(f, domain.GlobalSectionID)
 		sum := editSummary(f, domain.GlobalSummaryRelPath)
-		if !strings.Contains(sum, "- Prefers tea") || !editLinked(sum, rels[0]) {
+		if !editLinked(sum, rels[0]) || !editLinked(sum, rels[5]) {
 			t.Fatalf("baseline summary:\n%s", sum)
 		}
 
-		edited := strings.Replace(sum, "- Lives in Paris\n", "- Lives in Berlin\n", 1)
-		edited = strings.Replace(edited, "- Prefers tea\n", "", 1)
+		edited := "- Lives in Berlin\n- Prefers tea\n\n" + sum
 		f.putFile(domain.GlobalSummaryRelPath, []byte(edited))
 
-		diffs := editAbsorb(f)
-		if len(diffs) != 1 {
-			t.Fatalf("diffs = %q, want one", diffs)
+		diffs, handed := editAbsorbWithHanded(f)
+		if len(diffs) != 1 || len(handed) != 1 {
+			t.Fatalf("diffs = %q, handed = %+v, want one each", diffs, handed)
 		}
 		d := diffs[0]
-		for _, want := range []string{domain.GlobalSummaryRelPath, "- - Lives in Paris", "- - Prefers tea", "+ - Lives in Berlin"} {
+		for _, want := range []string{"--- a/" + domain.GlobalSummaryRelPath, "+++ b/" + domain.GlobalSummaryRelPath, "+- Lives in Berlin", "+- Prefers tea"} {
 			if !strings.Contains(d, want) {
 				t.Fatalf("diff misses %q:\n%s", want, d)
 			}
 		}
-		if strings.Contains(d, "Works remotely") {
-			t.Fatalf("diff reports an untouched line:\n%s", d)
+		// Distant unchanged cards beyond 3 context lines are omitted from the hunk.
+		if strings.Contains(d, "foxtrot") {
+			t.Fatalf("unified diff included distant unchanged card beyond 3 context lines:\n%s", d)
 		}
 
 		if sum = editSummary(f, domain.GlobalSummaryRelPath); sum != edited {
@@ -210,19 +239,26 @@ func TestManualEditInlineFactsReturnDiff(t *testing.T) {
 		if again := editAbsorb(f); len(again) != 1 || again[0] != d {
 			t.Fatalf("second absorb before consolidation = %q, want the same diff", again)
 		}
+		// Refresh without a succeeded handed pass must NOT swallow the owner edit.
+		refreshAll(f)
+		if sum = editSummary(f, domain.GlobalSummaryRelPath); sum != edited {
+			t.Fatalf("Refresh swallowed an unhanded owner edit:\n%s", sum)
+		}
 
-		must(t, "refresh after consolidation", f.svc.RefreshSummaries(f.ctx(), f.owner, domain.DefaultScopeID, f.state().ResetEpoch))
+		// Librarian processes the diff by creating/updating a pinned card, then succeeds.
+		f.putCard(domain.GlobalCardsPrefix+"profile.md", domain.Card{
+			ID: "c-profile", Title: "Profile", Summary: "Lives in Berlin, prefers tea",
+			Origin: domain.OriginExplicit, Pinned: true, UpdatedAt: start, Body: "Lives in Berlin and prefers tea.",
+		})
+		editCompleteHandedPass(f, handed)
+
 		sum = editSummary(f, domain.GlobalSummaryRelPath)
 		editNoMarkers(f, sum)
-		inline, _ := domain.SplitSummary(sum)
-		if inline != "- Lives in Berlin\n- Works remotely" {
-			t.Fatalf("refreshed inline = %q, want the user's edit", inline)
-		}
-		if !editLinked(sum, rels[0]) {
-			t.Fatalf("an inline edit dropped an Active Cards link:\n%s", sum)
+		if !strings.Contains(sum, "Lives in Berlin, prefers tea") || !editLinked(sum, rels[0]) {
+			t.Fatalf("rebuilt summary missing pinned card or alpha:\n%s", sum)
 		}
 		if editHidden(f, rels[0]) {
-			t.Fatal("an inline edit hid a card")
+			t.Fatal("a content edit hid a card")
 		}
 		editAssertBaseline(f, domain.GlobalSummaryRelPath)
 		if again := editAbsorb(f); len(again) != 0 {
@@ -231,8 +267,8 @@ func TestManualEditInlineFactsReturnDiff(t *testing.T) {
 	})
 }
 
-// Deleting a summary that had a baseline asks for it to be rebuilt from the
-// cards.
+// Deleting a summary file on disk is treated as a deterministic rebuild from
+// cards (0 LLM calls, no cards hidden).
 func TestManualEditWholeFileDeleteRegenerates(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
@@ -243,9 +279,12 @@ func TestManualEditWholeFileDeleteRegenerates(t *testing.T) {
 		must(t, "read summary", err)
 		must(t, "delete summary", f.clouds.Delete(f.ctx(), f.owner, domain.GlobalSummaryRelPath, tok))
 
-		if diffs := editAbsorb(f); len(diffs) != 0 {
-			t.Fatalf("whole-file delete produced diffs %q", diffs)
+		diffs, handed := editAbsorbWithHanded(f)
+		if len(diffs) != 0 || len(handed) != 0 {
+			t.Fatalf("whole-file delete diffs = %q, handed = %+v; want none (rebuild)", diffs, handed)
 		}
+		editRefresh(f, domain.GlobalSectionID)
+
 		sum := editSummary(f, domain.GlobalSummaryRelPath)
 		editNoMarkers(f, sum)
 		for _, rel := range rels {
@@ -260,8 +299,9 @@ func TestManualEditWholeFileDeleteRegenerates(t *testing.T) {
 	})
 }
 
-// A summary the service has no baseline for becomes the baseline as it is:
-// it is never overwritten blind.
+// A non-empty summary the service has no baseline for is treated uniformly as
+// an owner edit from "" -> current (never silently absorbed and overwritten by
+// a card-only refresh).
 func TestManualEditNoBaselineAbsorbsAsIs(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
@@ -274,9 +314,16 @@ func TestManualEditNoBaselineAbsorbsAsIs(t *testing.T) {
 		f.putFile(domain.GlobalSummaryRelPath, []byte(global))
 		f.putFile(secPath, []byte(section))
 
-		if diffs := editAbsorb(f); len(diffs) != 0 {
-			t.Fatalf("absorbing without a baseline produced diffs %q", diffs)
+		diffs, handed := editAbsorbWithHanded(f)
+		if len(diffs) != 2 || len(handed) != 2 {
+			t.Fatalf("unbaselined notes diffs=%q handed=%+v, want 2 each", diffs, handed)
 		}
+		joined := strings.Join(diffs, "\n")
+		if !strings.Contains(joined, "+- Handwritten fact") || !strings.Contains(joined, "+Section notes only") {
+			t.Fatalf("unbaselined diffs missing owner text:\n%s", joined)
+		}
+		// Refresh must leave both unbaselined owner files untouched until handed pass succeeds.
+		refreshAll(f)
 		if got := editSummary(f, domain.GlobalSummaryRelPath); got != global {
 			t.Fatalf("global summary overwritten:\n%s", got)
 		}
@@ -284,12 +331,14 @@ func TestManualEditNoBaselineAbsorbsAsIs(t *testing.T) {
 			t.Fatalf("section summary overwritten:\n%s", got)
 		}
 		if editHidden(f, secRel) || editHidden(f, "global/cards/gone.md") {
-			t.Fatal("absorbing a baseline hid a card")
+			t.Fatal("absorbing unbaselined notes hid a card")
 		}
+		// After librarian writes cards for the notes and succeeds, summaries refresh cleanly.
+		editCompleteHandedPass(f, handed)
 		editAssertBaseline(f, domain.GlobalSummaryRelPath)
 		editAssertBaseline(f, secPath)
 		if again := editAbsorb(f); len(again) != 0 {
-			t.Fatalf("second absorb diffs = %q, want none", again)
+			t.Fatalf("absorb after adoption diffs = %q, want none", again)
 		}
 	})
 }
@@ -303,7 +352,6 @@ func TestManualEditSectionSummary(t *testing.T) {
 		globalRels := editPutCards(f, domain.GlobalCardsPrefix, "alpha")
 		rels := editPutCards(f, editSectionCardsPrefix(editSection), "delta", "epsilon")
 		secPath := domain.SummaryRelPathOfSection(editSection)
-		f.putFile(secPath, []byte("- Uses Go\n- Ships weekly\n"))
 		editRefresh(f, domain.GlobalSectionID)
 		editRefresh(f, editSection)
 		globalBefore := editSummary(f, domain.GlobalSummaryRelPath)
@@ -312,30 +360,35 @@ func TestManualEditSectionSummary(t *testing.T) {
 			t.Fatalf("section baseline links the wrong cards:\n%s", sum)
 		}
 
-		edited := editDropLink(f, sum, rels[0])
-		edited = strings.Replace(edited, "- Ships weekly\n", "- Ships daily\n", 1)
+		edited := "- Ships daily\n\n" + editDropLink(f, sum, rels[0])
 		f.putFile(secPath, []byte(edited))
-		diffs := editAbsorb(f)
-		if len(diffs) != 1 || !strings.Contains(diffs[0], secPath) ||
-			!strings.Contains(diffs[0], "- - Ships weekly") || !strings.Contains(diffs[0], "+ - Ships daily") {
+		diffs, handed := editAbsorbWithHanded(f)
+		if len(diffs) != 1 || !strings.Contains(diffs[0], "--- a/"+secPath) || !strings.Contains(diffs[0], "+- Ships daily") || !strings.Contains(diffs[0], rels[0]) {
 			t.Fatalf("section diffs = %q", diffs)
 		}
-		if !editHidden(f, rels[0]) || editHidden(f, rels[1]) {
-			t.Fatal("section link deletion hid the wrong cards")
+		if editHidden(f, rels[0]) || editHidden(f, rels[1]) {
+			t.Fatal("absorb must not prematurely hide section cards")
 		}
 		if _, ok := f.file(rels[0]); !ok {
-			t.Fatal("hiding a section link deleted the card file")
+			t.Fatal("section edit deleted the card file")
 		}
 		// A routine refresh leaves an edit no librarian run has seen alone.
 		editRefresh(f, editSection)
 		if got := editSummary(f, secPath); got != edited {
 			t.Fatalf("a routine refresh rewrote an unconsolidated edit:\n%s", got)
 		}
-		must(t, "refresh after consolidation", f.svc.RefreshSummaries(f.ctx(), f.owner, domain.DefaultScopeID, f.state().ResetEpoch))
+		// Librarian acts on the unified diff: hides delta and creates a pinned cadence card.
+		hiddenDelta := editCard("c-delta")
+		hiddenDelta.FrontpageHidden = true
+		f.putCard(rels[0], hiddenDelta)
+		f.putCard(editSectionCardsPrefix(editSection)+"cadence.md", domain.Card{
+			ID: "c-cadence", Title: "Release Cadence", Summary: "Ships daily",
+			Origin: domain.OriginExplicit, Pinned: true, UpdatedAt: start, Body: "Ships daily.",
+		})
+		editCompleteHandedPass(f, handed)
 		sum = editSummary(f, secPath)
 		editNoMarkers(f, sum)
-		inline, _ := domain.SplitSummary(sum)
-		if inline != "- Uses Go\n- Ships daily" || editLinked(sum, rels[0]) || !editLinked(sum, rels[1]) {
+		if !strings.Contains(sum, "Ships daily") || editLinked(sum, rels[0]) || !editLinked(sum, rels[1]) {
 			t.Fatalf("refreshed section summary:\n%s", sum)
 		}
 		editAssertBaseline(f, secPath)
@@ -343,13 +396,15 @@ func TestManualEditSectionSummary(t *testing.T) {
 			t.Fatalf("section edit changed the global summary:\n%s", got)
 		}
 
-		// Whole-file delete of the section summary rebuilds it from its cards.
+		// Whole-file delete of the section summary rebuilds cleanly from cards (0 diffs).
 		_, tok, err := f.clouds.Read(f.ctx(), f.owner, secPath)
 		must(t, "read section summary", err)
 		must(t, "delete section summary", f.clouds.Delete(f.ctx(), f.owner, secPath, tok))
-		if diffs := editAbsorb(f); len(diffs) != 0 {
-			t.Fatalf("section delete produced diffs %q", diffs)
+		delDiffs, delHanded := editAbsorbWithHanded(f)
+		if len(delDiffs) != 0 || len(delHanded) != 0 {
+			t.Fatalf("section delete diffs = %q, handed = %+v; want none", delDiffs, delHanded)
 		}
+		editRefresh(f, editSection)
 		sum = editSummary(f, secPath)
 		if editLinked(sum, rels[0]) || !editLinked(sum, rels[1]) {
 			t.Fatalf("regenerated section summary:\n%s", sum)

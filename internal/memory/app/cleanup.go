@@ -11,9 +11,48 @@ import (
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
 
+// Refresh is the single durable work handler (KindRefresh) that refreshes
+// card-only summaries under reset_epoch fencing after foreground card writes,
+// maintenance completion, migration, missing-summary detection, or stale-slot
+// release. If any summary carries an unhanded owner edit, Refresh leaves it
+// untouched and schedules KindMaintain so the edit is absorbed on the next pass.
+func (s *Service) Refresh(ctx context.Context, in workapp.AttemptInput) workdomain.Outcome {
+	t, err := ParseTask(in.Payload)
+	if err != nil {
+		return invalidOutcome
+	}
+	if err := s.verifyEpoch(ctx, t.Owner, t.ScopeID, t.Epoch); errors.Is(err, domain.ErrEpochMismatch) {
+		return succeededOutcome
+	} else if err != nil {
+		return s.failed(ctx, err)
+	}
+	if err := s.settleGlobalDir(ctx, t.Owner, t.ScopeID, t.Epoch); errors.Is(err, domain.ErrEpochMismatch) {
+		return succeededOutcome
+	} else if err != nil {
+		return s.failed(ctx, err)
+	}
+	skippedOwnerEdit, err := s.refreshSummaries(ctx, t.Owner, t.ScopeID, t.Epoch)
+	if errors.Is(err, domain.ErrEpochMismatch) {
+		return succeededOutcome
+	}
+	if err != nil {
+		return s.failed(ctx, err)
+	}
+	if skippedOwnerEdit {
+		now := s.d.Clock.Now()
+		if err := s.inEpoch(ctx, t.Owner, t.ScopeID, t.Epoch, func(ctx context.Context, tx store.Tx, _ Repos) error {
+			return s.scheduleMaintainTx(ctx, tx, t.Owner, t.ScopeID, t.Epoch, now)
+		}); err != nil {
+			return s.failed(ctx, err)
+		}
+	}
+	return succeededOutcome
+}
+
 // Cleanup deletes the ephemeral hidden maintenance branch after a librarian
-// run completes, refreshes summaries/vectors on success, and prunes old read
-// dedup entries.
+// run completes, settles any legacy global directory layout, enqueues
+// KindRefresh for succeeded runs (preserving rolling-upgrade handoff for N-1
+// in-flight cleanup items), and prunes old read dedup entries.
 func (s *Service) Cleanup(ctx context.Context, in workapp.AttemptInput) workdomain.Outcome {
 	t, err := ParseTask(in.Payload)
 	if err != nil {
@@ -24,15 +63,22 @@ func (s *Service) Cleanup(ctx context.Context, in workapp.AttemptInput) workdoma
 			return s.failed(ctx, err)
 		}
 	}
-	if err := s.settleGlobalDir(ctx, t.Owner, t.ScopeID, t.Epoch); err != nil && !errors.Is(err, domain.ErrEpochMismatch) {
+	if err := s.verifyEpoch(ctx, t.Owner, t.ScopeID, t.Epoch); errors.Is(err, domain.ErrEpochMismatch) {
+		return succeededOutcome
+	} else if err != nil {
 		return s.failed(ctx, err)
 	}
-	if t.Succeeded {
-		if err := s.RefreshSummaries(ctx, t.Owner, t.ScopeID, t.Epoch); err != nil && !errors.Is(err, domain.ErrEpochMismatch) {
-			s.d.Log.WarnContext(ctx, "memory: post-maintenance summary refresh", "owner", t.Owner, "err", err)
-		}
-		if err := s.SyncVectors(ctx, t.Owner, t.ScopeID); err != nil {
-			s.d.Log.WarnContext(ctx, "memory: post-maintenance vector sync", "owner", t.Owner, "err", err)
+	if err := s.settleGlobalDir(ctx, t.Owner, t.ScopeID, t.Epoch); errors.Is(err, domain.ErrEpochMismatch) {
+		return succeededOutcome
+	} else if err != nil {
+		return s.failed(ctx, err)
+	}
+	if t.Succeeded && s.d.Work != nil {
+		now := s.d.Clock.Now()
+		if err := s.inEpoch(ctx, t.Owner, t.ScopeID, t.Epoch, func(ctx context.Context, tx store.Tx, _ Repos) error {
+			return s.scheduleRefreshTx(ctx, tx, t.Owner, t.ScopeID, t.Epoch, now)
+		}); err != nil {
+			return s.failed(ctx, err)
 		}
 	}
 	cutoff := s.d.Clock.Now().Add(-30 * 24 * time.Hour)

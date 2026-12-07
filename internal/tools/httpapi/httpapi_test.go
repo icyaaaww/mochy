@@ -121,6 +121,7 @@ func TestListToolsGroups(t *testing.T) {
 		stubTool{name: "Exec", group: "shell"},
 		stubTool{name: "Todo", group: "todo"},
 		stubTool{name: "Delegate", group: "delegation"},
+		stubTool{name: "ReadSession", group: "sessions"},
 		stubTool{name: "WebSearch", group: "web"},
 		stubTool{name: "GetObject", group: "s3"},
 		stubTool{name: "GenerateImage", group: "image"},

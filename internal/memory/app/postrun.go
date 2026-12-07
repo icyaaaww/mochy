@@ -16,6 +16,7 @@ import (
 	"github.com/mochyai/mochy/internal/resourceuri"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/toolrt"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 	workapp "github.com/mochyai/mochy/internal/work/app"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
@@ -114,7 +115,22 @@ func (s *Service) recordUse(ctx context.Context, t Task, runNodes []wire.Node, n
 		return err
 	}
 	reads, written, cited := s.scanRunMemoryActivity(runNodes)
-	if err := s.inEpoch(ctx, t.Owner, t.ScopeID, t.Epoch, func(_ context.Context, _ store.Tx, r Repos) error {
+	// Verify cited cards actually exist in the memory store outside any DB Tx
+	// so hallucinated paths never create stats rows while real cards without a
+	// prior stats row still get upserted.
+	var verifiedCited []string
+	if len(cited) > 0 && s.d.Cloud != nil {
+		listed, err := s.d.Cloud.List(ctx, t.Owner)
+		if err != nil {
+			return err
+		}
+		for _, rel := range cited {
+			if _, ok := listed[rel]; ok {
+				verifiedCited = append(verifiedCited, rel)
+			}
+		}
+	}
+	return s.inEpoch(ctx, t.Owner, t.ScopeID, t.Epoch, func(ctx context.Context, tx store.Tx, r Repos) error {
 		if t.Succeeded && eligible {
 			if err := r.V2.SetLastToolModel(t.Owner, t.ScopeID, t.Model); err != nil {
 				return err
@@ -125,32 +141,16 @@ func (s *Service) recordUse(ctx context.Context, t Task, runNodes []wire.Node, n
 				return err
 			}
 		}
-		for _, rel := range cited {
-			_, ok, err := r.V2.GetCardStats(t.Owner, t.ScopeID, rel)
-			if err != nil {
+		for _, rel := range verifiedCited {
+			if err := r.V2.RecordCardCitation(t.Owner, t.ScopeID, rel, t.Run, now); err != nil {
 				return err
 			}
-			if ok {
-				if err := r.V2.RecordCardCitation(t.Owner, t.ScopeID, rel, now); err != nil {
-					return err
-				}
-			}
+		}
+		if len(written) > 0 {
+			return s.scheduleRefreshTx(ctx, tx, t.Owner, t.ScopeID, t.Epoch, now)
 		}
 		return nil
-	}); err != nil {
-		return err
-	}
-	for _, sec := range written {
-		if err := s.RefreshSummary(ctx, t.Owner, t.ScopeID, sec, t.Epoch); err != nil && !errors.Is(err, domain.ErrEpochMismatch) {
-			s.d.Log.WarnContext(ctx, "memory: refresh summary after explicit edit", "owner", t.Owner, "section", sec, "err", err)
-		}
-	}
-	if len(written) > 0 {
-		if err := s.SyncVectors(ctx, t.Owner, t.ScopeID); err != nil {
-			s.d.Log.WarnContext(ctx, "memory: sync vectors after explicit edit", "owner", t.Owner, "err", err)
-		}
-	}
-	return nil
+	})
 }
 
 func (s *Service) refineBranchDue(ctx context.Context, o kernel.OwnerID, scopeID string, b kernel.BranchID, upTo kernel.Seq, modelName string, epoch int64, now time.Time) error {
@@ -247,7 +247,7 @@ func (s *Service) scanRunMemoryActivity(nodes []wire.Node) (reads []readCardHit,
 						callTool[part.CallID] = struct{ name, relPath string }{name: part.Name, relPath: rel}
 					}
 				case wire.Text:
-					for _, rel := range extractCardPathsFromText(part.Text) {
+					for _, rel := range extractCardPathsFromText(part.Text, s.LocalRoot()) {
 						if !citedSet[rel] {
 							citedSet[rel] = true
 							cited = append(cited, rel)
@@ -288,35 +288,87 @@ func (s *Service) extractMemRelPath(argsJSON string) (string, bool) {
 	if err := json.Unmarshal([]byte(argsJSON), &a); err != nil || a.FilePath == "" {
 		return "", false
 	}
-	raw := a.FilePath
-	if local := s.d.Cloud.LocalRoot(); local != "" {
-		cleanLocal := strings.TrimRight(local, "/") + "/"
-		if rel, ok := strings.CutPrefix(raw, cleanLocal); ok && domain.ValidateRelPath(rel) == nil {
-			return rel, true
+	root := s.memRootRule()
+	target := a.FilePath
+	if root.Space == toolrt.PathSpaceCloud {
+		ref, err := resourceuri.Parse(target)
+		if err != nil || ref.Kind != resourceuri.KindSpace {
+			return "", false
 		}
+		target = ref.Path
 	}
-	ref, err := resourceuri.Parse(raw)
-	if err != nil || ref.Kind != resourceuri.KindSpace {
+	rel, ok := toolrt.RelUnderRoot(root.Space, target, root.Prefix)
+	if !ok || domain.ValidateRelPath(rel) != nil {
 		return "", false
 	}
-	if rel, ok := strings.CutPrefix(ref.Path, domain.CloudRoot+"/"); ok && domain.ValidateRelPath(rel) == nil {
-		return rel, true
-	}
-	return "", false
+	return rel, true
 }
 
-func extractCardPathsFromText(text string) []string {
-	var out []string
+func extractCardPathsFromText(text, localRoot string) []string {
+	var (
+		out  []string
+		seen = map[string]bool{}
+	)
+	addCand := func(raw string) {
+		cand := normalizeCardCitationCandidate(raw, localRoot)
+		if cand == "" || seen[cand] {
+			return
+		}
+		seen[cand] = true
+		out = append(out, cand)
+	}
+	// Parse standard Markdown links [Title](rel/path.md), including links whose
+	// title contains spaces or punctuation.
+	for rest := text; ; {
+		mid := strings.Index(rest, "](")
+		if mid < 0 {
+			break
+		}
+		after := rest[mid+2:]
+		end := strings.IndexByte(after, ')')
+		if end < 0 {
+			break
+		}
+		target := strings.TrimSpace(after[:end])
+		// Strip optional Markdown link title after whitespace: [T](path "title").
+		if sp := strings.IndexAny(target, " \t"); sp > 0 {
+			target = target[:sp]
+		}
+		addCand(target)
+		rest = after[end+1:]
+	}
+	// Also keep bare whitespace-delimited card paths or space:/ URIs.
 	for field := range strings.FieldsSeq(text) {
-		cand := strings.Trim(field, "`\"'()[].,;:")
-		if ref, err := resourceuri.Parse(cand); err == nil && ref.Kind == resourceuri.KindSpace {
-			cand = strings.TrimPrefix(ref.Path, domain.CloudRoot+"/")
-		}
-		if domain.IsCardRelPath(cand) {
-			out = append(out, cand)
-		}
+		addCand(field)
 	}
 	return out
+}
+
+func normalizeCardCitationCandidate(raw, localRoot string) string {
+	cand := strings.Trim(raw, "`\"'()[]<>.,;:")
+	if hash := strings.IndexByte(cand, '#'); hash >= 0 {
+		cand = cand[:hash]
+	}
+	if cand == "" {
+		return ""
+	}
+	if localRoot != "" {
+		cleanLocal := strings.TrimRight(localRoot, "/") + "/"
+		if rel, ok := strings.CutPrefix(cand, cleanLocal); ok {
+			cand = rel
+		}
+	}
+	if ref, err := resourceuri.Parse(cand); err == nil && ref.Kind == resourceuri.KindSpace {
+		rel, ok := strings.CutPrefix(ref.Path, domain.CloudRoot+"/")
+		if !ok {
+			return ""
+		}
+		cand = rel
+	}
+	if domain.IsCardRelPath(cand) {
+		return cand
+	}
+	return ""
 }
 
 func (s *Service) readRunNodes(ctx context.Context, o kernel.OwnerID, b kernel.BranchID, runID kernel.RunID) ([]wire.Node, error) {

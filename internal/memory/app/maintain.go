@@ -47,6 +47,11 @@ const toHead = kernel.Seq(math.MaxInt64)
 // pageEntries is how many log entries one read of a source branch takes.
 const pageEntries = 64
 
+// dispatchGrace protects a freshly reserved active_run_id slot from being
+// prematurely released by another Maintain worker before AdmitMaintenance
+// commits the run record.
+const dispatchGrace = 30 * time.Second
+
 // Maintain is the single-owner background maintenance work handler
 // (KindMaintain). memory_state.active_run_id enforces real concurrency = 1.
 func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdomain.Outcome {
@@ -60,6 +65,7 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 		st      domain.MemoryState
 	)
 	if err := s.tx.do(ctx, func(r Repos) error {
+		enabled, chosen, st = false, "", domain.MemoryState{}
 		set, _, err := r.Settings.Get(ctx, t.Owner)
 		if err != nil {
 			return err
@@ -75,20 +81,42 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 	}
 	now := s.d.Clock.Now()
 	if st.ActiveRunID != "" {
-		alive, err := s.runAlive(ctx, st.ActiveRunID)
+		alive, waitUntil, err := s.runAlive(ctx, st, now)
 		if err != nil {
 			return s.failed(ctx, err)
 		}
 		if alive {
+			if waitUntil != nil {
+				return s.retryAt(ctx, t, st.ResetEpoch, *waitUntil)
+			}
 			return succeededOutcome
 		}
-		// The holder ended without its RunEnded reaching memory, or was never
-		// admitted: free the slot and keep its cursor where it was.
-		if err := s.tx.do(ctx, func(r Repos) error {
-			_, err := r.V2.ReleaseActiveRun(t.Owner, t.ScopeID, st.ActiveRunID, now)
-			return err
+		// The holder ended without its RunEnded reaching memory, or its
+		// dispatch reservation expired without admission: free the slot,
+		// enqueue a summary refresh in the same Tx, and keep its cursor intact.
+		staleRun := st.ActiveRunID
+		var (
+			nextSt   domain.MemoryState
+			released bool
+		)
+		if err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			nextSt, released = domain.MemoryState{}, false
+			r := s.d.Bind(tx)
+			var err error
+			released, err = r.V2.ReleaseActiveRun(t.Owner, t.ScopeID, staleRun, now)
+			if err != nil || !released {
+				return err
+			}
+			nextSt, _, err = r.V2.GetState(t.Owner, t.ScopeID)
+			if err != nil {
+				return err
+			}
+			return s.scheduleRefreshTx(ctx, tx, t.Owner, t.ScopeID, nextSt.ResetEpoch, now)
 		}); err != nil {
 			return s.failed(ctx, err)
+		}
+		if released {
+			st = nextSt
 		}
 	}
 	// Respect failure backoff, probing at least once per ProbePeriod.
@@ -112,7 +140,7 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 	if err := s.MigrateLegacy(ctx, t.Owner, t.ScopeID, st.ResetEpoch); err != nil && !errors.Is(err, domain.ErrEpochMismatch) {
 		s.d.Log.WarnContext(ctx, "memory: legacy migration failed", "owner", t.Owner, "err", err)
 	}
-	explicitDiffs, err := s.AbsorbManualEdits(ctx, t.Owner, t.ScopeID, st.ResetEpoch)
+	explicitDiffs, handed, err := s.AbsorbManualEdits(ctx, t.Owner, t.ScopeID, st.ResetEpoch)
 	if errors.Is(err, domain.ErrEpochMismatch) {
 		return succeededOutcome
 	}
@@ -213,7 +241,7 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 		return s.rescheduleRest(ctx, t, st.ResetEpoch, waiting)
 	}
 	prompt := s.buildMaintenancePrompt(ctx, t.Owner, plan, explicitDiffs)
-	if err := s.dispatchLibrarian(ctx, t.Owner, t.ScopeID, st.ResetEpoch, model, plan, prompt); err != nil {
+	if err := s.dispatchLibrarian(ctx, t.Owner, t.ScopeID, st.ResetEpoch, model, plan, handed, prompt); err != nil {
 		if errors.Is(err, domain.ErrEpochMismatch) {
 			return succeededOutcome
 		}
@@ -347,21 +375,25 @@ func (s *Service) consolidationModel(ctx context.Context, o kernel.OwnerID, chos
 	return lastToolModel, nil
 }
 
-// runAlive reports whether run has not ended. A run the store does not know
-// (or a slot still pending its admission) is not alive; any other error is
-// returned, so a passing outage never frees a live run's slot.
-func (s *Service) runAlive(ctx context.Context, run kernel.RunID) (bool, error) {
-	if s.d.Runs == nil {
-		return false, nil
+// runAlive reports whether st.ActiveRunID has not ended. When the run record
+// does not yet exist in the run store, a non-expired dispatch_deadline keeps
+// the reserved slot alive (returning waitUntil != nil) so another Maintain
+// worker cannot steal it before AdmitMaintenance commits. Any other store
+// error is returned so a passing outage never frees a live run's slot.
+func (s *Service) runAlive(ctx context.Context, st domain.MemoryState, now time.Time) (alive bool, waitUntil *time.Time, err error) {
+	if s.d.Runs != nil {
+		rec, err := s.d.Runs.Get(ctx, st.ActiveRunID)
+		if err == nil {
+			return !rec.Ended(), nil, nil
+		}
+		if !errors.Is(err, rundomain.ErrRunNotFound) {
+			return false, nil, err
+		}
 	}
-	rec, err := s.d.Runs.Get(ctx, run)
-	if errors.Is(err, rundomain.ErrRunNotFound) {
-		return false, nil
+	if st.DispatchDeadline != nil && now.Before(*st.DispatchDeadline) {
+		return true, st.DispatchDeadline, nil
 	}
-	if err != nil {
-		return false, err
-	}
-	return !rec.Ended(), nil
+	return false, nil, nil
 }
 
 // foregroundBusy reports whether one of the owner's own runs is going.
@@ -474,22 +506,25 @@ func (s *Service) directoryOverview(ctx context.Context, o kernel.OwnerID) strin
 }
 
 // dispatchLibrarian takes the owner's single maintenance slot for plan (nil
-// for a summary-only pass) under the run id the admission will give, then
-// admits the hidden librarian run. The id follows from the admit key, so the
-// slot names the real run from the start and no other run ever matches it.
-func (s *Service) dispatchLibrarian(ctx context.Context, o kernel.OwnerID, scopeID string, epoch int64, model string, p *slicePlan, prompt string) error {
+// for a summary-only pass) under the run id the admission will give, records
+// any handed manual summary edits and a dispatch_deadline atomically, then
+// admits the hidden librarian run.
+func (s *Service) dispatchLibrarian(ctx context.Context, o kernel.OwnerID, scopeID string, epoch int64, model string, p *slicePlan, handed map[string]domain.HandedEdit, prompt string) error {
 	if s.d.Admission == nil {
 		return nil
 	}
-	key := rundomain.AdmitKey(fmt.Sprintf("memory-maintain-%s-%d-%d", scopeID, epoch, s.d.Clock.Now().UnixNano()))
+	now := s.d.Clock.Now()
+	key := rundomain.AdmitKey(fmt.Sprintf("memory-maintain-%s-%d-%d", scopeID, epoch, now.UnixNano()))
 	run := kernel.RunOf(rundomain.UserRootExec(o, key))
 	var target domain.ActiveTarget
 	if p != nil {
 		target = domain.ActiveTarget{Branch: p.branch, ToSeq: p.to}
 	}
+	deadline := now.Add(dispatchGrace)
 	var acquired bool
 	if err := s.tx.do(ctx, func(r Repos) (err error) {
-		acquired, err = r.V2.TryAcquireActiveRun(o, scopeID, run, target, epoch)
+		acquired = false
+		acquired, err = r.V2.TryAcquireActiveRun(o, scopeID, run, target, handed, &deadline, epoch)
 		return err
 	}); err != nil || !acquired {
 		return err
@@ -509,7 +544,7 @@ func (s *Service) dispatchLibrarian(ctx context.Context, o kernel.OwnerID, scope
 		Model:        agentdomain.CatalogModelID(modelID),
 		Mode:         agentdomain.ModeAgent,
 		Instructions: domain.LibrarianSystemPrompt(s.d.Cloud.LocalRoot()),
-		ToolGroups:   []string{toolsapp.GroupFS, toolsdomain.GroupInternal},
+		ToolGroups:   []string{toolsapp.GroupFS, toolsdomain.GroupSessions},
 	}
 	body, err := agentapp.EncodeRunConfig(rc, nil)
 	if err != nil {

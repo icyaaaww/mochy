@@ -151,7 +151,7 @@ func TestLocalStorageContract(t *testing.T) {
 		if err := local.Write(ctx, owner, bad, []byte("x"), ""); err == nil {
 			t.Errorf("Write(%q) = nil, want error", bad)
 		}
-		if _, err := local.PrepareWrite(ctx, owner, bad, []byte("x"), ""); err == nil {
+		if _, _, err := local.PrepareWrite(ctx, owner, bad, []byte("x"), ""); err == nil {
 			t.Errorf("PrepareWrite(%q) = nil, want error", bad)
 		}
 		if err := local.Delete(ctx, owner, bad, "tok"); err == nil {

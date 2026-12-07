@@ -5,16 +5,12 @@ import (
 	"strings"
 	"testing"
 
-	convapp "github.com/mochyai/mochy/internal/conversation/app"
-	convdata "github.com/mochyai/mochy/internal/conversation/data"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/app"
-	memorydata "github.com/mochyai/mochy/internal/memory/data"
 	"github.com/mochyai/mochy/internal/memory/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
-	workdata "github.com/mochyai/mochy/internal/work/data"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
 
@@ -29,40 +25,8 @@ func (noopFacts) Publish(context.Context, ...wire.Fact) error { return nil }
 // PostRun keeps external-source branches schedulable.
 func TestMemoryV2WithNativeAndLegacyContextEntries(t *testing.T) {
 	t.Parallel()
-	allMigs := []store.Migrations{convdata.Migrations(), memorydata.Migrations(), workdata.Migrations()}
-	matrix.Run(t, allMigs, func(t *testing.T, db store.DB) {
-		ctx := context.Background()
-		st := convdata.New(db, wire.NewRegistry())
-		convSvc := convapp.NewService(st.Bind, st)
-
-		f := newFxWith(t, db, func(d app.Deps) app.Deps {
-			d.Conv = convSvc
-			return d
-		})
-		f.enable(true)
-
-		seedBranch := func(tag string, entries []wire.Entry) (kernel.BranchID, kernel.Seq) {
-			t.Helper()
-			tree := kernel.TreeID("t-" + tag + "-" + uniq())
-			br := kernel.BranchID("b-" + tag + "-" + uniq())
-			held, release := db.Process().Hold(ctx, kernel.WriterKey(br))
-			defer release()
-			var head kernel.Seq
-			must(t, "seed "+tag, db.InTx(held, func(ctx context.Context, tx store.Tx) error {
-				r := st.Bind(tx, noopFacts{})
-				if err := convapp.NewOpenRoot().Do(ctx, r, f.owner, tree, br, f.clock.Now()); err != nil {
-					return err
-				}
-				lease, err := r.Leases().Acquire(ctx, kernel.WriterKey(br))
-				if err != nil {
-					return err
-				}
-				_, h, err := convapp.NewAppendEntries().Do(ctx, r, br, 1, &lease, entries)
-				head = h
-				return err
-			}))
-			return br, head
-		}
+	matrix.Run(t, libAllMigs, func(t *testing.T, db store.DB) {
+		l := newLibFx(t, db)
 
 		legacyEpoch := func(run kernel.RunID, text string) wire.Entry {
 			return wire.Node{
@@ -111,7 +75,7 @@ func TestMemoryV2WithNativeAndLegacyContextEntries(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				rUser := kernel.RunID("r-u-" + uniq())
-				bUser, head := seedBranch(tc.name+"-user", []wire.Entry{
+				bUser, _ := l.seedBranch(tc.name+"-user", []wire.Entry{
 					wire.Node{
 						ID:       kernel.NodeID("u-" + uniq()),
 						Role:     wire.RoleUser,
@@ -135,43 +99,43 @@ func TestMemoryV2WithNativeAndLegacyContextEntries(t *testing.T) {
 					},
 				})
 
-				libRun := fenceRun("lib-" + tc.name)
-				if !fenceAcquire(f, libRun, domain.ActiveTarget{Branch: bUser, ToSeq: head}, 0) {
-					t.Fatal("failed to acquire maintenance slot")
+				req, ok := l.scheduleAndMaintain(bUser)
+				if !ok {
+					t.Fatalf("failed to dispatch librarian for %s", tc.name)
 				}
-				got, err := f.svc.ReadAuthorizedSlice(ctx, f.owner, libRun, bUser, 2, head)
-				must(t, "ReadAuthorizedSlice", err)
-				f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-					_, err := r.V2.ReleaseActiveRun(f.owner, domain.DefaultScopeID, libRun, f.clock.Now())
+				got := req.prompt
+				l.releaseSlot(req.run.ID)
+				l.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
+					_, err := r.V2.MarkCursorClosed(l.owner, domain.DefaultScopeID, bUser)
 					return err
 				})
 
 				if !strings.Contains(got, "user-fact-"+tc.name) || !strings.Contains(got, "assistant-reply-"+tc.name) {
-					t.Errorf("slice missing conversation content:\n%s", got)
+					t.Errorf("prompt missing conversation content:\n%s", got)
 				}
 				if !strings.Contains(got, "<source-system-prompt>") || !strings.Contains(got, "sys-prompt-role") {
-					t.Errorf("slice missing source system prompt:\n%s", got)
+					t.Errorf("prompt missing source system prompt:\n%s", got)
 				}
 				if !strings.Contains(got, "<source-leading-context>") || !strings.Contains(got, "EPOCH_DIR_SECRET_"+tc.name) {
-					t.Errorf("slice missing hoisted epoch leading context:\n%s", got)
+					t.Errorf("prompt missing hoisted epoch leading context:\n%s", got)
 				}
 				if strings.Count(got, "EPOCH_DIR_SECRET_"+tc.name) != 1 {
-					t.Errorf("hoisted epoch prose duplicated in slice:\n%s", got)
+					t.Errorf("hoisted epoch prose duplicated in prompt:\n%s", got)
 				}
 				if !strings.Contains(got, "DELTA_DIR_SECRET_"+tc.name) {
-					t.Errorf("slice missing in-range delta context:\n%s", got)
+					t.Errorf("prompt missing in-range delta context:\n%s", got)
 				}
 				if strings.Contains(got, "SECRET_MEMORY_FRAGMENT") {
-					t.Errorf("MemoryFragments leaked into librarian slice:\n%s", got)
+					t.Errorf("MemoryFragments leaked into librarian prompt:\n%s", got)
 				}
 				if !strings.Contains(got, "[harness context]") || !strings.Contains(got, "KEEP_TODO_"+tc.name) {
-					t.Errorf("todo reminder missing from librarian slice as [harness context]:\n%s", got)
+					t.Errorf("todo reminder missing from librarian prompt as [harness context]:\n%s", got)
 				}
 
 				// External source branch with context entries stays extractable (not blocked) after PostRun,
-				// and its tool output carries name + sources metadata into the librarian slice.
+				// and its folded tool line carries tool name + sources metadata into the librarian prompt.
 				rExt := kernel.RunID("r-ext-" + uniq())
-				bExt, extHead := seedBranch(tc.name+"-ext", []wire.Entry{
+				bExt, _ := l.seedBranch(tc.name+"-ext", []wire.Entry{
 					wire.Node{
 						ID:     kernel.NodeID("ue-" + uniq()),
 						Role:   wire.RoleUser,
@@ -200,11 +164,11 @@ func TestMemoryV2WithNativeAndLegacyContextEntries(t *testing.T) {
 						Parts:  wire.Parts{wire.Text{Text: "done"}},
 					},
 				})
-				fenceForeground(f, bExt)
-				out := settlePostRun(f, app.Task{
-					Owner:     f.owner,
+				fenceForeground(l.fx, bExt)
+				out := settlePostRun(l.fx, app.Task{
+					Owner:     l.owner,
 					ScopeID:   domain.DefaultScopeID,
-					Epoch:     f.state().ResetEpoch,
+					Epoch:     l.state().ResetEpoch,
 					Branch:    bExt,
 					Run:       rExt,
 					Succeeded: true,
@@ -212,22 +176,21 @@ func TestMemoryV2WithNativeAndLegacyContextEntries(t *testing.T) {
 				if out.Kind != workdomain.OutcomeSucceeded {
 					t.Fatalf("PostRun outcome = %+v", out)
 				}
-				cur, ok := fenceCursor(f, bExt)
+				cur, ok := fenceCursor(l.fx, bExt)
 				if !ok || cur.Closed || cur.DueAt == nil {
 					t.Fatalf("bExt cursor = (%+v, %v), want active with DueAt != nil", cur, ok)
 				}
-				extRun := fenceRun("lib-ext-" + tc.name)
-				if !fenceAcquire(f, extRun, domain.ActiveTarget{Branch: bExt, ToSeq: extHead}, f.state().ResetEpoch) {
-					t.Fatal("failed to acquire slot for bExt")
+				extReq, ok := l.scheduleAndMaintain(bExt)
+				if !ok {
+					t.Fatalf("failed to dispatch librarian for bExt %s", tc.name)
 				}
-				extSlice, err := f.svc.ReadAuthorizedSlice(ctx, f.owner, extRun, bExt, 2, extHead)
-				must(t, "ReadAuthorizedSlice bExt", err)
-				f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-					_, err := r.V2.ReleaseActiveRun(f.owner, domain.DefaultScopeID, extRun, f.clock.Now())
+				l.releaseSlot(extReq.run.ID)
+				l.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
+					_, err := r.V2.MarkCursorClosed(l.owner, domain.DefaultScopeID, bExt)
 					return err
 				})
-				if !strings.Contains(extSlice, `"name":"WebSearch"`) || !strings.Contains(extSlice, `"sources":["web:1"]`) {
-					t.Errorf("bExt slice missing tool name or sources marker:\n%s", extSlice)
+				if !strings.Contains(extReq.prompt, "WebSearch") || !strings.Contains(extReq.prompt, "sources=web:1") {
+					t.Errorf("bExt prompt missing tool name or sources marker:\n%s", extReq.prompt)
 				}
 			})
 		}

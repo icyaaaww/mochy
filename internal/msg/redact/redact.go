@@ -1,0 +1,33 @@
+// Package redact provides stateless secret redaction for conversation text
+// and tool outputs before they are shared across sessions or passed to
+// background maintenance.
+package redact
+
+import "regexp"
+
+var secretPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i:\bBearer)[ \t]+[A-Za-z0-9._~+/-]{16,}=*`),
+	regexp.MustCompile(`sk-[A-Za-z0-9]{20,}`),
+	regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
+	regexp.MustCompile(`(?i)\b(api[_-]?key|token|secret|password)\b(\s*[:=]\s*)(["']?)[^\s"']{8,}`),
+	regexp.MustCompile(`\bsk-(?:proj|ant|svcacct|admin)-[A-Za-z0-9_-]{16,}`),
+	regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{20,}`),
+	regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}`),
+	regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`),
+	regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`),
+}
+
+// Secrets replaces every secret-shaped token in text with [REDACTED_SECRET].
+func Secrets(text string) string {
+	for i, pattern := range secretPatterns {
+		replacement := "[REDACTED_SECRET]"
+		switch i {
+		case 0:
+			replacement = "Bearer " + replacement
+		case 3:
+			replacement = "${1}${2}${3}" + replacement
+		}
+		text = pattern.ReplaceAllString(text, replacement)
+	}
+	return text
+}

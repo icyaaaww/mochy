@@ -241,27 +241,32 @@ func (l *Local) Read(ctx context.Context, _ kernel.OwnerID, p string) ([]byte, s
 
 // PrepareWrite validates p and snapshots data; the returned CloudWrite writes
 // atomically when invoked inside the caller's fenced transaction, so a reset
-// that advances the epoch before the transaction sees no file written.
-func (l *Local) PrepareWrite(ctx context.Context, _ kernel.OwnerID, p string, data []byte, expected string) (app.CloudWrite, error) {
+// that advances the epoch before the transaction sees no file written. It is
+// stateless across InTx retries (relying on writeRel's same-content idempotency
+// for replacements) and returns the deterministic SHA-256 content token.
+func (l *Local) PrepareWrite(ctx context.Context, _ kernel.OwnerID, p string, data []byte, expected string) (app.CloudWrite, string, error) {
 	rel, err := localPath(ctx, p)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	body := bytes.Clone(data)
-	return func(ctx context.Context, _ store.Tx) error { return l.writeRel(ctx, rel, body, expected) }, nil
+	tok := sha256Hex(body)
+	return func(ctx context.Context, _ store.Tx) error {
+		return l.writeRel(ctx, rel, body, expected, true)
+	}, tok, nil
 }
 
 // Write creates (when expected == "") or replaces (when expected matches the
-// current SHA-256 token) the file at p atomically.
+// current SHA-256 token) the file at p atomically under strict CAS.
 func (l *Local) Write(ctx context.Context, _ kernel.OwnerID, p string, data []byte, expected string) error {
 	rel, err := localPath(ctx, p)
 	if err != nil {
 		return err
 	}
-	return l.writeRel(ctx, rel, data, expected)
+	return l.writeRel(ctx, rel, data, expected, false)
 }
 
-func (l *Local) writeRel(ctx context.Context, rel string, data []byte, expected string) error {
+func (l *Local) writeRel(ctx context.Context, rel string, data []byte, expected string, allowSameHash bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -295,13 +300,24 @@ func (l *Local) writeRel(ctx context.Context, rel string, data []byte, expected 
 	case !info.Mode().IsRegular():
 		return fmt.Errorf("%s: not a regular file", rel)
 	default:
+		cur, err := hashFile(root, rel)
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%s: %w", rel, app.ErrConflict)
+		}
+		if err != nil {
+			return err
+		}
 		if create {
 			return fmt.Errorf("%s: %w", rel, app.ErrConflict)
 		}
-		if cur, err := hashFile(root, rel); errors.Is(err, fs.ErrNotExist) || (err == nil && cur != expected) {
+		if allowSameHash && cur == sha256Hex(data) {
+			return nil
+		}
+		if cur != expected {
 			return fmt.Errorf("%s: %w", rel, app.ErrConflict)
-		} else if err != nil {
-			return err
+		}
+		if cur == sha256Hex(data) {
+			return nil
 		}
 	}
 

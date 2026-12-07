@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"maps"
 	"time"
 
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
@@ -9,7 +10,6 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
-	"github.com/mochyai/mochy/internal/store"
 )
 
 // slicePlan is one branch's sandwich input for a librarian pass: the source
@@ -33,11 +33,15 @@ type sliceUnit struct {
 	ev  []domain.Evidence
 }
 
+// maxSliceScanEntries bounds physical entries scanned (including control
+// entries) for a single maintenance slice plan.
+const maxSliceScanEntries = 512
+
 // buildSandwichSlice plans c's next increment in a single Conv.View read
-// snapshot, reading the branch page by page only as far as the budget needs.
-// alive is false when the source branch is gone. The plan's to is the last
-// entry that fit, so what did not fit stays past the cursor for the next pass
-// instead of being skipped.
+// snapshot, reading the branch page by page only as far as the folded digest
+// budget needs. alive is false when the source branch is gone. The plan's to
+// is the last entry that fit, so what did not fit stays past the cursor for
+// the next pass instead of being skipped.
 func (s *Service) buildSandwichSlice(ctx context.Context, o kernel.OwnerID, c domain.Cursor, model string, backlogDepth int) (slicePlan, bool, error) {
 	p := slicePlan{branch: c.BranchID, from: c.BranchUpToSeq + 1, to: c.BranchUpToSeq}
 	if s.d.Conv == nil {
@@ -88,13 +92,13 @@ func (s *Service) buildSandwichSlice(ctx context.Context, o kernel.OwnerID, c do
 		}
 		baseBudget := domain.CoarsenedSliceBudget(window, backlogDepth, age)
 
-		// Page the increment starting at max(p.from, 2), keeping track of
-		// substantive messages so control-only prefixes never stop pagination
-		// early or trigger empty librarian runs.
+		// Page the increment starting at max(p.from, 2), counting every
+		// physical entry (including control entries) toward maxSliceScanEntries
+		// so long control runs never scan unboundedly.
 		var (
 			incEntries []convdomain.PhysicalEntry
 			freshCount int
-			used       int
+			digestUsed int
 			scannedTo  = c.BranchUpToSeq
 		)
 		scanFrom := max(p.from, 2)
@@ -110,26 +114,30 @@ func (s *Service) buildSandwichSlice(ctx context.Context, o kernel.OwnerID, c do
 			for _, e := range sl.Entries {
 				incEntries = append(incEntries, e)
 				scannedTo = e.Ref.Seq
-				if !isSubstantiveNode(e.Entry) {
-					continue
+				if isSubstantiveNode(e.Entry) {
+					if ev := stampEvidence(domain.MessageEvidence(e.Entry.(wire.Node)), e); len(ev) > 0 {
+						digestUsed += domain.EstimateEvidenceDigestTokens(ev, nil)
+						freshCount++
+					}
 				}
-				n := e.Entry.(wire.Node)
-				ev := domain.MessageEvidence(n)
-				if len(ev) == 0 {
-					continue
+				if len(incEntries) >= maxSliceScanEntries {
+					break
 				}
-				used += domain.EstimateEvidenceTokens(ev)
-				freshCount++
 			}
-			if (freshCount > 0 && used > baseBudget) || sl.ToSeq >= sl.Head {
+			if len(incEntries) >= maxSliceScanEntries || (freshCount > 0 && digestUsed > baseBudget) || sl.ToSeq >= sl.Head {
 				break
 			}
 			scanFrom = sl.ToSeq + 1
 		}
 		if freshCount == 0 {
-			// Only genesis/control/superseded entries exist up to p.head: settle
-			// without opening HistoryCursor or launching a librarian run.
-			p.to = p.head
+			// Only genesis/control/superseded entries exist up to scannedTo:
+			// settle p.head when the scan reached the head (including genesis-only
+			// branches at seq 1), or scannedTo if maxSliceScanEntries stopped early.
+			if len(incEntries) >= maxSliceScanEntries && scannedTo < p.head {
+				p.to = scannedTo
+			} else {
+				p.to = p.head
+			}
 			return nil
 		}
 
@@ -184,11 +192,16 @@ func (s *Service) buildSandwichSlice(ctx context.Context, o kernel.OwnerID, c do
 			}
 		}
 
-		sizes := make([]int, len(units))
-		for i, u := range units {
-			sizes[i] = domain.EstimateEvidenceTokens(u.ev)
+		digestSizes := make([]int, len(units))
+		runningQ := maps.Clone(priorQuestions)
+		if runningQ == nil {
+			runningQ = map[string]string{}
 		}
-		take := domain.FitSlice(sizes, sliceBudget)
+		for i, u := range units {
+			digestSizes[i] = domain.EstimateEvidenceDigestTokens(u.ev, runningQ)
+			domain.MergePendingQuestions(runningQ, u.ev)
+		}
+		take := domain.FitSlice(digestSizes, sliceBudget)
 
 		var (
 			takenEv  []domain.Evidence
@@ -196,7 +209,7 @@ func (s *Service) buildSandwichSlice(ctx context.Context, o kernel.OwnerID, c do
 		)
 		for i := range take {
 			takenEv = append(takenEv, units[i].ev...)
-			takenTok += sizes[i]
+			takenTok += digestSizes[i]
 		}
 		p.to = units[take-1].seq
 		if take == len(units) && scannedTo == p.head {
@@ -221,153 +234,11 @@ func (s *Service) buildSandwichSlice(ctx context.Context, o kernel.OwnerID, c do
 		}
 
 		p.overlap = domain.SerializeEvidence(overlapEv, domain.OverlapTokens)
-		p.text = domain.SerializeEvidenceWithQuestions(takenEv, sliceBudget, priorQuestions)
+		p.text = domain.SerializeEvidenceDigest(takenEv, sliceBudget, priorQuestions)
 		return nil
 	})
 	if err != nil {
 		return p, false, err
 	}
 	return p, alive, nil
-}
-
-// ReadAuthorizedSlice serves the librarian-only memory_read_slice tool: inside
-// one consistent read snapshot (store.DB.Read when ReadBind is wired) it
-// verifies the calling run holds the owner's maintenance slot, clamps the
-// requested range to the slot's source branch and target sequence, resolves
-// the governing SourceContext baseline at from-1, and returns redacted
-// reference headers plus interleaved chronological evidence.
-func (s *Service) ReadAuthorizedSlice(ctx context.Context, owner kernel.OwnerID, run kernel.RunID, branch kernel.BranchID, from, to kernel.Seq) (string, error) {
-	if run == "" || s.d.DB == nil || s.d.Conv == nil {
-		return "", ErrUnauthorizedSlice
-	}
-	window, err := s.sliceModelWindow(ctx, owner, branch)
-	if err != nil {
-		return "", err
-	}
-	sourceBlockLimit := domain.SourceContextBlockLimit(window)
-
-	var out string
-	readBody := func(ctx context.Context, v2 V2Repo, br convapp.BranchRepo) error {
-		out = ""
-		st, _, err := v2.GetState(owner, domain.DefaultScopeID)
-		if err != nil {
-			return err
-		}
-		if st.ActiveRunID != run || st.Active.Branch == "" || st.Active.Branch != branch {
-			return ErrUnauthorizedSlice
-		}
-		clampedTo := to
-		if clampedTo <= 0 || clampedTo > st.Active.ToSeq {
-			clampedTo = st.Active.ToSeq
-		}
-		sl, err := br.ReadPhysicalRange(ctx, owner, branch, from, clampedTo)
-		if err != nil {
-			return err
-		}
-		if len(sl.Entries) == 0 {
-			return nil
-		}
-
-		windowStart := max(from, 2)
-		if sl.Entries[0].Ref.Seq >= 2 {
-			windowStart = sl.Entries[0].Ref.Seq
-		}
-		baseline, err := resolveSourceContext(ctx, br, owner, branch, windowStart-1)
-		if err != nil {
-			return err
-		}
-		hoistTurn1Epoch(&baseline, sl.Entries)
-		// When rereading a prefix such as [2, 2] before the Turn-1 initial
-		// ContextEpoch at seq=3, peek ahead up to Active.ToSeq (stopping at
-		// the first model/tool turn) so the Turn-1 baseline is still resolved.
-		if !baseline.HasEpoch && !baseline.HasPriorModelTurn && !hasModelTurn(sl.Entries) && clampedTo < st.Active.ToSeq {
-			for peekFrom := clampedTo + 1; peekFrom <= st.Active.ToSeq; {
-				peekEnd := min(peekFrom+pageEntries-1, st.Active.ToSeq)
-				peek, err := br.ReadPhysicalRange(ctx, owner, branch, peekFrom, peekEnd)
-				if err != nil {
-					return err
-				}
-				if len(peek.Entries) == 0 {
-					break
-				}
-				hoistTurn1Epoch(&baseline, peek.Entries)
-				if baseline.HasEpoch || hasModelTurn(peek.Entries) || peek.ToSeq >= st.Active.ToSeq {
-					break
-				}
-				peekFrom = peek.ToSeq + 1
-			}
-		}
-
-		curInstr := baseline.Instructions
-		var evs []domain.Evidence
-		for _, e := range sl.Entries {
-			evs = append(evs, entryEvidence(e, baseline.HoistedRef, &curInstr, sourceBlockLimit)...)
-		}
-
-		sysPrompt, leading := domain.FormatSourceContext(baseline, window)
-		header := domain.FormatSourceContextHeader(sysPrompt, leading)
-		bodyBudget := domain.DeductHeaderBudget(window, max(domain.NormalSliceTokens, sourceBlockLimit), sysPrompt, leading)
-		body := domain.SerializeEvidence(evs, bodyBudget)
-		out = header + body
-		return nil
-	}
-
-	if s.d.ReadBind != nil {
-		err = s.d.DB.Read(ctx, func(ctx context.Context, sn store.Snapshot) error {
-			return readBody(ctx, s.d.ReadBind(sn), s.d.Conv.ReadBind(sn).Branches())
-		})
-	} else {
-		err = s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-			return readBody(ctx, s.d.Bind(tx).V2, s.d.Conv.Bind(tx, nil).Branches())
-		})
-	}
-	if err != nil {
-		return "", err
-	}
-	return out, nil
-}
-
-// sliceModelWindow resolves the context window for ReadAuthorizedSlice before
-// opening the slice read snapshot so catalog lookups never nest transactions.
-func (s *Service) sliceModelWindow(ctx context.Context, owner kernel.OwnerID, branch kernel.BranchID) (int, error) {
-	if s.d.Models == nil {
-		return 0, nil
-	}
-	var chosen, lastRun, lastTool string
-	if err := s.tx.do(ctx, func(r Repos) error {
-		chosen, lastRun, lastTool = "", "", ""
-		cfg, _, err := r.Settings.Get(ctx, owner)
-		if err != nil {
-			return err
-		}
-		chosen = cfg.Model()
-		st, _, err := r.V2.GetState(owner, domain.DefaultScopeID)
-		if err != nil {
-			return err
-		}
-		lastTool = st.LastToolModel
-		c, found, err := r.V2.GetCursor(owner, domain.DefaultScopeID, branch)
-		if err != nil {
-			return err
-		}
-		if found {
-			lastRun = c.LastRunModel
-		}
-		return nil
-	}); err != nil {
-		return 0, err
-	}
-	for _, cand := range []string{chosen, s.cfg.DefaultMemoryModel(), lastRun, lastTool} {
-		if cand == "" {
-			continue
-		}
-		w, err := s.modelWindow(ctx, owner, cand)
-		if err != nil {
-			return 0, err
-		}
-		if w > 0 {
-			return w, nil
-		}
-	}
-	return 0, nil
 }

@@ -129,10 +129,23 @@ type ActiveTarget struct {
 	ToSeq  kernel.Seq
 }
 
+// HandedEdit records an owner manual summary edit handed to the active
+// librarian run, pinned to the baseline token, handed content, and run ID
+// observed at handoff time so stale N-1 or cross-run records are never adopted.
+// After a succeeded run adopts the edit, Adopted is set until Refresh publishes
+// the replacement card-only summary.
+type HandedEdit struct {
+	Base    string       `json:"base,omitempty"`
+	Token   string       `json:"token"`
+	Text    string       `json:"text,omitempty"`
+	RunID   kernel.RunID `json:"run_id,omitempty"`
+	Adopted bool         `json:"adopted,omitempty"`
+}
+
 // MemoryState is the per-(owner, scope_id) runtime baseline stored in
 // memory_state: single-writer active_run_id lock with its target, reset_epoch
-// fence, last text+tool model fallback, generated summary baselines, and
-// failure backoff.
+// fence, last text+tool model fallback, generated summary baselines, handed
+// manual edits, dispatch deadline, and failure backoff.
 type MemoryState struct {
 	Owner                  kernel.OwnerID
 	ScopeID                string
@@ -143,6 +156,8 @@ type MemoryState struct {
 	LastToolModel          string
 	LastTokens             map[string]string
 	LastGeneratedSummaries map[string]string
+	HandedEdits            map[string]HandedEdit
+	DispatchDeadline       *time.Time
 	BackoffUntil           *time.Time
 	FailCount              int64
 	LastRunAt              *time.Time

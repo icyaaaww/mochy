@@ -215,7 +215,7 @@ func TestReservedSectionCardsStayOutOfTheGlobalSummary(t *testing.T) {
 		f := newFx(t, db)
 		editPutCards(f, domain.GlobalCardsPrefix, "own")
 		editPutCards(f, editSectionCardsPrefix("_global"), "stray")
-		must(t, "refresh", f.svc.RefreshSummaries(f.ctx(), f.owner, domain.DefaultScopeID, f.state().ResetEpoch))
+		refreshAll(f)
 		global, ok := f.file(domain.GlobalSummaryRelPath)
 		if !ok || !strings.Contains(global, "Title c-own") || strings.Contains(global, "Title c-stray") {
 			t.Fatalf("global summary =\n%s", global)

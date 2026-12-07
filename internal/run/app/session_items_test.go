@@ -78,9 +78,9 @@ func TestActiveToolStaysWithOriginalCall(t *testing.T) {
 	items := append(nodeItems(call("first"), true, 10), nodeItems(call("second"), true, 10)...)
 	items = append(items, nodeItems(wire.Node{ID: "final", Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "newer answer"}}}, true, 10)...)
 	id := loop.ExecOf("run", loop.CallKey{Node: "first"})
-	attachTools(items, []execapp.SessionTool{{ID: id, Call: "one", State: "live", Output: "saved", Truncated: true}}, true)
-	if len(items) != 3 || items[0]["output"] != "saved" || items[0]["outputLength"] != nil || items[1]["status"] != nil || items[2]["text"] != "newer answer" {
-		t.Fatalf("running tool on wrong item: %+v", items)
+	attachTools(items, []execapp.SessionTool{{ID: id, Call: "one", State: "live", Output: `saved password="live-secret"`, Truncated: true}}, true)
+	if len(items) != 3 || items[0]["output"] != `saved password="[REDACTED_SECRET]"` || items[0]["outputLength"] != nil || items[1]["status"] != nil || items[2]["text"] != "newer answer" {
+		t.Fatalf("running tool on wrong item or unredacted: %+v", items)
 	}
 }
 

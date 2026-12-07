@@ -26,9 +26,10 @@ func (s *Service) Reset(ctx context.Context, o kernel.OwnerID) error {
 	var (
 		item      workdomain.ItemID
 		activeRun kernel.RunID
+		epoch     int64
 	)
 	err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-		item, activeRun = "", ""
+		item, activeRun, epoch = "", "", 0
 		repos := s.d.Bind(tx)
 		if err := repos.V2.LockScope(o, scope); err != nil {
 			return err
@@ -49,7 +50,7 @@ func (s *Service) Reset(ctx context.Context, o kernel.OwnerID) error {
 		if found {
 			activeRun = st.ActiveRunID
 		}
-		epoch, err := repos.V2.ResetScope(o, scope)
+		epoch, err = repos.V2.ResetScope(o, scope)
 		if err != nil {
 			return err
 		}
@@ -75,8 +76,14 @@ func (s *Service) Reset(ctx context.Context, o kernel.OwnerID) error {
 		return err
 	}
 	s.cancelRun(ctx, o, activeRun)
-	vecErr := s.d.Vectors.DeleteScope(ctx, o, scope)
-	emptied := s.emptyRoot(ctx, o)
+	vecErr := s.d.Vectors.ReplaceScope(ctx, o, scope, &epoch, nil)
+	if errors.Is(vecErr, domain.ErrEpochMismatch) {
+		vecErr = nil
+	}
+	emptied := s.emptyRoot(ctx, o, scope, epoch, item, true)
+	if errors.Is(emptied, domain.ErrEpochMismatch) {
+		emptied = nil
+	}
 	voidErr := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
 		if emptied != nil || vecErr != nil || item == "" || s.d.Work == nil {
 			return nil
@@ -112,8 +119,14 @@ func (s *Service) ResetItem(ctx context.Context, in workapp.AttemptInput) workdo
 	if err != nil {
 		return invalidOutcome
 	}
-	vecErr := s.d.Vectors.DeleteScope(ctx, t.Owner, t.ScopeID)
-	emptied := s.emptyRoot(ctx, t.Owner)
+	vecErr := s.d.Vectors.ReplaceScope(ctx, t.Owner, t.ScopeID, &t.Epoch, nil)
+	if errors.Is(vecErr, domain.ErrEpochMismatch) {
+		return succeededOutcome
+	}
+	emptied := s.emptyRoot(ctx, t.Owner, t.ScopeID, t.Epoch, in.ItemID, false)
+	if errors.Is(emptied, domain.ErrEpochMismatch) {
+		return succeededOutcome
+	}
 	stateErr := s.d.DB.InTx(ctx, func(_ context.Context, tx store.Tx) error {
 		repos := s.d.Bind(tx)
 		if err := repos.V2.LockScope(t.Owner, t.ScopeID); err != nil {
@@ -158,4 +171,38 @@ func (s *Service) ResetEnded(_ context.Context, tx store.Tx, payload []byte) err
 		return err
 	}
 	return repos.State.Clear(t.Owner)
+}
+
+// verifyResetActive verifies that expectedEpoch is still current and, when a
+// durable KindReset item is tracked, that the reset item is still live (and,
+// for the inline HTTP Reset caller, has not already been taken over by
+// ResetItem). Returning ErrEpochMismatch stops paused or superseded callers
+// from deleting files created after the reset finished.
+func (s *Service) verifyResetActive(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64, item workdomain.ItemID, fromRequest bool) error {
+	return s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		repos := s.d.Bind(tx)
+		st, _, err := repos.V2.GetState(o, scopeID)
+		if err != nil {
+			return err
+		}
+		if st.ResetEpoch != expectedEpoch {
+			return domain.ErrEpochMismatch
+		}
+		if s.d.Work == nil || item == "" {
+			return nil
+		}
+		live, err := s.d.Work.LiveTx(ctx, tx, KindReset, string(o))
+		if err != nil {
+			return err
+		}
+		for _, it := range live {
+			if it.ID == item {
+				if fromRequest && it.Started {
+					return domain.ErrEpochMismatch
+				}
+				return nil
+			}
+		}
+		return domain.ErrEpochMismatch
+	})
 }

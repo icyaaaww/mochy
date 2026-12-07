@@ -146,7 +146,21 @@ func CardIDFromSeed(seed string) string {
 }
 
 // ParseCard parses and validates a Markdown topic card with YAML frontmatter.
+// On read it remains lenient on non-numeric source sequence fields so legacy
+// cards written by earlier versions continue to load.
 func ParseCard(raw []byte) (Card, error) {
+	return parseCard(raw, false)
+}
+
+// ValidateCardStrict validates a candidate card file at write time, enforcing
+// ParseCard invariants plus strict numeric source coordinates (from_seq,
+// to_seq, idx).
+func ValidateCardStrict(raw []byte) error {
+	_, err := parseCard(raw, true)
+	return err
+}
+
+func parseCard(raw []byte, strict bool) (Card, error) {
 	if len(raw) > MaxCardBytes {
 		return Card{}, fmt.Errorf("%w: size %d exceeds %d bytes", ErrInvalidCard, len(raw), MaxCardBytes)
 	}
@@ -168,7 +182,7 @@ func ParseCard(raw []byte) (Card, error) {
 	fm := rest[:endIdx]
 	body := strings.TrimLeft(rest[endIdx+endLen:], "\n")
 
-	c, err := parseFrontmatter(fm)
+	c, err := parseFrontmatter(fm, strict)
 	if err != nil {
 		return Card{}, err
 	}
@@ -179,7 +193,7 @@ func ParseCard(raw []byte) (Card, error) {
 	return c, nil
 }
 
-func parseFrontmatter(fm string) (Card, error) {
+func parseFrontmatter(fm string, strict bool) (Card, error) {
 	var c Card
 	lines := strings.Split(fm, "\n")
 	section := ""
@@ -244,7 +258,11 @@ func parseFrontmatter(fm string) (Card, error) {
 				case v == "":
 					section = "sources"
 				case strings.HasPrefix(v, "["):
-					c.Sources = append(c.Sources, flowSources(v)...)
+					srcs, err := flowSources(v, strict)
+					if err != nil {
+						return Card{}, err
+					}
+					c.Sources = append(c.Sources, srcs...)
 				}
 			}
 			continue
@@ -285,14 +303,20 @@ func parseFrontmatter(fm string) (Card, error) {
 				flushSrc()
 				curSrc = &CardSource{}
 				if strings.HasPrefix(item, "{") && strings.HasSuffix(item, "}") {
-					parseInlineSource(curSrc, item[1:len(item)-1])
+					if err := parseInlineSource(curSrc, item[1:len(item)-1], strict); err != nil {
+						return Card{}, err
+					}
 					flushSrc()
 				} else if k, v, ok := splitKV(item); ok {
-					applySourceKV(curSrc, k, v)
+					if err := applySourceKV(curSrc, k, v, strict); err != nil {
+						return Card{}, err
+					}
 				}
 			} else if curSrc != nil {
 				if k, v, ok := splitKV(trimmed); ok {
-					applySourceKV(curSrc, k, v)
+					if err := applySourceKV(curSrc, k, v, strict); err != nil {
+						return Card{}, err
+					}
 				}
 			}
 		}
@@ -340,33 +364,41 @@ func parseInlineList(s string) []string {
 }
 
 // flowSources reads a flow list of source maps, [{k: v, ...}, ...].
-func flowSources(v string) []CardSource {
+func flowSources(v string, strict bool) ([]CardSource, error) {
 	var out []CardSource
 	for rest := v; ; {
 		open := strings.IndexByte(rest, '{')
 		if open < 0 {
-			return out
+			return out, nil
 		}
 		end := strings.IndexByte(rest[open:], '}')
 		if end < 0 {
-			return out
+			if strict {
+				return nil, fmt.Errorf("%w: unterminated inline source", ErrInvalidCard)
+			}
+			return out, nil
 		}
 		var src CardSource
-		parseInlineSource(&src, rest[open+1:open+end])
+		if err := parseInlineSource(&src, rest[open+1:open+end], strict); err != nil {
+			return nil, err
+		}
 		out = append(out, src)
 		rest = rest[open+end+1:]
 	}
 }
 
-func parseInlineSource(dst *CardSource, inner string) {
+func parseInlineSource(dst *CardSource, inner string, strict bool) error {
 	for part := range strings.SplitSeq(inner, ",") {
 		if k, v, ok := splitKV(part); ok {
-			applySourceKV(dst, k, v)
+			if err := applySourceKV(dst, k, v, strict); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
-func applySourceKV(dst *CardSource, k, v string) {
+func applySourceKV(dst *CardSource, k, v string, strict bool) error {
 	val := unquoteYAML(v)
 	switch k {
 	case "tree_id":
@@ -374,11 +406,25 @@ func applySourceKV(dst *CardSource, k, v string) {
 	case "branch_id":
 		dst.BranchID = val
 	case "from_seq":
-		if n, err := strconv.ParseInt(val, 10, 64); err == nil {
+		if val != "" {
+			n, err := strconv.ParseInt(val, 10, 64)
+			if err != nil || (strict && n < 0) {
+				if strict {
+					return fmt.Errorf("%w: invalid source from_seq %q", ErrInvalidCard, val)
+				}
+				return nil
+			}
 			dst.FromSeq = n
 		}
 	case "to_seq":
-		if n, err := strconv.ParseInt(val, 10, 64); err == nil {
+		if val != "" {
+			n, err := strconv.ParseInt(val, 10, 64)
+			if err != nil || (strict && n < 0) {
+				if strict {
+					return fmt.Errorf("%w: invalid source to_seq %q", ErrInvalidCard, val)
+				}
+				return nil
+			}
 			dst.ToSeq = n
 		}
 	case "at":
@@ -387,11 +433,19 @@ func applySourceKV(dst *CardSource, k, v string) {
 		dst.NodeID = val
 		dst.HasAttach = true
 	case "idx":
-		if n, err := strconv.Atoi(val); err == nil {
+		if val != "" {
+			n, err := strconv.Atoi(val)
+			if err != nil || (strict && n < 0) {
+				if strict {
+					return fmt.Errorf("%w: invalid source idx %q", ErrInvalidCard, val)
+				}
+				return nil
+			}
 			dst.Idx = n
 			dst.HasAttach = true
 		}
 	}
+	return nil
 }
 
 // ValidateCard checks card invariants: required fields, origin, dimensions,

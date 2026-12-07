@@ -13,7 +13,6 @@ import (
 	"github.com/mochyai/mochy/internal/host/netguard"
 	inboxtool "github.com/mochyai/mochy/internal/inbox/tool"
 	"github.com/mochyai/mochy/internal/inject"
-	memorytool "github.com/mochyai/mochy/internal/memory/tool"
 	monitortool "github.com/mochyai/mochy/internal/monitor/tool"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
@@ -77,9 +76,6 @@ func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, 
 		Clock:        s.Clock,
 	})...)
 	tools = append(tools, monitortool.Tools(s.Monitor)...)
-	if s.Memory != nil {
-		tools = append(tools, memorytool.MaintenanceTools(s.Memory)...)
-	}
 	s.Tools, err = toolsapp.RegisterTools(ctx, toolsapp.Deps{Clock: s.Clock, Worlds: s.Worlds, YieldAfter: toolsdomain.ExecYieldDefault}, tools)
 	return err
 }

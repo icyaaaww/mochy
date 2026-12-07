@@ -53,7 +53,7 @@ func (fakeV2Repo) GetState(kernel.OwnerID, string) (domain.MemoryState, bool, er
 func (fakeV2Repo) EnsureEnabledAt(kernel.OwnerID, string, time.Time) (time.Time, error) {
 	return time.Time{}, nil
 }
-func (fakeV2Repo) TryAcquireActiveRun(kernel.OwnerID, string, kernel.RunID, domain.ActiveTarget, int64) (bool, error) {
+func (fakeV2Repo) TryAcquireActiveRun(kernel.OwnerID, string, kernel.RunID, domain.ActiveTarget, map[string]domain.HandedEdit, *time.Time, int64) (bool, error) {
 	return true, nil
 }
 func (fakeV2Repo) ReleaseActiveRun(kernel.OwnerID, string, kernel.RunID, time.Time) (bool, error) {
@@ -61,6 +61,9 @@ func (fakeV2Repo) ReleaseActiveRun(kernel.OwnerID, string, kernel.RunID, time.Ti
 }
 func (fakeV2Repo) SetLastToolModel(kernel.OwnerID, string, string) error { return nil }
 func (fakeV2Repo) SaveSummaryBaselines(kernel.OwnerID, string, int64, map[string]string, map[string]string) error {
+	return nil
+}
+func (fakeV2Repo) AdoptHandedEdits(kernel.OwnerID, string, int64, map[string]string, map[string]string, map[string]domain.HandedEdit) error {
 	return nil
 }
 func (fakeV2Repo) RecordRunSuccess(kernel.OwnerID, string, time.Time) error { return nil }
@@ -90,15 +93,10 @@ func (fakeV2Repo) ListDueCursors(kernel.OwnerID, string, time.Time, bool, int) (
 func (fakeV2Repo) RecordCardRead(kernel.OwnerID, string, string, kernel.RunID, string, time.Time) (bool, error) {
 	return true, nil
 }
-func (fakeV2Repo) RecordCardCitation(kernel.OwnerID, string, string, time.Time) error { return nil }
-func (fakeV2Repo) SetFrontpageHidden(kernel.OwnerID, string, string, bool, time.Time) error {
+func (fakeV2Repo) RecordCardCitation(kernel.OwnerID, string, string, kernel.RunID, time.Time) error {
 	return nil
 }
-func (fakeV2Repo) GetCardStats(kernel.OwnerID, string, string) (domain.CardStats, bool, error) {
-	return domain.CardStats{}, false, nil
-}
 func (fakeV2Repo) ListCardStats(kernel.OwnerID, string) ([]domain.CardStats, error) { return nil, nil }
-func (fakeV2Repo) DeleteCardStats(kernel.OwnerID, string, string) error             { return nil }
 func (fakeV2Repo) MoveGlobalRows(kernel.OwnerID, string, int64) error               { return nil }
 func (fakeV2Repo) Migrated(kernel.OwnerID, string, string) (bool, error)            { return false, nil }
 func (fakeV2Repo) MarkMigrated(kernel.OwnerID, string, string, time.Time) (bool, error) {
@@ -115,8 +113,8 @@ var (
 type fakeCloud struct{ local string }
 
 func (c fakeCloud) LocalRoot() string { return c.local }
-func (fakeCloud) PrepareWrite(context.Context, kernel.OwnerID, string, []byte, string) (CloudWrite, error) {
-	return nil, nil
+func (fakeCloud) PrepareWrite(context.Context, kernel.OwnerID, string, []byte, string) (CloudWrite, string, error) {
+	return nil, "", nil
 }
 func (fakeCloud) List(context.Context, kernel.OwnerID) (map[string]string, error) { return nil, nil }
 func (fakeCloud) Read(context.Context, kernel.OwnerID, string) ([]byte, string, error) {
@@ -154,15 +152,37 @@ func TestEpochContributorPreRecallAndPathPolicyGates(t *testing.T) {
 	if err := pol.Check(toolrt.PathSpaceCloud, toolrt.PathRead, "notes/secret.txt"); err == nil {
 		t.Fatal("maintenance jail allowed reading outside memory root")
 	}
-	if err := pol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/global/summary.md"); err != nil {
-		t.Fatalf("maintenance jail rejected writing inside memory root: %v", err)
+	if err := pol.Check(toolrt.PathSpaceCloud, toolrt.PathRead, ".agents/memories/global/summary.md"); err != nil {
+		t.Fatalf("maintenance jail rejected reading summary inside memory root: %v", err)
+	}
+	if err := pol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/global/summary.md"); err == nil {
+		t.Fatal("maintenance jail allowed writing global/summary.md")
+	}
+	if err := pol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/sections/work/summary.md"); err == nil {
+		t.Fatal("maintenance jail allowed writing sections/*/summary.md")
+	}
+	if err := pol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/global/cards/pref.md"); err != nil {
+		t.Fatalf("maintenance jail rejected writing card inside memory root: %v", err)
 	}
 
-	// Foreground run gets no memory path policy restriction.
+	// Foreground run has no path jail, but shares the unified summary.md
+	// read-only rule and zero-I/O write-time card validation.
 	fgPol, err := svc.ResolvePathPolicy(t.Context(), toolrt.PathPolicyReq{
 		Owner: "o1", Branch: "b1", RunKind: string(rundomain.KindUser),
 	})
-	if err != nil || fgPol != nil {
-		t.Fatalf("foreground ResolvePathPolicy = (%v, %v), want (nil, nil)", fgPol, err)
+	if err != nil || fgPol == nil || len(fgPol.AllowOnly) != 0 || fgPol.Commit != nil || fgPol.WriteCheck == nil {
+		t.Fatalf("foreground ResolvePathPolicy = (%+v, %v), want WriteCheck-only policy", fgPol, err)
+	}
+	if err := fgPol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, "notes/secret.txt"); err != nil {
+		t.Fatalf("foreground policy denied non-memory write: %v", err)
+	}
+	if err := fgPol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/global/summary.md"); err == nil {
+		t.Fatal("foreground policy allowed writing global/summary.md")
+	}
+	if err := fgPol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/sections/work/summary.md"); err == nil {
+		t.Fatal("foreground policy allowed writing sections/*/summary.md")
+	}
+	if err := fgPol.CheckWrite(t.Context(), toolrt.PathSpaceCloud, ".agents/memories/global/cards/bad.md", []byte("no frontmatter")); err == nil {
+		t.Fatal("foreground policy allowed invalid memory card write")
 	}
 }

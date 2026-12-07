@@ -10,6 +10,7 @@ import (
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/redact"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	loop "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/runevent"
@@ -36,18 +37,21 @@ func nodeItems(node wire.Node, outputs bool, n int) []map[string]any {
 		switch v := part.(type) {
 		case wire.Text:
 			m["type"] = string(node.Role) + "_message"
-			m["text"] = v.Text
+			m["text"] = redact.Secrets(v.Text)
 		case wire.ToolCall:
 			m["type"], m["call_id"], m["name"] = "tool_call", v.CallID, v.Name
 			if node.Origin.Run != "" {
 				m["execution_id"] = loop.ExecOf(node.Origin.Run, loop.CallKey{Node: node.ID, Ordinal: ordinal})
 			}
 			ordinal++
-			previewField(m, "arguments", v.Args, n)
+			previewField(m, "arguments", redact.Secrets(v.Args), n)
 		case wire.ToolResult:
 			m["type"], m["call_id"], m["name"], m["status"] = "tool_result", v.CallID, v.Name, v.Status
+			if len(node.Annotations.Sources) > 0 {
+				m["sources"] = append([]wire.SourceID(nil), node.Annotations.Sources...)
+			}
 			if outputs {
-				previewField(m, "output", v.Content, n)
+				previewField(m, "output", redact.Secrets(v.Content), n)
 				if v.Spill != nil {
 					m["output_ref"] = v.Spill
 				}
@@ -138,9 +142,12 @@ func appendProgress(items []map[string]any, cs []execdomain.Chunk, outputs bool,
 		}
 	}
 	for _, i := range indices {
+		if v, ok := items[i]["text"].(string); ok {
+			items[i]["text"] = redact.Secrets(v)
+		}
 		for _, k := range []string{"arguments", "output"} {
 			if v, ok := items[i][k].(string); ok {
-				previewField(items[i], k, v, n)
+				previewField(items[i], k, redact.Secrets(v), n)
 			}
 		}
 	}
@@ -161,7 +168,7 @@ func noticeItem(node wire.Node, outputs bool, n int) map[string]any {
 			return nil
 		}
 		if peer := bytes.TrimSpace(d.Peer); len(peer) > 0 && !bytes.Equal(peer, []byte("null")) {
-			return map[string]any{"type": "session_message", "id": node.ID, "source": d.Peer}
+			return sessionMessageItem(node, peer, outputs, n)
 		}
 		return nil
 	}
@@ -214,7 +221,7 @@ func noticeItem(node wire.Node, outputs bool, n int) map[string]any {
 				// TaskStop takes a monitor's id; its display holds all of its
 				// output, and its text is not a task notice's to unwrap.
 				notice.TaskID = notice.MonitorID
-				out["source"], out["description"] = "monitor", notice.Description
+				out["source"], out["description"] = "monitor", redact.Secrets(notice.Description)
 				if outputs && notice.Exit != nil {
 					out["exit"] = *notice.Exit
 				}
@@ -229,13 +236,69 @@ func noticeItem(node wire.Node, outputs bool, n int) map[string]any {
 	}
 	out["task_id"], out["status"] = notice.TaskID, notice.Status
 	if outputs {
-		previewField(out, "output", notice.Output, n)
+		previewField(out, "output", redact.Secrets(notice.Output), n)
 		if notice.Ref != nil {
 			notice.Ref.Preview = ""
 			out["output_ref"] = notice.Ref
 		}
 	}
 	return out
+}
+
+func sessionMessageItem(node wire.Node, raw json.RawMessage, outputs bool, n int) map[string]any {
+	out := map[string]any{"type": "session_message", "id": node.ID}
+	var decoded any
+	var msgText string
+	if json.Unmarshal(raw, &decoded) == nil {
+		redacted := redactJSONValue(decoded)
+		if obj, ok := redacted.(map[string]any); ok {
+			if s, ok := obj["message"].(string); ok {
+				msgText = s
+			}
+		}
+		if b, err := json.Marshal(redacted); err == nil {
+			out["source"] = json.RawMessage(b)
+		} else {
+			out["source"] = redacted
+		}
+	} else {
+		out["source"] = redact.Secrets(string(raw))
+	}
+	if outputs {
+		if msgText == "" {
+			for _, p := range node.Parts {
+				if t, ok := p.(wire.Text); ok && t.Text != "" {
+					msgText = redact.Secrets(t.Text)
+					break
+				}
+			}
+		}
+		if msgText != "" {
+			previewField(out, "text", msgText, n)
+		}
+	}
+	return out
+}
+
+func redactJSONValue(v any) any {
+	switch x := v.(type) {
+	case string:
+		return redact.Secrets(x)
+	case []any:
+		cp := make([]any, len(x))
+		for i := range x {
+			cp[i] = redactJSONValue(x[i])
+		}
+		return cp
+	case map[string]any:
+		cp := make(map[string]any, len(x))
+		for k, val := range x {
+			cp[k] = redactJSONValue(val)
+		}
+		return cp
+	default:
+		return v
+	}
 }
 
 func noticeText(node wire.Node) string {
@@ -270,7 +333,7 @@ func attachTools(items []map[string]any, tools []execapp.SessionTool, outputs bo
 		}
 		m["status"] = t.State
 		if outputs {
-			m["output"], m["outputTruncated"] = t.Output, t.Truncated
+			m["output"], m["outputTruncated"] = redact.Secrets(t.Output), t.Truncated
 			if t.Length != nil {
 				m["outputLength"] = *t.Length
 			}

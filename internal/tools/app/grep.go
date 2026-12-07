@@ -108,7 +108,7 @@ func searchDir(ctx context.Context, sc toolrt.Scope, p string) (string, error) {
 		return "", domain.ErrNeedsWorld
 	}
 	if p == "" {
-		if sc.PathPolicy != nil {
+		if sc.PathPolicy != nil && len(sc.PathPolicy.AllowOnly) > 0 {
 			t, err := sc.World.FS().Resolve(ctx, ".")
 			if err != nil {
 				return "", err

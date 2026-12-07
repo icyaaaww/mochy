@@ -57,7 +57,7 @@ func (g groupNames) names(groups []string) []string {
 		}
 	}
 	for _, x := range have {
-		if !shown[x] && x != toolsdomain.GroupSkills && x != toolsdomain.GroupInternal {
+		if !shown[x] && x != toolsdomain.GroupSkills {
 			out = append(out, x)
 			shown[x] = true
 		}

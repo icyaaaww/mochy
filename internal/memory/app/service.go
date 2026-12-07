@@ -18,6 +18,7 @@ import (
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	"github.com/mochyai/mochy/internal/store"
 	workapp "github.com/mochyai/mochy/internal/work/app"
+	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
 
 // Deps are what the Memory v2 use cases run on. Cross-context dependencies are
@@ -25,7 +26,6 @@ import (
 type Deps struct {
 	DB           store.DB
 	Bind         Binder
-	ReadBind     ReadBinder
 	Work         *workapp.Queue
 	Cloud        Cloud
 	Vectors      domain.VectorIndex
@@ -183,7 +183,7 @@ func (s *Service) inEpoch(ctx context.Context, o kernel.OwnerID, scopeID string,
 }
 
 func (s *Service) writeFenced(ctx context.Context, o kernel.OwnerID, scopeID, relPath string, data []byte, expected string, expectedEpoch int64) error {
-	publish, err := s.d.Cloud.PrepareWrite(ctx, o, relPath, data, expected)
+	publish, _, err := s.d.Cloud.PrepareWrite(ctx, o, relPath, data, expected)
 	if err != nil {
 		return err
 	}
@@ -279,13 +279,22 @@ func (s *Service) resolveModelID(ctx context.Context, o kernel.OwnerID, name str
 	return modeldomain.ModelID(name), nil
 }
 
-// emptyRoot deletes every file of o's memory root.
-func (s *Service) emptyRoot(ctx context.Context, o kernel.OwnerID) error {
+// emptyRoot deletes every file of o's memory root while reset_epoch still
+// equals expectedEpoch and the tracked reset item remains active. Re-checking
+// before listing and before each delete ensures a paused inline Reset or stale
+// ResetItem cannot delete cards created after the reset completed.
+func (s *Service) emptyRoot(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64, item workdomain.ItemID, fromRequest bool) error {
+	if err := s.verifyResetActive(ctx, o, scopeID, expectedEpoch, item, fromRequest); err != nil {
+		return err
+	}
 	all, err := s.d.Cloud.List(ctx, o)
 	if err != nil {
 		return err
 	}
 	for p, token := range all {
+		if err := s.verifyResetActive(ctx, o, scopeID, expectedEpoch, item, fromRequest); err != nil {
+			return err
+		}
 		if err := s.d.Cloud.Delete(ctx, o, p, token); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, ErrConflict) {
 			return err
 		}

@@ -67,10 +67,10 @@ func TestMoveGlobalBaselinesKeepsPendingEdits(t *testing.T) {
 	if len(sums) != 2 || sums["sections/w/summary.md"] != "w" {
 		t.Fatalf("summaries = %v", sums)
 	}
-	before, after := ClassifySummaryEdit(base, cur), ClassifySummaryEdit(sums["global/summary.md"], RelinkSummary(cur))
-	if before.InlineDiff != after.InlineDiff || len(after.RemovedActivePaths) != 1 || after.RemovedActivePaths[0] != "global/cards/b.md" ||
-		!strings.HasPrefix(before.RemovedActivePaths[0], LegacyGlobalPrefix) {
-		t.Fatalf("pending edit before %+v, after %+v", before, after)
+	before := UnifiedDiff(GlobalSummaryRelPath, base, cur)
+	after := UnifiedDiff(GlobalSummaryRelPath, sums["global/summary.md"], RelinkSummary(cur))
+	if RelinkSummary(before) != after || !strings.Contains(after, "- [B](global/cards/b.md)") || !strings.Contains(after, "+- Likes green tea") {
+		t.Fatalf("pending edit before:\n%s\nafter:\n%s", before, after)
 	}
 	if _, _, changed := MoveGlobalBaselines(tokens, sums); changed {
 		t.Fatal("moving moved baselines changed them")

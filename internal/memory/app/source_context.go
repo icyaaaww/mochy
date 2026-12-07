@@ -180,15 +180,6 @@ func isModelTurnEntry(e wire.Entry) bool {
 	return ok && !n.Superseded && (n.Role == wire.RoleAssistant || n.Role == wire.RoleTool)
 }
 
-func hasModelTurn(entries []convdomain.PhysicalEntry) bool {
-	for _, e := range entries {
-		if isModelTurnEntry(e.Entry) {
-			return true
-		}
-	}
-	return false
-}
-
 func isDisplayedEntry(e wire.Entry) bool {
 	if isSupersededEntry(e) {
 		return false
@@ -246,12 +237,20 @@ func extractTransition(e convdomain.PhysicalEntry, hoistedRef wire.NodeRef, curI
 	return domain.ContextTransition{}, false
 }
 
+func stampEvidence(out []domain.Evidence, e convdomain.PhysicalEntry) []domain.Evidence {
+	for i := range out {
+		out[i].Seq = e.Ref.Seq
+		out[i].At = e.At
+	}
+	return out
+}
+
 func entryEvidence(e convdomain.PhysicalEntry, hoistedRef wire.NodeRef, curInstr *string, instrTokenLimit int) []domain.Evidence {
+	var out []domain.Evidence
 	if tr, ok := extractTransition(e, hoistedRef, curInstr); ok {
-		return domain.TransitionEvidence(tr, instrTokenLimit)
+		out = domain.TransitionEvidence(tr, instrTokenLimit)
+	} else if n, ok := e.Entry.(wire.Node); ok {
+		out = domain.MessageEvidence(n)
 	}
-	if n, ok := e.Entry.(wire.Node); ok {
-		return domain.MessageEvidence(n)
-	}
-	return nil
+	return stampEvidence(out, e)
 }

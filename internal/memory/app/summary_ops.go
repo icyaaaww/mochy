@@ -3,24 +3,34 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"maps"
-	"path"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/domain"
+	"github.com/mochyai/mochy/internal/store"
 )
 
-const defaultActiveCardCap = 24
+const (
+	defaultActiveCardCap = 24
+	maxInspectRetries    = 3
+)
 
 type cardFile struct {
 	relPath string
 	token   string
 	card    domain.Card
+}
+
+type summaryObservation struct {
+	exists   bool
+	curText  string
+	curTok   string
+	baseText string
+	baseTok  string
+	diff     string
 }
 
 // loadSectionCards reads and parses all valid cards belonging to section
@@ -56,13 +66,233 @@ func (s *Service) loadSectionCards(ctx context.Context, o kernel.OwnerID, sectio
 	return out, nil
 }
 
+// inspectSummary is the single pure observation helper used by both
+// AbsorbManualEdits and refreshSummary. It pins the per-path baseline token
+// LastTokens[sumPath] before reading the file, then acquires LockScope and
+// verifies LastTokens[sumPath] did not move while reading (retrying up to
+// maxInspectRetries times). Because both N and N-1 update last_tokens_json on
+// publish, this catches concurrent publishes even during rolling upgrades.
+//
+// Single cleanliness rule:
+//   - A missing file on disk is clean (rebuilt deterministically from cards).
+//   - A file whose token matches LastTokens[sumPath] with either an Adopted
+//     marker for that token or a card-only stored baseline is clean.
+//   - Otherwise, UnifiedDiff(diffBase, curText) is computed off-lock under one
+//     canonical normalizer (using lastText for Adopted edits so undos produce a
+//     non-empty diff, and CardOnlySummary(lastText) otherwise so legacy N-1
+//     inline prose surfaces as + lines). If a non-empty diff matches the exact
+//     deterministic card-only render (e.g. after a desktop crash between rename
+//     and DB commit), the baseline self-heals immediately in both Maintain and
+//     Refresh.
+func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID, section string, expectedEpoch int64) (summaryObservation, error) {
+	sumPath := domain.SummaryRelPathOfSection(section)
+	for range maxInspectRetries {
+		var baseTokBefore string
+		if err := s.tx.do(ctx, func(r Repos) error {
+			baseTokBefore = ""
+			st, _, err := r.V2.GetState(o, scopeID)
+			if err != nil {
+				return err
+			}
+			if st.ResetEpoch != expectedEpoch {
+				return domain.ErrEpochMismatch
+			}
+			baseTokBefore = st.LastTokens[sumPath]
+			return nil
+		}); err != nil {
+			return summaryObservation{}, err
+		}
+
+		curBytes, curTok, rerr := s.d.Cloud.Read(ctx, o, sumPath)
+		exists := rerr == nil
+		if rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			return summaryObservation{}, rerr
+		}
+		curText := string(curBytes)
+
+		var (
+			lastTok  string
+			lastText string
+			adopted  bool
+			stale    bool
+		)
+		if err := s.tx.do(ctx, func(r Repos) error {
+			lastTok, lastText, adopted, stale = "", "", false, false
+			if err := r.V2.LockScope(o, scopeID); err != nil {
+				return err
+			}
+			st, _, err := r.V2.GetState(o, scopeID)
+			if err != nil {
+				return err
+			}
+			if st.ResetEpoch != expectedEpoch {
+				return domain.ErrEpochMismatch
+			}
+			lastTok = st.LastTokens[sumPath]
+			if lastTok != baseTokBefore {
+				stale = true
+				return nil
+			}
+			lastText = st.LastGeneratedSummaries[sumPath]
+			h := st.HandedEdits[sumPath]
+			adopted = h.Adopted && h.Token == lastTok
+			return nil
+		}); err != nil {
+			return summaryObservation{}, err
+		}
+		if stale {
+			continue
+		}
+
+		base := domain.CardOnlySummary(lastText)
+		obs := summaryObservation{
+			exists:   exists,
+			curText:  curText,
+			curTok:   curTok,
+			baseText: base,
+			baseTok:  lastTok,
+		}
+		if !exists {
+			return obs, nil
+		}
+		if curTok != "" && curTok == lastTok && (adopted || domain.CanonicalText(lastText) == domain.CanonicalText(base)) {
+			return obs, nil
+		}
+		diffBase := base
+		if adopted {
+			diffBase = lastText
+		}
+		obs.diff = domain.UnifiedDiff(sumPath, diffBase, curText)
+		if obs.diff != "" {
+			// Desktop crash-after-rename recovery: if the on-disk file already
+			// equals the deterministic card-only render, self-heal the baseline
+			// so neither Maintain nor Refresh misreports a system write as an
+			// owner edit.
+			rendered, rerr := s.renderSectionSummary(ctx, o, scopeID, section, expectedEpoch)
+			if rerr == nil && domain.CanonicalText(curText) == domain.CanonicalText(rendered) {
+				if err := s.selfHealBaseline(ctx, o, scopeID, sumPath, lastTok, curTok, rendered, expectedEpoch); err != nil {
+					if errors.Is(err, ErrConflict) {
+						continue
+					}
+					return summaryObservation{}, err
+				}
+				obs.baseTok = curTok
+				obs.baseText = rendered
+				obs.diff = ""
+			}
+		}
+		return obs, nil
+	}
+	return summaryObservation{}, ErrConflict
+}
+
+func (s *Service) selfHealBaseline(ctx context.Context, o kernel.OwnerID, scopeID, sumPath, observedBase, curTok, rendered string, expectedEpoch int64) error {
+	return s.tx.do(ctx, func(r Repos) error {
+		if err := r.V2.LockScope(o, scopeID); err != nil {
+			return err
+		}
+		st, _, err := r.V2.GetState(o, scopeID)
+		if err != nil {
+			return err
+		}
+		if st.ResetEpoch != expectedEpoch {
+			return domain.ErrEpochMismatch
+		}
+		if st.LastTokens[sumPath] != observedBase {
+			return ErrConflict
+		}
+		return saveSingleBaselineIn(r.V2, o, scopeID, st, sumPath, curTok, rendered)
+	})
+}
+
+func (s *Service) renderSectionSummary(ctx context.Context, o kernel.OwnerID, scopeID, section string, expectedEpoch int64) (string, error) {
+	cards, err := s.loadSectionCards(ctx, o, section)
+	if err != nil {
+		return "", err
+	}
+	var statsList []domain.CardStats
+	if err := s.tx.do(ctx, func(r Repos) error {
+		statsList = nil
+		st, _, err := r.V2.GetState(o, scopeID)
+		if err != nil {
+			return err
+		}
+		if st.ResetEpoch != expectedEpoch {
+			return domain.ErrEpochMismatch
+		}
+		statsList, err = r.V2.ListCardStats(o, scopeID)
+		return err
+	}); err != nil {
+		return "", err
+	}
+	statsMap := make(map[string]domain.CardStats, len(statsList))
+	for _, cs := range statsList {
+		statsMap[cs.RelPath] = cs
+	}
+	entries := make([]domain.CardEntry, 0, len(cards))
+	for _, cf := range cards {
+		entries = append(entries, domain.CardEntry{RelPath: cf.relPath, Card: cf.card})
+	}
+	active := domain.SelectActiveCards(entries, statsMap, s.d.Clock.Now(), defaultActiveCardCap)
+	return domain.RenderSummary(active, domain.SummaryMaxTokens, domain.SummaryMaxLines), nil
+}
+
+// saveSingleBaselineIn merges one summary path update into st's baseline maps
+// and writes through the single V2Repo.SaveSummaryBaselines path.
+func saveSingleBaselineIn(v2 V2Repo, o kernel.OwnerID, scopeID string, st domain.MemoryState, relPath, token, text string) error {
+	tokens := maps.Clone(st.LastTokens)
+	if tokens == nil {
+		tokens = map[string]string{}
+	}
+	summaries := maps.Clone(st.LastGeneratedSummaries)
+	if summaries == nil {
+		summaries = map[string]string{}
+	}
+	tokens[relPath] = token
+	summaries[relPath] = text
+	return v2.SaveSummaryBaselines(o, scopeID, st.ResetEpoch, tokens, summaries)
+}
+
+// publishSummary is the single system write path for summary.md files.
+// It uploads/hashes outside DB transactions, then in a single fenced Tx
+// acquires LockScope, verifies reset_epoch and per-path baseline CAS
+// (st.LastTokens[relPath] == observedBase), publishes the file, and atomically
+// updates the baseline.
+func (s *Service) publishSummary(ctx context.Context, o kernel.OwnerID, scopeID, relPath string, body []byte, expectedFile, observedBase string, expectedEpoch int64) error {
+	publish, newTok, err := s.d.Cloud.PrepareWrite(ctx, o, relPath, body, expectedFile)
+	if err != nil {
+		return err
+	}
+	text := string(body)
+	return s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		v2 := s.d.Bind(tx).V2
+		if err := v2.LockScope(o, scopeID); err != nil {
+			return err
+		}
+		st, _, err := v2.GetState(o, scopeID)
+		if err != nil {
+			return err
+		}
+		if st.ResetEpoch != expectedEpoch {
+			return domain.ErrEpochMismatch
+		}
+		if st.LastTokens[relPath] != observedBase {
+			return ErrConflict
+		}
+		if err := publish(ctx, tx); err != nil {
+			return err
+		}
+		return saveSingleBaselineIn(v2, o, scopeID, st, relPath, newTok, text)
+	})
+}
+
 // AbsorbManualEdits inspects global/summary.md and all sections/*/summary.md
-// against memory_state's stored baselines without HTML comment markers:
-//   - Missing DB baseline with existing file -> absorbs file content as baseline (never blindly overwrites).
-//   - Whole-file delete with prior baseline -> regenerates deterministically from cards.
-//   - Link deletion in ## Active Cards -> persists frontpage_hidden=true (never deletes card) and re-renders.
-//   - Inline fact edits/deletions -> returns explicit diff strings for consolidation to update cards + supersedes.
-func (s *Service) AbsorbManualEdits(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) ([]string, error) {
+// via inspectSummary. Every owner deviation from the card-only baseline (and
+// any unabsorbed N-1 inline prose) is packed whole-file into NormalSliceTokens
+// as one UnifiedDiff(base -> current) with a matching HandedEdit pinned to the
+// observed baseline token. Files that do not fit whole stay unhanded for the
+// next maintenance pass so nothing is truncated and silently lost on adoption.
+func (s *Service) AbsorbManualEdits(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) ([]string, map[string]domain.HandedEdit, error) {
 	var st domain.MemoryState
 	if err := s.tx.do(ctx, func(r Repos) error {
 		st = domain.MemoryState{}
@@ -70,19 +300,23 @@ func (s *Service) AbsorbManualEdits(ctx context.Context, o kernel.OwnerID, scope
 		st, _, err = r.V2.GetState(o, scopeID)
 		return err
 	}); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if st.ResetEpoch != expectedEpoch {
-		return nil, domain.ErrEpochMismatch
+		return nil, nil, domain.ErrEpochMismatch
 	}
 	sections := map[string]bool{domain.GlobalSectionID: true}
+	hasCards := map[string]bool{}
 	listed, err := s.d.Cloud.List(ctx, o)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for p := range listed {
 		if sec := domain.SectionOfRelPath(p); sec != "" {
 			sections[sec] = true
+			if domain.IsCardRelPath(p) {
+				hasCards[sec] = true
+			}
 		}
 	}
 	for p := range st.LastGeneratedSummaries {
@@ -91,89 +325,64 @@ func (s *Service) AbsorbManualEdits(ctx context.Context, o kernel.OwnerID, scope
 		}
 	}
 
-	var explicitDiffs []string
-	secNames := slices.Sorted(maps.Keys(sections))
-	for _, sec := range secNames {
+	var (
+		explicitDiffs  []string
+		handed         map[string]domain.HandedEdit
+		usedTok        int
+		missingSummary bool
+	)
+	for _, sec := range slices.Sorted(maps.Keys(sections)) {
 		sumPath := domain.SummaryRelPathOfSection(sec)
-		curBytes, curTok, rerr := s.d.Cloud.Read(ctx, o, sumPath)
-		exists := rerr == nil
-		if rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-			return nil, rerr
-		}
-		lastTok := st.LastTokens[sumPath]
-		lastText := st.LastGeneratedSummaries[sumPath]
-
-		switch {
-		case !exists && lastText == "":
-			continue
-		case !exists && lastText != "":
-			// Whole-file delete: treat as request to regenerate from cards.
-			if err := s.RefreshSummary(ctx, o, scopeID, sec, expectedEpoch); err != nil {
-				return nil, err
-			}
-		case exists && lastText == "":
-			// Missing DB baseline: absorb existing summary rather than blind overwrite.
-			if err := s.saveSingleBaseline(ctx, o, scopeID, expectedEpoch, sumPath, curTok, string(curBytes)); err != nil {
-				return nil, err
-			}
-		case exists && curTok != lastTok && strings.TrimSpace(string(curBytes)) == "":
-			// An emptied summary is a deleted one: regenerate it from cards.
-			if err := s.refreshSummary(ctx, o, scopeID, sec, expectedEpoch, true); err != nil {
-				return nil, err
-			}
-		case exists && curTok != lastTok:
-			diff := domain.ClassifySummaryEdit(lastText, string(curBytes))
-			if err := s.hideFromFrontpage(ctx, o, scopeID, expectedEpoch, diff.RemovedActivePaths); err != nil {
-				return nil, err
-			}
-			if diff.InlineChanged {
-				// The baseline stays put until a librarian run that got this
-				// diff succeeds (Cleanup refreshes the summaries), so a pass
-				// that cannot dispatch finds the same correction next time.
-				explicitDiffs = append(explicitDiffs, fmt.Sprintf("File: %s\n%s", sumPath, diff.InlineDiff))
-				continue
-			}
-			if err := s.RefreshSummary(ctx, o, scopeID, sec, expectedEpoch); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return explicitDiffs, nil
-}
-
-// hideFromFrontpage persists that the owner removed paths from a summary's
-// Active Cards, under the reset_epoch fence.
-func (s *Service) hideFromFrontpage(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64, paths []string) error {
-	if len(paths) == 0 {
-		return nil
-	}
-	now := s.d.Clock.Now()
-	return s.tx.do(ctx, func(r Repos) error {
-		if err := r.V2.LockScope(o, scopeID); err != nil {
-			return err
-		}
-		st, _, err := r.V2.GetState(o, scopeID)
+		obs, err := s.inspectSummary(ctx, o, scopeID, sec, expectedEpoch)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
-		if st.ResetEpoch != expectedEpoch {
-			return domain.ErrEpochMismatch
-		}
-		for _, p := range paths {
-			if err := r.V2.SetFrontpageHidden(o, scopeID, p, true, now); err != nil {
-				return err
+		if !obs.exists {
+			if hasCards[sec] {
+				missingSummary = true
 			}
+			continue
 		}
-		return nil
-	})
+		if obs.diff == "" {
+			continue
+		}
+		diffText := obs.diff
+		tok := domain.EstimateTokens(diffText)
+		if len(explicitDiffs) == 0 && tok > domain.NormalSliceTokens {
+			diffText = domain.TruncateTokens(diffText, domain.NormalSliceTokens)
+			tok = domain.EstimateTokens(diffText)
+		} else if len(explicitDiffs) > 0 && usedTok+tok > domain.NormalSliceTokens {
+			continue
+		}
+		usedTok += tok
+		explicitDiffs = append(explicitDiffs, diffText)
+		if handed == nil {
+			handed = map[string]domain.HandedEdit{}
+		}
+		handed[sumPath] = domain.HandedEdit{
+			Base:  obs.baseTok,
+			Token: obs.curTok,
+			Text:  obs.curText,
+		}
+	}
+	if missingSummary && s.d.Work != nil {
+		now := s.d.Clock.Now()
+		if err := s.inEpoch(ctx, o, scopeID, expectedEpoch, func(ctx context.Context, tx store.Tx, _ Repos) error {
+			return s.scheduleRefreshTx(ctx, tx, o, scopeID, expectedEpoch, now)
+		}); err != nil {
+			return nil, nil, err
+		}
+	}
+	return explicitDiffs, handed, nil
 }
 
-// RefreshSummaries refreshes the global summary and every section's after a
-// librarian run succeeded, taking in the owner's edits it was handed.
-func (s *Service) RefreshSummaries(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) error {
+func (s *Service) refreshSummaries(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) (bool, error) {
+	if err := s.verifyEpoch(ctx, o, scopeID, expectedEpoch); err != nil {
+		return false, err
+	}
 	listed, err := s.d.Cloud.List(ctx, o)
 	if err != nil {
-		return err
+		return false, err
 	}
 	sections := map[string]bool{domain.GlobalSectionID: true}
 	for p := range listed {
@@ -181,134 +390,57 @@ func (s *Service) RefreshSummaries(ctx context.Context, o kernel.OwnerID, scopeI
 			sections[sec] = true
 		}
 	}
+	skippedAny := false
 	for _, sec := range slices.Sorted(maps.Keys(sections)) {
-		if err := s.refreshSummary(ctx, o, scopeID, sec, expectedEpoch, true); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// RefreshSummary refreshes section's summary without taking in an owner's
-// edit no librarian run has seen: see refreshSummary.
-func (s *Service) RefreshSummary(ctx context.Context, o kernel.OwnerID, scopeID, section string, expectedEpoch int64) error {
-	return s.refreshSummary(ctx, o, scopeID, section, expectedEpoch, false)
-}
-
-// refreshSummary deterministically refreshes ## Active Cards for section
-// (0 LLM tokens) under reset_epoch fencing and updates memory_state baselines.
-//
-// A summary the owner changed since its baseline keeps the change: links the
-// owner deleted are hidden first; and unless accept is set (the edit reached a
-// librarian run, or the owner emptied the file), an inline edit leaves the
-// file and its baseline as they are, for the next maintenance pass to hand on.
-func (s *Service) refreshSummary(ctx context.Context, o kernel.OwnerID, scopeID, section string, expectedEpoch int64, accept bool) error {
-	sumPath := domain.SummaryRelPathOfSection(section)
-	cards, err := s.loadSectionCards(ctx, o, section)
-	if err != nil {
-		return err
-	}
-	var (
-		st        domain.MemoryState
-		statsList []domain.CardStats
-	)
-	if err := s.tx.do(ctx, func(r Repos) error {
-		st, statsList = domain.MemoryState{}, nil
-		var err error
-		if st, _, err = r.V2.GetState(o, scopeID); err != nil {
-			return err
-		}
-		statsList, err = r.V2.ListCardStats(o, scopeID)
-		return err
-	}); err != nil {
-		return err
-	}
-	if st.ResetEpoch != expectedEpoch {
-		return domain.ErrEpochMismatch
-	}
-	statsMap := make(map[string]domain.CardStats, len(statsList))
-	for _, cs := range statsList {
-		statsMap[cs.RelPath] = cs
-	}
-
-	entries := make([]domain.CardEntry, 0, len(cards))
-	for _, cf := range cards {
-		entries = append(entries, domain.CardEntry{RelPath: cf.relPath, Card: cf.card})
-	}
-	curBytes, curTok, rerr := s.d.Cloud.Read(ctx, o, sumPath)
-	exists := rerr == nil
-	if rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-		return rerr
-	}
-	inline := ""
-	if exists {
-		inline, _ = domain.SplitSummary(string(curBytes))
-		if last := st.LastGeneratedSummaries[sumPath]; last != "" && curTok != st.LastTokens[sumPath] {
-			diff := domain.ClassifySummaryEdit(last, string(curBytes))
-			if err := s.hideFromFrontpage(ctx, o, scopeID, expectedEpoch, diff.RemovedActivePaths); err != nil {
-				return err
-			}
-			if diff.InlineChanged && !accept {
-				return nil
-			}
-			for _, p := range diff.RemovedActivePaths {
-				cs := statsMap[p]
-				cs.FrontpageHidden = true
-				statsMap[p] = cs
-			}
-		}
-	}
-	active := domain.SelectActiveCards(entries, statsMap, s.d.Clock.Now(), defaultActiveCardCap)
-	rendered := domain.RenderSummary(inline, active, domain.SummaryMaxTokens, domain.SummaryMaxLines)
-	if rendered == "" && !exists {
-		return nil
-	}
-	if exists && string(curBytes) == rendered {
-		return s.saveSingleBaseline(ctx, o, scopeID, expectedEpoch, sumPath, curTok, rendered)
-	}
-	expectedTok := ""
-	if exists {
-		expectedTok = curTok
-	}
-	if err := s.writeFenced(ctx, o, scopeID, sumPath, []byte(rendered), expectedTok, expectedEpoch); err != nil {
-		return err
-	}
-	// An edit that lands between the write and this read keeps no token, so
-	// the next absorb compares it with what was written.
-	after, newTok, err := s.d.Cloud.Read(ctx, o, sumPath)
-	if err != nil {
-		return err
-	}
-	if string(after) != rendered {
-		newTok = ""
-	}
-	return s.saveSingleBaseline(ctx, o, scopeID, expectedEpoch, sumPath, newTok, rendered)
-}
-
-func (s *Service) saveSingleBaseline(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64, relPath, token, body string) error {
-	return s.tx.do(ctx, func(r Repos) error {
-		if err := r.V2.LockScope(o, scopeID); err != nil {
-			return err
-		}
-		st, _, err := r.V2.GetState(o, scopeID)
+		skipped, err := s.refreshSummary(ctx, o, scopeID, sec, expectedEpoch)
 		if err != nil {
-			return err
+			return false, err
 		}
-		if st.ResetEpoch != expectedEpoch {
-			return domain.ErrEpochMismatch
+		if skipped {
+			skippedAny = true
 		}
-		tokens := maps.Clone(st.LastTokens)
-		if tokens == nil {
-			tokens = map[string]string{}
+	}
+	return skippedAny, nil
+}
+
+// RefreshSummary refreshes section's summary without overwriting any unhanded
+// owner edit.
+func (s *Service) RefreshSummary(ctx context.Context, o kernel.OwnerID, scopeID, section string, expectedEpoch int64) error {
+	_, err := s.refreshSummary(ctx, o, scopeID, section, expectedEpoch)
+	return err
+}
+
+// refreshSummary deterministically renders section's card-only summary.md
+// (0 LLM tokens) under reset_epoch and per-path LastTokens fencing. If an
+// unhanded owner edit is present it stays strictly read-only and returns
+// skippedOwnerEdit=true.
+func (s *Service) refreshSummary(ctx context.Context, o kernel.OwnerID, scopeID, section string, expectedEpoch int64) (bool, error) {
+	sumPath := domain.SummaryRelPathOfSection(section)
+	obs, err := s.inspectSummary(ctx, o, scopeID, section, expectedEpoch)
+	if err != nil {
+		return false, err
+	}
+	if obs.diff != "" {
+		return true, nil
+	}
+	rendered, err := s.renderSectionSummary(ctx, o, scopeID, section, expectedEpoch)
+	if err != nil {
+		return false, err
+	}
+	if obs.exists && domain.CanonicalText(obs.curText) == domain.CanonicalText(rendered) {
+		if obs.baseTok == obs.curTok && domain.CanonicalText(obs.baseText) == domain.CanonicalText(rendered) {
+			return false, nil
 		}
-		summaries := maps.Clone(st.LastGeneratedSummaries)
-		if summaries == nil {
-			summaries = map[string]string{}
-		}
-		tokens[relPath] = token
-		summaries[relPath] = body
-		return r.V2.SaveSummaryBaselines(o, scopeID, expectedEpoch, tokens, summaries)
-	})
+		return false, s.selfHealBaseline(ctx, o, scopeID, sumPath, obs.baseTok, obs.curTok, rendered, expectedEpoch)
+	}
+	if rendered == "" && !obs.exists {
+		return false, nil
+	}
+	expectedFile := ""
+	if obs.exists {
+		expectedFile = obs.curTok
+	}
+	return false, s.publishSummary(ctx, o, scopeID, sumPath, []byte(rendered), expectedFile, obs.baseTok, expectedEpoch)
 }
 
 func (s *Service) verifyEpoch(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) error {
@@ -324,251 +456,48 @@ func (s *Service) verifyEpoch(ctx context.Context, o kernel.OwnerID, scopeID str
 	})
 }
 
-// SyncVectors rebuilds/updates optional vector embeddings for all cards when
-// VectorIndex is enabled (no-op when NoopVectorIndex).
-func (s *Service) SyncVectors(ctx context.Context, o kernel.OwnerID, scopeID string) error {
-	if !s.cfg.VectorPreRecall {
-		return nil
-	}
-	listed, err := s.d.Cloud.List(ctx, o)
-	if err != nil {
-		return err
-	}
-	// Every card is read before the index is touched, so a failed read
-	// leaves the previous index in place.
-	var cards []domain.CardEntry
-	toks := map[string]string{}
-	for _, p := range slices.Sorted(maps.Keys(listed)) {
-		if !domain.IsCardRelPath(p) {
-			continue
-		}
-		raw, tok, err := s.d.Cloud.Read(ctx, o, p)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		card, err := domain.ParseCard(raw)
-		if err != nil {
-			s.d.Log.WarnContext(ctx, "memory: skip invalid card for vectors", "owner", o, "path", p, "err", err)
-			continue
-		}
-		cards, toks[p] = append(cards, domain.CardEntry{RelPath: p, Card: card}), tok
-	}
-	// The index is rebuilt from the cards present, so a card deleted by hand
-	// leaves no vector behind, and a superseded card is never recalled.
-	if err := s.d.Vectors.DeleteScope(ctx, o, scopeID); err != nil {
-		return err
-	}
-	superseded := domain.Superseded(cards)
-	for _, c := range cards {
-		vec := domain.EmbedText(c.Card.Title + "\n" + c.Card.Summary + "\n" + c.Card.Body)
-		if len(vec) == 0 || superseded[c.Card.ID] {
-			continue
-		}
-		if err := s.d.Vectors.Upsert(ctx, domain.VectorRecord{Owner: o, ScopeID: scopeID, RelPath: c.RelPath, ContentToken: toks[c.RelPath],
-			Section: domain.SectionOfRelPath(c.RelPath), Embedding: vec}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// MigrateLegacy idempotently migrates legacy memory files (memory_summary.md,
-// MEMORY.md, extensions/ad_hoc/notes/*.md), un-consolidated memory_stage1_outputs,
-// and disabled legacy memory_threads into Memory v2 global/ and
-// memory_cursors without deleting any legacy files or tables (Red Line 13).
-func (s *Service) MigrateLegacy(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) error {
-	var (
-		legacyOutputs []domain.Stage1Output
-		legacyThreads []Thread
-	)
-	if err := s.tx.do(ctx, func(r Repos) error {
-		legacyOutputs, legacyThreads = nil, nil
-		var err error
-		if legacyOutputs, err = r.State.ListLegacyOutputs(o); err != nil {
-			return err
-		}
-		if legacyThreads, err = r.State.ListLegacyThreads(o); err != nil {
-			return err
-		}
-		for _, th := range legacyThreads {
-			if legacyClosed(th) {
-				if _, err := r.V2.MarkCursorClosed(o, scopeID, th.Branch); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-
-	branchOf := make(map[string]kernel.BranchID, len(legacyThreads))
-	for _, th := range legacyThreads {
-		branchOf[th.Source] = th.Branch
-	}
-	listed, err := s.d.Cloud.List(ctx, o)
-	if err != nil {
-		return err
-	}
-	now := s.d.Clock.Now().UTC()
-	wroteAny := false
-
-	// Each legacy item becomes its card once: one the owner deleted later
-	// stays deleted.
-	writeMigratedCard := func(rel string, c domain.Card) error {
-		var done bool
-		if err := s.tx.do(ctx, func(r Repos) (err error) {
-			done, err = r.V2.Migrated(o, scopeID, c.ID)
-			return err
-		}); err != nil || done {
-			return err
-		}
-		if _, exists := listed[rel]; !exists {
-			raw, err := domain.FormatCard(c)
-			if err != nil {
-				return err
-			}
-			err = s.writeFenced(ctx, o, scopeID, rel, raw, "", expectedEpoch)
-			if err != nil && !errors.Is(err, ErrConflict) {
-				return err
-			}
-			listed[rel], wroteAny = "migrated", true
-		}
-		return s.tx.do(ctx, func(r Repos) error {
-			_, err := r.V2.MarkMigrated(o, scopeID, c.ID, s.d.Clock.Now())
-			return err
-		})
-	}
-
-	// 1. Migrate MEMORY.md if present.
-	if _, ok := listed["MEMORY.md"]; ok {
-		raw, _, err := s.d.Cloud.Read(ctx, o, "MEMORY.md")
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		if body := strings.TrimSpace(string(raw)); body != "" {
-			if err := writeMigratedCard(domain.GlobalCardsPrefix+"legacy-memory.md", domain.Card{
-				ID: domain.CardIDFromSeed("migrate:MEMORY.md:" + body), Title: "Migrated Memory",
-				Summary: firstLineSummary(body, "Migrated long-term memory"),
-				Origin:  domain.OriginBackground, UpdatedAt: now, Body: truncateCardBody(body),
-			}); err != nil {
-				return err
-			}
-		}
-	}
-
-	// 2. Migrate extensions/ad_hoc/notes/*.md (content-hashed so re-upgrades pick up rollback-period notes).
-	for _, p := range slices.Sorted(maps.Keys(listed)) {
-		if !strings.HasPrefix(p, domain.NotesDir+"/") || !strings.HasSuffix(p, ".md") {
-			continue
-		}
-		raw, _, err := s.d.Cloud.Read(ctx, o, p)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		body := strings.TrimSpace(string(raw))
-		if body == "" {
-			continue
-		}
-		stem := domain.Slugify(strings.TrimSuffix(path.Base(p), ".md"))
-		id := domain.CardIDFromSeed("migrate:note:" + p + ":" + body)
-		rel := domain.GlobalCardsPrefix + "legacy-note-" + stem + "-" + strings.TrimPrefix(id, "c-")[:6] + ".md"
-		if err := writeMigratedCard(rel, domain.Card{
-			ID: id, Title: "Ad-hoc Note: " + stem, Summary: firstLineSummary(body, "Migrated ad-hoc note"),
-			Origin: domain.OriginExplicit, UpdatedAt: now, Body: truncateCardBody(body),
-		}); err != nil {
-			return err
-		}
-	}
-
-	// 3. Migrate un-consolidated stage-1 outputs from DB.
-	for _, out := range legacyOutputs {
-		body := strings.TrimSpace(out.Summary)
-		if body == "" {
-			body = strings.TrimSpace(out.RawMemory)
-		}
-		if body == "" {
-			continue
-		}
-		stem := domain.Slugify(out.ThreadID)
-		if out.Slug != "" {
-			stem = domain.Slugify(out.Slug)
-		}
-		id := domain.CardIDFromSeed("migrate:stage1:" + out.ThreadID)
-		rel := domain.GlobalCardsPrefix + "legacy-s1-" + stem + "-" + strings.TrimPrefix(id, "c-")[:6] + ".md"
-		updated := now
-		if out.GeneratedAt > 0 {
-			updated = time.Unix(out.GeneratedAt, 0).UTC()
-		}
-		card := domain.Card{
-			ID: id, Title: "Migrated Session: " + stem, Summary: firstLineSummary(body, "Migrated session summary"),
-			Origin: domain.OriginBackground, UpdatedAt: updated, Body: truncateCardBody(body),
-		}
-		// The session's branch keeps the card traceable and retractable.
-		if b, ok := branchOf[out.ThreadID]; ok {
-			card.Sources = []domain.CardSource{{BranchID: string(b)}}
-		}
-		if err := writeMigratedCard(rel, card); err != nil {
-			return err
-		}
-	}
-
-	// 4. Bridge legacy memory_summary.md into global/summary.md if absent;
-	// its facts also get a card of their own, so no inline fact is an orphan.
-	if _, hasV2 := listed[domain.GlobalSummaryRelPath]; !hasV2 {
-		inline := ""
-		if _, hasOld := listed[domain.SummaryFile]; hasOld {
-			raw, _, err := s.d.Cloud.Read(ctx, o, domain.SummaryFile)
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
-			inline = strings.TrimSpace(string(raw))
-		}
-		if inline != "" {
-			if err := writeMigratedCard(domain.GlobalCardsPrefix+"legacy-summary.md", domain.Card{
-				ID: domain.CardIDFromSeed("migrate:summary:" + inline), Title: "Migrated Summary",
-				Summary: firstLineSummary(inline, "Migrated memory summary"),
-				Origin:  domain.OriginBackground, UpdatedAt: now, Body: truncateCardBody(inline),
-			}); err != nil {
-				return err
-			}
-		}
-		if inline != "" || wroteAny {
-			if inline != "" {
-				if err := s.writeFenced(ctx, o, scopeID, domain.GlobalSummaryRelPath, []byte(inline+"\n"), "", expectedEpoch); err != nil && !errors.Is(err, ErrConflict) {
-					return err
-				}
-			}
-			if err := s.RefreshSummary(ctx, o, scopeID, domain.GlobalSectionID, expectedEpoch); err != nil {
-				return err
-			}
-			return s.SyncVectors(ctx, o, scopeID)
-		}
-	} else if wroteAny {
-		if err := s.RefreshSummary(ctx, o, scopeID, domain.GlobalSectionID, expectedEpoch); err != nil {
-			return err
-		}
-		return s.SyncVectors(ctx, o, scopeID)
-	}
-	return nil
-}
-
 func firstLineSummary(body, fallback string) string {
 	for line := range strings.SplitSeq(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
-		t := strings.TrimSpace(strings.TrimLeft(line, "#-* "))
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || trimmed == domain.ActiveCardsHeading {
+			continue
+		}
+		t := strings.TrimSpace(strings.TrimLeft(trimmed, "#-* "))
+		t = simplifyMarkdownLink(t)
 		if t != "" {
-			if len(t) > 140 {
-				return t[:140]
-			}
-			return t
+			return truncateRunes(t, 140)
 		}
 	}
 	return fallback
 }
 
-func truncateCardBody(body string) string {
-	return domain.TruncateBytes(body, domain.MaxCardBytes-2048)
+// simplifyMarkdownLink turns "[Title](path) — Summary" into "Title — Summary"
+// so section descriptions stay human-readable for card-only summaries.
+func simplifyMarkdownLink(s string) string {
+	if !strings.HasPrefix(s, "[") {
+		return s
+	}
+	mid := strings.Index(s, "](")
+	if mid <= 1 {
+		return s
+	}
+	end := strings.IndexByte(s[mid+2:], ')')
+	if end < 0 {
+		return s
+	}
+	return strings.TrimSpace(s[1:mid] + s[mid+2+end+1:])
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	n := 0
+	for i := range s {
+		if n == maxRunes {
+			return s[:i]
+		}
+		n++
+	}
+	return s
 }

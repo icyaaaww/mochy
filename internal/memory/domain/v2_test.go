@@ -3,7 +3,6 @@ package domain
 import (
 	"context"
 	"errors"
-	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -90,63 +89,13 @@ func TestForkCursorDualSegment(t *testing.T) {
 	}
 }
 
-func TestEmbeddingCodecAndCosine(t *testing.T) {
-	vec := []float32{1, -2.5, 0, 3.25}
-	raw, err := EncodeEmbedding(vec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := DecodeEmbedding(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != len(vec) {
-		t.Fatalf("len = %d, want %d", len(got), len(vec))
-	}
-	for i := range vec {
-		if got[i] != vec[i] {
-			t.Fatalf("got[%d] = %v, want %v", i, got[i], vec[i])
-		}
-	}
-
-	if _, err := EncodeEmbedding(nil); !errors.Is(err, ErrInvalidEmbedding) {
-		t.Fatalf("EncodeEmbedding(nil) = %v, want ErrInvalidEmbedding", err)
-	}
-	if _, err := EncodeEmbedding([]float32{float32(math.NaN())}); !errors.Is(err, ErrInvalidEmbedding) {
-		t.Fatalf("EncodeEmbedding(NaN) = %v, want ErrInvalidEmbedding", err)
-	}
-	if _, err := DecodeEmbedding([]byte{1, 2, 3}); !errors.Is(err, ErrInvalidEmbedding) {
-		t.Fatalf("DecodeEmbedding(3 bytes) = %v, want ErrInvalidEmbedding", err)
-	}
-
-	if sim := CosineSimilarity([]float32{1, 0}, []float32{1, 0}); math.Abs(float64(sim-1)) > 1e-6 {
-		t.Fatalf("identical cosine = %v, want 1", sim)
-	}
-	if sim := CosineSimilarity([]float32{1, 0}, []float32{0, 1}); math.Abs(float64(sim)) > 1e-6 {
-		t.Fatalf("orthogonal cosine = %v, want 0", sim)
-	}
-	if sim := CosineSimilarity([]float32{1, 0}, []float32{-1, 0}); math.Abs(float64(sim+1)) > 1e-6 {
-		t.Fatalf("opposite cosine = %v, want -1", sim)
-	}
-	if sim := CosineSimilarity([]float32{1, 0}, []float32{1}); sim != 0 {
-		t.Fatalf("mismatched length cosine = %v, want 0", sim)
-	}
-	if sim := CosineSimilarity([]float32{0, 0}, []float32{1, 0}); sim != 0 {
-		t.Fatalf("zero norm cosine = %v, want 0", sim)
-	}
-
+func TestNoopVectorIndex(t *testing.T) {
 	var noop NoopVectorIndex
 	ctx := context.Background()
-	if err := noop.Upsert(ctx, VectorRecord{}); err != nil {
+	if err := noop.ReplaceScope(ctx, "u1", DefaultScopeID, nil, []VectorRecord{{}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := noop.Delete(ctx, "u1", DefaultScopeID, "global/cards/a.md"); err != nil {
-		t.Fatal(err)
-	}
-	if err := noop.DeleteScope(ctx, "u1", DefaultScopeID); err != nil {
-		t.Fatal(err)
-	}
-	hits, err := noop.Search(ctx, VectorQuery{TopK: 5})
+	hits, err := noop.Search(ctx, VectorQuery{QueryText: "golang", TopK: 5})
 	if err != nil || len(hits) != 0 {
 		t.Fatalf("noop.Search = %v, %v", hits, err)
 	}

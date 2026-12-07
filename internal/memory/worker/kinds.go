@@ -21,6 +21,8 @@ var (
 		Backoff: workdomain.BackoffPolicy{Base: 5 * time.Second, Cap: time.Minute}}
 	postRunSpec = workdomain.KindSpec{MaxAttempts: 3, Timeout: 2 * time.Minute, Retention: week,
 		Backoff: workdomain.BackoffPolicy{Base: time.Second, Cap: time.Minute}}
+	refreshSpec = workdomain.KindSpec{MaxAttempts: 3, Timeout: 2 * time.Minute, Retention: week,
+		Backoff: workdomain.BackoffPolicy{Base: time.Second, Cap: time.Minute}}
 	cleanupSpec = workdomain.KindSpec{MaxAttempts: 3, Timeout: 2 * time.Minute, Retention: week,
 		Backoff: workdomain.BackoffPolicy{Base: time.Second, Cap: time.Minute}}
 	resetSpec = workdomain.KindSpec{MaxAttempts: 3, Timeout: 10 * time.Minute, Retention: week,
@@ -34,6 +36,7 @@ func Kinds(svc *app.Service) []workapp.KindReg {
 	return []workapp.KindReg{
 		{Name: app.KindMaintain, Spec: maintainSpec, MaxConcurrent: workapp.Unbounded, Handler: workapp.HandlerFunc(svc.Maintain)},
 		{Name: app.KindPostRun, Spec: postRunSpec, MaxConcurrent: workapp.Unbounded, Handler: workapp.HandlerFunc(svc.PostRun)},
+		{Name: app.KindRefresh, Spec: refreshSpec, MaxConcurrent: workapp.Unbounded, Handler: workapp.HandlerFunc(svc.Refresh)},
 		{Name: app.KindCleanup, Spec: cleanupSpec, MaxConcurrent: workapp.Unbounded, Handler: workapp.HandlerFunc(svc.Cleanup)},
 		{Name: app.KindReset, Spec: resetSpec, MaxConcurrent: workapp.Unbounded, Handler: workapp.HandlerFunc(svc.ResetItem)},
 		// Legacy v1 kinds drained cleanly into memory_cursors on upgrade.

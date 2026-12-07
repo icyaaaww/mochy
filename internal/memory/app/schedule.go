@@ -19,6 +19,7 @@ import (
 const (
 	KindMaintain workdomain.KindName = "memory.maintain"
 	KindPostRun  workdomain.KindName = "memory.post_run"
+	KindRefresh  workdomain.KindName = "memory.refresh"
 	KindCleanup  workdomain.KindName = "memory.cleanup"
 	KindReset    workdomain.KindName = "memory.reset"
 
@@ -56,6 +57,10 @@ func maintainKey(o kernel.OwnerID, scopeID string) workdomain.DedupeKey {
 	return workdomain.DedupeKey(fmt.Sprintf("%s/%s", o, domain.NormalizeScopeID(scopeID)))
 }
 
+func refreshKey(o kernel.OwnerID, scopeID string, epoch int64) workdomain.DedupeKey {
+	return workdomain.DedupeKey(fmt.Sprintf("%s/%s/%d", o, domain.NormalizeScopeID(scopeID), epoch))
+}
+
 func encodeTask(t Task) ([]byte, error) { return json.Marshal(t) }
 
 func (s *Service) enqueue(ctx context.Context, tx store.Tx, kind workdomain.KindName, key workdomain.DedupeKey, t Task, due time.Time) error {
@@ -70,21 +75,17 @@ func (s *Service) enqueue(ctx context.Context, tx store.Tx, kind workdomain.Kind
 	return err
 }
 
-// scheduleMaintainTx enqueues or reschedules the single per-(owner, scope_id)
-// KindMaintain work item to due inside tx using EnqueueTx + RescheduleTx so
-// earlier due times are never lost under concurrent foreground runs.
-func (s *Service) scheduleMaintainTx(ctx context.Context, tx store.Tx, o kernel.OwnerID, scopeID string, epoch int64, due time.Time) error {
+func (s *Service) scheduleKeyTx(ctx context.Context, tx store.Tx, kind workdomain.KindName, key workdomain.DedupeKey, t Task, due time.Time) error {
 	if s.d.Work == nil {
 		return nil
 	}
-	sc := domain.NormalizeScopeID(scopeID)
-	payload, err := encodeTask(Task{Owner: o, ScopeID: sc, Epoch: epoch})
+	payload, err := encodeTask(t)
 	if err != nil {
 		return err
 	}
 	itemID, created, err := s.d.Work.EnqueueTx(ctx, tx, workapp.EnqueueReq{
-		Kind:    KindMaintain,
-		Key:     maintainKey(o, sc),
+		Kind:    kind,
+		Key:     key,
 		Payload: payload,
 		Due:     due,
 	})
@@ -96,4 +97,20 @@ func (s *Service) scheduleMaintainTx(ctx context.Context, tx store.Tx, o kernel.
 		return nil
 	}
 	return err
+}
+
+// scheduleMaintainTx enqueues or reschedules the single per-(owner, scope_id)
+// KindMaintain work item to due inside tx using EnqueueTx + RescheduleTx so
+// earlier due times are never lost under concurrent foreground runs.
+func (s *Service) scheduleMaintainTx(ctx context.Context, tx store.Tx, o kernel.OwnerID, scopeID string, epoch int64, due time.Time) error {
+	sc := domain.NormalizeScopeID(scopeID)
+	return s.scheduleKeyTx(ctx, tx, KindMaintain, maintainKey(o, sc), Task{Owner: o, ScopeID: sc, Epoch: epoch}, due)
+}
+
+// scheduleRefreshTx enqueues or reschedules the single per-(owner, scope_id,
+// epoch) KindRefresh work item inside tx so every card write (foreground or
+// background) shares one durable, retryable summary and vector refresh path.
+func (s *Service) scheduleRefreshTx(ctx context.Context, tx store.Tx, o kernel.OwnerID, scopeID string, epoch int64, due time.Time) error {
+	sc := domain.NormalizeScopeID(scopeID)
+	return s.scheduleKeyTx(ctx, tx, KindRefresh, refreshKey(o, sc, epoch), Task{Owner: o, ScopeID: sc, Epoch: epoch}, due)
 }

@@ -190,4 +190,29 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 	if _, err := os.Stat(worldDir + "/mem/late.md"); !os.IsNotExist(err) {
 		t.Fatalf("a refused world write landed: %v", err)
 	}
+
+	// 3. A WriteCheck hook that rejects invalid bytes before commit:
+	// nothing lands on either Cloud or World, and ErrPathDenied is returned.
+	validated := toolrt.AllowOnlyPaths(
+		toolrt.PathRule{Space: toolrt.PathSpaceCloud, Prefix: ".agents/memories"},
+		toolrt.PathRule{Space: toolrt.PathSpaceWorld, Prefix: worldDir + "/mem"},
+	)
+	validated.WriteCheck = func(_ context.Context, _ toolrt.PathSpace, _ string, data []byte) error {
+		if data != nil && string(data) == "invalid" {
+			return fmt.Errorf("%w: invalid card body", toolrt.ErrPathDenied)
+		}
+		return nil
+	}
+	if o := call(validated, nil, app.ToolWriteFile, map[string]any{"file_path": "space:/.agents/memories/global/cards/bad.md", "content": "invalid"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+		t.Fatalf("validated cloud Write = %+v, want ErrPathDenied", o)
+	}
+	if _, ok := sp.contentOf(".agents/memories/global/cards/bad.md"); ok {
+		t.Fatal("an invalid cloud write landed")
+	}
+	if o := call(validated, nil, app.ToolWriteFile, map[string]any{"file_path": worldDir + "/mem/bad.md", "content": "invalid"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+		t.Fatalf("validated world Write = %+v, want ErrPathDenied", o)
+	}
+	if _, err := os.Stat(worldDir + "/mem/bad.md"); !os.IsNotExist(err) {
+		t.Fatalf("an invalid world write landed: %v", err)
+	}
 }

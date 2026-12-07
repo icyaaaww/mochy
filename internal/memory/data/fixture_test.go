@@ -2,6 +2,7 @@ package data_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"testing"
@@ -70,7 +71,7 @@ func newFxWith(t *testing.T, db store.DB, with func(app.Deps) app.Deps, edit ...
 
 // deps are the service's dependencies this fixture provides.
 func (f *fx) deps() app.Deps {
-	return app.Deps{DB: f.db, Bind: memorydata.Binder(f.db), ReadBind: memorydata.ReadBinder(f.db), Work: f.queue, Cloud: f.clouds, Clock: f.clock}
+	return app.Deps{DB: f.db, Bind: memorydata.Binder(f.db), Work: f.queue, Cloud: f.clouds, Clock: f.clock}
 }
 
 func (f *fx) ctx() context.Context { return context.Background() }
@@ -183,6 +184,40 @@ func (f *fx) file(p string) (string, bool) {
 	}
 	must(f.t, "read "+p, err)
 	return string(b), true
+}
+
+// cardStatsOf looks up rel's stats row via ListCardStats.
+func cardStatsOf(f *fx, rel string) (domain.CardStats, bool) {
+	f.t.Helper()
+	var (
+		got   domain.CardStats
+		found bool
+	)
+	f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
+		list, err := r.V2.ListCardStats(f.owner, domain.DefaultScopeID)
+		if err != nil {
+			return err
+		}
+		for _, cs := range list {
+			if cs.RelPath == rel {
+				got, found = cs, true
+				break
+			}
+		}
+		return nil
+	})
+	return got, found
+}
+
+// refreshAll runs the durable KindRefresh handler for f's owner at the current
+// epoch and fails the test if the outcome is not Succeeded.
+func refreshAll(f *fx) {
+	f.t.Helper()
+	payload, err := json.Marshal(app.Task{Owner: f.owner, ScopeID: domain.DefaultScopeID, Epoch: f.state().ResetEpoch})
+	must(f.t, "encode refresh", err)
+	if out := f.svc.Refresh(f.ctx(), workapp.AttemptInput{Payload: payload}); out.Kind != workdomain.OutcomeSucceeded {
+		f.t.Fatalf("Refresh outcome = %+v, want succeeded", out)
+	}
 }
 
 // A fresh fixture writes nothing and has nothing due: the fixture itself is

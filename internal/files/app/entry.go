@@ -41,6 +41,9 @@ type PreparedEntry struct {
 	view    domain.EntryView
 }
 
+// View returns the EntryView that ApplyIn will publish.
+func (w *PreparedEntry) View() domain.EntryView { return w.view }
+
 func (w *PreparedEntry) ApplyIn(ctx context.Context, tx store.Tx) error {
 	return w.bind.Bind(ctx, tx).Apply(w.changes)
 }

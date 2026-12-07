@@ -15,13 +15,17 @@ import (
 func TestSessionToolParameters(t *testing.T) {
 	for _, tc := range []struct {
 		tool     toolrt.Tool
+		group    string
 		fields   string
 		required string
 	}{
-		{SendMessage{}, "message summary to", "message to"},
-		{ListSessions{}, "cursor limit mode", ""},
-		{ReadSession{}, "cursor includeOutputs maxOutputCharsPerItem session_id turnLimit", "session_id"},
+		{SendMessage{}, "delegation", "message summary to", "message to"},
+		{ListSessions{}, "sessions", "cursor limit mode", ""},
+		{ReadSession{}, "sessions", "cursor from_seq includeOutputs maxOutputCharsPerItem session_id to_seq turnLimit", "session_id"},
 	} {
+		if got := tc.tool.Traits().Group; got != tc.group {
+			t.Fatalf("%T group = %q, want %q", tc.tool, got, tc.group)
+		}
 		info, err := tc.tool.Info(t.Context())
 		if err != nil {
 			t.Fatal(err)

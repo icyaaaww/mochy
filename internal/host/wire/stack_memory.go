@@ -35,14 +35,11 @@ func (s *stack) buildMemory(plan hostdomain.DeploymentPlan, cfg memorydomain.Con
 	} else {
 		memRoot = s.memoryCloud()
 	}
+	// Vector pre-recall is intentionally deferred (TODO on memory/domain.VectorIndex).
 	var vectors memorydomain.VectorIndex = memorydomain.NoopVectorIndex{}
-	if cfg.VectorPreRecall {
-		vectors = memorydata.NewBlobVectorIndex(s.DB)
-	}
 	s.Memory = memoryapp.New(cfg, memoryapp.Deps{
 		DB:           s.DB,
 		Bind:         memorydata.Binder(s.DB),
-		ReadBind:     memorydata.ReadBinder(s.DB),
 		Work:         s.Queue,
 		Cloud:        memRoot,
 		Vectors:      vectors,

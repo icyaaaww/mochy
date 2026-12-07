@@ -3,9 +3,12 @@ package domain
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"strings"
+	"time"
 
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
@@ -16,13 +19,14 @@ const (
 	MaxRecordBytes      = 1 << 20
 	omittedEvidence     = "[... response items omitted ...]\n"
 	truncationReserve   = 96
-	toolOutputMaxBytes  = 8000 - truncationReserve
 	maxEvidenceRowBytes = 10000 - truncationReserve
 )
 
 // Evidence is a model-independent response item and its provenance tier.
 type Evidence struct {
 	Item         map[string]any
+	Seq          kernel.Seq
+	At           time.Time
 	rawText      string
 	label        string
 	tier         int
@@ -230,7 +234,17 @@ func textOf(n wire.Node) string {
 // call_id -> arguments mappings from items so a human reply arriving in the
 // next slice can still be paired with its question and promoted to humanTier.
 func PendingQuestions(items []Evidence) map[string]string {
-	var questions map[string]string
+	q := map[string]string{}
+	MergePendingQuestions(q, items)
+	if len(q) == 0 {
+		return nil
+	}
+	return q
+}
+
+// MergePendingQuestions updates questions in place with unanswered
+// request_user_input calls from items and clears any calls answered in items.
+func MergePendingQuestions(questions map[string]string, items []Evidence) {
 	for _, item := range items {
 		if item.rawText != "" {
 			continue
@@ -239,15 +253,11 @@ func PendingQuestions(items []Evidence) map[string]string {
 		kind, _ := item.Item["type"].(string)
 		switch {
 		case kind == "function_call" && item.Item["name"] == "request_user_input" && callID != "":
-			if questions == nil {
-				questions = map[string]string{}
-			}
 			questions[callID], _ = item.Item["arguments"].(string)
 		case kind == "function_call_output" && callID != "":
 			delete(questions, callID)
 		}
 	}
-	return questions
 }
 
 type evidenceRow struct {
@@ -318,104 +328,17 @@ func encodeToolOutput(base map[string]any, redactedOut string, maxBytes int) (st
 	return best, true
 }
 
-func renderEvidenceRows(items []Evidence, priorQuestions map[string]string) []evidenceRow {
-	labels := [...]string{
-		"source system prompt updated",
-		"human user",
-		"assistant final",
-		"other agent",
-		"assistant commentary",
-		"harness context",
-		"tool",
+func evidencePrefix(lbl string, seq kernel.Seq, at time.Time) string {
+	switch {
+	case seq > 0 && !at.IsZero():
+		return fmt.Sprintf("[%s] (seq=%d, at=%s)\n", lbl, seq, at.UTC().Format(time.RFC3339))
+	case !at.IsZero():
+		return fmt.Sprintf("[%s] (at=%s)\n", lbl, at.UTC().Format(time.RFC3339))
+	case seq > 0:
+		return fmt.Sprintf("[%s] (seq=%d)\n", lbl, seq)
+	default:
+		return "[" + lbl + "]\n"
 	}
-	rows := make([]evidenceRow, 0, len(items))
-	questions := maps.Clone(priorQuestions)
-	if questions == nil {
-		questions = map[string]string{}
-	}
-	for _, item := range items {
-		tier := item.tier
-		lbl := item.label
-		if lbl == "" {
-			lbl = labels[tier]
-		}
-		prefix := "[" + lbl + "]\n"
-		if item.rawText != "" {
-			text := RedactSecrets(item.rawText)
-			if !item.skipRowLimit {
-				text = TruncateBytes(text, maxEvidenceRowBytes)
-			}
-			rows = append(rows, evidenceRow{tier: tier, prefix: prefix, text: prefix + text + "\n"})
-			continue
-		}
-		callID, _ := item.Item["call_id"].(string)
-		kind, _ := item.Item["type"].(string)
-		if kind == "function_call" && item.Item["name"] == "request_user_input" {
-			questions[callID], _ = item.Item["arguments"].(string)
-		}
-		question, hasQuestion := questions[callID]
-		if hasQuestion && kind == "function_call_output" {
-			if item.humanReply {
-				tier = humanTier
-			}
-			output, _ := item.Item["output"].(string)
-			var response struct {
-				Answers map[string]struct {
-					Answers []string `json:"answers"`
-				} `json:"answers"`
-			}
-			if json.Unmarshal([]byte(output), &response) == nil {
-				for _, answer := range response.Answers {
-					for _, value := range answer.Answers {
-						if strings.TrimSpace(value) != "" {
-							tier = humanTier
-						}
-					}
-				}
-			}
-		}
-		if item.label == "" {
-			prefix = "[" + labels[tier] + "]\n"
-		}
-		if kind == "function_call_output" && !(hasQuestion && tier == humanTier) {
-			rawOut, _ := item.Item["output"].(string)
-			redacted := RedactSecrets(rawOut)
-			initial := redacted
-			if tier == toolTier {
-				initial = TruncateBytes(redacted, toolOutputMaxBytes)
-			}
-			encoded, ok := encodeToolOutput(item.Item, initial, maxEvidenceRowBytes)
-			if !ok {
-				continue
-			}
-			rows = append(rows, evidenceRow{
-				tier:     tier,
-				prefix:   prefix,
-				text:     prefix + encoded + "\n",
-				toolItem: item.Item,
-				redacted: redacted,
-			})
-			continue
-		}
-
-		var text string
-		if kind == "function_call_output" {
-			m := maps.Clone(item.Item)
-			rawOut, _ := m["output"].(string)
-			m["output"] = RedactSecrets(rawOut)
-			text = marshalNoEscapeHTML(m)
-		} else {
-			text = marshalNoEscapeHTML(item.Item)
-		}
-		if hasQuestion && kind == "function_call_output" && tier == humanTier {
-			text = "Assistant question: " + question + "\nHuman reply: " + text
-			delete(questions, callID)
-		}
-		text = RedactSecrets(text)
-		text = TruncateBytes(text, maxEvidenceRowBytes)
-		rows = append(rows, evidenceRow{tier: tier, prefix: prefix, text: prefix + text + "\n"})
-	}
-	return rows
 }
 
 // EstimateEvidenceTokens returns the un-clipped EstimateTokens sum across all
@@ -423,7 +346,7 @@ func renderEvidenceRows(items []Evidence, priorQuestions map[string]string) []ev
 // FitSlice without pre-truncating large units to the slice budget.
 func EstimateEvidenceTokens(items []Evidence) int {
 	total := 0
-	for _, r := range renderEvidenceRows(items, nil) {
+	for _, r := range renderEvidenceRows(items, nil, false) {
 		total += EstimateTokens(r.text)
 	}
 	return total
@@ -439,45 +362,5 @@ func SerializeEvidence(items []Evidence, tokenLimit int) string {
 // SerializeEvidenceWithQuestions is SerializeEvidence seeded with unanswered
 // request_user_input questions from the preceding overlap window.
 func SerializeEvidenceWithQuestions(items []Evidence, tokenLimit int, priorQuestions map[string]string) string {
-	rows := renderEvidenceRows(items, priorQuestions)
-	remaining := max(tokenLimit*4-len(omittedEvidence), 0)
-	selected := make([]string, len(rows))
-	for tier := systemChangeTier; tier <= toolTier; tier++ {
-		for i := len(rows) - 1; i >= 0; i-- {
-			if rows[i].tier != tier || remaining <= len(omittedEvidence)+truncationReserve {
-				continue
-			}
-			budget := remaining - len(omittedEvidence)
-			text := rows[i].text
-			if len(text) > budget {
-				if rows[i].toolItem != nil {
-					rem := budget - len(rows[i].prefix) - 1
-					enc, ok := encodeToolOutput(rows[i].toolItem, rows[i].redacted, rem)
-					if !ok {
-						continue
-					}
-					text = rows[i].prefix + enc + "\n"
-				} else {
-					text = TruncateBytes(text, budget-truncationReserve)
-				}
-			}
-			remaining = max(remaining-len(text)-len(omittedEvidence), 0)
-			selected[i] = text
-		}
-	}
-	var rendered strings.Builder
-	gap := false
-	for _, text := range selected {
-		if text != "" {
-			rendered.WriteString(text)
-			gap = false
-		} else if !gap {
-			rendered.WriteString(omittedEvidence)
-			gap = true
-		}
-	}
-	if rendered.Len() > max(tokenLimit, 0)*4 {
-		return ""
-	}
-	return rendered.String()
+	return selectEvidenceRows(renderEvidenceRows(items, priorQuestions, false), tokenLimit)
 }

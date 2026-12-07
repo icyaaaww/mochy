@@ -3,7 +3,6 @@ package data_test
 import (
 	"context"
 	"errors"
-	"math"
 	"sync"
 	"testing"
 	"time"
@@ -289,39 +288,26 @@ func TestV2CardStatsDedupAndFrontpageHidden(t *testing.T) {
 			if err != nil || !applied {
 				t.Fatalf("second call read = %v, %v", applied, err)
 			}
-			if err := v2.RecordCardCitation(o, scope, card, t2); err != nil {
+			if err := v2.RecordCardCitation(o, scope, card, "run-cite-1", t2); err != nil {
 				return err
 			}
-			if err := v2.SetFrontpageHidden(o, scope, card, true, t2); err != nil {
-				return err
-			}
-			// Subsequent read keeps frontpage_hidden = true.
+			// Subsequent read increments read_count and advances last_used_at.
 			if _, err := v2.RecordCardRead(o, scope, card, "r2", "c1", t2.Add(time.Minute)); err != nil {
 				return err
-			}
-
-			got, found, err := v2.GetCardStats(o, scope, card)
-			if err != nil || !found {
-				t.Fatalf("GetCardStats = %+v, %v, %v", got, found, err)
-			}
-			if got.ReadCount != 3 || got.CitedCount != 1 || !got.FrontpageHidden || got.LastUsedAt == nil || !got.LastUsedAt.Equal(t2.Add(time.Minute)) {
-				t.Fatalf("unexpected stats: %+v", got)
 			}
 
 			list, err := v2.ListCardStats(o, scope)
 			if err != nil || len(list) != 1 || list[0].RelPath != card {
 				t.Fatalf("ListCardStats = %+v, %v", list, err)
 			}
+			got := list[0]
+			if got.ReadCount != 3 || got.CitedCount != 1 || got.LastUsedAt == nil || !got.LastUsedAt.Equal(t2.Add(time.Minute)) {
+				t.Fatalf("unexpected stats: %+v", got)
+			}
 
 			pruned, err := v2.PruneReadDedup(o, scope, t2)
 			if err != nil || pruned != 1 {
 				t.Fatalf("PruneReadDedup = %d, %v, want 1", pruned, err)
-			}
-			if err := v2.DeleteCardStats(o, scope, card); err != nil {
-				return err
-			}
-			if _, found, err := v2.GetCardStats(o, scope, card); err != nil || found {
-				t.Fatalf("expected deleted card stats, found=%v err=%v", found, err)
 			}
 			return nil
 		})
@@ -346,11 +332,11 @@ func TestV2MemoryStateBaselinesAndResetIsolation(t *testing.T) {
 				t.Fatalf("EnsureEnabledAt 2 overwrote first time: %v, %v", en2, err)
 			}
 
-			acq, err := v2.TryAcquireActiveRun(o, "s1", "run-1", domain.ActiveTarget{Branch: "b-1", ToSeq: 7}, 0)
+			acq, err := v2.TryAcquireActiveRun(o, "s1", "run-1", domain.ActiveTarget{Branch: "b-1", ToSeq: 7}, nil, nil, 0)
 			if err != nil || !acq {
 				t.Fatalf("TryAcquireActiveRun 1 = %v, %v", acq, err)
 			}
-			acq2, err := v2.TryAcquireActiveRun(o, "s1", "run-2", domain.ActiveTarget{}, 0)
+			acq2, err := v2.TryAcquireActiveRun(o, "s1", "run-2", domain.ActiveTarget{}, nil, nil, 0)
 			if err != nil || acq2 {
 				t.Fatalf("TryAcquireActiveRun concurrent = %v, %v, want false", acq2, err)
 			}
@@ -438,94 +424,6 @@ func TestV2MemoryStateBaselinesAndResetIsolation(t *testing.T) {
 	})
 }
 
-func TestV2BlobVectorIndex(t *testing.T) {
-	t.Parallel()
-	runMatrix(t, func(t *testing.T, db store.DB) {
-		ctx := t.Context()
-		idx := memorydata.NewBlobVectorIndex(db)
-		o := newOwner()
-		other := newOwner()
-
-		recs := []domain.VectorRecord{
-			{Owner: o, ScopeID: "s1", RelPath: "global/cards/a.md", ContentToken: "t1", Section: domain.GlobalSectionID, Embedding: []float32{1, 0, 0}},
-			{Owner: o, ScopeID: "s1", RelPath: "global/cards/b.md", ContentToken: "t2", Section: domain.GlobalSectionID, Embedding: []float32{1, 0, 0}},
-			{Owner: o, ScopeID: "s1", RelPath: "sections/work/cards/c.md", ContentToken: "t3", Section: "work", Embedding: []float32{0.8, 0.6, 0}},
-			{Owner: o, ScopeID: "s1", RelPath: "sections/personal/cards/d.md", ContentToken: "t4", Section: "personal", Embedding: []float32{0, 1, 0}},
-			{Owner: other, ScopeID: "s1", RelPath: "global/cards/a.md", ContentToken: "tx", Section: domain.GlobalSectionID, Embedding: []float32{1, 0, 0}},
-		}
-		for _, r := range recs {
-			must(t, "upsert vector", idx.Upsert(ctx, r))
-		}
-
-		// Reject pseudo-URI rel_path.
-		if err := idx.Upsert(ctx, domain.VectorRecord{
-			Owner: o, ScopeID: "s1", RelPath: "memory:/global/cards/a.md", ContentToken: "t", Embedding: []float32{1},
-		}); !errors.Is(err, domain.ErrInvalidRelPath) {
-			t.Fatalf("pseudo-URI upsert err = %v, want ErrInvalidRelPath", err)
-		}
-
-		hits, err := idx.Search(ctx, domain.VectorQuery{
-			Owner:     o,
-			ScopeID:   "s1",
-			Embedding: []float32{1, 0, 0},
-			TopK:      3,
-			MinScore:  0.5,
-		})
-		must(t, "search all", err)
-		if len(hits) != 3 {
-			t.Fatalf("hits len = %d, want 3: %+v", len(hits), hits)
-		}
-		// Tie broken by RelPath ASC: a.md before b.md, then c.md (0.8).
-		if hits[0].RelPath != "global/cards/a.md" || hits[1].RelPath != "global/cards/b.md" || hits[2].RelPath != "sections/work/cards/c.md" {
-			t.Fatalf("unexpected hit order: %+v", hits)
-		}
-		if math.Abs(float64(hits[2].Score-0.8)) > 1e-5 {
-			t.Fatalf("c.md score = %v, want 0.8", hits[2].Score)
-		}
-
-		// Section filter restricts candidates.
-		workHits, err := idx.Search(ctx, domain.VectorQuery{
-			Owner:     o,
-			ScopeID:   "s1",
-			Sections:  []string{"work"},
-			Embedding: []float32{1, 0, 0},
-			TopK:      5,
-			MinScore:  0.1,
-		})
-		must(t, "search work", err)
-		if len(workHits) != 1 || workHits[0].RelPath != "sections/work/cards/c.md" {
-			t.Fatalf("work hits = %+v", workHits)
-		}
-
-		// Delete single card and then delete scope.
-		must(t, "delete card", idx.Delete(ctx, o, "s1", "global/cards/a.md"))
-		afterDel, err := idx.Search(ctx, domain.VectorQuery{
-			Owner: o, ScopeID: "s1", Embedding: []float32{1, 0, 0}, TopK: 5, MinScore: 0.9,
-		})
-		must(t, "search after delete", err)
-		if len(afterDel) != 1 || afterDel[0].RelPath != "global/cards/b.md" {
-			t.Fatalf("after delete hits = %+v", afterDel)
-		}
-
-		must(t, "delete scope", idx.DeleteScope(ctx, o, "s1"))
-		afterScope, err := idx.Search(ctx, domain.VectorQuery{
-			Owner: o, ScopeID: "s1", Embedding: []float32{1, 0, 0}, TopK: 5,
-		})
-		must(t, "search after scope delete", err)
-		if len(afterScope) != 0 {
-			t.Fatalf("expected empty scope after DeleteScope, got %+v", afterScope)
-		}
-		// Other owner's vectors must remain untouched.
-		otherHits, err := idx.Search(ctx, domain.VectorQuery{
-			Owner: other, ScopeID: "s1", Embedding: []float32{1, 0, 0}, TopK: 5,
-		})
-		must(t, "search other owner", err)
-		if len(otherHits) != 1 {
-			t.Fatalf("other owner hits = %+v, want 1", otherHits)
-		}
-	})
-}
-
 func TestV2ConcurrentMinDueActiveRunAndDedup(t *testing.T) {
 	t.Parallel()
 	var lw storetest.LockWaits
@@ -580,7 +478,7 @@ func TestV2ConcurrentMinDueActiveRunAndDedup(t *testing.T) {
 				var ok bool
 				err := db.InTx(ctx, func(_ context.Context, tx store.Tx) error {
 					var err error
-					ok, err = memorydata.NewV2Store(tx, db.Engine()).TryAcquireActiveRun(o, scope, runID, domain.ActiveTarget{}, 0)
+					ok, err = memorydata.NewV2Store(tx, db.Engine()).TryAcquireActiveRun(o, scope, runID, domain.ActiveTarget{}, nil, nil, 0)
 					return err
 				})
 				raceErrs <- err
@@ -637,9 +535,9 @@ func TestV2ConcurrentMinDueActiveRunAndDedup(t *testing.T) {
 			t.Fatalf("RecordCardRead applied count = %d, want 1", appliedCount)
 		}
 		v2Tx(t, db, func(v2 *memorydata.V2Store) error {
-			st, found, err := v2.GetCardStats(o, scope, "global/cards/race.md")
-			if err != nil || !found || st.ReadCount != 1 {
-				t.Fatalf("race card stats = %+v, found=%v, err=%v", st, found, err)
+			list, err := v2.ListCardStats(o, scope)
+			if err != nil || len(list) != 1 || list[0].RelPath != "global/cards/race.md" || list[0].ReadCount != 1 {
+				t.Fatalf("race card stats = %+v, err=%v", list, err)
 			}
 			return nil
 		})

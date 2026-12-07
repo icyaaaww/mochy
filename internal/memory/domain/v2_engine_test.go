@@ -107,12 +107,12 @@ func TestSummarySelectionMarkerlessDiffAndBudgets(t *testing.T) {
 		t.Fatalf("expected hot and recent brand-new card in selection, got %v", seenPaths)
 	}
 
-	baseline := RenderSummary("## Preferences\n- Uses Go 1.24.\n- Prefers tabs.", selected, SummaryMaxTokens, SummaryMaxLines)
+	baseline := RenderSummary(selected, SummaryMaxTokens, SummaryMaxLines)
 	if strings.Contains(baseline, "<!--") {
 		t.Fatalf("summary must be markerless (zero HTML comments): %s", baseline)
 	}
 
-	// Manual edit 1: delete one link from ## Active Cards without editing inline facts.
+	// Manual edit 1: delete one link from ## Active Cards -> UnifiedDiff reports the removal.
 	lines := strings.Split(baseline, "\n")
 	var removedHot []string
 	for _, l := range lines {
@@ -121,19 +121,16 @@ func TestSummarySelectionMarkerlessDiffAndBudgets(t *testing.T) {
 		}
 		removedHot = append(removedHot, l)
 	}
-	diff1 := ClassifySummaryEdit(baseline, strings.Join(removedHot, "\n"))
-	if diff1.InlineChanged {
-		t.Fatalf("link removal should not mark InlineChanged: %+v", diff1)
-	}
-	if len(diff1.RemovedActivePaths) != 1 || diff1.RemovedActivePaths[0] != "global/cards/hot.md" {
-		t.Fatalf("RemovedActivePaths = %v, want [global/cards/hot.md]", diff1.RemovedActivePaths)
+	diff1 := UnifiedDiff(GlobalSummaryRelPath, baseline, strings.Join(removedHot, "\n"))
+	if !strings.Contains(diff1, "--- a/"+GlobalSummaryRelPath) || !strings.Contains(diff1, "global/cards/hot.md") {
+		t.Fatalf("link removal UnifiedDiff = %q", diff1)
 	}
 
-	// Manual edit 2: edit inline fact.
-	editedInline := strings.Replace(baseline, "Prefers tabs.", "Prefers spaces.", 1)
-	diff2 := ClassifySummaryEdit(baseline, editedInline)
-	if !diff2.InlineChanged || !strings.Contains(diff2.InlineDiff, "- - Prefers tabs.") || !strings.Contains(diff2.InlineDiff, "+ - Prefers spaces.") {
-		t.Fatalf("inline edit diff = %+v", diff2)
+	// Manual edit 2: edit a summary line -> UnifiedDiff reports old and new lines.
+	editedLine := strings.Replace(baseline, "pinned card", "updated pinned card", 1)
+	udiff := UnifiedDiff(GlobalSummaryRelPath, baseline, editedLine)
+	if !strings.Contains(udiff, "-"+formatActiveCardLine(selected[0])) || !strings.Contains(udiff, "updated pinned card") {
+		t.Fatalf("UnifiedDiff = %q", udiff)
 	}
 
 	// Epoch assembly enforces <= 4000 tokens and <= 200 lines.
@@ -180,31 +177,25 @@ func TestSchedulingCoarseningAndPreRecallHelpers(t *testing.T) {
 	if len(paths) != 1 || paths[0] != "global/cards/go.md" {
 		t.Fatalf("ParseRecalledPaths = %v", paths)
 	}
-	v1 := EmbedText("golang testing preferences")
-	v2 := EmbedText("golang testing preferences")
-	if CosineSimilarity(v1, v2) < 0.99 {
-		t.Fatalf("identical text cosine = %f", CosineSimilarity(v1, v2))
-	}
 }
 
-// An owner who deletes only the Active Cards heading removes no card: the
-// trailing card links are still the list. Deleting the links too removes them.
-func TestSummaryWithoutHeadingKeepsTrailingLinks(t *testing.T) {
+// Deleting the Active Cards heading or editing prose in a rendered summary
+// produces a uniform unified diff against the rendered card-only baseline.
+func TestCardOnlySummaryUnifiedDiff(t *testing.T) {
 	cards := []CardEntry{
 		{RelPath: GlobalCardsPrefix + "a.md", Card: Card{ID: "c-a", Title: "A", Summary: "a"}},
 		{RelPath: GlobalCardsPrefix + "b.md", Card: Card{ID: "c-b", Title: "B", Summary: "b"}},
 	}
-	base := RenderSummary("- Fact one", cards, SummaryMaxTokens, SummaryMaxLines)
+	base := RenderSummary(cards, SummaryMaxTokens, SummaryMaxLines)
+	if diff := UnifiedDiff(GlobalSummaryRelPath, base, base); diff != "" {
+		t.Fatalf("identical summary produced diff:\n%s", diff)
+	}
 	noHeading := strings.Replace(base, ActiveCardsHeading+"\n", "", 1)
-	if d := ClassifySummaryEdit(base, noHeading); len(d.RemovedActivePaths) != 0 || d.InlineChanged {
-		t.Fatalf("deleting only the heading = %+v, want no change", d)
+	if diff := UnifiedDiff(GlobalSummaryRelPath, base, noHeading); !strings.Contains(diff, "-"+ActiveCardsHeading) {
+		t.Fatalf("heading removal diff = %q", diff)
 	}
-	inline, paths := SplitSummary(noHeading)
-	if inline != "- Fact one" || len(paths) != 2 {
-		t.Fatalf("SplitSummary without heading = %q %v", inline, paths)
-	}
-	if d := ClassifySummaryEdit(base, "- Fact one\n"); len(d.RemovedActivePaths) != 2 || d.InlineChanged {
-		t.Fatalf("deleting heading and links = %+v, want both links removed", d)
+	if diff := UnifiedDiff(GlobalSummaryRelPath, base, "- Fact one\n"); !strings.Contains(diff, "+- Fact one") {
+		t.Fatalf("prose replacement diff = %q", diff)
 	}
 }
 

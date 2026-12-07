@@ -13,18 +13,27 @@ import (
 // s3 kept their names.
 var GroupAliases = map[string][]string{
 	"runner":   {"fs", "shell", "todo"},
-	"agent":    {GroupDelegation},
+	"agent":    {GroupDelegation, GroupSessions},
 	"memories": nil,
 }
 
 // ExpandGroups is groups with each alias replaced by its native groups, in
-// order and without repeats.
+// order and without repeats. GroupDelegation implies GroupSessions so saved
+// presets listing only "delegation" retain ListSessions and ReadSession, while
+// requesting "sessions" alone grants read-only session inspection without
+// delegation or messaging tools.
 func ExpandGroups(groups []string) []string {
 	var out []string
+	add := func(x string) {
+		if _, alias := GroupAliases[x]; !alias && !slices.Contains(out, x) {
+			out = append(out, x)
+		}
+	}
 	for _, g := range groups {
 		for _, x := range append([]string{g}, GroupAliases[g]...) {
-			if _, alias := GroupAliases[x]; !alias && !slices.Contains(out, x) {
-				out = append(out, x)
+			add(x)
+			if x == GroupDelegation {
+				add(GroupSessions)
 			}
 		}
 	}
@@ -61,7 +70,7 @@ func SwitchableGroups(groups, client []string) []string {
 		}
 	}
 	for _, x := range have {
-		if !shown[x] && x != GroupSkills && x != GroupInternal {
+		if !shown[x] && x != GroupSkills {
 			out = append(out, x)
 			shown[x] = true
 		}
@@ -71,12 +80,11 @@ func SwitchableGroups(groups, client []string) []string {
 }
 
 // Groups returns the distinct groups of the registered tools in name
-// order, leaving out GroupSkills, which a run gets by naming skills, and
-// GroupInternal.
+// order, leaving out GroupSkills, which a run gets by naming skills.
 func (r *Registry[I]) Groups() []string {
 	var out []string
 	for _, e := range r.All() {
-		if e.Traits.Group != GroupSkills && e.Traits.Group != GroupInternal && !slices.Contains(out, e.Traits.Group) {
+		if e.Traits.Group != GroupSkills && !slices.Contains(out, e.Traits.Group) {
 			out = append(out, e.Traits.Group)
 		}
 	}

@@ -24,9 +24,6 @@ var (
 	ErrOff = errors.New("memory is off for this run")
 	// ErrConflict is a cloud write whose expected token no longer holds.
 	ErrConflict = errors.New("memory: cloud entry changed")
-	// ErrUnauthorizedSlice is returned when a maintenance slice read targets an
-	// unauthorized run, branch, or sequence range.
-	ErrUnauthorizedSlice = errors.New("memory: unauthorized conversation slice")
 )
 
 // Repos are memory's tables bound to one Tx.
@@ -38,11 +35,6 @@ type Repos struct {
 
 // Binder returns the Repos bound to tx; memory/data's Binder is one.
 type Binder func(tx store.Tx) Repos
-
-// ReadBinder returns the V2Repo bound to an already-open read snapshot so
-// callers can read memory state atomically alongside other tables inside
-// store.DB.Read without taking write locks; memory/data's ReadBinder is one.
-type ReadBinder func(sn store.Snapshot) V2Repo
 
 type txRepos struct {
 	db store.DB
@@ -96,10 +88,11 @@ type V2Repo interface {
 	LockScope(o kernel.OwnerID, scopeID string) error
 	GetState(o kernel.OwnerID, scopeID string) (domain.MemoryState, bool, error)
 	EnsureEnabledAt(o kernel.OwnerID, scopeID string, at time.Time) (time.Time, error)
-	TryAcquireActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, target domain.ActiveTarget, expectedEpoch int64) (bool, error)
+	TryAcquireActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, target domain.ActiveTarget, handed map[string]domain.HandedEdit, dispatchDeadline *time.Time, expectedEpoch int64) (bool, error)
 	ReleaseActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, at time.Time) (bool, error)
 	SetLastToolModel(o kernel.OwnerID, scopeID, model string) error
 	SaveSummaryBaselines(o kernel.OwnerID, scopeID string, expectedEpoch int64, tokens, summaries map[string]string) error
+	AdoptHandedEdits(o kernel.OwnerID, scopeID string, expectedEpoch int64, tokens, summaries map[string]string, adopted map[string]domain.HandedEdit) error
 	RecordRunSuccess(o kernel.OwnerID, scopeID string, at time.Time) error
 	RecordRunFailure(o kernel.OwnerID, scopeID string, backoffUntil, at time.Time) (int64, error)
 	ResetScope(o kernel.OwnerID, scopeID string) (int64, error)
@@ -111,11 +104,8 @@ type V2Repo interface {
 	MinDueAt(o kernel.OwnerID, scopeID string) (*time.Time, error)
 	ListDueCursors(o kernel.OwnerID, scopeID string, asOf time.Time, oldestFirst bool, limit int) ([]domain.Cursor, error)
 	RecordCardRead(o kernel.OwnerID, scopeID, relPath string, runID kernel.RunID, callID string, at time.Time) (bool, error)
-	RecordCardCitation(o kernel.OwnerID, scopeID, relPath string, at time.Time) error
-	SetFrontpageHidden(o kernel.OwnerID, scopeID, relPath string, hidden bool, at time.Time) error
-	GetCardStats(o kernel.OwnerID, scopeID, relPath string) (domain.CardStats, bool, error)
+	RecordCardCitation(o kernel.OwnerID, scopeID, relPath string, runID kernel.RunID, at time.Time) error
 	ListCardStats(o kernel.OwnerID, scopeID string) ([]domain.CardStats, error)
-	DeleteCardStats(o kernel.OwnerID, scopeID, relPath string) error
 	// MoveGlobalRows re-keys the scope's card stats, vectors and summary
 	// baselines from the old global directory to global/, and points the
 	// baseline summaries' links there, fenced by reset_epoch ==
@@ -134,7 +124,7 @@ type CloudWrite func(context.Context, store.Tx) error
 // host directory path when backed by local disk, or "" when backed by cloud space).
 type Cloud interface {
 	LocalRoot() string
-	PrepareWrite(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) (CloudWrite, error)
+	PrepareWrite(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) (CloudWrite, string, error)
 	List(ctx context.Context, o kernel.OwnerID) (map[string]string, error)
 	Read(ctx context.Context, o kernel.OwnerID, p string) ([]byte, string, error)
 	Write(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) error

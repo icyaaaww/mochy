@@ -59,6 +59,15 @@ func upgradeRestore(f *fx, s app.RestoredState) {
 func upgradeMigrate(f *fx) {
 	f.t.Helper()
 	must(f.t, "migrate legacy", f.svc.MigrateLegacy(f.ctx(), f.owner, domain.DefaultScopeID, f.state().ResetEpoch))
+	for {
+		out, ok := f.run(app.KindRefresh)
+		if !ok {
+			break
+		}
+		if out.Kind != workdomain.OutcomeSucceeded {
+			f.t.Fatalf("refresh after migrate = %+v", out)
+		}
+	}
 }
 
 // upgradeFiles are the owner's paths starting with prefix, sorted.

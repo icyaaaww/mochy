@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -145,14 +146,10 @@ func (s *Service) Contribute(ctx context.Context, req inject.Req) ([]wire.Node, 
 	if queryText == "" {
 		return nil, nil
 	}
-	vec := domain.EmbedText(queryText)
-	if len(vec) == 0 {
-		return nil, nil
-	}
 	hits, err := s.d.Vectors.Search(ctx, domain.VectorQuery{
 		Owner:     req.Owner,
 		ScopeID:   domain.DefaultScopeID,
-		Embedding: vec,
+		QueryText: queryText,
 		TopK:      domain.PreRecallMaxHits * 2,
 		MinScore:  0.15,
 	})
@@ -239,15 +236,59 @@ func recalledInCurrentEpoch(entries []wire.PathEntry) map[string]bool {
 }
 
 // ResolvePathPolicy returns the per-run toolrt.PathPolicy:
-//   - KindMemoryMaintenance: fail-closed jail restricted strictly to <mem_root>.
-//   - Foreground runs: nil (no extra restriction).
+//   - All runs (foreground and maintenance): summary.md paths are read-only so
+//     summaries have a single system writer (human users still edit summary.md
+//     directly via UI / local editor), and card writes under <mem_root>/*/cards/*.md
+//     pass zero-I/O domain.ValidateCardStrict.
+//   - KindMemoryMaintenance additionally adds a fail-closed AllowOnly jail to
+//     <mem_root> and a slot commit fence.
 func (s *Service) ResolvePathPolicy(_ context.Context, req toolrt.PathPolicyReq) (*toolrt.PathPolicy, error) {
+	root := s.memRootRule()
+	check := s.memoryWriteCheck(root)
 	if req.RunKind != string(rundomain.KindMemoryMaintenance) {
-		return nil, nil
+		return &toolrt.PathPolicy{WriteCheck: check}, nil
 	}
-	p := toolrt.AllowOnlyPaths(s.memRootRule())
+	p := toolrt.AllowOnlyPaths(root)
+	p.WriteCheck = check
 	p.Commit = s.slotCheck(req.Owner, req.Run)
 	return p, nil
+}
+
+// memoryWriteCheck normalizes target under root case-insensitively once:
+// it refuses agent writes to summary.md paths, and when data is non-nil it
+// enforces domain.ValidateCardStrict on card files (*/cards/*.md). Non-card
+// and non-memory paths pass through untouched.
+func (s *Service) memoryWriteCheck(root toolrt.PathRule) func(context.Context, toolrt.PathSpace, string, []byte) error {
+	lowerPrefix := strings.ToLower(root.Prefix)
+	return func(_ context.Context, space toolrt.PathSpace, target string, data []byte) error {
+		if space != root.Space {
+			return nil
+		}
+		lowerRel, ok := toolrt.RelUnderRoot(space, strings.ToLower(target), lowerPrefix)
+		if !ok {
+			return nil
+		}
+		if isProtectedSummaryRelPath(lowerRel) {
+			return fmt.Errorf("%w: %q is read-only under run policy", toolrt.ErrPathDenied, target)
+		}
+		if data != nil && domain.IsCardRelPath(lowerRel) {
+			if err := domain.ValidateCardStrict(data); err != nil {
+				return fmt.Errorf("%w: invalid memory card %q: %w", toolrt.ErrPathDenied, lowerRel, err)
+			}
+		}
+		return nil
+	}
+}
+
+func isProtectedSummaryRelPath(lowerRel string) bool {
+	if lowerRel == domain.GlobalSummaryRelPath || lowerRel == domain.LegacyGlobalPrefix+domain.V2SummaryFilename {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(lowerRel, domain.SectionsPrefix); ok {
+		sec, file, hasSlash := strings.Cut(rest, "/")
+		return hasSlash && sec != "" && file == domain.V2SummaryFilename
+	}
+	return false
 }
 
 // slotCheck is the commit check of a librarian run's writes: run must still
@@ -408,6 +449,14 @@ func (s *Service) onMaintenanceEnded(ctx context.Context, tx store.Tx, e rundoma
 		if _, err := repos.V2.ReleaseActiveRun(e.Owner, scope, e.Run, now); err != nil {
 			return err
 		}
+		if e.Succeeded {
+			if err := adoptHandedEditsIn(repos.V2, e.Owner, scope, st); err != nil {
+				return err
+			}
+		}
+		if err := s.scheduleRefreshTx(ctx, tx, e.Owner, scope, st.ResetEpoch, now); err != nil {
+			return err
+		}
 		minDue, err := repos.V2.MinDueAt(e.Owner, scope)
 		if err != nil {
 			return err
@@ -426,6 +475,47 @@ func (s *Service) onMaintenanceEnded(ctx context.Context, tx store.Tx, e rundoma
 		Owner: e.Owner, ScopeID: scope, Epoch: st.ResetEpoch, Branch: e.Branch, Run: e.Run,
 		Succeeded: holder && e.Succeeded,
 	}, now)
+}
+
+// adoptHandedEditsIn advances the stored summary token and exact handed text
+// baseline inside RunEnded's Tx (zero file I/O) for each handed owner edit
+// whose run ID and baseline token still match the state observed at handoff
+// time, and records Adopted markers until KindRefresh publishes the new
+// card-only render. Keeping token and text paired ensures that undoing back to
+// an earlier text produces a non-empty diff instead of being overwritten.
+func adoptHandedEditsIn(v2 V2Repo, o kernel.OwnerID, scope string, st domain.MemoryState) error {
+	if len(st.HandedEdits) == 0 {
+		return nil
+	}
+	tokens := maps.Clone(st.LastTokens)
+	if tokens == nil {
+		tokens = map[string]string{}
+	}
+	summaries := maps.Clone(st.LastGeneratedSummaries)
+	if summaries == nil {
+		summaries = map[string]string{}
+	}
+	adopted := map[string]domain.HandedEdit{}
+	for p, h := range st.HandedEdits {
+		if h.Adopted {
+			adopted[p] = h
+		}
+	}
+	changed := false
+	for _, p := range slices.Sorted(maps.Keys(st.HandedEdits)) {
+		h := st.HandedEdits[p]
+		if h.Adopted || h.RunID != st.ActiveRunID || tokens[p] != h.Base {
+			continue
+		}
+		tokens[p] = h.Token
+		summaries[p] = h.Text
+		adopted[p] = domain.HandedEdit{Token: h.Token, Adopted: true}
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return v2.AdoptHandedEdits(o, scope, st.ResetEpoch, tokens, summaries, adopted)
 }
 
 // commitIncrement advances the slot's source cursor to its target, due again
@@ -485,9 +575,7 @@ func (s *Service) finalReplyIn(ctx context.Context, tx store.Tx, o kernel.OwnerI
 				parts = append(parts, t.Text)
 			}
 		}
-		if len(parts) > 0 {
-			return strings.TrimSpace(strings.Join(parts, "\n")), nil
-		}
+		return strings.TrimSpace(strings.Join(parts, "\n")), nil
 	}
 	return "", nil
 }
