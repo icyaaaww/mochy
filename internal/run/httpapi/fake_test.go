@@ -15,6 +15,7 @@ import (
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	executiondata "github.com/mochyai/mochy/internal/execution/data"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdata "github.com/mochyai/mochy/internal/inbox/data"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
@@ -152,6 +153,10 @@ func (config) Resolve(context.Context, kernel.OwnerID, kernel.BranchID, *app.Age
 type images struct{}
 
 func (images) Allowed(context.Context, kernel.OwnerID, string) (bool, error) { return true, nil }
+
+func (images) ProbeImage(context.Context, kernel.OwnerID, string) (filesapp.ImageProbe, error) {
+	return filesapp.ImageProbe{Format: "png", MIME: "image/png", Width: 16, Height: 16}, nil
+}
 
 func (images) Capabilities(context.Context, kernel.OwnerID, modeldomain.ModelID) (modelapp.Capabilities, error) {
 	return modelapp.Capabilities{Out: []modeldomain.Modality{modeldomain.ModalityText}, SupportsTools: true}, nil

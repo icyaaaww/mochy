@@ -47,6 +47,13 @@ func TestWebMessagesAreAdmitted(t *testing.T) {
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, true)
 		seedQuotes(t, s.w)
+		seedBlobPNG(t, s.blobs,
+			"u/o1/images/uploaded/sample.png",
+			"u/o1/images/uploaded/photo.jpg",
+			"u/o1/images/uploaded/old.png",
+			"u/o1/images/uploaded/before.png",
+			"u/o1/images/uploaded/after.png",
+		)
 		for i, c := range cases {
 			var want struct {
 				Content string     `json:"content"`
@@ -85,6 +92,7 @@ func TestImageKeyIsKeptTrimmed(t *testing.T) {
 	t.Parallel()
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, true)
+		seedBlobPNG(t, s.blobs, "u/o1/images/uploaded/a.png")
 		got := s.do(t, "POST", "/trees", "o1",
 			`{"key":"trim","message":{"parts":[{"t":"image","key":" u/o1/images/uploaded/a.png ","mime":"image/png"}]}}`)
 		if got.Code != http.StatusAccepted {

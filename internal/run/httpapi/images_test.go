@@ -3,9 +3,13 @@ package httpapi_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"net/http"
 	"sync/atomic"
@@ -39,12 +43,38 @@ func (b *flakyBlobs) Put(ctx context.Context, key string, r io.Reader, o blob.Pu
 	return b.Store.Put(ctx, key, r, o)
 }
 
+// testPNGBytes returns a valid 1x1 PNG whose single pixel has color (r, g, b).
+func testPNGBytes(t *testing.T, r, g, b uint8) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	img.SetRGBA(0, 0, color.RGBA{R: r, G: g, B: b, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// seedBlobPNG puts a valid 1x1 PNG directly into blobs under each key so
+// admission's streaming ProbeImage succeeds for unrecorded test keys.
+func seedBlobPNG(t *testing.T, blobs blob.Store, keys ...string) {
+	t.Helper()
+	raw := testPNGBytes(t, 10, 20, 30)
+	opts := blob.PutOpts{ContentType: "image/png", Size: int64(len(raw)), SHA256: blob.SHA256(sha256.Sum256(raw))}
+	for _, key := range keys {
+		if _, err := blobs.Put(t.Context(), key, bytes.NewReader(raw), opts); err != nil {
+			t.Fatalf("seed blob %s: %v", key, err)
+		}
+	}
+}
+
 // A retried image message is the same request whether or not either
 // attempt could store its image: the retry replays what the first attempt
 // admitted. Another image under the same key is still another request.
 func TestImageRetryIsSameRequestWhetherOrNotStored(t *testing.T) {
 	t.Parallel()
-	image := func(s string) string { return base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\n" + s)) }
+	imgA := base64.StdEncoding.EncodeToString(testPNGBytes(t, 1, 2, 3))
+	imgB := base64.StdEncoding.EncodeToString(testPNGBytes(t, 4, 5, 6))
 	body := func(key, extra, data string) string {
 		return fmt.Sprintf(`{"key":%q,%s"message":{"parts":[{"t":"text","text":"look"},`+
 			`{"t":"image","data":%q,"mime":"image/png"}]}}`, key, extra, data)
@@ -66,9 +96,9 @@ func TestImageRetryIsSameRequestWhetherOrNotStored(t *testing.T) {
 		} {
 			key := fmt.Sprintf("img-%d", i)
 			s.blobs.failPut.Store(!c.firstStored)
-			first := s.do(t, "POST", c.path, "o1", body(key, c.extra, image("a")))
+			first := s.do(t, "POST", c.path, "o1", body(key, c.extra, imgA))
 			s.blobs.failPut.Store(c.firstStored)
-			retry := s.do(t, "POST", c.path, "o1", body(key, c.extra, image("a")))
+			retry := s.do(t, "POST", c.path, "o1", body(key, c.extra, imgA))
 			s.blobs.failPut.Store(false)
 			if first.Code != http.StatusAccepted {
 				t.Fatalf("%s: first = %d %v", c.name, first.Code, first.Body)
@@ -77,7 +107,7 @@ func TestImageRetryIsSameRequestWhetherOrNotStored(t *testing.T) {
 				retry.Body["branch"] != first.Body["branch"] || retry.Body["item"] != first.Body["item"] {
 				t.Fatalf("%s: retry = %d %v, want a replay of %v", c.name, retry.Code, retry.Body, first.Body)
 			}
-			if other := s.do(t, "POST", c.path, "o1", body(key, c.extra, image("b"))); other.Code != http.StatusConflict ||
+			if other := s.do(t, "POST", c.path, "o1", body(key, c.extra, imgB)); other.Code != http.StatusConflict ||
 				other.Body["code"] != "idempotency_conflict" {
 				t.Fatalf("%s: other image under the key = %d %v, want 409 idempotency_conflict", c.name, other.Code, other.Body)
 			}
@@ -91,8 +121,8 @@ func TestImageRetryIsSameRequestWhetherOrNotStored(t *testing.T) {
 // pre-store hash in sent_request_hash for flaky image-store retries.
 func TestImageRetryAcrossReleaseBoundaries(t *testing.T) {
 	t.Parallel()
-	pngA := []byte("\x89PNG\r\n\x1a\na")
-	pngB := []byte("\x89PNG\r\n\x1a\nb")
+	pngA := testPNGBytes(t, 11, 22, 33)
+	pngB := testPNGBytes(t, 44, 55, 66)
 	b64A := base64.StdEncoding.EncodeToString(pngA)
 	b64B := base64.StdEncoding.EncodeToString(pngB)
 	body := func(key, data string) string {

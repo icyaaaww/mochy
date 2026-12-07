@@ -405,8 +405,8 @@ func TestGenerateImageValidationAuthStatAndCallCap(t *testing.T) {
 	cloud := fakeFiles{files: map[string]string{"alice/ref.png": ""}}
 	refPNG := makePNGBytes(t, 32, 32)
 	blobs.seed("u/alice/images/hist0", "image/png", refPNG)
-	blobs.seedMetaOnly("u/alice/images/huge", "image/png", 15<<20) // exceeds model MaxInputImageBytes (10 MiB)
-	blobs.seed("u/alice/images/legacy", "", refPNG)                // missing MIME in both node and blob metadata
+	blobs.seedMetaOnly("u/alice/images/huge", "image/png", 32<<20+1) // exceeds MaxFitSourceBytes (32 MiB)
+	blobs.seed("u/alice/images/legacy", "", refPNG)                  // missing MIME in both node and blob metadata
 	cloud.files["alice/ref.png"] = string(refPNG)
 	conv := &fakeConvImages{
 		entries: map[string]fakeConvEntry{
@@ -722,40 +722,62 @@ func TestGenerateImageFailureSaysWhenAnotherModelFixesIt(t *testing.T) {
 
 // A reference image reaches the model as inline bytes, so it is bounded by
 // what the model boundary inlines even when the model itself takes more.
-func TestGenerateImageReferenceBoundedByInlineLimit(t *testing.T) {
+func TestGenerateImageReferenceBoundedByFitSourceLimit(t *testing.T) {
 	blobs := newFakeImageBlobs()
-	blobs.seedMetaOnly("u/alice/images/big", "image/png", 12<<20)
+	refPNG := makePNGBytes(t, 16, 16)
+	blobs.seedMetaOnly("u/alice/images/fittable", "image/png", 15<<20)
+	blobs.seedMetaOnly("u/alice/images/huge", "image/png", 32<<20+1)
 	conv := &fakeConvImages{entries: map[string]fakeConvEntry{
-		"alice|b1|n_big|0": {key: "u/alice/images/big", mime: "image/png"},
+		"alice|b1|n_fit|0":  {key: "u/alice/images/fittable", mime: "image/png"},
+		"alice|b1|n_huge|0": {key: "u/alice/images/huge", mime: "image/png"},
 	}}
-	models := testImageModels()
-	for i := range models {
-		if models[i].Key == "img-gen-pro" {
-			img := *models[i].Caps.Image
-			img.MaxInputImageBytes = 16 << 20
-			models[i].Caps.Image = &img
-		}
+	outB64 := base64.StdEncoding.EncodeToString(refPNG)
+	runner := &fakeImageRunner{
+		fn: func(_ context.Context, _ []*schema.Message, _ modelapp.InternalRun) ([]*schema.Message, error) {
+			b64 := outB64
+			return []*schema.Message{{
+				Role: schema.Assistant,
+				AssistantGenMultiContent: []schema.MessageOutputPart{{
+					Type:  schema.ChatMessagePartTypeImageURL,
+					Image: &schema.MessageOutputImage{MessagePartCommon: schema.MessagePartCommon{Base64Data: &b64, MIMEType: "image/png"}},
+				}},
+			}}, nil
+		},
 	}
-	runner := &fakeImageRunner{}
 	cat, err := app.RegisterTools(context.Background(), app.Deps{}, app.ImageTools(app.ImageDeps{
-		Images: blobs, Conversation: conv, Models: fakeImageCatalog{entries: models}, Runner: runner, MaxCalls: 2,
+		Images: blobs, Conversation: conv, Models: fakeImageCatalog{entries: testImageModels()}, Runner: runner, MaxCalls: 2,
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 15 MiB exceeds the model's 10 MiB MaxInputImageBytes, but is <= 32 MiB
+	// MaxFitSourceBytes so precheck passes and leaves in-place fitting to the model boundary.
 	o, err := cat.Execute(context.Background(), toolrt.Invocation{
 		Scope: toolrt.Scope{Owner: "alice", Branch: "b1", Run: "r1",
 			Selection: tool.Selection{Mode: "agent", Groups: []string{app.GroupImage}, ImageModel: "img-gen-pro"}},
 		Name: app.ToolGenerateImage,
-		Args: `{"prompt":"edit","reference_images":["attachment:/n_big/0"]}`,
+		Args: `{"prompt":"edit","reference_images":["attachment:/n_fit/0"]}`,
+	})
+	if err != nil || o.IsError {
+		t.Fatalf("15 MiB reference with 10 MiB model cap should pass precheck for in-place fitting: (%+v, %v)", o, err)
+	}
+	if runner.count() != 1 {
+		t.Fatalf("runner = %d, want 1", runner.count())
+	}
+	// Over 32 MiB MaxFitSourceBytes is rejected at precheck via Stat without opening.
+	o, err = cat.Execute(context.Background(), toolrt.Invocation{
+		Scope: toolrt.Scope{Owner: "alice", Branch: "b1", Run: "r1",
+			Selection: tool.Selection{Mode: "agent", Groups: []string{app.GroupImage}, ImageModel: "img-gen-pro"}},
+		Name: app.ToolGenerateImage,
+		Args: `{"prompt":"edit","reference_images":["attachment:/n_huge/0"]}`,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !o.IsError || !strings.Contains(o.Result.Parts[0].Text, "exceeds maximum size of 10.0MB") {
-		t.Fatalf("12 MiB reference with a 16 MiB model = %+v", o)
+	if !o.IsError || !strings.Contains(o.Result.Parts[0].Text, "exceeds maximum size of 32.0MB") {
+		t.Fatalf("over 32 MiB reference = %+v", o)
 	}
-	if blobs.openCount["u/alice/images/big"] != 0 || runner.count() != 0 {
-		t.Fatalf("open=%d runner=%d, want 0 and 0", blobs.openCount["u/alice/images/big"], runner.count())
+	if blobs.openCount["u/alice/images/huge"] != 0 || runner.count() != 1 {
+		t.Fatalf("open=%d runner=%d, want 0 and 1", blobs.openCount["u/alice/images/huge"], runner.count())
 	}
 }

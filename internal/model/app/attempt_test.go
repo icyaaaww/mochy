@@ -175,17 +175,16 @@ func TestMediaInlineOrSigned(t *testing.T) {
 			}
 		})
 	}
-	// Another owner's image is not read: it goes out unresolved with its internal key stripped.
+	// Another owner's image is not read: prepare fails with *ImageUndeliverable
+	// and never leaks the internal blob key.
 	cl := &call{r: &Router{images: &fakeImages{}}, spec: CallSpec{Owner: "mallory"}}
-	out, _, err := cl.prepare(context.Background(), domain.Candidate{Format: domain.FormatOpenAI}, blobMessages())
-	if err != nil {
-		t.Fatal(err)
+	_, _, err := cl.prepare(context.Background(), domain.Candidate{Format: domain.FormatOpenAI}, blobMessages())
+	var imgErr *ImageUndeliverable
+	if !errors.As(err, &imgErr) || imgErr.Index != 1 {
+		t.Fatalf("another owner's image = %v, want *ImageUndeliverable(Index=1)", err)
 	}
-	if _, leaked := msg.InputBlobKey(out[0].UserInputMultiContent[1]); leaked {
-		t.Fatalf("unresolved part leaked internal blob key: %+v", out[0].UserInputMultiContent[1].Extra)
-	}
-	if p := out[0].UserInputMultiContent[1].Image; p.URL != nil || p.Base64Data != nil {
-		t.Fatalf("another owner's image was resolved: %+v", p.MessagePartCommon)
+	if strings.Contains(err.Error(), "img1") {
+		t.Fatalf("error leaked blob key: %q", err.Error())
 	}
 }
 

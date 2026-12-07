@@ -155,18 +155,42 @@ func TestGeminiArgumentsAndToolResults(t *testing.T) {
 	}
 }
 
-// A user's media part with neither data nor an address is skipped and the
-// rest sent; a message left with nothing is not sent, and a request left
-// with no contents fails before sending.
-func TestGeminiSkipsEmptyMedia(t *testing.T) {
+// An empty user image part (nil Image, nil URL/data, or empty-string URL/data)
+// fails before sending so incomplete image turns never reach upstream. Unknown
+// part types and empty non-image media parts are still skipped for forward
+// compatibility, and a request left with no contents fails before sending.
+func TestGeminiRejectsEmptyImageAndSkipsUnknown(t *testing.T) {
 	var logs bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
-	empty := schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{
-		MessagePartCommon: schema.MessagePartCommon{MIMEType: "image/png"}}}
+
+	emptyStr := ""
+	for _, tc := range []struct {
+		name string
+		part schema.MessageInputPart
+	}{
+		{"nil image", schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL}},
+		{"nil url and data", schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{
+			MessagePartCommon: schema.MessagePartCommon{MIMEType: "image/png"}}}},
+		{"empty url", schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{
+			MessagePartCommon: schema.MessagePartCommon{URL: &emptyStr, MIMEType: "image/png"}}}},
+		{"empty base64", schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{
+			MessagePartCommon: schema.MessagePartCommon{Base64Data: &emptyStr, MIMEType: "image/png"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user := &schema.Message{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{
+				{Type: schema.ChatMessagePartTypeText, Text: "see"}, tc.part}}
+			if _, err := geminiRequest(t, nativeCfg(domain.FormatGoogle), []*schema.Message{user}); err == nil {
+				t.Fatalf("empty image (%s) was accepted instead of failing", tc.name)
+			}
+		})
+	}
+
+	emptyFile := schema.MessageInputPart{Type: schema.ChatMessagePartTypeFileURL, File: &schema.MessageInputFile{
+		MessagePartCommon: schema.MessagePartCommon{MIMEType: "application/pdf"}}}
 	user := &schema.Message{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{
-		{Type: schema.ChatMessagePartTypeText, Text: "see"}, empty, {Type: "future"}}}
+		{Type: schema.ChatMessagePartTypeText, Text: "see"}, emptyFile, {Type: "future"}}}
 	req, err := geminiRequest(t, nativeCfg(domain.FormatGoogle), []*schema.Message{user})
 	if err != nil || raw(t, at(req.Body, "contents")) != `[{"parts":[{"text":"see"}],"role":"user"}]` {
 		t.Fatalf("%v %s", err, req.Raw)
@@ -174,7 +198,7 @@ func TestGeminiSkipsEmptyMedia(t *testing.T) {
 	if !strings.Contains(logs.String(), "neither data nor an address") || !strings.Contains(logs.String(), "type=future") {
 		t.Fatalf("logs %s", logs.String())
 	}
-	only := &schema.Message{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{empty}}
+	only := &schema.Message{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{{Type: "future"}}}
 	req, err = geminiRequest(t, nativeCfg(domain.FormatGoogle), []*schema.Message{only, schema.UserMessage("x")})
 	if err != nil || raw(t, at(req.Body, "contents")) != `[{"parts":[{"text":"x"}],"role":"user"}]` {
 		t.Fatalf("%v %s", err, req.Raw)

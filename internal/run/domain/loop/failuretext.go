@@ -16,6 +16,7 @@ const (
 	TextSubagentCapacity         = "too many sub-agents running in this conversation tree; wait for some to finish or do the task yourself"
 	TextOutputTruncated          = "输出达到上限被截断"
 	TextWindowTruncated          = "上下文窗口已满，输出被截断"
+	TextImageUndeliverable       = "图片无法发送给模型"
 	TextInternal                 = "服务端内部错误"
 )
 
@@ -53,6 +54,11 @@ func FailureText(kind FailureKind, finish, cause string) string {
 			return "输出被提前终止（" + finish + "）"
 		}
 		return upstreamText(cause)
+	case runevent.FailureImageUndeliverable:
+		if cause != "" {
+			return cause
+		}
+		return TextImageUndeliverable
 	case runevent.FailureAuth, runevent.FailureRateLimited, runevent.FailureQuota, runevent.FailureUnavailable,
 		runevent.FailureBadRequest, runevent.FailureContextOverflow, runevent.FailureInterrupted:
 		return upstreamText(cause)

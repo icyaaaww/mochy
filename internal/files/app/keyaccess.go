@@ -11,8 +11,10 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 )
 
-// MaxInlineBytes bounds one image read for inlining at the model boundary.
-const MaxInlineBytes = 10 << 20
+// MaxInlineBytes bounds one non-image file read (Keys.Read) and history inline
+// reads (HistoryBytesBounded). Inline model images use ReadForInline with
+// domain.MaxInlineFitBytes / domain.MaxFitSourceBytes.
+const MaxInlineBytes = domain.MaxInlineBytes
 
 // KeyAccess checks a blob key a message or a client names, as the old
 // ValidateS3KeyAccess: it must be safe and under owner's prefix. A key of

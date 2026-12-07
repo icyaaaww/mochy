@@ -165,8 +165,19 @@ func (m *candidateModel) start(ctx context.Context, cand domain.Candidate, input
 		l := lease
 		t.Caller = &l
 	}
+	prepareStart := c.r.opts.clock.Now()
 	if a.input, a.linked, err = c.prepare(a.watched, cand, input); err != nil {
 		return nil, a.fail(ctx, a.responseError(ctx, err), false)
+	}
+	// Media reading/fitting is local work before any upstream request is sent;
+	// exclude it from an aggregate channel's outer first-frame timer so large
+	// images never trigger SlowTTFT or failover.
+	if c.inner != nil {
+		if prepareDur := c.r.opts.clock.Now().Sub(prepareStart); prepareDur > 0 {
+			c.mu.Lock()
+			c.innerStarted = c.innerStarted.Add(prepareDur)
+			c.mu.Unlock()
+		}
 	}
 	rt := egress.RoundTripper(r.sender, t, egress.RequestTemplate{ID: a.id, BaseURL: egress.RedactURL(cand.BaseURL), Bound: cand.Bound(), Attempt: a.egressAttempt(),
 		Auth: egress.Auth{Header: slot.Header, Prefix: slot.Prefix, Value: key}, Slot: slot, Header: header}, a.obs)
@@ -384,7 +395,18 @@ func (a *attempt) failAsSplit(ctx context.Context, err error, f Failure, df doma
 	df.Sent = a.obs.Sent
 	df.Local = df.Local || !isAttemptTimeout(err) && df.Setup == "" && !df.Skipped && !a.obs.Sent && a.obs.Err() == nil && a.obs.Status == 0
 	df.LinkRefused = a.linkRefused(err)
-	return a.c.failedSplit(ctx, a.cand, df, &CallError{Class: f.Class, Kind: pathKind(df), Status: f.Status, MidStream: midStream, Err: err}, split)
+	return a.c.failedSplit(ctx, a.cand, df, &CallError{Class: f.Class, Kind: failureKind(df, err), Status: f.Status, MidStream: midStream, Err: err}, split)
+}
+
+// failureKind picks the CallError Kind for a failed attempt: an undeliverable
+// input image carries FailureImageUndeliverable, otherwise any path failure
+// kind applies.
+func failureKind(f domain.Failure, err error) runevent.FailureKind {
+	var imgErr *ImageUndeliverable
+	if errors.As(err, &imgErr) {
+		return runevent.FailureImageUndeliverable
+	}
+	return pathKind(f)
 }
 
 // sendable asks a machine target's computer whether it can send now; the

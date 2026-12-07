@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 func (c *call) delay(p domain.RetryPolicy, n int) time.Duration {
@@ -147,7 +148,9 @@ func publicFailure(err error, class domain.FailureClass) error {
 	if ce, ok := errors.AsType[*CallError](err); ok {
 		cp := *ce
 		cp.Status = 0
-		cp.Err = errors.New("deployment channel request failed")
+		if cp.Kind != runevent.FailureImageUndeliverable {
+			cp.Err = errors.New("deployment channel request failed")
+		}
 		if class != "" {
 			cp.Class = class
 		}

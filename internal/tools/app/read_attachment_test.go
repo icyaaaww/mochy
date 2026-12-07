@@ -119,30 +119,30 @@ func TestReadAttachment(t *testing.T) {
 	}
 }
 
-// Read reads a stored image up to 20 MiB, past the 10 MiB a model inlines:
+// Read reads a stored image up to 32 MiB (files/domain.MaxFitSourceBytes):
 // it asks the store for that bound, and the store enforces it.
-func TestReadAttachmentReadsUpTo20MiB(t *testing.T) {
+func TestReadAttachmentReadsUpTo32MiB(t *testing.T) {
 	blobs := newFakeImageBlobs()
 	blobs.seed("u/alice/images/big", "image/png", makePNGBytes(t, 64, 64))
-	blobs.sizes["u/alice/images/big"] = 12 << 20
+	blobs.sizes["u/alice/images/big"] = 25 << 20
 	conv := &fakeConvImages{entries: map[string]fakeConvEntry{"alice|b1|nbig|0": {key: "u/alice/images/big", mime: "image/png"}}}
 	cat := readCatalog(t, blobs, conv)
 	o, err := cat.Execute(context.Background(), readCall("alice", "b1", tool.Selection{Mode: "agent", MainAcceptsImages: true}, "attachment:/nbig/0"))
 	if err != nil || o.IsError {
-		t.Fatalf("Read of a 12 MiB attachment = (%+v, %v), want it read", o, err)
+		t.Fatalf("Read of a 25 MiB attachment = (%+v, %v), want it read", o, err)
 	}
-	if !slices.Equal(blobs.reads, []int64{20 << 20}) {
-		t.Fatalf("store asked with limits %v, want one read bounded at 20 MiB", blobs.reads)
+	if !slices.Equal(blobs.reads, []int64{32 << 20}) {
+		t.Fatalf("store asked with limits %v, want one read bounded at 32 MiB", blobs.reads)
 	}
 }
 
-// What the branch cannot reach, a file attachment, an image over 20 MiB and
+// What the branch cannot reach, a file attachment, an image over 32 MiB and
 // a malformed reference are tool errors that say why, and an oversized
 // image is refused before its bytes are read.
 func TestReadAttachmentRefusals(t *testing.T) {
 	blobs := newFakeImageBlobs()
 	blobs.seed("u/alice/images/orig", "image/png", makePNGBytes(t, 8, 8))
-	blobs.seedMetaOnly("u/alice/images/huge", "image/png", 20<<20+1)
+	blobs.seedMetaOnly("u/alice/images/huge", "image/png", 32<<20+1)
 	conv := &fakeConvImages{entries: map[string]fakeConvEntry{
 		"alice|b1|n1|0":   {key: "u/alice/images/orig", mime: "image/png"},
 		"alice|b1|nbig|0": {key: "u/alice/images/huge", mime: "image/png"},
@@ -159,7 +159,7 @@ func TestReadAttachmentRefusals(t *testing.T) {
 		{"sibling branch", conv, "alice", "b2", "attachment:/n1/0", "not an image on this conversation branch"},
 		{"another owner", conv, "bob", "b1", "attachment:/n1/0", "not an image on this conversation branch"},
 		{"a file attachment", fileConv{}, "alice", "b1", "attachment:/n1/0", "file attachment"},
-		{"over 20 MiB", conv, "alice", "b1", "attachment:/nbig/0", "maximum readable size of 20.0MB"},
+		{"over 32 MiB", conv, "alice", "b1", "attachment:/nbig/0", "maximum readable size of 32.0MB"},
 		{"leading zero", conv, "alice", "b1", "attachment:/n1/01", "malformed"},
 		{"old image scheme", conv, "alice", "b1", "image://n1/0", "attachment:/n1/0"},
 		{"no conversation", nil, "alice", "b1", "attachment:/n1/0", "cannot be read here"},

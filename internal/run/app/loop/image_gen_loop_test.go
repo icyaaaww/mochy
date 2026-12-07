@@ -45,6 +45,7 @@ type failingAttachments struct {
 	base     app.Attachments
 	failPutN atomic.Int32
 	sizes    map[string]int64
+	statErr  map[string]error
 }
 
 func (f *failingAttachments) Put(ctx context.Context, owner kernel.OwnerID, idem, mime string, r io.Reader) (string, error) {
@@ -55,6 +56,9 @@ func (f *failingAttachments) Put(ctx context.Context, owner kernel.OwnerID, idem
 }
 
 func (f *failingAttachments) Stat(ctx context.Context, owner kernel.OwnerID, key string) (filesapp.ObjectMeta, error) {
+	if err, ok := f.statErr[key]; ok {
+		return filesapp.ObjectMeta{}, err
+	}
 	if sz, ok := f.sizes[key]; ok {
 		return filesapp.ObjectMeta{Key: key, Size: sz}, nil
 	}
@@ -417,18 +421,23 @@ func TestVisionChatOversizedHistoricalImageNotice(t *testing.T) {
 			if hist == nil {
 				t.Fatal("missing historical assistant message in Vision Chat input")
 			}
-			images, noted := 0, false
+			images, oversizedNote := 0, false
 			for _, p := range hist.AssistantGenMultiContent {
 				if p.Image != nil {
 					images++
 				}
-				if p.Type == schema.ChatMessagePartTypeText && strings.Contains(p.Text, "attachment:/a_huge/0") {
-					noted = true
+				if p.Type == schema.ChatMessagePartTypeText && strings.Contains(p.Text, "attachment:/a_huge/0") &&
+					strings.Contains(p.Text, "exceeds 32 MiB") {
+					oversizedNote = true
 				}
 			}
-			wantImages := map[bool]int{false: 1, true: 2}[links]
-			if images != wantImages || noted == links {
-				t.Fatalf("history sent with %d images, note %v; want %d images, note %v: %+v", images, noted, wantImages, !links, hist.AssistantGenMultiContent)
+			if !links && (images != 1 || !oversizedNote) {
+				t.Fatalf("inline history sent with %d images, oversizedNote %v; want 1 image and oversized note: %+v",
+					images, oversizedNote, hist.AssistantGenMultiContent)
+			}
+			if links && (oversizedNote || strings.Contains(hist.Content, "exceeds 32 MiB")) {
+				t.Fatalf("linked history should not trigger Step A oversized omission: content=%q parts=%+v",
+					hist.Content, hist.AssistantGenMultiContent)
 			}
 			last := h.mem.Nodes()[len(h.mem.Nodes())-1]
 			if links {
@@ -489,7 +498,7 @@ func oversizedHistory(h *harness) *failingAttachments {
 		s.Config.Caps = modeldomain.Capabilities{Modalities: modeldomain.Modalities{
 			In: []modeldomain.Modality{modeldomain.ModalityText, modeldomain.ModalityImage}, Out: []modeldomain.Modality{modeldomain.ModalityText}}}
 	}
-	return &failingAttachments{base: h.mem, sizes: map[string]int64{"u/o1/huge.png": 11 << 20, "u/o1/small.png": 64 << 10}}
+	return &failingAttachments{base: h.mem, sizes: map[string]int64{"u/o1/huge.png": 33 << 20, "u/o1/small.png": 64 << 10}}
 }
 
 func TestPureImageContextOverflowSkipsCompaction(t *testing.T) {

@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"encoding/base64"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/cloudwego/eino/schema"
@@ -175,10 +177,11 @@ func TestRewriteAssistantOutputClearsBlobKey(t *testing.T) {
 		canLink bool
 		wantURL bool
 		wantB64 bool
+		wantErr bool
 	}{
-		{"signed url", owner, false, true, true, false},
-		{"inline base64", owner, true, false, false, true},
-		{"unresolved foreign owner", "mallory", false, true, false, false},
+		{"signed url", owner, false, true, true, false, false},
+		{"inline base64", owner, true, false, false, true, false},
+		{"unresolved foreign owner", "mallory", false, true, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := makeMsg("gen1")
@@ -186,14 +189,24 @@ func TestRewriteAssistantOutputClearsBlobKey(t *testing.T) {
 				t.Fatal("hasBlob = false for AssistantGenMultiContent blob key")
 			}
 			cl := &call{r: &Router{images: &fakeImages{}, publicURL: tc.canLink}, spec: CallSpec{Owner: tc.owner}}
-			u := &userMedia{c: cl, inline: tc.inline, canLink: tc.canLink}
-			out, err := rewrite(in, u.resolve(context.Background()))
-			if err != nil {
-				t.Fatal(err)
-			}
-			// Input must stay untouched.
+			u := &userMedia{c: cl, mustInline: !tc.canLink, inline: tc.inline}
+			out, err := rewrite(context.Background(), in, u)
+			// Input must stay untouched in all cases.
 			if k, ok := msg.OutputBlobKey(in.AssistantGenMultiContent[1]); !ok || k != "gen1" || in.AssistantGenMultiContent[1].Image.URL != nil {
 				t.Fatalf("input mutated: %+v", in.AssistantGenMultiContent[1])
+			}
+			if tc.wantErr {
+				var imgErr *ImageUndeliverable
+				if !errors.As(err, &imgErr) {
+					t.Fatalf("err = %v, want *ImageUndeliverable", err)
+				}
+				if strings.Contains(err.Error(), "gen1") {
+					t.Fatalf("error leaked blob key: %q", err.Error())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
 			}
 			// Output must strip mochy.blob_key while preserving unrelated Extra.
 			gotPart := out.AssistantGenMultiContent[1]
@@ -208,9 +221,6 @@ func TestRewriteAssistantOutputClearsBlobKey(t *testing.T) {
 			}
 			if tc.wantB64 && (gotPart.Image.Base64Data == nil || *gotPart.Image.Base64Data != b64("gen1") || gotPart.Image.URL != nil) {
 				t.Fatalf("want inline base64, got %+v", gotPart.Image.MessagePartCommon)
-			}
-			if !tc.wantURL && !tc.wantB64 && (gotPart.Image.URL != nil || gotPart.Image.Base64Data != nil) {
-				t.Fatalf("want unresolved image, got %+v", gotPart.Image.MessagePartCommon)
 			}
 		})
 	}

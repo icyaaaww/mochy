@@ -25,6 +25,7 @@ type Keys struct {
 	bytes    *ReadBytes
 	commit   *CommitUpload
 	attached *CreateAttachment
+	fitCache *inlineCache
 }
 
 // NewKeys builds Keys; publicURLs is the blob store's PublicURLReachable:
@@ -32,7 +33,7 @@ type Keys struct {
 func NewKeys(t Transactor, bind Binder, b Blobs, publicURLs bool, c Clock, cfg Config) *Keys {
 	return &Keys{tx: t, bind: bind, blobs: b, public: publicURLs, clock: c, cfg: cfg, keyURL: NewKeyURL(t, bind, b, c),
 		bytes: NewReadBytes(t, bind, b, cfg), commit: NewCommitUpload(t, bind, b, c, cfg),
-		attached: NewCreateAttachment(t, bind, b, c, cfg)}
+		attached: NewCreateAttachment(t, bind, b, c, cfg), fitCache: newInlineCache(inlineCacheMaxBytes)}
 }
 
 // refusals are the errors that mean "this caller may not use this key";

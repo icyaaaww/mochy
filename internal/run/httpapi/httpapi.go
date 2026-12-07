@@ -141,6 +141,8 @@ var imageErrorCodes = []struct {
 	{err: domain.ErrImageMIME, code: "binary_mime_unsupported"},
 	{err: domain.ErrImageEmpty, code: "binary_data_empty"},
 	{err: domain.ErrImageDecode, code: "binary_decode_failed"},
+	{err: domain.ErrImageCorrupt, code: "image_corrupt"},
+	{err: domain.ErrImagePixelsTooLarge, code: "image_pixels_too_large"},
 	{err: domain.ErrImageFormat, code: "invalid_content", strip: true},
 	{err: domain.ErrImageKeyForbidden, code: "forbidden"},
 	{err: domain.ErrModelImageUnsupported, code: "model_image_unsupported", strip: true},

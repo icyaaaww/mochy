@@ -141,7 +141,6 @@ internal/model/app/compat_catalog_test.go 3
 internal/model/app/compat_channels_test.go 4
 internal/model/app/compat_defaults_test.go 1
 internal/model/app/image_test.go 1
-internal/model/app/media.go 2
 internal/model/app/options.go 1
 internal/model/app/settings.go 2
 internal/model/domain/baseurl_test.go 1

@@ -58,6 +58,7 @@ const (
 	FailureMachineDisconnected      FailureKind = "machine_disconnected"
 	FailureThinkingSignatureInvalid FailureKind = "thinking_signature_invalid"
 	FailureSubagentCapacity         FailureKind = "subagent_capacity"
+	FailureImageUndeliverable       FailureKind = "image_undeliverable"
 )
 
 // Event is one AG-UI event. Only the fields of its Type are set; the

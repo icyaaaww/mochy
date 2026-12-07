@@ -114,10 +114,11 @@ type attempt struct {
 
 	// inFlightImageGen tracks generate_image calls currently executing in this
 	// round so concurrent calls see accurate per-run quota before committing.
-	// imageSizes caches raw byte sizes of stored attachment keys for Vision
-	// Chat payload budgeting.
+	// imageSizes caches raw byte sizes of stored attachment keys, and
+	// missingImages records keys whose Stat reported missing/unavailable.
 	inFlightImageGen map[domain.CallKey]bool
 	imageSizes       map[string]int64
+	missingImages    map[string]bool
 }
 
 func (d *Driver) newAttempt(in DriveInput) *attempt {
@@ -135,6 +136,7 @@ func (d *Driver) newAttempt(in DriveInput) *attempt {
 		execLeases:       map[kernel.ExecID]kernel.LeaseRef{},
 		inFlightImageGen: map[domain.CallKey]bool{},
 		imageSizes:       map[string]int64{},
+		missingImages:    map[string]bool{},
 		contribSeen:      -1,
 	}
 }
@@ -291,15 +293,21 @@ func (a *attempt) exec(k domain.CallKey) kernel.ExecID { return domain.ExecOf(a.
 // Pure-image runs emit only the admitted user message with zero system
 // prompt. Caller holds mu.
 func (a *attempt) materialize(p *domain.CompiledPlan, links bool) ([]*schema.Message, int, error) {
+	return a.materializeWith(p, links, false)
+}
+
+func (a *attempt) materializeWith(p *domain.CompiledPlan, links, disableReadHint bool) ([]*schema.Message, int, error) {
 	mode := a.projectionMode()
 	proj := domain.ProjectContextImages(domain.ImageProjectionInput{
 		Mode:                  mode,
 		CurrentRun:            a.spec.Run,
 		AllowHistoricalAnchor: a.spec.AllowHistoricalAnchor,
 		LinksImages:           links,
+		DisableReadHint:       disableReadHint,
 		Entries:               a.timeline(),
 		Body:                  p.ProjectionBody(),
 		ImageSizes:            a.imageSizes,
+		MissingImages:         a.missingImages,
 	})
 	if proj.Err != nil {
 		return nil, 0, proj.Err

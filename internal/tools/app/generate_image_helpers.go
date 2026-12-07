@@ -69,12 +69,10 @@ func resolveReferenceImages(ctx context.Context, d ImageDeps, sc toolrt.Scope, e
 	if len(refs) > maxRefs {
 		return nil, fmt.Errorf("too many reference_images: got %d, model %q supports at most %d", len(refs), modelDisplayKey(entry), maxRefs)
 	}
-	// A reference reaches the model as inline bytes, so the model boundary's
-	// inline limit bounds it even when the model itself takes larger images.
-	maxBytes := int64(filesapp.MaxInlineBytes)
-	if entry.Caps.Image != nil && entry.Caps.Image.MaxInputImageBytes > 0 && int64(entry.Caps.Image.MaxInputImageBytes) < maxBytes {
-		maxBytes = int64(entry.Caps.Image.MaxInputImageBytes)
-	}
+	// Reference images up to MaxFitSourceBytes are accepted here; the model
+	// boundary fits them in-place to the model's MaxInputImageBytes cap when
+	// inlining.
+	maxBytes := int64(filesdomain.MaxFitSourceBytes)
 	hasFS := domain.HasGroup(sc.Selection, GroupFS)
 	parts := make([]schema.MessageInputPart, 0, len(refs))
 	for _, rawRef := range refs {

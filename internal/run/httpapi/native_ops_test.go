@@ -312,7 +312,7 @@ func TestQueuedTurnViewCarriesIsolation(t *testing.T) {
 
 func TestInlineImagesAndModelCheck(t *testing.T) {
 	t.Parallel()
-	png := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nfake"))
+	png := base64.StdEncoding.EncodeToString(testPNGBytes(t, 7, 8, 9))
 	body := `{"key":"img1","queue":true,"message":{"parts":[{"t":"text","text":"look"},` +
 		`{"t":"image","data":"` + png + `","mime":"image/png"}]}}`
 

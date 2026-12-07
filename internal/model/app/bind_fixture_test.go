@@ -196,17 +196,40 @@ func agentRunWith(t *testing.T, b Bound, stream bool, switches *int, in []*schem
 
 // fakeImages serves blob keys of owner alice except the missing ones.
 type fakeImages struct {
-	reads, signs int
-	missing      map[string]bool
-	signErr      error
+	reads, fileReads, signs int
+	missing                 map[string]bool
+	readErr                 error
+	signErr                 error
+	inlineMIME              map[string]string
+	lastMaxBytes            int64
 }
 
 func (f *fakeImages) Read(_ context.Context, o kernel.OwnerID, key string) ([]byte, string, error) {
 	if o != owner || f.missing[key] {
 		return nil, "", ErrNotFound
 	}
+	if f.readErr != nil {
+		return nil, "", f.readErr
+	}
+	f.fileReads++
+	return []byte("file:" + key), "application/pdf", nil
+}
+
+func (f *fakeImages) ReadForInline(_ context.Context, o kernel.OwnerID, key string, maxBytes int64, pureImage bool) ([]byte, string, error) {
+	f.lastMaxBytes = maxBytes
+	_ = pureImage
+	if o != owner || f.missing[key] {
+		return nil, "", ErrNotFound
+	}
+	if f.readErr != nil {
+		return nil, "", f.readErr
+	}
 	f.reads++
-	return []byte("img:" + key), "image/png", nil
+	mime := "image/png"
+	if m, ok := f.inlineMIME[key]; ok {
+		mime = m
+	}
+	return []byte("img:" + key), mime, nil
 }
 
 func (f *fakeImages) SignedURL(_ context.Context, o kernel.OwnerID, key string, _ time.Duration) (string, error) {

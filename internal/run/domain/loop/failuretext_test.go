@@ -40,6 +40,8 @@ func TestFailureText(t *testing.T) {
 		{runevent.FailureContextOverflow, "", "prompt too long", "prompt too long"},
 		{runevent.FailureInterrupted, "", "stream reset", "stream reset"},
 		{runevent.FailureInterrupted, "", "", "服务端内部错误"},
+		{runevent.FailureImageUndeliverable, "", "第 1 张图片无法发送给模型：大小 35.0 MiB 超过上限 32.0 MiB", "第 1 张图片无法发送给模型：大小 35.0 MiB 超过上限 32.0 MiB"},
+		{runevent.FailureImageUndeliverable, "", "", "图片无法发送给模型"},
 		{runevent.FailureInternal, "", "dial tcp 10.0.0.1:5432: connection refused", "服务端内部错误：dial tcp 10.0.0.1:5432: connection refused"},
 		{runevent.FailureInternal, "", "", "服务端内部错误"},
 		{runevent.FailureBudgetExhausted, "", "", "服务端内部错误：exceeds max iterations"},

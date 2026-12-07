@@ -58,7 +58,7 @@
       {
         "type": "s3_key",
         "s3Key": "u/o1/images/uploaded/old.png",
-        "data": "iVBORw0KGgpmYWtl",
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
         "mimeType": "image/png"
       }
     ],
@@ -81,7 +81,7 @@
       },
       {
         "type": "binary",
-        "data": "iVBORw0KGgpmYWtl",
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
         "mimeType": "image/png"
       }
     ],
@@ -93,7 +93,7 @@
         },
         {
           "t": "image",
-          "data": "iVBORw0KGgpmYWtl",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
           "mime": "image/png"
         }
       ]

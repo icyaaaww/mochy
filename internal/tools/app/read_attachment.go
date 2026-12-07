@@ -13,8 +13,8 @@ import (
 )
 
 // maxStoredImageBytes bounds an attachment image Read reads into memory to
-// fit it, so an oversized object cannot exhaust memory.
-const maxStoredImageBytes = 20 << 20
+// fit it, aligned with files/domain.MaxFitSourceBytes (32 MiB).
+const maxStoredImageBytes = filesdomain.MaxFitSourceBytes
 
 // readAttachment is Read of attachment:/<node>/<n>: the image the reference
 // names on the caller's branch, fitted and stored as a copy. The copy names

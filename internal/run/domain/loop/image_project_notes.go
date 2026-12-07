@@ -98,9 +98,20 @@ func (r imageNote) text(readHint bool) string {
 }
 
 // oversized is the note of a single historical image that exceeds
-// VisionMaxSingleInlineBytes when the model cannot take it as a link.
+// MaxFitSourceBytes (32 MiB) when the model cannot take it as a link.
 func (r imageNote) oversized() string {
-	return r.head() + " | omitted: exceeds 10 MiB inline limit; re-upload from lightbox or switch to Agent mode to inspect a resized copy]"
+	return r.head() + " | omitted: exceeds 32 MiB size limit and cannot be sent inline]"
+}
+
+// missing is the note of a historical image whose stored object is missing.
+func (r imageNote) missing() string {
+	return r.head() + " | omitted: image file is no longer available]"
+}
+
+// quotedOversized is the note of a quoted image in Agent mode whose original
+// exceeds MaxFitSourceBytes (32 MiB) and cannot be read with Read.
+func (r imageNote) quotedOversized() string {
+	return r.head() + " | omitted: exceeds 32 MiB size limit and cannot be read]"
 }
 
 // assistantImageFields name what made an image of the model's reply: the
@@ -201,6 +212,10 @@ func applyImageActions(n wire.Node, actions map[int]imageAction, readHint bool) 
 			parts = append(parts, wire.Text{Text: note.text(readHint)})
 		case imgDegradeOversized:
 			parts = append(parts, wire.Text{Text: note.oversized()})
+		case imgDegradeMissing, imgQuotedMissing:
+			parts = append(parts, wire.Text{Text: note.missing()})
+		case imgQuotedOversized:
+			parts = append(parts, wire.Text{Text: note.quotedOversized()})
 		case imgDropDisplayOnly:
 			// Omitted; text content already carries canonical reference.
 		}
@@ -239,6 +254,10 @@ func applyToolImageActions(n wire.Node, actions map[int]imageAction) wire.Node {
 			}
 		case imgDegradeOversized:
 			notes = append(notes, note.oversized())
+		case imgDegradeMissing, imgQuotedMissing:
+			notes = append(notes, note.missing())
+		case imgQuotedOversized:
+			notes = append(notes, note.quotedOversized())
 		case imgDropDisplayOnly:
 			// Plain-text receipt already carries attachment:/<node_id>/<n>.
 		}

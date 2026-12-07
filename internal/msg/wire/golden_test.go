@@ -157,7 +157,7 @@ var failureKinds = []runevent.FailureKind{
 	runevent.FailureOutputTruncated, runevent.FailureBudgetExhausted, runevent.FailureInterrupted, runevent.FailureInternal,
 	runevent.FailureNoModelChannel, runevent.FailureUnknownChannel, runevent.FailureNoOtherChannel,
 	runevent.FailureCreditsExhausted, runevent.FailureMachineUnavailable, runevent.FailureMachineDisconnected,
-	runevent.FailureThinkingSignatureInvalid, runevent.FailureSubagentCapacity,
+	runevent.FailureThinkingSignatureInvalid, runevent.FailureSubagentCapacity, runevent.FailureImageUndeliverable,
 }
 
 var goldenFacts = []struct {

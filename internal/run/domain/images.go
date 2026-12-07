@@ -27,6 +27,8 @@ var (
 	ErrImageMIMERequired     = errors.New("binary content mimeType is required")
 	ErrImageEmpty            = errors.New("binary content data is empty")
 	ErrImageDecode           = errors.New("invalid binary data")
+	ErrImageCorrupt          = errors.New("invalid or corrupted image")
+	ErrImagePixelsTooLarge   = errors.New("image dimensions exceed decode limit")
 	ErrImageFormat           = errors.New("invalid content format")
 	ErrImageKeyForbidden     = errors.New("invalid s3 key")
 	ErrModelImageUnsupported = errors.New("model does not support image input")
@@ -57,6 +59,7 @@ type ImageInput struct {
 	Data   string
 	Key    string
 	MIME   string
+	Quoted bool
 }
 
 // CheckImages applies the admission limits to a message's image parts, in

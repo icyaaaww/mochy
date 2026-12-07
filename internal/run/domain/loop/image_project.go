@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
@@ -11,12 +12,12 @@ import (
 
 // Vision Chat read-time projection safety budgets. They only ever fold or
 // degrade historical images: current-turn attachments go out as the user sent
-// them, and an oversized one is left to the model layer's own media handling.
+// them, and an oversized or broken one is handled by the model layer's own
+// media fitting and error reporting.
 const (
-	VisionMaxImages            = 16
-	VisionMaxPayloadBytes      = 16 << 20
-	VisionBatchFold            = 8
-	VisionMaxSingleInlineBytes = 10 << 20
+	VisionMaxImages       = 16
+	VisionMaxPayloadBytes = 16 << 20
+	VisionBatchFold       = 8
 )
 
 // ErrMissingPureImageTurn reports that a pure-image run has no admitted user
@@ -43,9 +44,10 @@ const (
 	// attachment references. It decides per image: the model's own images
 	// fold to notes, the display-only pixels of generate_image results drop
 	// (their receipts name them) and Read copies stay; an image the user
-	// quoted folds to a note naming the original and how to Read it, the
-	// user's other images stay, unless they were input to an earlier
-	// pure-image run.
+	// quoted folds to a note naming the original and how to Read it (unless
+	// the original exceeds MaxFitSourceBytes or is missing), the user's other
+	// images stay, unless they were input to an earlier pure-image run or are
+	// historical images over MaxFitSourceBytes / missing when mustInline.
 	ProjectAgentLazyRead
 )
 
@@ -55,11 +57,15 @@ type ImageProjectionInput struct {
 	CurrentRun            kernel.RunID
 	AllowHistoricalAnchor bool
 	// LinksImages: the model can take a stored image outside a tool result
-	// as a link, so one too large to inline still reaches it.
+	// as a link, so one over MaxFitSourceBytes still reaches it.
 	LinksImages bool
-	Entries     []wire.PathEntry
-	Body        []Shown
-	ImageSizes  map[string]int64
+	// DisableReadHint suppresses Read("attachment:/...") hints on folded quoted
+	// images (used by compaction summaries where tool calls are forbidden).
+	DisableReadHint bool
+	Entries         []wire.PathEntry
+	Body            []Shown
+	ImageSizes      map[string]int64
+	MissingImages   map[string]bool
 }
 
 // ProjectedEntry is one Body entry after Stage 1 image projection. When
@@ -87,6 +93,9 @@ const (
 	imgFoldRef
 	imgDropDisplayOnly
 	imgDegradeOversized
+	imgDegradeMissing
+	imgQuotedOversized
+	imgQuotedMissing
 )
 
 type imgOcc struct {
@@ -97,6 +106,7 @@ type imgOcc struct {
 	wireBytes     int64
 	isCurrentTurn bool
 	mustInline    bool
+	missing       bool
 	displayOnly   bool
 }
 
@@ -162,47 +172,7 @@ func projectTextOnly(in ImageProjectionInput) ImageProjectionResult {
 	return ImageProjectionResult{Entries: entries}
 }
 
-func projectAgentLazyRead(in ImageProjectionInput) ImageProjectionResult {
-	pureRuns := collectPureImageRuns(in.Entries)
-	entries := make([]ProjectedEntry, len(in.Body))
-	for i, s := range in.Body {
-		n, ok := imageNodeOf(in, s)
-		if !ok {
-			entries[i] = ProjectedEntry{Shown: s}
-			continue
-		}
-		pureInput := n.Role == wire.RoleUser && n.Origin.Run != "" && n.Origin.Run != in.CurrentRun && pureRuns[n.Origin.Run]
-		actions := make(map[int]imageAction)
-		for pIdx, p := range n.Parts {
-			if img, ok := p.(wire.Image); ok {
-				actions[pIdx] = agentImageAction(n, img, pureInput)
-			}
-		}
-		entries[i] = projectNode(s, n, actions, true)
-	}
-	return ImageProjectionResult{Entries: entries}
-}
-
-// agentImageAction is what ProjectAgentLazyRead does with img of n;
-// pureInput is n being the user turn of an earlier pure-image run.
-func agentImageAction(n wire.Node, img wire.Image, pureInput bool) imageAction {
-	switch n.Role {
-	case wire.RoleAssistant:
-		return imgFoldRef
-	case wire.RoleTool:
-		if isDisplayOnlyToolNode(n) {
-			return imgDropDisplayOnly
-		}
-	case wire.RoleUser:
-		if pureInput || isQuoted(img) {
-			return imgFoldRef
-		}
-	}
-	return imgKeep
-}
-
-func projectVisionChat(in ImageProjectionInput) ImageProjectionResult {
-	lastUserIdx := -1
+func lastUserBodyIndex(in ImageProjectionInput) int {
 	for i := len(in.Body) - 1; i >= 0; i-- {
 		s := in.Body[i]
 		if s.Kind != ShowNode {
@@ -210,10 +180,100 @@ func projectVisionChat(in ImageProjectionInput) ImageProjectionResult {
 		}
 		n, ok := in.Entries[s.Index].Entry.(wire.Node)
 		if ok && n.Role == wire.RoleUser && !wire.IsNotice(n.Display) {
-			lastUserIdx = i
-			break
+			return i
 		}
 	}
+	return -1
+}
+
+func isCurrentUserNode(in ImageProjectionInput, bodyIdx, lastUserIdx int, n wire.Node) bool {
+	if n.Role != wire.RoleUser || wire.IsNotice(n.Display) {
+		return false
+	}
+	if in.CurrentRun != "" {
+		return n.Origin.Run == in.CurrentRun
+	}
+	return bodyIdx == lastUserIdx
+}
+
+func projectAgentLazyRead(in ImageProjectionInput) ImageProjectionResult {
+	lastUserIdx := lastUserBodyIndex(in)
+	pureRuns := collectPureImageRuns(in.Entries)
+	entries := make([]ProjectedEntry, len(in.Body))
+	oversized := 0
+	for i, s := range in.Body {
+		n, ok := imageNodeOf(in, s)
+		if !ok {
+			entries[i] = ProjectedEntry{Shown: s}
+			continue
+		}
+		isCurrent := isCurrentUserNode(in, i, lastUserIdx, n)
+		pureInput := n.Role == wire.RoleUser && n.Origin.Run != "" && n.Origin.Run != in.CurrentRun && pureRuns[n.Origin.Run]
+		actions := make(map[int]imageAction)
+		for pIdx, p := range n.Parts {
+			img, ok := p.(wire.Image)
+			if !ok {
+				continue
+			}
+			raw := imageRawBytes(img, in.ImageSizes)
+			missing := img.Key != "" && in.MissingImages[img.Key]
+			mustInline := !in.LinksImages || n.Role == wire.RoleTool || img.Key == ""
+			act := agentImageAction(n, img, pureInput, isCurrent, mustInline, raw, missing)
+			if act == imgDegradeOversized {
+				oversized++
+			}
+			actions[pIdx] = act
+		}
+		entries[i] = projectNode(s, n, actions, !in.DisableReadHint)
+	}
+	return ImageProjectionResult{Entries: entries, OversizedCount: oversized}
+}
+
+// agentImageAction is what ProjectAgentLazyRead does with img of n;
+// pureInput is n being the user turn of an earlier pure-image run.
+func agentImageAction(n wire.Node, img wire.Image, pureInput, isCurrent, mustInline bool, raw int64, missing bool) imageAction {
+	switch n.Role {
+	case wire.RoleAssistant:
+		return imgFoldRef
+	case wire.RoleTool:
+		if isDisplayOnlyToolNode(n) {
+			return imgDropDisplayOnly
+		}
+		if mustInline {
+			if missing {
+				return imgDegradeMissing
+			}
+			if raw > filesdomain.MaxFitSourceBytes {
+				return imgDegradeOversized
+			}
+		}
+	case wire.RoleUser:
+		if isQuoted(img) {
+			if missing {
+				return imgQuotedMissing
+			}
+			if raw > filesdomain.MaxFitSourceBytes {
+				return imgQuotedOversized
+			}
+			return imgFoldRef
+		}
+		if pureInput {
+			return imgFoldRef
+		}
+		if !isCurrent && mustInline {
+			if missing {
+				return imgDegradeMissing
+			}
+			if raw > filesdomain.MaxFitSourceBytes {
+				return imgDegradeOversized
+			}
+		}
+	}
+	return imgKeep
+}
+
+func projectVisionChat(in ImageProjectionInput) ImageProjectionResult {
+	lastUserIdx := lastUserBodyIndex(in)
 
 	originKey := wire.OriginLookup(in.Entries)
 	var occs []imgOcc
@@ -225,8 +285,7 @@ func projectVisionChat(in ImageProjectionInput) ImageProjectionResult {
 		if !ok || !hasWireImage(n.Parts) {
 			continue
 		}
-		isCurrent := n.Role == wire.RoleUser && !wire.IsNotice(n.Display) &&
-			((in.CurrentRun != "" && n.Origin.Run == in.CurrentRun) || bodyIdx == lastUserIdx)
+		isCurrent := isCurrentUserNode(in, bodyIdx, lastUserIdx, n)
 		displayOnly := isDisplayOnlyToolNode(n)
 		attach := wire.AttachmentIndices(n.Parts)
 		for pIdx, p := range n.Parts {
@@ -234,7 +293,8 @@ func projectVisionChat(in ImageProjectionInput) ImageProjectionResult {
 			if !ok {
 				continue
 			}
-			raw, wireSz := imageByteSizes(img, in.ImageSizes)
+			mustInline := !in.LinksImages || n.Role == wire.RoleTool || img.Key == ""
+			raw, wireSz := imageByteSizes(img, in.ImageSizes, mustInline)
 			occs = append(occs, imgOcc{
 				bodyIdx:       bodyIdx,
 				partIdx:       pIdx,
@@ -242,7 +302,8 @@ func projectVisionChat(in ImageProjectionInput) ImageProjectionResult {
 				rawBytes:      raw,
 				wireBytes:     wireSz,
 				isCurrentTurn: isCurrent,
-				mustInline:    !in.LinksImages || n.Role == wire.RoleTool || img.Key == "",
+				mustInline:    mustInline,
+				missing:       img.Key != "" && in.MissingImages[img.Key],
 				displayOnly:   displayOnly,
 			})
 		}
@@ -251,14 +312,22 @@ func projectVisionChat(in ImageProjectionInput) ImageProjectionResult {
 	actions := make([]imageAction, len(occs))
 	oversized := 0
 
-	// Step A: a historical image that must be inlined and exceeds the single
-	// inline limit degrades to an explanatory text ref plus a notice.
+	// Step A: a historical image that must be inlined and exceeds
+	// MaxFitSourceBytes (32 MiB) or is missing on Stat degrades to an
+	// explanatory text note so oversized or deleted history images do not
+	// block subsequent turns. Only size-cap degradation counts toward
+	// OversizedCount so missing attachments are not misreported as oversized.
 	for i, o := range occs {
-		if o.isCurrentTurn || !o.mustInline || o.rawBytes <= VisionMaxSingleInlineBytes {
+		if o.isCurrentTurn || !o.mustInline {
 			continue
 		}
-		actions[i] = imgDegradeOversized
-		oversized++
+		switch {
+		case o.missing:
+			actions[i] = imgDegradeMissing
+		case o.rawBytes > filesdomain.MaxFitSourceBytes:
+			actions[i] = imgDegradeOversized
+			oversized++
+		}
 	}
 
 	// Step B: one pixel copy per logical image. Every current-turn occurrence
@@ -281,10 +350,11 @@ func projectVisionChat(in ImageProjectionInput) ImageProjectionResult {
 		claimed[o.identity] = true
 	}
 
-	// Step C: enforce the image count and payload budget (base64 4/3
-	// overhead) by batch-folding the oldest historical images. Current-turn
-	// images count against the budget but never fold, so when they alone
-	// exceed it every historical image folds and the request still goes out.
+	// Step C: enforce the image count and payload budget (base64 4/3 overhead;
+	// inline-fitted images are capped at MaxInlineFitBytes) by batch-folding
+	// the oldest historical images. Current-turn images count against the
+	// budget but never fold, so when they alone exceed it every historical
+	// image folds and the request still goes out.
 	var curCount int
 	var curBytes int64
 	var histIdxs []int
@@ -370,16 +440,45 @@ func imageNodeOf(in ImageProjectionInput, s Shown) (wire.Node, bool) {
 	return n, hasWireImage(n.Parts)
 }
 
-func imageByteSizes(img wire.Image, sizes map[string]int64) (raw, wireBytes int64) {
+func base64RawLen(s string) int64 {
+	n := int64(len(s))
+	if n == 0 {
+		return 0
+	}
+	pad := int64(0)
+	if s[len(s)-1] == '=' {
+		pad++
+		if len(s) >= 2 && s[len(s)-2] == '=' {
+			pad++
+		}
+	}
+	return (n*3)/4 - pad
+}
+
+func imageRawBytes(img wire.Image, sizes map[string]int64) int64 {
 	if img.Key == "" && img.Data != "" {
-		wireBytes = int64(len(img.Data))
-		raw = (wireBytes * 3) / 4
-		return raw, wireBytes
+		return base64RawLen(img.Data)
+	}
+	if img.Key != "" && sizes != nil {
+		return sizes[img.Key]
+	}
+	return 0
+}
+
+func imageByteSizes(img wire.Image, sizes map[string]int64, _ bool) (raw, wireBytes int64) {
+	if img.Key == "" && img.Data != "" {
+		raw = base64RawLen(img.Data)
+		eff := min(raw, filesdomain.MaxInlineFitBytes)
+		if eff == raw {
+			return raw, int64(len(img.Data))
+		}
+		return raw, ((eff + 2) / 3) * 4
 	}
 	if img.Key != "" && sizes != nil {
 		raw = sizes[img.Key]
 		if raw > 0 {
-			wireBytes = ((raw + 2) / 3) * 4
+			eff := min(raw, filesdomain.MaxInlineFitBytes)
+			wireBytes = ((eff + 2) / 3) * 4
 		}
 	}
 	return raw, wireBytes

@@ -23,19 +23,19 @@ func fitAndStoreImage(ctx context.Context, images ImageStore, owner kernel.Owner
 	if err := checkImage(display, raw); err != nil {
 		return fileOutput{}, err
 	}
-	img, orig, err := fitImage(raw)
+	img, err := fitImage(ctx, raw)
 	if err != nil {
 		return fileOutput{}, err
 	}
 	if images == nil {
 		return fileOutput{}, errNoImageStore
 	}
-	key, err := images.PutImage(ctx, owner, img.mime, bytes.NewReader(img.data))
+	key, err := images.PutImage(ctx, owner, img.MIME, bytes.NewReader(img.Data))
 	if err != nil {
 		return fileOutput{}, fmt.Errorf("store image: %w", err)
 	}
-	part := msg.ToolImagePart(key, img.mime)
-	return fileOutput{text: imageSummary(display, img, orig, int64(len(raw))), image: &part}, nil
+	part := msg.ToolImagePart(key, img.MIME)
+	return fileOutput{text: imageSummary(display, img, int64(len(raw))), image: &part}, nil
 }
 
 // readBounded reads r whole, failing with tooLarge past limit bytes rather

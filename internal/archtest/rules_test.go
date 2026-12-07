@@ -138,10 +138,12 @@ var thirdParty = map[string][]string{
 	"cmd/server":   {"gopkg.in/yaml.v3"},
 	// The S3 provider is written on the SDK's client and signer.
 	"blob/s3": {"github.com/aws/aws-sdk-go-v2", "github.com/aws/smithy-go"},
+	// FitImage and ProbeImage decode WebP images with x/image/webp.
+	"files/app": {"golang.org/x/image/webp"},
 	// WebFetch reads HTML with the x/net tokenizer; the cloud transfers
 	// bound their requests and memory with x/sync's group and weighted
 	// semaphore.
-	"tools/app": {"golang.org/x/image/webp", "golang.org/x/net/html", "golang.org/x/sync"},
+	"tools/app": {"golang.org/x/net/html", "golang.org/x/sync"},
 	// The Gemini row takes only genai's types, its requests' and the error
 	// value, and sends and reads the API itself. The openai-family rows are
 	// built on the official SDK: Chat Completions is only in its root

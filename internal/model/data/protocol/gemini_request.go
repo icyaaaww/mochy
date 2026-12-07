@@ -230,9 +230,9 @@ func geminiContent(msg *schema.Message) (*genai.Content, error) {
 	return nil, fmt.Errorf("role %q has no gemini role", msg.Role)
 }
 
-// geminiInputPart is a user part. A media part with neither data nor an
-// address, which the media layer leaves when it could not read a file, is
-// skipped, the rest of the message sent; so is a part of an unknown type.
+// geminiInputPart is a user part. An image part without data or an address
+// fails the request so an incomplete image turn is never sent upstream; a part
+// of an unknown type is skipped for forward compatibility.
 func geminiInputPart(p schema.MessageInputPart) (*genai.Part, error) {
 	if p.Type == schema.ChatMessagePartTypeText {
 		return &genai.Part{Text: p.Text}, nil
@@ -244,24 +244,27 @@ func geminiInputPart(p schema.MessageInputPart) (*genai.Part, error) {
 	}
 	part, err := geminiMediaPart(common, p.Type)
 	if err == nil && part == nil {
+		if p.Type == schema.ChatMessagePartTypeImageURL {
+			return nil, fmt.Errorf("user %s part has neither data nor an address", p.Type)
+		}
 		slog.Warn("protocol: gemini skips a user media part with neither data nor an address", "type", p.Type)
 	}
 	return part, err
 }
 
-// geminiMediaPart is media inline when it has data, else by its address;
-// nil with neither.
+// geminiMediaPart is media inline when it has non-empty data, else by its
+// non-empty address; nil with neither.
 func geminiMediaPart(c *schema.MessagePartCommon, kind schema.ChatMessagePartType) (*genai.Part, error) {
 	switch {
 	case c == nil:
 		return nil, nil
-	case c.Base64Data != nil:
+	case c.Base64Data != nil && *c.Base64Data != "":
 		data, err := geminiMediaData(*c.Base64Data)
 		if err != nil {
 			return nil, fmt.Errorf("%s data: %w", kind, err)
 		}
 		return &genai.Part{InlineData: &genai.Blob{Data: data, MIMEType: c.MIMEType}}, nil
-	case c.URL != nil:
+	case c.URL != nil && *c.URL != "":
 		return &genai.Part{FileData: &genai.FileData{FileURI: *c.URL, MIMEType: c.MIMEType}}, nil
 	}
 	return nil, nil

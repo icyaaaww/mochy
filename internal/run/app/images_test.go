@@ -8,6 +8,7 @@ import (
 	"errors"
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	"testing"
@@ -19,7 +20,10 @@ import (
 )
 
 // ownKeys allows only keys under the owner's own prefix.
-type ownKeys struct{ fail error }
+type ownKeys struct {
+	fail     error
+	probeErr error
+}
 
 func (k ownKeys) Allowed(_ context.Context, o kernel.OwnerID, key string) (bool, error) {
 	if k.fail != nil {
@@ -27,6 +31,16 @@ func (k ownKeys) Allowed(_ context.Context, o kernel.OwnerID, key string) (bool,
 	}
 	p := "u/" + string(o) + "/"
 	return len(key) > len(p) && key[:len(p)] == p, nil
+}
+
+func (k ownKeys) ProbeImage(_ context.Context, o kernel.OwnerID, key string) (filesapp.ImageProbe, error) {
+	if k.probeErr != nil {
+		return filesapp.ImageProbe{}, k.probeErr
+	}
+	if ok, err := k.Allowed(context.Background(), o, key); err != nil || !ok {
+		return filesapp.ImageProbe{}, err
+	}
+	return filesapp.ImageProbe{Format: "png", MIME: "image/png", Width: 16, Height: 16}, nil
 }
 
 // textOnly is a model whose catalog entry declares only text input when

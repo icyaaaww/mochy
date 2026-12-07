@@ -127,6 +127,7 @@ func TestTerminalCodes(t *testing.T) {
 		{domain.Outcome{Status: domain.Failed, FailureKind: runevent.FailureContentFiltered}, "RUN_ERROR", "output_incomplete", ""},
 		{domain.Outcome{Status: domain.Failed, FailureKind: runevent.FailureCreditsExhausted, Reason: "c"}, "RUN_ERROR", "credits_exhausted", "c"},
 		{domain.Outcome{Status: domain.Failed, FailureKind: runevent.FailureMachineUnavailable}, "RUN_ERROR", "machine_unavailable", ""},
+		{domain.Outcome{Status: domain.Failed, FailureKind: runevent.FailureImageUndeliverable, Reason: "第 1 张图片无法发送给模型：图片内容损坏或格式无法解码"}, "RUN_ERROR", "image_undeliverable", "第 1 张图片无法发送给模型：图片内容损坏或格式无法解码"},
 		{domain.Outcome{Status: domain.Failed, FailureKind: runevent.FailureBudgetExhausted}, "RUN_ERROR", "internal_error", ""},
 		{domain.Outcome{Status: domain.TimedOut}, "RUN_ERROR", "internal_error", ""},
 	}

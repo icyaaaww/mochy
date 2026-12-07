@@ -179,10 +179,14 @@ type Failure struct {
 	Message string
 }
 
-// Images is files' port. A key the owner does not own is ErrNotFound. A
-// signed URL's TTL must cover one request.
+// Images is files' port. Read reads non-image attachments whole; ReadForInline
+// reads and fits image attachments within maxBytes (preserving transparency as
+// PNG) and returns the actual MIME of the fitted bytes. A key the owner does
+// not own is ErrNotFound / files/domain.ErrForbiddenKey. A signed URL's TTL
+// must cover one request.
 type Images interface {
 	Read(ctx context.Context, owner kernel.OwnerID, key string) (data []byte, mime string, err error)
+	ReadForInline(ctx context.Context, owner kernel.OwnerID, key string, maxBytes int64, pureImage bool) (data []byte, mime string, err error)
 	SignedURL(ctx context.Context, owner kernel.OwnerID, key string, ttl time.Duration) (string, error)
 }
 

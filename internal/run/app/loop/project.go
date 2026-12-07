@@ -3,10 +3,13 @@ package loop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/cloudwego/eino/schema"
 
+	"github.com/mochyai/mochy/internal/blob"
+	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
@@ -49,16 +52,16 @@ func (a *attempt) projectionMode() domain.ImageProjectionMode {
 	}
 }
 
-// warmImageSizes reads and caches raw byte sizes for any uncached stored image
-// keys the plan's image projection covers (the snapshot's own and Body's)
-// in Vision Chat mode, outside a.mu.
+// warmImageSizes reads and caches raw byte sizes (and missing-object flags)
+// for any uncached stored image keys the plan's image projection covers in
+// Vision Chat and Agent Lazy Read modes, outside a.mu.
 func (a *attempt) warmImageSizes(ctx context.Context, plan *domain.CompiledPlan) {
 	if a.d.p.Attachments == nil || plan == nil {
 		return
 	}
 	a.mu.Lock()
 	mode := a.projectionMode()
-	if mode != domain.ProjectVisionChat {
+	if mode != domain.ProjectVisionChat && mode != domain.ProjectAgentLazyRead {
 		a.mu.Unlock()
 		return
 	}
@@ -77,7 +80,7 @@ func (a *attempt) warmImageSizes(ctx context.Context, plan *domain.CompiledPlan)
 			if !ok || img.Key == "" || seen[img.Key] {
 				continue
 			}
-			if _, cached := a.imageSizes[img.Key]; cached {
+			if _, cached := a.imageSizes[img.Key]; cached || a.missingImages[img.Key] {
 				continue
 			}
 			seen[img.Key] = true
@@ -90,21 +93,39 @@ func (a *attempt) warmImageSizes(ctx context.Context, plan *domain.CompiledPlan)
 		return
 	}
 	sizes := make(map[string]int64, len(keys))
+	var missing map[string]bool
 	for _, key := range keys {
 		meta, err := a.d.p.Attachments.Stat(ctx, a.spec.Owner, key)
 		if err != nil {
+			if errors.Is(err, filesdomain.ErrNotFound) || errors.Is(err, filesdomain.ErrForbiddenKey) || errors.Is(err, blob.ErrNotFound) {
+				if missing == nil {
+					missing = make(map[string]bool)
+				}
+				missing[key] = true
+			}
 			a.d.log.WarnContext(ctx, "loop: stat image size failed; skipping size budget for key",
 				"run", a.spec.Run, "key", key, "err", err)
 			continue
 		}
 		sizes[key] = meta.Size
 	}
-	if len(sizes) == 0 {
+	if len(sizes) == 0 && len(missing) == 0 {
 		return
 	}
 	a.mu.Lock()
+	if a.imageSizes == nil {
+		a.imageSizes = make(map[string]int64, len(sizes))
+	}
 	for k, sz := range sizes {
 		a.imageSizes[k] = sz
+	}
+	if len(missing) > 0 {
+		if a.missingImages == nil {
+			a.missingImages = make(map[string]bool, len(missing))
+		}
+		for k := range missing {
+			a.missingImages[k] = true
+		}
 	}
 	a.mu.Unlock()
 }

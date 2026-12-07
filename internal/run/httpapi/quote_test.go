@@ -76,6 +76,7 @@ func TestQuotedImagesAreStoredAsTheirOriginals(t *testing.T) {
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, true)
 		seedQuotes(t, s.w)
+		seedBlobPNG(t, s.blobs, "u/o1/images/uploaded/new.png")
 		got := s.do(t, "POST", "/branches/bq/messages", "o1", fmt.Sprintf(`{"key":"mixed","message":%s}`, quoting(
 			`{"t":"image","key":"u/o1/images/uploaded/new.png","mime":"image/png"}`,
 			quote("q3", 0), quote("q4", 1), quote("q6", 0))))
@@ -218,6 +219,7 @@ func TestQueuedQuotesKeepTheirReference(t *testing.T) {
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, true)
 		seedQuotes(t, s.w)
+		seedBlobPNG(t, s.blobs, "u/o1/images/uploaded/new.png")
 		if first := s.do(t, "POST", "/branches/bq/messages", "o1", `{"key":"busy","message":{"content":"go"}}`); first.Code != http.StatusAccepted {
 			t.Fatalf("first send = %d %v", first.Code, first.Body)
 		}

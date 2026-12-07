@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
+	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
@@ -19,10 +22,12 @@ import (
 	"github.com/mochyai/mochy/internal/run/domain"
 )
 
-// ImageKeys is files' key-access check: whether owner may name key in a
-// message. A refusal for any reason is false; err is a failure to check.
+// ImageKeys is files' key-access and image-header probe port: Allowed checks
+// whether owner may name key in a message; ProbeImage streams the header of
+// a newly submitted stored image to reject corrupted files and pixel bombs.
 type ImageKeys interface {
 	Allowed(ctx context.Context, owner kernel.OwnerID, key string) (bool, error)
+	ProbeImage(ctx context.Context, owner kernel.OwnerID, key string) (filesapp.ImageProbe, error)
 }
 
 // ImageModels is model's catalog: a model's capabilities as they are now.
@@ -81,9 +86,9 @@ func imagesOf(m *msg.Message) ([]domain.ImageInput, error) {
 		case c.Base64Data != nil && hasKey:
 			return nil, fmt.Errorf("%w: image part cannot specify both data and key", ErrUnsupportedContent)
 		case c.Base64Data != nil:
-			out = append(out, domain.ImageInput{Source: domain.ImageBinary, Data: *c.Base64Data, MIME: c.MIMEType})
+			out = append(out, domain.ImageInput{Source: domain.ImageBinary, Data: *c.Base64Data, MIME: c.MIMEType, Quoted: quotes(p)})
 		case hasKey:
-			out = append(out, domain.ImageInput{Source: domain.ImageKey, Key: key, MIME: c.MIMEType})
+			out = append(out, domain.ImageInput{Source: domain.ImageKey, Key: key, MIME: c.MIMEType, Quoted: quotes(p)})
 		default:
 			return nil, fmt.Errorf("%w: image part without data or key", ErrUnsupportedContent)
 		}
@@ -91,8 +96,9 @@ func imagesOf(m *msg.Message) ([]domain.ImageInput, error) {
 	return out, nil
 }
 
-// checkImages applies the admission image limits to m and checks each
-// stored key's access; it returns how many images m carries.
+// checkImages applies the admission image limits to m, checks each stored key's
+// access, and probes newly submitted (non-quoted) images for format validity
+// and pixel bounds (deduplicated per key within the request).
 func (a *Admission) checkImages(ctx context.Context, owner kernel.OwnerID, m *msg.Message) (int, error) {
 	images, err := imagesOf(m)
 	if err != nil || len(images) == 0 {
@@ -111,7 +117,45 @@ func (a *Admission) checkImages(ctx context.Context, owner kernel.OwnerID, m *ms
 			return len(images), domain.ErrImageKeyForbidden
 		}
 	}
+	probed := make(map[string]bool, len(keys))
+	for _, img := range images {
+		if img.Quoted {
+			continue
+		}
+		switch img.Source {
+		case domain.ImageKey:
+			k := strings.TrimSpace(img.Key)
+			if probed[k] {
+				continue
+			}
+			probed[k] = true
+			if _, err := a.keys.ProbeImage(ctx, owner, k); err != nil {
+				return len(images), mapProbeError(err)
+			}
+		case domain.ImageBinary:
+			raw, _, err := domain.DecodeImage(img.Data, img.MIME)
+			if err != nil {
+				return len(images), err
+			}
+			if _, err := filesapp.ProbeImageBytes(raw); err != nil {
+				return len(images), mapProbeError(err)
+			}
+		}
+	}
 	return len(images), nil
+}
+
+func mapProbeError(err error) error {
+	switch {
+	case errors.Is(err, filesdomain.ErrImagePixelsTooLarge):
+		return fmt.Errorf("%w: %w", domain.ErrImagePixelsTooLarge, err)
+	case errors.Is(err, filesdomain.ErrImageDecode), errors.Is(err, filesdomain.ErrMediaUnsupported):
+		return fmt.Errorf("%w: %w", domain.ErrImageCorrupt, err)
+	case errors.Is(err, filesdomain.ErrForbiddenKey):
+		return domain.ErrImageKeyForbidden
+	default:
+		return err
+	}
 }
 
 // checked is a config as admission checked it: its run config, with the

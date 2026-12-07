@@ -39,6 +39,7 @@ entry/failure_kind_15	{"type":{"kind":"failure","v":1},"body":{"run":"r1","kind"
 entry/failure_kind_16	{"type":{"kind":"failure","v":1},"body":{"run":"r1","kind":"machine_disconnected"}}
 entry/failure_kind_17	{"type":{"kind":"failure","v":1},"body":{"run":"r1","kind":"thinking_signature_invalid"}}
 entry/failure_kind_18	{"type":{"kind":"failure","v":1},"body":{"run":"r1","kind":"subagent_capacity"}}
+entry/failure_kind_19	{"type":{"kind":"failure","v":1},"body":{"run":"r1","kind":"image_undeliverable"}}
 fact/branch_forked	{"type":{"kind":"branch_forked","v":1},"body":{"owner":"o","tree":"t","branch":"b1","parent":"b0","at":{"branch":"b0","seq":3},"kind":"user","origin":"user","run":"r"}}
 fact/branch_forked_root	{"type":{"kind":"branch_forked","v":1},"body":{"owner":"o","tree":"t","branch":"b0","kind":"user","origin":"import"}}
 fact/message_committed	{"type":{"kind":"message_committed","v":1},"body":{"tree":"t","branch":"b","from":2,"to":3,"nodes":[{"node":"n1","role":"user","run":"r","visible":true,"preview":"hi"},{"node":"n2","role":"tool"}],"sources":["s1"]}}

@@ -145,13 +145,17 @@ func (a *attempt) summarize(ctx context.Context, cut int) (string, error) {
 		Cut:       cut,
 		Mode:      a.spec.Config.Mode,
 	})
+	a.mu.Unlock()
+	if err != nil {
+		return "", fmt.Errorf("compile summary context: %w", err)
+	}
+	a.warmImageSizes(ctx, &plan)
+	a.mu.Lock()
 	var msgs []*schema.Message
+	var base []*schema.Message
+	base, _, err = a.materializeWith(&plan, b.LinksImages, true)
 	if err == nil {
-		var base []*schema.Message
-		base, _, err = a.materialize(&plan, b.LinksImages)
-		if err == nil {
-			msgs = append(base, schema.UserMessage(domain.CompactionPrompt))
-		}
+		msgs = append(base, schema.UserMessage(domain.CompactionPrompt))
 	}
 	budget := a.view.Budget()
 	a.mu.Unlock()

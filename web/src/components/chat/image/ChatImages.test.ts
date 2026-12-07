@@ -90,11 +90,12 @@ describe('ChatImages', () => {
     expect(wrapper.findAll('[data-testid="chat-image-skeleton"]')).toHaveLength(0)
   })
 
-  it('words the count of history images left out as too large to inline', () => {
+  it('words the count of history images omitted for size limits', () => {
     wrapper = mount(ChatImages, { props: { items: [], imageGen: { oversized_count: 2 } } })
-    expect(wrapper.get('[data-testid="chat-image-notice"]').text()).toBe(
-      '2 张原图超过 10 MiB，已按引用发送'
-    )
+    const notice = wrapper.get('[data-testid="chat-image-notice"]').text()
+    expect(notice).toBe('本轮有 2 张历史图片因大小限制未发送给模型')
+    expect(notice).not.toContain('10 MiB')
+    expect(notice).not.toContain('引用')
   })
 
   it('shows neutral shortfall copy when fewer images return than requested', () => {

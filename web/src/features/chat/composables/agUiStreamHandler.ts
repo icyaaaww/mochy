@@ -939,8 +939,10 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
         }
         const errored = activeMsg
         errored.status = 'error'
+        const errorMessage =
+          event.message || (event.code === 'image_undeliverable' ? '图片无法发送给模型' : '')
         // The reply's line already says the request failed: the error as the server wrote it.
-        errored.errorText = event.message
+        errored.errorText = errorMessage
         // A run that ends in error shows it as its trouble's last attempt, on the
         // row the error is on; how it stopped is what run_stopped said, if anything.
         const last = stoppedTroubleOf(trouble, runStop)
@@ -949,7 +951,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
             ...last,
             attempts: [
               ...last.attempts,
-              { at: Date.now(), channel: last.channel, error: event.message },
+              { at: Date.now(), channel: last.channel, error: errorMessage },
             ],
           },
           errored

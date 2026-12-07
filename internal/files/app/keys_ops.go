@@ -98,10 +98,77 @@ func (k *Keys) Allowed(ctx context.Context, owner kernel.OwnerID, key string) (b
 	return err == nil, err
 }
 
-// Read inlines the owner's image key at the model boundary, within
-// MaxInlineBytes.
+// Read reads the owner's attachment key whole, within MaxInlineBytes. Used for
+// non-image files (such as file parts) that must not enter image decoding.
 func (k *Keys) Read(ctx context.Context, owner kernel.OwnerID, key string) ([]byte, string, error) {
 	return k.ReadBounded(ctx, owner, key, MaxInlineBytes)
+}
+
+// ReadForInline reads an owner's image attachment for inline model delivery,
+// fitting it within maxBytes when it exceeds passthrough bounds and is at most
+// domain.MaxFitSourceBytes. Pure-image reference calls (pureImage=true) use
+// PureImageFitLimits so model byte caps apply without chat's 8000px/3072^2
+// caps. Returned MIME is the actual MIME of the fitted bytes. Fitted results
+// are cached in an in-process LRU keyed by (key, maxBytes, pureImage).
+func (k *Keys) ReadForInline(ctx context.Context, owner kernel.OwnerID, key string, maxBytes int64, pureImage bool) ([]byte, string, error) {
+	if maxBytes <= 0 {
+		if pureImage {
+			maxBytes = domain.MaxInlineBytes
+		} else {
+			maxBytes = domain.MaxInlineFitBytes
+		}
+	}
+	m, err := k.access(ctx, owner, key)
+	if err != nil {
+		return nil, "", forbidden(err)
+	}
+	if m.Size > domain.MaxFitSourceBytes {
+		return nil, "", &domain.ImageTooLargeError{Size: m.Size, Limit: domain.MaxFitSourceBytes}
+	}
+	ck := inlineCacheKey{key: key, maxBytes: maxBytes, pureImage: pureImage}
+	if data, mime, ok := k.fitCache.get(ck); ok {
+		return data, mime, nil
+	}
+	rc, info, err := openInfo(ctx, k.blobs, key, 0, blob.Whole.Length, k.cfg.policy.ReadDeadline)
+	if err != nil {
+		return nil, "", forbidden(err)
+	}
+	if info.Size > domain.MaxFitSourceBytes {
+		_ = rc.Close()
+		return nil, "", &domain.ImageTooLargeError{Size: info.Size, Limit: domain.MaxFitSourceBytes}
+	}
+	raw, err := io.ReadAll(io.LimitReader(rc, domain.MaxFitSourceBytes+1))
+	_ = rc.Close()
+	if err != nil {
+		return nil, "", err
+	}
+	if int64(len(raw)) > domain.MaxFitSourceBytes {
+		return nil, "", &domain.ImageTooLargeError{Size: 0, Limit: domain.MaxFitSourceBytes}
+	}
+	limits := InlineFitLimits(maxBytes)
+	if pureImage {
+		limits = PureImageFitLimits(maxBytes)
+	}
+	fitted, err := FitImage(ctx, raw, limits)
+	if err != nil {
+		return nil, "", err
+	}
+	k.fitCache.put(ck, fitted.Data, fitted.MIME)
+	return fitted.Data, fitted.MIME, nil
+}
+
+// ProbeImage opens the owner's image attachment as a stream and verifies its
+// header format and pixel count without cutting at a fixed small prefix.
+func (k *Keys) ProbeImage(ctx context.Context, owner kernel.OwnerID, key string) (ImageProbe, error) {
+	if _, err := k.access(ctx, owner, key); err != nil {
+		return ImageProbe{}, forbidden(err)
+	}
+	rc, _, err := openInfo(ctx, k.blobs, key, 0, blob.Whole.Length, k.cfg.policy.ReadDeadline)
+	if err != nil {
+		return ImageProbe{}, forbidden(err)
+	}
+	defer rc.Close()
+	return ProbeImageStream(rc)
 }
 
 // ReadBounded reads the owner's image key whole; one over limit bytes is
@@ -151,20 +218,20 @@ func (k *Keys) HistoryBytesBounded(ctx context.Context, owner kernel.OwnerID, ke
 }
 
 // Stat is the size and media type of the owner's attachment key without
-// reading it whole: a recorded object's from its row, an unrecorded legacy
-// key's from its blob, sniffed from the blob's first bytes when the blob
-// names no type.
+// reading its bytes: verifies the underlying blob exists (so a deleted blob
+// whose DB row still exists is reported missing), then serves metadata from
+// the DB row or falls back to blob stat + header sniff for legacy keys.
 func (k *Keys) Stat(ctx context.Context, owner kernel.OwnerID, key string) (ObjectMeta, error) {
 	m, err := k.access(ctx, owner, key)
 	if err != nil {
 		return ObjectMeta{}, forbidden(err)
 	}
-	if m.ID != "" {
-		return m, nil
-	}
 	info, err := k.blobs.Stat(ctx, key)
 	if err != nil {
 		return ObjectMeta{}, err
+	}
+	if m.ID != "" {
+		return m, nil
 	}
 	m = ObjectMeta{Key: key, MediaType: info.ContentType, Size: info.Size}
 	if m.MediaType == "" {

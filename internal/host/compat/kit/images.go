@@ -150,6 +150,8 @@ var imageCodes = []struct {
 	{err: rundomain.ErrImageMIME, code: "binary_mime_unsupported"},
 	{err: rundomain.ErrImageEmpty, code: "binary_data_empty"},
 	{err: rundomain.ErrImageDecode, code: "binary_decode_failed"},
+	{err: rundomain.ErrImageCorrupt, code: "image_corrupt"},
+	{err: rundomain.ErrImagePixelsTooLarge, code: "image_pixels_too_large"},
 	{err: rundomain.ErrImageFormat, code: CodeInvalidContent, strip: true},
 	{err: rundomain.ErrImageKeyForbidden, code: CodeForbidden},
 	{err: rundomain.ErrModelImageUnsupported, code: "model_image_unsupported", strip: true},

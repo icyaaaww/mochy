@@ -426,11 +426,15 @@ func TestProjectVisionChatBudgetFoldsOnlyHistory(t *testing.T) {
 		{"image count", 18, 100 << 10, 2, 100 << 10, VisionBatchFold},
 		// 5 x 3 MiB is 20 MiB of base64, over the payload budget.
 		{"history payload", 5, 3 << 20, 0, 0, 5},
-		// Two 5 MiB photos leave room for the newest 4 of 12 300 KiB images.
-		{"shared payload", 12, 300 << 10, 2, 5 << 20, VisionBatchFold},
-		// Three 5 MiB photos exceed the budget alone: every batch folds and
-		// the round still goes out with all three.
-		{"current turn alone over payload", 10, 100 << 10, 3, 5 << 20, 10},
+		// Three 5 MiB inline photos (fitted to 3.5 MiB each, ~14 MiB base64)
+		// leave room for the newest 4 of 12 300 KiB images.
+		{"shared payload", 12, 300 << 10, 3, 5 << 20, VisionBatchFold},
+		// Four 5 MiB inline photos (~18.7 MiB base64 after fitting) exceed the
+		// budget alone: every batch folds and the round still goes out with all four.
+		{"current turn alone over payload", 10, 100 << 10, 4, 5 << 20, 10},
+		// A 21.8 MiB historical image on an inline channel is estimated at
+		// b64(min(raw, 3.5 MiB)) (~4.67 MiB) and stays within the 16 MiB budget.
+		{"21.8 MiB history fits inline budget", 1, 22_858_956, 0, 0, 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -472,11 +476,11 @@ func TestProjectVisionChatOversizedSingleImage(t *testing.T) {
 		}},
 	}
 	sizes := map[string]int64{
-		"u/o1/huge.png":  11 << 20, // over the 10 MiB inline limit
+		"u/o1/huge.png":  33 << 20, // over the 32 MiB MaxFitSourceBytes limit
 		"u/o1/small.png": 500 << 10,
 	}
 
-	// Without public URLs the historical image degrades to an explanatory ref.
+	// Without public URLs the historical image over 32 MiB degrades to an explanatory note.
 	inlineRes := ProjectContextImages(ImageProjectionInput{
 		Mode:       ProjectVisionChat,
 		CurrentRun: "r3",
@@ -489,14 +493,18 @@ func TestProjectVisionChatOversizedSingleImage(t *testing.T) {
 	}
 	if !inlineRes.Entries[0].Modified || len(imagePartsOf(inlineRes.Entries[0].Node)) != 0 ||
 		!strings.Contains(textOf(inlineRes.Entries[0].Node), "attachment:/a_big/0") ||
-		!strings.Contains(textOf(inlineRes.Entries[0].Node), "10 MiB") {
-		t.Fatalf("oversized image should degrade gracefully: %+v", inlineRes.Entries[0])
+		!strings.Contains(textOf(inlineRes.Entries[0].Node), "32 MiB") ||
+		strings.Contains(textOf(inlineRes.Entries[0].Node), "10 MiB") ||
+		strings.Contains(textOf(inlineRes.Entries[0].Node), "Read(") {
+		t.Fatalf("oversized image should degrade gracefully without 10 MiB / Read wording: %+v", inlineRes.Entries[0])
 	}
 	if inlineRes.Entries[1].Modified {
 		t.Fatalf("normal-sized image must stay unmodified")
 	}
 
-	// A model that takes links gets the same image by URL, untouched.
+	// A model that takes links skips Step A's oversized degradation and keeps
+	// the historical image part (OversizedCount == 0, Step C budgets capped at
+	// MaxInlineFitBytes so deliverable history images are not folded).
 	pubRes := ProjectContextImages(ImageProjectionInput{
 		Mode:        ProjectVisionChat,
 		CurrentRun:  "r3",
@@ -505,8 +513,9 @@ func TestProjectVisionChatOversizedSingleImage(t *testing.T) {
 		Body:        shownOf(nodes),
 		ImageSizes:  sizes,
 	})
-	if pubRes.OversizedCount != 0 || pubRes.Entries[0].Modified {
-		t.Fatalf("a model that links images should not lose the oversized one: count=%d mod=%v", pubRes.OversizedCount, pubRes.Entries[0].Modified)
+	if pubRes.OversizedCount != 0 || len(imagePartsOf(projectedNode(nodes, pubRes.Entries[0]))) != 1 {
+		t.Fatalf("a model that links images must keep the historical image: count=%d entry=%+v",
+			pubRes.OversizedCount, pubRes.Entries[0])
 	}
 
 	// A current-turn photo over the limit goes out as sent, adding no notice
@@ -520,7 +529,7 @@ func TestProjectVisionChatOversizedSingleImage(t *testing.T) {
 		CurrentRun: "r3",
 		Entries:    timeline(photoNodes...),
 		Body:       shownOf(photoNodes),
-		ImageSizes: map[string]int64{"u/o1/huge.png": 11 << 20, "u/o1/photo.jpg": 12 << 20},
+		ImageSizes: map[string]int64{"u/o1/huge.png": 33 << 20, "u/o1/photo.jpg": 34 << 20},
 	})
 	if photoRes.Err != nil || photoRes.OversizedCount != 1 || !photoRes.Entries[0].Modified ||
 		len(imagePartsOf(projectedNode(photoNodes, photoRes.Entries[1]))) != 1 {
@@ -528,7 +537,7 @@ func TestProjectVisionChatOversizedSingleImage(t *testing.T) {
 			photoRes.Err, photoRes.OversizedCount, photoRes.Entries)
 	}
 
-	// Tool images always inline, so one over the limit degrades even with
+	// Tool images always inline, so one over 32 MiB degrades even with
 	// public URLs.
 	toolNodes := []wire.Node{
 		{ID: "t_big", Role: wire.RoleTool, Origin: wire.Origin{Run: "r1"}, Parts: wire.Parts{
@@ -543,9 +552,37 @@ func TestProjectVisionChatOversizedSingleImage(t *testing.T) {
 		LinksImages: true,
 		Entries:     timeline(toolNodes...),
 		Body:        shownOf(toolNodes),
-		ImageSizes:  map[string]int64{"u/o1/tool_big.png": 11 << 20},
+		ImageSizes:  map[string]int64{"u/o1/tool_big.png": 33 << 20},
 	})
 	if toolRes.OversizedCount != 1 || !toolRes.Entries[0].Modified {
 		t.Fatalf("oversized tool image degrades even when the model links images: %+v", toolRes)
+	}
+
+	// Missing historical image degrades without inflating OversizedCount, and
+	// compaction (CurrentRun not in sliced Body) degrades the last historical
+	// user node instead of treating it as the current turn.
+	compactNodes := []wire.Node{
+		{ID: "u_old", Role: wire.RoleUser, Origin: wire.Origin{Run: "r1"}, Parts: wire.Parts{
+			wire.Text{Text: "old"},
+			wire.Image{Key: "u/o1/gone.png", Mime: "image/png"},
+		}},
+	}
+	compactRes := ProjectContextImages(ImageProjectionInput{
+		Mode:          ProjectVisionChat,
+		CurrentRun:    "r2",
+		Entries:       timeline(compactNodes...),
+		Body:          shownOf(compactNodes),
+		MissingImages: map[string]bool{"u/o1/gone.png": true},
+	})
+	if compactRes.OversizedCount != 0 || !compactRes.Entries[0].Modified || len(imagePartsOf(compactRes.Entries[0].Node)) != 0 {
+		t.Fatalf("missing historical image in compaction should degrade with OversizedCount=0: %+v", compactRes)
+	}
+
+	// Exact 32 MiB padded base64 must not round up to 32 MiB + 1.
+	const exact32MiB int64 = 32 << 20
+	exact32B64Len := ((exact32MiB + 2) / 3) * 4
+	exact32Padded := strings.Repeat("A", int(exact32B64Len)-1) + "="
+	if got := base64RawLen(exact32Padded); got != exact32MiB {
+		t.Fatalf("base64RawLen(exact 32 MiB padded) = %d, want %d", got, exact32MiB)
 	}
 }

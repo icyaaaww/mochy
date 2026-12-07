@@ -225,7 +225,7 @@ const partialFailureNotice = computed(() => {
   const meta = props.imageGen
   if (!meta) return ''
   if (meta.oversized_count) {
-    return `${meta.oversized_count} 张原图超过 10 MiB，已按引用发送`
+    return `本轮有 ${meta.oversized_count} 张历史图片因大小限制未发送给模型`
   }
   const requested = meta.requested_count ?? props.generatingParams?.n
   if (!props.isStreaming && requested && requested > 1 && generated.value < requested) {

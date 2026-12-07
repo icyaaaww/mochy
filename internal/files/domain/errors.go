@@ -36,6 +36,12 @@ var (
 	ErrVersionConflict = errors.New("files: version conflict")
 	// ErrMediaUnsupported: a chat image is not png, jpeg, webp or gif.
 	ErrMediaUnsupported = errors.New("files: media type not supported")
+	// ErrImageDecode: image bytes cannot be parsed or decoded as a supported image.
+	ErrImageDecode = errors.New("files: cannot decode image")
+	// ErrImagePixelsTooLarge: image dimensions exceed MaxDecodePixels.
+	ErrImagePixelsTooLarge = errors.New("files: image dimensions exceed decode limit")
+	// ErrImageIncompressible: image cannot be compressed within the byte budget.
+	ErrImageIncompressible = errors.New("files: image cannot be compressed within limit")
 	// ErrGrantOverlap: two grant prefixes overlap.
 	ErrGrantOverlap = errors.New("files: grant prefixes overlap")
 )
