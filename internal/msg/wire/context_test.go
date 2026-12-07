@@ -262,3 +262,40 @@ func TestForkMemoryMaintenanceAndHostScopeRoundTrip(t *testing.T) {
 		t.Fatalf("epoch roundtrip = %#v, want %#v", backEp, ep)
 	}
 }
+
+func TestSkillNoticeHelpers(t *testing.T) {
+	if _, _, _, ok := SkillChangesOf(ContextDelta{DisableTools: []string{"Bash"}}); ok {
+		t.Fatal("non-skill delta should report ok=false")
+	}
+	removed := []string{"zeta", "delta"}
+	added, updated, gotRemoved, ok := SkillChangesOf(ContextDelta{
+		SkillsAdded:   []SkillSummary{{Name: "b"}, {Name: "a"}},
+		SkillsUpdated: []SkillSummary{{Name: "d"}, {Name: "c"}},
+		SkillsRemoved: removed,
+	})
+	if !ok || !reflect.DeepEqual(added, []string{"a", "b"}) ||
+		!reflect.DeepEqual(updated, []string{"c", "d"}) ||
+		!reflect.DeepEqual(gotRemoved, []string{"delta", "zeta"}) {
+		t.Fatalf("SkillChangesOf = (%v, %v, %v, %v)", added, updated, gotRemoved, ok)
+	}
+	if removed[0] != "zeta" {
+		t.Fatalf("SkillChangesOf mutated caller slice: %v", removed)
+	}
+
+	if got := ContextFrozenText(ContextDeltaEntry{Text: "native delta"}); got != "native delta" {
+		t.Fatalf("native ContextFrozenText = %q", got)
+	}
+	if got := ContextFrozenText(Node{Role: RoleInjection, Parts: Parts{Text{Text: "a"}, Image{Key: "k"}, Text{Text: "b"}}}); got != "ab" {
+		t.Fatalf("legacy ContextFrozenText = %q", got)
+	}
+	if got := ContextFrozenText(Segment{Summary: "ignored"}); got != "" {
+		t.Fatalf("segment ContextFrozenText = %q, want empty", got)
+	}
+
+	if !IsNoticeAnchor(RoleUser) || !IsNoticeAnchor(RoleAssistant) || IsNoticeAnchor(RoleTool) || IsNoticeAnchor(RoleInjection) {
+		t.Fatal("IsNoticeAnchor mismatch")
+	}
+	if got := ContextNoticeID(NodeRef{Branch: "b1", Seq: 7}); got != "ctx:b1:7" {
+		t.Fatalf("ContextNoticeID = %q, want ctx:b1:7", got)
+	}
+}

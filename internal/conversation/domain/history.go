@@ -3,22 +3,40 @@ package domain
 import (
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
+// SkillUpdateNotice is a mid-conversation ContextDelta on the branch path that
+// added, updated, or removed skills, projected for display as a system notice.
+// AfterNo is the No of the nearest preceding visible non-tool message row on
+// the path (0 when none precedes it).
+type SkillUpdateNotice struct {
+	ID      string
+	AfterNo int64
+	At      time.Time
+	Added   []string
+	Updated []string
+	Removed []string
+	Text    string
+}
+
 // History is one branch's whole visible path, ancestors included, in path
 // order, with the sibling options computed over the tree. ContextStart is
 // the No of the first row after the branch's segment in effect, the first
 // message the model still sees raw (old ContextStart); 0 when there is
-// none. InstructionsHash is the hex sha256 of the effective system
+// none. ContextSummary is the raw summary of that active segment, empty when
+// ContextStart is 0. InstructionsHash is the hex sha256 of the effective system
 // instructions folded from the latest ContextEpoch and subsequent
 // ContextDelta entries on the path, or empty when the branch has no Epoch.
 type History struct {
 	Rows             []Row
 	ContextStart     int64
+	ContextSummary   string
 	InstructionsHash string
+	ContextNotices   []SkillUpdateNotice
 }
 
 // BranchHistory is the history of b. logs[p] holds, for each prefix p of
@@ -44,9 +62,11 @@ func BranchHistory(m TreeMap, logs map[kernel.BranchID][]LogEntry, idx []IndexNo
 	path := x.paths[b]
 	bodies := map[NodeRef]bodyNode{}
 	var (
-		hasEpoch  bool
-		instrHash string
-		seg       *wire.Segment
+		hasEpoch     bool
+		instrHash    string
+		seg          *wire.Segment
+		lastAnchorNo int64
+		notices      []SkillUpdateNotice
 	)
 	for i, pr := range path {
 		es := logs[pr.Branch]
@@ -58,9 +78,13 @@ func BranchHistory(m TreeMap, logs map[kernel.BranchID][]LogEntry, idx []IndexNo
 			if err != nil {
 				return History{}, err
 			}
+			ref := NodeRef{Branch: pr.Branch, Seq: le.Seq}
 			switch e := e.(type) {
 			case wire.Node:
-				bodies[NodeRef{Branch: pr.Branch, Seq: le.Seq}] = bodyNode{no: le.No, at: le.At, node: e}
+				bodies[ref] = bodyNode{no: le.No, at: le.At, node: e}
+				if wire.IsNoticeAnchor(e.Role) {
+					lastAnchorNo = le.No
+				}
 				if e.Superseded {
 					continue
 				}
@@ -76,6 +100,19 @@ func BranchHistory(m TreeMap, logs map[kernel.BranchID][]LogEntry, idx []IndexNo
 			} else if hasEpoch {
 				if h, set := wire.EntryInstructionsHash(e); set {
 					instrHash = h
+				}
+			}
+			if d, ok := wire.ContextDeltaOf(e); ok {
+				if added, updated, removed, hasSkills := wire.SkillChangesOf(d); hasSkills {
+					notices = append(notices, SkillUpdateNotice{
+						ID:      wire.ContextNoticeID(ref),
+						AfterNo: lastAnchorNo,
+						At:      le.At,
+						Added:   added,
+						Updated: updated,
+						Removed: removed,
+						Text:    wire.ContextFrozenText(e),
+					})
 				}
 			}
 		}
@@ -95,6 +132,7 @@ func BranchHistory(m TreeMap, logs map[kernel.BranchID][]LogEntry, idx []IndexNo
 		return oa.Compare(oc)
 	})
 	h.InstructionsHash = instrHash
+	h.ContextNotices = notices
 	if seg == nil {
 		return h, nil
 	}
@@ -105,6 +143,7 @@ func BranchHistory(m TreeMap, logs map[kernel.BranchID][]LogEntry, idx []IndexNo
 	for _, row := range h.Rows {
 		if o, _ := path.Ord(row.Ref); o.Compare(upTo) > 0 {
 			h.ContextStart = row.No
+			h.ContextSummary = seg.Summary
 			break
 		}
 	}

@@ -46,10 +46,8 @@ import { followLayout, holdFollow } from '@/shared/motion/followLayout'
 import { layoutSpring } from '@/shared/motion/tokens'
 import { useFloatingDock } from './useFloatingDock'
 import ChatInput from './ChatInput.vue'
-import ChatHeaderNotice, {
-  type ChatHeaderNoticeItem,
-  type HeaderNotice,
-} from './notice/ChatHeaderNotice.vue'
+import ChatHeaderNotice, { type HeaderNotice } from './notice/ChatHeaderNotice.vue'
+import { useChatHeaderBanner } from './notice/useChatHeaderBanner'
 import QueuedTurns from './QueuedTurns.vue'
 import DraftRouteHint from './DraftRouteHint.vue'
 import EmptyGreeting from './emptyScreen/EmptyGreeting.vue'
@@ -57,7 +55,7 @@ import EmptyWatermark from './emptyScreen/EmptyWatermark.vue'
 import type { NextRoute } from '@/features/provider'
 import { useDraftHandoff, useQueuedHandoff } from './useQueuedHandoff'
 import RunActivity from './RunActivity.vue'
-import { revealCompactionDivider } from './compactionDividerMotion'
+import { useCompactionDividerState } from './compaction/useCompactionDividerState'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { goesOnAs, heldOn, shownOn, type Shown } from '@/features/chat/shownKey'
 import { conversationDisplayMessages } from '@/features/chat/utils/conversationDisplayMessages'
@@ -475,6 +473,7 @@ watch(
       newMessages.value.clear()
       awaitingEntry.clear()
       liveSources.clear()
+      compaction.reset()
       stallPill.release()
       const entering = isInitialLoad.value || oldLen === 0 || previousScope.value !== currentScope
       previousScope.value = currentScope
@@ -495,6 +494,7 @@ watch(
       newMessages.value.clear()
       awaitingEntry.clear()
       liveSources.clear()
+      compaction.reset()
       stallPill.release()
       nextTick(() => forceToBottom()) // 落底并跟随到内容布局稳定
       return
@@ -602,7 +602,8 @@ const followedByTool = (messages: Message[], idx: number) => {
     next?.role === 'assistant' &&
     !!next.tool_calls?.length &&
     !next.reasoning_content?.trim() &&
-    !next.compactedAbove
+    !next.compactedAbove &&
+    !compaction.isCompactingBoundary(next)
   )
 }
 const isAssistantRunEnd = (idx: number) =>
@@ -711,10 +712,6 @@ const enterMessage = (el: Element) => {
   queuedHandoff.play(el as HTMLElement)
   openRow(el)
 }
-const enterCompactionDivider = (el: Element) => {
-  openRow(el)
-  revealCompactionDivider(el)
-}
 // Only the first source opens from stall dots; merged sources join the existing row.
 const opensFromPill = (msg: Message) =>
   newMessages.value.get(toRaw(displaySources(msg).members[0]!)) === 'pill'
@@ -731,8 +728,25 @@ const animatesLiveRow = (msg: Message) =>
   isNewMessage(msg) && !entersWithBatch(msg) && !showSharePreview.value
 
 const superseded = computed(() => supersededInterrupted(props.messages))
+const compaction = useCompactionDividerState({
+  messages: toRef(props, 'messages'),
+  runTiming,
+  canAnimate: () =>
+    !isInitialLoad.value &&
+    !props.historyLoading &&
+    !replayHeld.value &&
+    !showSharePreview.value &&
+    sequenceScope.value === scope.value,
+  showSharePreview: computed(() => showSharePreview.value),
+})
 const groupedRows = computed(() =>
-  conversationDisplayMessages(props.messages, mergeToolCalls.value, superseded.value, keyOf)
+  conversationDisplayMessages(
+    props.messages,
+    mergeToolCalls.value,
+    superseded.value,
+    keyOf,
+    compaction.compactingTarget.value
+  )
 )
 const displayMessages = computed(() =>
   groupedRows.value.filter((message) => displaySources(message).members.some(sequence.visible))
@@ -1061,7 +1075,7 @@ const stallBlocked = computed(() => {
   const hint = retryHintMessage.value
   return (
     (!!hint && !keepsWaitingDots(hint)) ||
-    runTiming.value?.phase === 'compacting' ||
+    compaction.isCompacting.value ||
     isPureImageRunActive.value ||
     awaitingUser.value
   )
@@ -1308,49 +1322,11 @@ const titleAvatars = computed(() =>
 
 // A message's menu (right click, long press, the menu key): what its buttons used to do.
 const messageMenu = shallowRef<MessageMenuRequest | null>(null)
-// Transient notices (copy feedback, quote confirmations, map-load errors) share the top
-// header pill; the latest notice wins and clears after its timeout.
-const transientNotice = ref<ChatHeaderNoticeItem | null>(null)
-let transientNoticeTimer: ReturnType<typeof setTimeout> | undefined
-function clearNotice() {
-  clearTimeout(transientNoticeTimer)
-  transientNoticeTimer = undefined
-  transientNotice.value = null
-}
-function showNotice(notice: ChatHeaderNoticeItem, durationMs = 2000) {
-  clearTimeout(transientNoticeTimer)
-  transientNotice.value = notice
-  transientNoticeTimer = setTimeout(() => {
-    transientNotice.value = null
-  }, durationMs)
-}
-const showCopyResult = (result: 'copied' | 'failed') =>
-  showNotice(
-    {
-      key: result,
-      kind: result === 'copied' ? 'success' : 'error',
-      message: result === 'copied' ? '已复制' : '复制失败',
-      testId: 'message-copy-result',
-    },
-    1500
-  )
-onUnmounted(() => clearTimeout(transientNoticeTimer))
-// Single top capsule under the title bar, prioritized: transient feedback > outage > persistent notice.
-const headerBannerNotice = computed<ChatHeaderNoticeItem | null>(() => {
-  if (transientNotice.value) {
-    return transientNotice.value
-  }
-  if (isOffline.value || stopHeldUp.value) {
-    return {
-      key: 'connection',
-      kind: 'connection',
-      message: stopHeldUp.value ? '正在等待服务恢复并确认停止…' : '网络已断开，请检查网络连接',
-    }
-  }
-  if (props.headerNotice && !showSharePreview.value) {
-    return props.headerNotice
-  }
-  return null
+const { headerBannerNotice, showNotice, clearNotice, showCopyResult } = useChatHeaderBanner({
+  isOffline,
+  stopHeldUp,
+  showSharePreview,
+  headerNotice: toRef(props, 'headerNotice'),
 })
 const closeMessageMenu = () => {
   messageMenu.value = null
@@ -1637,9 +1613,13 @@ const chooseMenuAction = (action: MessageMenuAction) => {
                       "
                       :from-pill="opensFromDots(row.msg)"
                       :hold-room="draftHandoff.roomOf(row.msg)"
+                      :hide-waiting-dots="
+                        compaction.isCompacting.value && row.msg.status === 'streaming'
+                      "
+                      :divider-state="compaction.dividerStateOf(row.msg)"
+                      :animate-divider="compaction.animatesDivider(row.msg)"
                       @toggle-superseded="toggleSuperseded"
-                      @divider-before-enter="beforeOpenRow"
-                      @divider-enter="enterCompactionDivider"
+                      @divider-entered="compaction.finishDividerEnter(row.msg)"
                       @editor="holdEditingInput"
                       @confirm-edit="confirmEdit"
                       @cancel-edit="cancelEdit"

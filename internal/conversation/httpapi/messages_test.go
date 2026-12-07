@@ -72,16 +72,33 @@ type testRow struct {
 	Node         testNode      `json:"node"`
 }
 
+type testSkillChanges struct {
+	Added   []string `json:"added"`
+	Updated []string `json:"updated"`
+	Removed []string `json:"removed"`
+}
+
+type testContextNotice struct {
+	ID        string            `json:"id"`
+	Kind      string            `json:"kind"`
+	AfterNo   int64             `json:"after_no"`
+	CreatedAt string            `json:"created_at"`
+	Skills    *testSkillChanges `json:"skills"`
+	Text      string            `json:"text"`
+}
+
 type testBranchMessages struct {
-	BranchID     string            `json:"branch_id"`
-	TreeID       string            `json:"tree_id"`
-	Messages     []testRow         `json:"messages"`
-	ContextStart *testContextStart `json:"context_start"`
+	BranchID       string              `json:"branch_id"`
+	TreeID         string              `json:"tree_id"`
+	Messages       []testRow           `json:"messages"`
+	ContextStart   *testContextStart   `json:"context_start"`
+	ContextNotices []testContextNotice `json:"context_notices"`
 }
 
 type testContextStart struct {
-	No  int64  `json:"no"`
-	UID string `json:"uid"`
+	No      int64  `json:"no"`
+	UID     string `json:"uid"`
+	Summary string `json:"summary"`
 }
 
 type testTreeBranch struct {
@@ -227,15 +244,15 @@ func TestBranchMessagesShapeSiblingsAndContextStart(t *testing.T) {
 			t.Fatalf("assistant parts = %+v", a.Node.Parts)
 		}
 		// Segment ended at u1, so context_start is named assistant reply a1 (uid == "a1").
-		if got.ContextStart == nil || got.ContextStart.No != c1[1].No || got.ContextStart.UID != "a1" {
-			t.Fatalf("context_start = %+v, want no=%d uid='a1'", got.ContextStart, c1[1].No)
+		if got.ContextStart == nil || got.ContextStart.No != c1[1].No || got.ContextStart.UID != "a1" || got.ContextStart.Summary != "compacted" {
+			t.Fatalf("context_start = %+v, want no=%d uid='a1' summary='compacted'", got.ContextStart, c1[1].No)
 		}
 
 		// Segment ending at tr1 (closed) points context_start at the unnamed assistant reply (uid empty).
 		f.appendEntries("b1", wire.Segment{UpTo: c1[2].Ref, Summary: "compacted-2"})
 		rec = f.do("o1", http.MethodGet, "/branches/b1/messages", "")
 		got = decodeBody[testBranchMessages](t, rec)
-		if got.ContextStart == nil || got.ContextStart.No != got.Messages[3].No || got.ContextStart.UID != "" {
+		if got.ContextStart == nil || got.ContextStart.No != got.Messages[3].No || got.ContextStart.UID != "" || got.ContextStart.Summary != "compacted-2" {
 			t.Fatalf("unnamed reply context_start = %+v", got.ContextStart)
 		}
 
@@ -246,8 +263,8 @@ func TestBranchMessagesShapeSiblingsAndContextStart(t *testing.T) {
 		)
 		rec = f.do("o1", http.MethodGet, "/branches/b2/messages", "")
 		got = decodeBody[testBranchMessages](t, rec)
-		if got.ContextStart == nil || got.ContextStart.No != c2u[0].No || got.ContextStart.UID != "client-u2" {
-			t.Fatalf("user context_start = %+v, want no=%d uid='client-u2'", got.ContextStart, c2u[0].No)
+		if got.ContextStart == nil || got.ContextStart.No != c2u[0].No || got.ContextStart.UID != "client-u2" || got.ContextStart.Summary != "compacted-b2" {
+			t.Fatalf("user context_start = %+v, want no=%d uid='client-u2' summary='compacted-b2'", got.ContextStart, c2u[0].No)
 		}
 	})
 }
@@ -540,5 +557,65 @@ func TestMessageRowsCarryTheView(t *testing.T) {
 			t.Fatalf("tree branches = %d, want 1", len(tree.Branches))
 		}
 		check("tree", tree.Branches[0].Messages)
+	})
+}
+
+func TestBranchMessagesSkillNoticesAndSummaryOmitEmpty(t *testing.T) {
+	runMatrix(t, func(t *testing.T, db store.DB) {
+		f := newConvFixture(t, db, true, 100)
+		f.openTree("o1", "t1", "b1")
+
+		c1 := f.appendEntries("b1",
+			wire.Node{ID: "u1", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "hello"}}},
+			wire.Node{ID: "a1", Role: wire.RoleAssistant, Parts: wire.Parts{
+				wire.ToolCall{CallID: "c1", Name: "read", Args: "{}"},
+			}},
+			wire.Node{ID: "tr1", Role: wire.RoleTool, Parts: wire.Parts{
+				wire.ToolResult{CallID: "c1", Name: "read", Status: wire.ToolOK, Content: "ok"},
+			}},
+		)
+
+		// Before any skill delta, context_notices is omitted from the JSON payload.
+		rec := f.do("o1", http.MethodGet, "/branches/b1/messages", "")
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"context_notices"`) {
+			t.Fatalf("expected omitted context_notices, got %d %s", rec.Code, rec.Body)
+		}
+
+		// Commit a skill-update ContextDeltaEntry plus an empty-summary Segment.
+		c2 := f.appendEntries("b1",
+			wire.ContextDeltaEntry{
+				ContextDelta: wire.ContextDelta{
+					SkillsAdded:   []wire.SkillSummary{{Name: "zeta"}, {Name: "alpha"}},
+					SkillsRemoved: []string{"old-skill"},
+				},
+				Text: "<system-reminder>\nskill changes\n</system-reminder>",
+			},
+			wire.Segment{UpTo: c1[0].Ref, Summary: ""},
+		)
+
+		rec = f.do("o1", http.MethodGet, "/branches/b1/messages", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body)
+		}
+		if strings.Contains(rec.Body.String(), `"summary"`) {
+			t.Fatalf("empty summary should be omitted: %s", rec.Body)
+		}
+		got := decodeBody[testBranchMessages](t, rec)
+		if len(got.ContextNotices) != 1 {
+			t.Fatalf("context_notices = %+v, want 1", got.ContextNotices)
+		}
+		n := got.ContextNotices[0]
+		wantID := "ctx:" + wire.FormatRef(c2[0].Ref)
+		if n.ID != wantID || n.Kind != "skill_update" || n.AfterNo != c1[1].No ||
+			n.Text != "<system-reminder>\nskill changes\n</system-reminder>" ||
+			n.Skills == nil ||
+			!reflect.DeepEqual(n.Skills.Added, []string{"alpha", "zeta"}) ||
+			len(n.Skills.Updated) != 0 ||
+			!reflect.DeepEqual(n.Skills.Removed, []string{"old-skill"}) {
+			t.Fatalf("notice = %+v (want id=%q after_no=%d)", n, wantID, c1[1].No)
+		}
+		if _, err := time.Parse(time.RFC3339Nano, n.CreatedAt); err != nil {
+			t.Fatalf("created_at %q invalid RFC3339: %v", n.CreatedAt, err)
+		}
 	})
 }

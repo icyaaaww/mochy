@@ -106,7 +106,7 @@ func (c *Writes) RecordResults(ctx context.Context, w Write, rs []ResultWrite) (
 		if err != nil {
 			return err
 		}
-		rec := Recorded{Head: head, Refs: refsOf(committed)}
+		rec := Recorded{Head: head, Refs: refsOf(committed), Nos: nosOf(committed)}
 		t.tx.OnCommit(func() { out = rec })
 		for _, r := range rs {
 			if err := c.effect(ctx, t, r); err != nil {

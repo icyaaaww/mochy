@@ -111,10 +111,18 @@ func refsOf(committed []wire.Committed) []wire.NodeRef {
 	return refs
 }
 
+func nosOf(committed []wire.Committed) []int64 {
+	nos := make([]int64, len(committed))
+	for i, cm := range committed {
+		nos[i] = cm.No
+	}
+	return nos
+}
+
 func pathEntriesOf(committed []wire.Committed) []wire.PathEntry {
 	entries := make([]wire.PathEntry, len(committed))
 	for i, cm := range committed {
-		entries[i] = wire.PathEntry{Ref: cm.Ref, Entry: cm.Entry}
+		entries[i] = wire.PathEntry{Ref: cm.Ref, No: cm.No, Entry: cm.Entry}
 	}
 	return entries
 }
@@ -256,7 +264,7 @@ func (c *Writes) CommitRound(ctx context.Context, w Write, r RoundWrite) (Commit
 			if err := t.taskChanged(ctx); err != nil {
 				return err
 			}
-			res := CommitResult{Head: h, Fallback: true, Refs: refsOf(committed)}
+			res := CommitResult{Head: h, Fallback: true, Refs: refsOf(committed), Nos: nosOf(committed)}
 			t.tx.OnCommit(func() {
 				out = res
 				stop = true
@@ -297,7 +305,7 @@ func (c *Writes) CommitRound(ctx context.Context, w Write, r RoundWrite) (Commit
 			return err
 		}
 		stopping := t.stopping
-		res := CommitResult{Head: h, Refs: refsOf(committed)}
+		res := CommitResult{Head: h, Refs: refsOf(committed), Nos: nosOf(committed)}
 		t.tx.OnCommit(func() {
 			out = res
 			stop = stopping

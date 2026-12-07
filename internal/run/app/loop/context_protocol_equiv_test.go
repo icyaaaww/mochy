@@ -162,7 +162,7 @@ func TestContextEntriesMaterializeIdenticallyAcrossProtocols(t *testing.T) {
 			byWire:    map[string]domain.CallKey{},
 		}
 		for _, pe := range v.entries {
-			if err := a.apply(pe.Ref, pe.Entry, nil); err != nil {
+			if err := a.apply(pe.Ref, pe.No, pe.Entry, nil); err != nil {
 				t.Fatalf("%s apply(%v): %v", v.name, pe.Ref, err)
 			}
 		}
@@ -333,7 +333,7 @@ func TestLegacyMultiPartAndEmptyTextInjectionPreserved(t *testing.T) {
 		byWire:    map[string]domain.CallKey{},
 	}
 	for seq, n := range []wire.Node{u, multi, emptyTextPart, zeroParts} {
-		if err := a.apply(ref(kernel.Seq(seq+2)), n, nil); err != nil {
+		if err := a.apply(ref(kernel.Seq(seq+2)), int64(seq+1), n, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

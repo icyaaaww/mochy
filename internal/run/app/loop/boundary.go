@@ -283,6 +283,9 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 		if d, ok := wire.ContextDeltaOf(res.Entry); res.Kind == domain.ReconcileEpoch || ok && d.SetInstructions != nil {
 			a.emitContextState(res.Folded.InstructionsHash)
 		}
+		if res.Kind == domain.ReconcileDelta {
+			a.emitSkillNotice(got.Entries)
+		}
 		a.mu.Unlock()
 	}
 

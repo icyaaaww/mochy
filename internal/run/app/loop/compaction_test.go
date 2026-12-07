@@ -129,9 +129,25 @@ func TestCompactionReportsProgress(t *testing.T) {
 			if keepIdx < 0 {
 				t.Fatalf("kept node %q not found in history", nodes[1].ID)
 			}
-			want := fmt.Sprintf(`result start start@{"message_id":%d,"message_uid":%q} done text`, hist.View.Entries[keepIdx].No, nodes[1].ID)
+			want := fmt.Sprintf(`result start start@{"message_id":%d,"message_uid":%q,"summary":"goal: big task"} done text`, hist.View.Entries[keepIdx].No, nodes[1].ID)
 			if got := steps(h); got != want {
 				t.Fatalf("trace %s\nwant  %s", got, want)
+			}
+			var started []runevent.CompactionStarted
+			for i, c := range h.mem.Chunks() {
+				if c.Event.Type == runevent.Custom && c.Event.Name == runevent.CompactionStartedName {
+					if i == 0 || h.mem.Chunks()[i-1].Event.Type != runevent.StepStarted || h.mem.Chunks()[i-1].Event.StepName != app.ContextCompaction {
+						t.Fatalf("compaction_started must immediately follow STEP_STARTED, got prev=%+v", h.mem.Chunks()[max(0, i-1)].Event)
+					}
+					var v runevent.CompactionStarted
+					if err := json.Unmarshal(c.Event.Value, &v); err != nil {
+						t.Fatal(err)
+					}
+					started = append(started, v)
+				}
+			}
+			if len(started) != 1 || started[0].MessageID != hist.View.Entries[keepIdx].No || started[0].UID != string(nodes[1].ID) {
+				t.Fatalf("compaction_started = %+v, want [{MessageID:%d UID:%q}]", started, hist.View.Entries[keepIdx].No, nodes[1].ID)
 			}
 		})
 		t.Run("failed", func(t *testing.T) {

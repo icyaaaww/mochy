@@ -46,6 +46,7 @@ type StreamStart struct {
 	Head        kernel.Seq
 	Recovered   *wire.Node
 	RecoveredAt wire.NodeRef
+	RecoveredNo int64
 }
 
 // Resume is what recovering an old generation's output needs: the run's
@@ -75,7 +76,7 @@ func (c *Writes) OpenStream(ctx context.Context, w Write, round int, r Resume) (
 			if err != nil {
 				return err
 			}
-			start.Head, start.RecoveredAt, kept = head, committed[0].Ref, n.ID
+			start.Head, start.RecoveredAt, start.RecoveredNo, kept = head, committed[0].Ref, committed[0].No, n.ID
 		}
 		if _, err := c.s.Exec.OpenAttemptIn(ctx, u, w.Exec, w.Ref.Lease, round, false, nil, kept); err != nil {
 			return err

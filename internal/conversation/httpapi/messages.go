@@ -13,12 +13,14 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/resourceuri"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 )
 
 type contextStartJSON struct {
-	No  int64  `json:"no"`
-	UID string `json:"uid,omitempty"`
+	No      int64  `json:"no"`
+	UID     string `json:"uid,omitempty"`
+	Summary string `json:"summary,omitempty"`
 }
 
 type siblingOptionJSON struct {
@@ -98,11 +100,12 @@ type rowJSON struct {
 }
 
 type branchMessagesJSON struct {
-	BranchID         kernel.BranchID   `json:"branch_id"`
-	TreeID           kernel.TreeID     `json:"tree_id"`
-	Messages         []rowJSON         `json:"messages"`
-	ContextStart     *contextStartJSON `json:"context_start"`
-	InstructionsHash string            `json:"instructions_hash,omitempty"`
+	BranchID         kernel.BranchID          `json:"branch_id"`
+	TreeID           kernel.TreeID            `json:"tree_id"`
+	Messages         []rowJSON                `json:"messages"`
+	ContextStart     *contextStartJSON        `json:"context_start"`
+	InstructionsHash string                   `json:"instructions_hash,omitempty"`
+	ContextNotices   []runevent.ContextNotice `json:"context_notices,omitempty"`
 }
 
 type treeBranchMessagesJSON struct {
@@ -154,7 +157,7 @@ func (h *handler) branchMessages(w http.ResponseWriter, r *http.Request) {
 	rows := h.encodeRows(r.Context(), o, hist.Rows)
 	var cs *contextStartJSON
 	if hist.ContextStart != 0 {
-		cs = &contextStartJSON{No: hist.ContextStart}
+		cs = &contextStartJSON{No: hist.ContextStart, Summary: hist.ContextSummary}
 		for _, row := range hist.Rows {
 			if row.No == hist.ContextStart {
 				cs.UID = wire.NodeUID(row.Node)
@@ -168,7 +171,30 @@ func (h *handler) branchMessages(w http.ResponseWriter, r *http.Request) {
 		Messages:         rows,
 		ContextStart:     cs,
 		InstructionsHash: hist.InstructionsHash,
+		ContextNotices:   encodeContextNotices(hist.ContextNotices),
 	})
+}
+
+func encodeContextNotices(ns []domain.SkillUpdateNotice) []runevent.ContextNotice {
+	if len(ns) == 0 {
+		return nil
+	}
+	out := make([]runevent.ContextNotice, len(ns))
+	for i, n := range ns {
+		out[i] = runevent.ContextNotice{
+			ID:        n.ID,
+			Kind:      runevent.ContextNoticeSkillUpdate,
+			AfterNo:   n.AfterNo,
+			CreatedAt: formatRowTime(n.At),
+			Skills: &runevent.SkillChanges{
+				Added:   n.Added,
+				Updated: n.Updated,
+				Removed: n.Removed,
+			},
+			Text: n.Text,
+		}
+	}
+	return out
 }
 
 // treeMessages serves GET /trees/{id}/messages: every live branch's visible

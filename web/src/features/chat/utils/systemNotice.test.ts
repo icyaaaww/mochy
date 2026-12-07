@@ -74,6 +74,22 @@ describe('systemNoticeLabel', () => {
   })
 
   it.each([
+    [{ added: ['sql', 'pdf'] }, '已新增 Skill：sql、pdf'],
+    [{ updated: ['deploy'] }, 'Skill 已更新：deploy'],
+    [{ removed: ['legacy'] }, '已移除 Skill：legacy'],
+    [
+      { added: ['sql'], updated: ['pdf'], removed: ['old'] },
+      'Skill 已变更：新增 sql；更新 pdf；移除 old',
+    ],
+    [{}, 'Skill 已更新'],
+  ])('labels a skill_update notice before generic notice fallback: %j', (changes, label) => {
+    const systemReminder = { type: 'skill_update' as const, ...changes }
+    expect(
+      systemNoticeLabel(notice('<system-reminder>raw</system-reminder>', { systemReminder }))
+    ).toBe(label)
+  })
+
+  it.each([
     ['completed', '后台任务已完成'],
     ['failed', '后台任务失败'],
     ['cancelled', '后台任务已取消'],

@@ -101,6 +101,7 @@ type startedMeta struct {
 	Agent       string
 	AgentName   string
 	Mode        string
+	Kind        string
 	Model       string
 	ImageParams *runevent.ImageParams
 	StartedAt   time.Time
@@ -115,6 +116,7 @@ type runStartedFrame struct {
 	AgentID         string                `json:"agentId,omitempty"`
 	AgentName       string                `json:"agentName,omitempty"`
 	Mode            string                `json:"mode,omitempty"`
+	RunKind         string                `json:"runKind,omitempty"`
 	Model           string                `json:"model,omitempty"`
 	ImageParams     *runevent.ImageParams `json:"imageParams,omitempty"`
 	StartedAt       time.Time             `json:"startedAt,omitzero"`
@@ -136,6 +138,7 @@ func (m startedMeta) event(p Plan) runStartedFrame {
 		RunID:           m.Run,
 		ExecID:          m.Exec,
 		Mode:            m.Mode,
+		RunKind:         m.Kind,
 		Model:           m.Model,
 		ImageParams:     m.ImageParams,
 		StartedAt:       m.StartedAt,
@@ -279,6 +282,7 @@ func (h *handler) startedOf(ctx context.Context, owner kernel.OwnerID, rv runapp
 		Run:       runID,
 		Exec:      string(rv.Exec),
 		Mode:      string(rv.Mode),
+		Kind:      string(rv.Kind),
 		StartedAt: rv.StartedAt,
 	}
 	if len(rv.Config.Body) == 0 {

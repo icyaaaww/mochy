@@ -1,7 +1,32 @@
 import type { WorkMode } from '@/features/agent/types'
 import type { ImageAttachment, LocalRunTiming, Message, QueuedInput } from '@/features/chat/types'
+import { isApiClientError } from '@/shared/api/errors'
 import { isPureImageModel, type ModelCapabilityLike } from '@/shared/models/imageCapabilities'
-import type { NativeAgentSelection, TurnInputContentPart } from '@/shared/types'
+import type { ContextStart, NativeAgentSelection, TurnInputContentPart } from '@/shared/types'
+
+export const isAbortLikeError = (error: unknown): boolean =>
+  (error instanceof Error && error.name === 'AbortError') ||
+  (isApiClientError(error) && error.kind === 'abort')
+
+// A dropped stream worth reconnecting: not a user abort, not a definitive server reply.
+export const isRetryableDrop = (error: unknown): boolean =>
+  !isAbortLikeError(error) && (isApiClientError(error) ? error.retryable : true)
+
+export const createCompactionHooks = (
+  store: {
+    setRunPhase: (requestId: number, phase: LocalRunTiming['phase']) => void
+    setCompactingTarget: (requestId: number, target: ContextStart | undefined) => void
+  },
+  withRequestId: (fn: (requestId: number) => void) => void
+) => ({
+  onStep: (stepName: string, active: boolean) => {
+    if (stepName === 'context_compaction')
+      withRequestId((id) => store.setRunPhase(id, active ? 'compacting' : undefined))
+  },
+  onCompactionStarted: (target: ContextStart) =>
+    withRequestId((id) => store.setCompactingTarget(id, target)),
+  onCompactionCompleted: () => withRequestId((id) => store.setCompactingTarget(id, undefined)),
+})
 
 export const selectionMode = (selection?: NativeAgentSelection): WorkMode | undefined =>
   selection ? (selection.chat ? 'chat' : 'agent') : undefined

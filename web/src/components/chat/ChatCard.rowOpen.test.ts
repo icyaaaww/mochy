@@ -16,8 +16,9 @@ vi.mock('@/features/agent', () => ({
 }))
 const followLayout = vi.hoisted(() => vi.fn())
 vi.mock('@/shared/motion/followLayout', () => ({ followLayout, holdFollow: () => undefined }))
-// jsdom has no Web Animations; the divider's own reveal is not what is tested here.
-vi.mock('./compactionDividerMotion', () => ({ revealCompactionDivider: () => undefined }))
+// jsdom has no Web Animations; capture the divider's own reveal hook directly.
+const revealCompactionDivider = vi.hoisted(() => vi.fn())
+vi.mock('./compaction/compactionDividerMotion', () => ({ revealCompactionDivider }))
 
 const user = (id: string): Message => ({
   id,
@@ -122,22 +123,35 @@ describe('a new row opens at its height and carries the conversation up', () => 
     wrapper.unmount()
   })
 
-  it('the compaction line opens on a row already on screen like a new row', async () => {
-    const { wrapper, messages, content } = await setup()
-    const list = reactive(messages)
-    await wrapper.setProps({ messages: list })
-    followLayout.mockClear()
-    // Compaction marks a message already shown: its divider arrives, its row stays.
-    list[list.length - 1]!.compactedAbove = true
-    await flushPromises()
-    expect(wrapper.find('[data-testid="compaction-divider"]').exists()).toBe(true)
-    // Re-pinned across the patch and carried on the layout spring, in one move.
-    expect(followLayout).toHaveBeenCalledOnce()
-    expect(followLayout).toHaveBeenCalledWith(content, expect.any(Number), undefined, {
-      afterPaint: true,
-      spring: layoutSpring,
-    })
-    wrapper.unmount()
+  it('the compaction line opens in place via flow-enter motion without shifting the whole list', async () => {
+    const origAnimate = HTMLElement.prototype.animate
+    HTMLElement.prototype.animate = vi.fn(() => ({
+      cancel: vi.fn(),
+      finished: Promise.resolve(),
+    })) as never
+    try {
+      const { wrapper, messages } = await setup()
+      const list = reactive(messages)
+      await wrapper.setProps({ messages: list })
+      followLayout.mockClear()
+      revealCompactionDivider.mockClear()
+      // Compaction marks a message already shown: its divider arrives live via flow-enter motion.
+      const last = list[list.length - 1]!
+      last.compactedAbove = true
+      last.compactionSummary = 'Earlier turns summary'
+      await flushPromises()
+      const divider = wrapper.get('[data-testid="compaction-divider"]')
+      expect(divider.attributes('data-divider-state')).toBe('completed')
+      expect(divider.attributes('data-flow-enter')).toBe('true')
+      expect(divider.attributes('data-flow-entering')).toBe('true')
+      expect(revealCompactionDivider).toHaveBeenCalledOnce()
+      expect(revealCompactionDivider).toHaveBeenCalledWith(divider.element)
+      expect(wrapper.find('[data-testid="compaction-divider-toggle"]').exists()).toBe(true)
+      expect(followLayout).not.toHaveBeenCalled()
+      wrapper.unmount()
+    } finally {
+      HTMLElement.prototype.animate = origAnimate
+    }
   })
 
   it('does not carry the content when the reader is away from the bottom', async () => {

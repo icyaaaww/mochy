@@ -38,16 +38,26 @@ it('keeps a structural cross-role fork separate without showing false role switc
   ).toEqual(['tool', 'answer'])
 })
 
-it('starts a new group at the compaction boundary so its divider stays above that message', () => {
-  const second = { ...tool, id: 'tool-2', compactedAbove: true }
-  expect(conversationDisplayMessages([tool, second, answer], true).map((m) => m.id)).toEqual([
-    'tool',
-    'tool-2',
-  ])
-  expect(conversationDisplayMessages([tool, second, answer], true)[1]).toMatchObject({
+it('starts a new group at the compaction boundary so its divider and summary stay on that row', () => {
+  const second = { ...tool, id: 'tool-2', compactedAbove: true, compactionSummary: 'Prior summary' }
+  const grouped = conversationDisplayMessages([tool, second, answer], true)
+  expect(grouped.map((m) => m.id)).toEqual(['tool', 'tool-2'])
+  expect(grouped[1]).toMatchObject({
     compactedAbove: true,
+    compactionSummary: 'Prior summary',
     content: 'answer',
   })
+})
+
+it('starts a new group at a pending compactingTarget so its divider is never swallowed', () => {
+  const second = { ...tool, id: 'tool-2', sourceMessageId: 'msg-2', dbId: 2 }
+  const third = { ...answer, id: 'answer-2', sourceMessageId: 'msg-2' }
+  const grouped = conversationDisplayMessages([tool, second, third], true, undefined, undefined, {
+    no: 2,
+    uid: 'msg-2',
+  })
+  expect(grouped.map((m) => m.id)).toEqual(['tool', 'tool-2'])
+  expect(grouped[1]).toMatchObject({ id: 'tool-2', content: 'answer' })
 })
 
 describe('speakers named by model key or catalog id', () => {

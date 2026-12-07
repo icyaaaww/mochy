@@ -58,19 +58,21 @@ type RoundWrite struct {
 
 // CommitResult is returned by CommitRound. Fallback is true when a concurrent
 // stop caused CommitRound to persist FallbackIncomplete instead of Node.
-// Refs are where the nodes it wrote were committed, in order: PreNodes then
-// Node, or FallbackIncomplete alone.
+// Refs and Nos are where the nodes it wrote were committed, in order: PreNodes
+// then Node, or FallbackIncomplete alone.
 type CommitResult struct {
 	Head     kernel.Seq
 	Fallback bool
 	Refs     []wire.NodeRef
+	Nos      []int64
 }
 
-// Recorded is returned by RecordResults: the head after it and the ref
-// each result node was committed at, in order.
+// Recorded is returned by RecordResults: the head after it and the ref and
+// message number each result node was committed at, in order.
 type Recorded struct {
 	Head kernel.Seq
 	Refs []wire.NodeRef
+	Nos  []int64
 }
 
 // ExecStart is an ordinary call whose execution the attempt takes.

@@ -116,6 +116,8 @@ export interface AgUiRunStartedEvent {
   mode?: 'agent' | 'chat'
   agentName?: string
   model?: string
+  /** Server run kind, e.g. 'compact' for manual compaction runs. */
+  runKind?: string
   imageParams?: WireRunStartedImageParams
   protocolVersion?: string
   /** Original run start time (RFC 3339), unchanged on resume. */
@@ -247,6 +249,23 @@ export interface AgUiActivitySnapshotEvent {
 export interface ContextStart {
   no: number
   uid?: string
+  /** Raw replacement summary written by compaction; absent on older records or start events. */
+  summary?: string
+}
+
+export interface NativeSkillChanges {
+  added?: string[]
+  updated?: string[]
+  removed?: string[]
+}
+
+export interface NativeContextNotice {
+  id: string
+  kind: 'skill_update'
+  after_no?: number
+  created_at?: string
+  skills?: NativeSkillChanges
+  text: string
 }
 
 export type Profile2Event = { contentAt?: number; previousContentAt?: number } & (
@@ -621,6 +640,8 @@ export interface SessionMessagesResponse {
   messages: NativeMessageRow[]
   /** Absent until the conversation was compacted. */
   context_start?: ContextStart | null
+  /** Mid-conversation context notices (e.g. skill updates) anchored by message number. */
+  context_notices?: NativeContextNotice[]
   /** Active epoch/delta instructions SHA-256 hex digest; absent until an epoch is written. */
   instructions_hash?: string
 }

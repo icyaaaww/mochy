@@ -22,7 +22,39 @@ const (
 	ReasoningDurationName = "reasoning_duration"
 	MachineMountName      = "machine_mount"
 	RoundRemnantName      = "round_remnant"
+	CompactionStartedName = "compaction_started"
+	ContextNoticeName     = "context_notice"
 )
+
+// ContextNoticeSkillUpdate is the kind of a ContextNotice emitted when a
+// mid-conversation context delta adds, updates, or removes skills.
+const ContextNoticeSkillUpdate = "skill_update"
+
+// CompactionStarted is the value of compaction_started: the message where the
+// compaction now running plans to cut the model's context.
+type CompactionStarted struct {
+	MessageID int64  `json:"message_id"`
+	UID       string `json:"message_uid,omitempty"`
+}
+
+// SkillChanges lists the skill names added, updated, or removed by a
+// mid-conversation context delta.
+type SkillChanges struct {
+	Added   []string `json:"added,omitempty"`
+	Updated []string `json:"updated,omitempty"`
+	Removed []string `json:"removed,omitempty"`
+}
+
+// ContextNotice is the value of context_notice: a live notice emitted when a
+// mid-conversation context delta changes the active skill list.
+type ContextNotice struct {
+	ID        string        `json:"id"`
+	Kind      string        `json:"kind"`
+	AfterNo   int64         `json:"after_no,omitempty"`
+	CreatedAt string        `json:"created_at,omitempty"`
+	Skills    *SkillChanges `json:"skills,omitempty"`
+	Text      string        `json:"text"`
+}
 
 // MessageDisplay is the value of message_display: what a client shows with
 // an assistant reply beside its content, such as the image generation that

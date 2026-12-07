@@ -1,11 +1,20 @@
+import type { ContextStart } from '@/shared/types'
 import type { Message } from '../types'
 import type { ModelResolver } from '@/shared/lib/modelRef'
+import { matchesContextStart } from '../mappers/sessionMappers'
 import { conversationLabels } from './conversationLabels'
 import {
   type DisplayMessage,
   groupFriendlyToolCallMessages,
   groupToolCallMessages,
 } from '../groupToolCallMessages'
+
+/** The first message built from the active compaction target, if present in `messages`. */
+export const compactingStartMessage = (
+  messages: readonly Message[],
+  target?: ContextStart | null
+): Message | undefined =>
+  target ? messages.find((m) => matchesContextStart(m, target)) : undefined
 
 /**
  * A display bubble may not span a fork: both children must remain addressable.
@@ -16,22 +25,27 @@ export function conversationDisplayMessages(
   messages: Message[],
   mergeTools: boolean,
   superseded?: ReadonlySet<Message>,
-  resolveModel?: ModelResolver
+  resolveModel?: ModelResolver,
+  compactingTarget?: ContextStart | null
 ): DisplayMessage[] {
   const group = mergeTools ? groupToolCallMessages : groupFriendlyToolCallMessages
   const result: DisplayMessage[] = []
   const labels = conversationLabels(messages, superseded, resolveModel)
+  const compactingIdx = compactingTarget
+    ? messages.findIndex((m) => matchesContextStart(m, compactingTarget))
+    : -1
   let start = 0
   messages.forEach((message, index) => {
     const previous = messages[index - 1]
     const supersededEdge =
       !!superseded && !!previous && superseded.has(previous) !== superseded.has(message)
-    // The compaction divider sits above its message, so no group may absorb it.
+    // A compaction divider (completed or in progress) sits above its message, so no group may absorb it.
     if (
       labels[index]!.showTime ||
       (message.role === 'assistant' && !labels[index]!.hideLabel) ||
       message.startsBranch ||
       message.compactedAbove ||
+      index === compactingIdx ||
       (message.branch?.total ?? 1) > 1 ||
       supersededEdge
     ) {

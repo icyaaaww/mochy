@@ -233,3 +233,55 @@ func TestImageGenDisplayJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactionStartedAndContextNoticeJSON(t *testing.T) {
+	named := mustCustom(t, CompactionStartedName, CompactionStarted{MessageID: 12, UID: "n1"})
+	b, err := json.Marshal(named)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Event
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, named) {
+		t.Fatalf("compaction_started round-trip = %+v, want %+v", got, named)
+	}
+	var cs CompactionStarted
+	if err := json.Unmarshal(got.Value, &cs); err != nil || cs.MessageID != 12 || cs.UID != "n1" {
+		t.Fatalf("compaction_started value = %+v, err=%v", cs, err)
+	}
+
+	unnamed := mustCustom(t, CompactionStartedName, CompactionStarted{MessageID: 7})
+	if bytes.Contains(unnamed.Value, []byte("message_uid")) {
+		t.Fatalf("empty message_uid was not omitted: %s", unnamed.Value)
+	}
+
+	noticeEv := mustCustom(t, ContextNoticeName, ContextNotice{
+		ID:        "ctx:b1:5",
+		Kind:      ContextNoticeSkillUpdate,
+		AfterNo:   4,
+		CreatedAt: "2026-12-07T00:00:00Z",
+		Skills:    &SkillChanges{Added: []string{"alpha"}, Updated: []string{"beta"}, Removed: []string{"gamma"}},
+		Text:      "<system-reminder>\nSkills updated\n</system-reminder>",
+	})
+	nb, err := json.Marshal(noticeEv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotNotice Event
+	if err := json.Unmarshal(nb, &gotNotice); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotNotice, noticeEv) {
+		t.Fatalf("context_notice round-trip = %+v, want %+v", gotNotice, noticeEv)
+	}
+	var cn ContextNotice
+	if err := json.Unmarshal(gotNotice.Value, &cn); err != nil {
+		t.Fatal(err)
+	}
+	if cn.ID != "ctx:b1:5" || cn.Kind != ContextNoticeSkillUpdate || cn.AfterNo != 4 ||
+		cn.Skills == nil || len(cn.Skills.Added) != 1 || len(cn.Skills.Updated) != 1 || len(cn.Skills.Removed) != 1 {
+		t.Fatalf("context_notice value = %+v", cn)
+	}
+}

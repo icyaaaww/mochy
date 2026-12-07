@@ -10,6 +10,7 @@
         "model": "claude-native",
         "protocolVersion": "2.0",
         "runId": "admit-1",
+        "runKind": "user",
         "sessionId": "b1",
         "startedAt": "2026-11-22T12:00:00Z",
         "threadId": "t1",
@@ -165,6 +166,7 @@
           "mochy.mode": "agent",
           "mochy.model": "claude-native",
           "mochy.profile": 3,
+          "mochy.runKind": "user",
           "mochy.sessionId": "b1",
           "mochy.startedAt": "2026-11-22T12:00:00Z"
         },
@@ -313,6 +315,7 @@
         "model": "claude-native",
         "protocolVersion": "2.0",
         "runId": "admit-1",
+        "runKind": "user",
         "sessionId": "b1",
         "startedAt": "2026-11-22T12:00:00Z",
         "threadId": "t1",
@@ -393,6 +396,7 @@
           "mochy.mode": "agent",
           "mochy.model": "claude-native",
           "mochy.profile": 3,
+          "mochy.runKind": "user",
           "mochy.sessionId": "b1",
           "mochy.startedAt": "2026-11-22T12:00:00Z"
         },
@@ -482,6 +486,7 @@
         "model": "claude-native",
         "protocolVersion": "2.0",
         "runId": "admit-1",
+        "runKind": "user",
         "sessionId": "b1",
         "startedAt": "2026-11-22T12:00:00Z",
         "threadId": "t1",
@@ -563,6 +568,7 @@
           "mochy.mode": "agent",
           "mochy.model": "claude-native",
           "mochy.profile": 3,
+          "mochy.runKind": "user",
           "mochy.sessionId": "b1",
           "mochy.startedAt": "2026-11-22T12:00:00Z"
         },
@@ -659,6 +665,7 @@
         "model": "claude-native",
         "protocolVersion": "2.0",
         "runId": "admit-1",
+        "runKind": "user",
         "sessionId": "b1",
         "startedAt": "2026-11-22T12:00:00Z",
         "threadId": "t1",
@@ -1005,6 +1012,7 @@
           "mochy.mode": "agent",
           "mochy.model": "claude-native",
           "mochy.profile": 3,
+          "mochy.runKind": "user",
           "mochy.sessionId": "b1",
           "mochy.startedAt": "2026-11-22T12:00:00Z"
         },

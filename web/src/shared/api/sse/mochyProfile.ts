@@ -21,6 +21,7 @@ const META = {
   agentName: 'mochy.agentName',
   mode: 'mochy.mode',
   model: 'mochy.model',
+  runKind: 'mochy.runKind',
   imageParams: 'mochy.imageParams',
   startedAt: 'mochy.startedAt',
   resumeCursor: 'mochy.resumeCursor',
@@ -39,6 +40,8 @@ export interface RunInfo {
   agentName?: string
   mode?: 'agent' | 'chat'
   model?: string
+  /** Server run kind (e.g. 'compact' for manual compaction). */
+  runKind?: string
   /** Image-generation parameters the user chose for the run, as the server sent them. */
   imageParams?: unknown
   /** Original run start time (RFC 3339), unchanged on resume. */
@@ -66,6 +69,7 @@ export const runInfo = (event: AguiEventOf<'RUN_STARTED'>): RunInfo => {
     agentName: str(m[META.agentName]),
     mode: mode === 'agent' || mode === 'chat' ? mode : undefined,
     model: str(m[META.model]),
+    runKind: str(m[META.runKind]),
     imageParams: m[META.imageParams],
     startedAt: str(m[META.startedAt]),
     resumeCursor: str(m[META.resumeCursor]),
@@ -139,8 +143,18 @@ export const upcast = (
   delete (rest as { timestamp?: unknown }).timestamp
   switch (rest.type) {
     case 'RUN_STARTED': {
-      const { sessionId, execId, agentId, agentName, mode, model, imageParams, startedAt, ...run } =
-        rest
+      const {
+        sessionId,
+        execId,
+        agentId,
+        agentName,
+        mode,
+        model,
+        runKind,
+        imageParams,
+        startedAt,
+        ...run
+      } = rest
       const { resumeCursor, liveCursor, roundAfter, protocolVersion: _protocol, ...ids } = run
       return filled({
         ...ids,
@@ -154,6 +168,7 @@ export const upcast = (
           [META.agentName]: agentName,
           [META.mode]: mode,
           [META.model]: model,
+          [META.runKind]: runKind,
           [META.imageParams]: imageParams,
           [META.startedAt]: startedAt,
           [META.resumeCursor]: resumeCursor,

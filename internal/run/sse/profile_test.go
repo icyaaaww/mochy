@@ -53,7 +53,7 @@ func TestProfile3WritesAGUI10(t *testing.T) {
 	started := events[0].(agui.RunStarted)
 	want := agui.Metadata{
 		"mochy.profile": float64(3), "mochy.sessionId": "b1", "mochy.execId": "r1", "mochy.agentId": "agent_1",
-		"mochy.agentName": "Planner", "mochy.mode": "agent", "mochy.model": "claude-native",
+		"mochy.agentName": "Planner", "mochy.mode": "agent", "mochy.runKind": "user", "mochy.model": "claude-native",
 		"mochy.startedAt": "2026-11-22T12:00:00Z", "mochy.resumeCursor": "0.0", "mochy.liveCursor": "1.6",
 	}
 	if started.ThreadID != "t1" || started.RunID != "admit-1" || started.ProtocolVersion != agui.Version ||

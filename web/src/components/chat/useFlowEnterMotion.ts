@@ -29,8 +29,13 @@ export function useFlowEnterMotion(
     leaveInPlace?: boolean
     clip?: boolean
     fade?: boolean
+    /** Keep a pinned scroll viewport anchored frame-by-frame while the row opens. */
+    pin?: boolean
   } = {}
 ) {
+  const captureBottomAnchor = options.pin
+    ? inject(captureBottomAnchorKey, () => () => {})
+    : undefined
   // overflowY after overflow: the shorthand resets it.
   const enterOverflow = (el: HTMLElement) =>
     options.clip
@@ -56,7 +61,9 @@ export function useFlowEnterMotion(
     state.observer?.disconnect()
     state.driver?.stop()
     state.animation?.cancel()
+    const restore = captureBottomAnchor?.()
     state.restore()
+    restore?.(false)
     state.done?.()
   }
   const beforeEnter = (element: Element) => {
@@ -95,6 +102,7 @@ export function useFlowEnterMotion(
       return
     }
     state.done = done
+    const restoreInit = captureBottomAnchor?.()
     state.restore()
     el.dataset.flowEntering = 'true'
     const natural = getComputedStyle(el)
@@ -109,14 +117,20 @@ export function useFlowEnterMotion(
       marginTop: '0px',
       marginBottom: '0px',
     })
+    restoreInit?.(false)
     // Past the entrance window the row only finishes its own opening: content growing
     // from then on (it moves on its own motion) is added to the row at once, so the
     // row neither lags behind it nor jumps when it hands back to its own height at rest.
     const deadline = performance.now() + BUBBLE_ENTRANCE_MS
     let grown = 0
     const write = writeLengths(el)
+    const writePinned = (values: Parameters<typeof write>[0]) => {
+      const restore = captureBottomAnchor?.()
+      write(values)
+      restore?.(false)
+    }
     const driver = springDriver(
-      (values) => write({ ...values, height: Math.max(0, values.height! + grown) }),
+      (values) => writePinned({ ...values, height: Math.max(0, values.height! + grown) }),
       {
         motion: layoutSpring,
         from: { height: 0, marginTop: 0, marginBottom: 0 },
@@ -137,7 +151,7 @@ export function useFlowEnterMotion(
       target = height
       if (previous >= 0 && performance.now() >= deadline) {
         grown += height - previous
-        write({ height: Math.max(0, driver.state().at.height! + grown) })
+        writePinned({ height: Math.max(0, driver.state().at.height! + grown) })
         return
       }
       driver.to({ height, ...margins })

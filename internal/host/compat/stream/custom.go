@@ -77,7 +77,7 @@ func (e *encoder) custom(ev runevent.Event, id int64) error {
 		return err
 	}
 	switch ev.Name {
-	case toolProgressName, toolOutputName:
+	case toolProgressName, toolOutputName, runevent.CompactionStartedName, runevent.ContextNoticeName:
 		return nil
 	case runevent.RoundResetName:
 		var reset struct {

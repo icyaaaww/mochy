@@ -47,6 +47,7 @@ const (
 	metaAgent             = "mochy.agentId"
 	metaAgentName         = "mochy.agentName"
 	metaMode              = "mochy.mode"
+	metaRunKind           = "mochy.runKind"
 	metaModel             = "mochy.model"
 	metaImageParams       = "mochy.imageParams"
 	metaStartedAt         = "mochy.startedAt"
@@ -74,6 +75,7 @@ func started3(f runStartedFrame) agui.RunStarted {
 	set(metaAgent, f.AgentID)
 	set(metaAgentName, f.AgentName)
 	set(metaMode, f.Mode)
+	set(metaRunKind, f.RunKind)
 	set(metaModel, f.Model)
 	if f.ImageParams != nil {
 		m[metaImageParams] = f.ImageParams

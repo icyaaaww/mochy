@@ -188,7 +188,7 @@ func TestSnapshotLeadsTheConversationOnEveryProtocol(t *testing.T) {
 			a := &attempt{d: &Driver{registry: wire.NewRegistry()}, snapshots: map[string]wire.ToolSnapshot{},
 				calls: map[domain.CallKey]callInfo{}, byWire: map[string]domain.CallKey{}, segment: tc.seg}
 			for i, e := range tc.entries {
-				if err := a.apply(ref(kernel.Seq(i+2)), e, nil); err != nil {
+				if err := a.apply(ref(kernel.Seq(i+2)), int64(i+1), e, nil); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -245,7 +245,7 @@ func TestSnapshotInAnotherShellSendsTwoParts(t *testing.T) {
 		wire.Node{ID: "u1", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "hello"}}},
 		wire.ContextEpochEntry{ContextEpoch: wire.ContextEpoch{MemoryFragments: []string{"m1"}}, Text: frozen},
 	} {
-		if err := a.apply(wire.NodeRef{Branch: "b1", Seq: kernel.Seq(i + 2)}, e, nil); err != nil {
+		if err := a.apply(wire.NodeRef{Branch: "b1", Seq: kernel.Seq(i + 2)}, int64(i+1), e, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -292,7 +292,7 @@ func TestLegacyImageSnapshotIsProjectedWithBody(t *testing.T) {
 			calls: map[domain.CallKey]callInfo{}, byWire: map[string]domain.CallKey{}}
 		a.spec.Config.Caps = caps
 		for i, e := range []wire.Entry{user, epoch} {
-			if err := a.apply(wire.NodeRef{Branch: "b1", Seq: kernel.Seq(i + 2)}, e, nil); err != nil {
+			if err := a.apply(wire.NodeRef{Branch: "b1", Seq: kernel.Seq(i + 2)}, int64(i+1), e, nil); err != nil {
 				t.Fatal(err)
 			}
 		}

@@ -3,7 +3,10 @@ import { useModelCatalogStore } from '@/features/provider/stores/modelCatalogSto
 import {
   buildQueueOptions,
   buildRunInputContent,
+  createCompactionHooks,
   createOptimisticUserMessage,
+  isAbortLikeError,
+  isRetryableDrop,
   runActivityKindForModel,
   selectionMode,
   selectionModel,
@@ -45,7 +48,8 @@ import type {
   ToolCallState,
   User,
 } from '@/features/chat/types'
-import { mapSessionMessages, markContextStart } from '@/features/chat/mappers/sessionMappers'
+import { mapBranchHistoryMessages } from '@/features/chat/mappers/sessionMappers'
+import { startsTurn } from '@/features/chat/utils/turns'
 import { reconcileMessageList, sameValue } from '../utils/reconcileMessages'
 import { fetchActivity, setConversationRead } from '@/features/chat/api/activityApi'
 import { readFollowedEntries, writeFollowedEntries } from '@/features/chat/followedEntriesStorage'
@@ -92,24 +96,10 @@ import {
 
 export type { Conversation, ImageAttachment, Message, ToolCallState, User }
 
-const isAbortLikeError = (error: unknown): boolean => {
-  if (error instanceof Error && error.name === 'AbortError') {
-    return true
-  }
-  return isApiClientError(error) && error.kind === 'abort'
-}
-
-// A dropped stream worth reconnecting: not a user abort, not a definitive server reply.
-const isRetryableDrop = (error: unknown): boolean =>
-  !isAbortLikeError(error) && (isApiClientError(error) ? error.retryable : true)
-
 // A history load: `loaded` shows the authoritative list (a skipped load counts);
 // `unreachable` failed in transport, a retry may succeed; `discarded` does not apply
 // (superseded, the entry deleted or refused), a retry changes nothing.
 type HistoryLoad = 'loaded' | 'unreachable' | 'discarded'
-
-const runPhase = (stepName: string, active: boolean): LocalRunTiming['phase'] =>
-  active && stepName === 'context_compaction' ? 'compacting' : undefined
 
 // Resolves after ms, or as soon as signal aborts (so a stale reconnect loop exits
 // immediately when the user leaves instead of finalizing late over a newer stream),
@@ -368,8 +358,7 @@ export function useChat() {
       chatStore.setInstructionsHash(conversationId, response.instructions_hash || undefined)
       inbox.settleFromHistory(conversationId, response.messages)
       void inbox.reconcile(conversationId)
-      const loaded = mapSessionMessages(response.messages, conversationId)
-      markContextStart(loaded, response.context_start)
+      const loaded = mapBranchHistoryMessages(response, conversationId)
       // A question in history carries its stored outcome. Read here, not from what the
       // reconcile changes: a reload equal to the shown list changes nothing.
       for (const tc of loaded.flatMap((m) => m.tool_calls ?? []))
@@ -546,7 +535,13 @@ export function useChat() {
                   return
                 }
                 if (!hasLiveBacklog(run)) releaseReplay()
-                if (bound) return
+                if (bound) {
+                  if (run.runKind === 'compact') {
+                    const reqId = getRequestId()
+                    if (reqId !== null) chatStore.setRunPhase(reqId, 'compacting')
+                  }
+                  return
+                }
               }
               applyEvent(event, id)
             },
@@ -595,6 +590,8 @@ export function useChat() {
             releaseReplay()
             throw new Error('DB resync after stream gap failed')
           }
+          const reqId = getRequestId()
+          if (reqId !== null) chatStore.setRunPhase(reqId, undefined)
           handler.resetForNewStream('')
           resetStreamCursor(cursor)
           dbHoldsEarlierRounds = true
@@ -679,11 +676,10 @@ export function useChat() {
       onMachineMount: (machineId) =>
         machineMountHooks()?.applyServerMount(conversationId, machineId),
       onContextState: (hash) => chatStore.setInstructionsHash(conversationId, hash),
-      onStep: (stepName, active) => {
-        if (requestId !== null) chatStore.setRunPhase(requestId, runPhase(stepName, active))
-      },
-      onRunStarted: () => {
+      ...createCompactionHooks(chatStore, (fn) => requestId !== null && fn(requestId)),
+      onRunStarted: (event) => {
         if (requestId !== null) {
+          if (runInfo(event).runKind === 'compact') chatStore.setRunPhase(requestId, 'compacting')
           chatStore.setRunActorName(
             requestId,
             actorName({
@@ -1024,6 +1020,7 @@ export function useChat() {
     // branch's run's from the 202.
     const timing = started?.timing ?? chatStore.newRunTiming(actor)
     if (model) chatStore.setActivityKind(timing, runActivityKind(model))
+    if (runInput.compact) timing.phase = 'compacting'
     if (held) {
       held.pending = { controller: abortController }
       held.timing = timing
@@ -1046,7 +1043,7 @@ export function useChat() {
       held.pending = undefined
       chatStore.unadmittedSends.delete(abortController)
       timing.finishedAt ??= Date.now()
-      timing.stopping = undefined
+      timing.phase = timing.compactingTarget = timing.stopping = undefined
       if (view && chatStore.viewOf(view.sourceId) !== view) chatStore.giveBackTurn(view)
     }
     // The rows the run writes, under the id they go by: a held send's own until its 202,
@@ -1155,14 +1152,14 @@ export function useChat() {
       onMachineMount: (machineId) =>
         machineMountHooks()?.applyServerMount(streamConversationId, machineId),
       onContextState: (hash) => chatStore.setInstructionsHash(streamConversationId, hash),
-      onStep: (stepName, active) =>
-        onRun((requestId) => chatStore.setRunPhase(requestId, runPhase(stepName, active))),
+      ...createCompactionHooks(chatStore, onRun),
       // The run is the one the 202 admitted: a stop from here on cancels the run, not
       // the admission.
-      onRunStarted: () =>
+      onRunStarted: (event) =>
         onRun((requestId) => {
           pendingAdmissions.delete(requestId)
           chatStore.setReconnecting(timing, false)
+          if (runInfo(event).runKind === 'compact') chatStore.setRunPhase(requestId, 'compacting')
           chatStore.setRunActorName(
             requestId,
             actorName({
@@ -1615,10 +1612,10 @@ export function useChat() {
     const assistantIdx = msgList.findIndex((m) => m.id === assistantMsgId)
     if (assistantIdx < 0) return
 
-    // 向上找最近的一条 user 消息作为重生成锚点
+    // 向上找最近的一条起轮消息作为重生成锚点（跳过续轮系统通知）
     let userIdx = -1
     for (let i = assistantIdx; i >= 0; i--) {
-      if (msgList[i]!.role === 'user') {
+      if (startsTurn(msgList[i]!)) {
         userIdx = i
         break
       }

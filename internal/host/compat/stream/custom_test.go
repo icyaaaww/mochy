@@ -309,3 +309,22 @@ func TestContentTimeSurvivesStreamEncoding(t *testing.T) {
 	}
 	t.Fatal("missing content event")
 }
+
+func TestCompatDropsCompactionStartedAndContextNotice(t *testing.T) {
+	l := newLog(t).genStart(1, 0).openRound(1, "").
+		ev(runevent.NewStepStarted("context_compaction")).
+		custom(runevent.CompactionStartedName, runevent.CompactionStarted{MessageID: 2, UID: "a1"}).
+		custom(runevent.ContextNoticeName, runevent.ContextNotice{
+			ID:     "ctx:b1:4",
+			Kind:   runevent.ContextNoticeSkillUpdate,
+			Skills: &runevent.SkillChanges{Added: []string{"alpha"}},
+			Text:   "<system-reminder>added alpha</system-reminder>",
+		}).
+		ev(runevent.NewStepFinished("context_compaction")).
+		seal(completed)
+	fs, _ := serve(t, Fresh(), &follower{l: l})
+	want := "RUN_STARTED STEP_STARTED#2 STEP_FINISHED#5 RUN_FINISHED"
+	if got := types(fs); got != want {
+		t.Fatalf("frames %s, want %s", got, want)
+	}
+}

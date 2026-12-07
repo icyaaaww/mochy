@@ -1,6 +1,7 @@
 import type { TokenUsage } from './usage'
 import type { ImageGenMeta, ImageParams, MessageImageItem } from '@/shared/models/imageCapabilities'
 import type {
+  ContextStart,
   JsonValue,
   InboxDelivery,
   NativeAgentSelection,
@@ -121,6 +122,13 @@ export type SystemReminder =
       // Absent without a check command, and on an exited stream whose process was lost.
       exit?: number
     }
+  | {
+      // Mid-conversation ContextDelta announcing added, updated, or removed skills.
+      type: 'skill_update'
+      added?: string[]
+      updated?: string[]
+      removed?: string[]
+    }
 
 // How an Agent tool call's sub-agent ended, via the persisted
 // tool_result_metadata. Its live round rides tool_progress; the card finds the
@@ -237,6 +245,8 @@ export interface LocalRunTiming {
   finishedAt?: number
   /** A non-generating phase inside the run (STEP_STARTED .. STEP_FINISHED). */
   phase?: 'compacting'
+  /** Anticipated boundary for a compaction in progress; cleared on STEP_FINISHED or run end. */
+  compactingTarget?: ContextStart
   /** Distinct verb in the activity row when the run generates images directly. */
   activityKind?: 'image'
   /** A stop was sent; the run shows as stopping until its end (or the stop's receipt). */
@@ -409,6 +419,8 @@ export interface Message {
   branch?: MessageBranchInfo
   /** The model sees the context before this message only as a summary (divider above it). */
   compactedAbove?: boolean
+  /** Replacement context summary committed at this compaction boundary, when available. */
+  compactionSummary?: string
   /** Tokens of the model round that produced this entry (history's response_meta.usage,
    * live message_usage). Only on the first entry of a round. */
   usage?: TokenUsage

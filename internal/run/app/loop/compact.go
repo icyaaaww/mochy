@@ -25,10 +25,12 @@ const PurposeCompaction = "compaction"
 const ContextCompaction = "context_compaction"
 
 // ContextStart is the content of the context_compaction activity: the
-// first message the model still sees raw (old biz.ContextStart).
+// first message the model still sees raw (old biz.ContextStart), along with
+// the raw summary replacing the prefix before it.
 type ContextStart struct {
 	MessageID int64  `json:"message_id"`
 	UID       string `json:"message_uid,omitempty"`
+	Summary   string `json:"summary,omitempty"`
 }
 
 // compactionFailure ends the run with Kind when a compaction cannot be
@@ -76,7 +78,22 @@ func (a *attempt) compact(ctx context.Context, keep int) error {
 		return &compactionFailure{Kind: runevent.FailureContextOverflow, Cause: "image generation model does not support context compaction"}
 	}
 	a.mu.Lock()
-	a.emit(runevent.NewStepStarted(ContextCompaction))
+	keepEntry := a.entries[keep]
+	keepNode, ok := keepEntry.Entry.(wire.Node)
+	if !ok {
+		ref := keepEntry.Ref
+		a.mu.Unlock()
+		return fmt.Errorf("loop: compaction keeps from a context entry at %s", wire.FormatRef(ref))
+	}
+	startedEv, err := runevent.NewCustom(runevent.CompactionStartedName, runevent.CompactionStarted{
+		MessageID: keepEntry.No,
+		UID:       wire.NodeUID(keepNode),
+	})
+	if err != nil {
+		a.mu.Unlock()
+		return fmt.Errorf("encode compaction_started: %w", err)
+	}
+	a.emit(runevent.NewStepStarted(ContextCompaction), startedEv)
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
@@ -245,7 +262,7 @@ func (a *attempt) commitSegment(ctx context.Context, w Write, cut int, summary s
 		return fmt.Errorf("loop: compaction keeps from a context entry at %s", wire.FormatRef(ref))
 	}
 	s := SegmentWrite{UpTo: a.entries[cut-1].Ref, Keep: keep.ID, Summary: summary}
-	keepUID := wire.NodeUID(keep)
+	cutUID := wire.NodeUID(keep)
 	a.mu.Unlock()
 	head, no, err := a.d.w.CommitSegment(ctx, w, s)
 	if err != nil {
@@ -258,7 +275,7 @@ func (a *attempt) commitSegment(ctx context.Context, w Write, cut int, summary s
 	if !final {
 		return nil
 	}
-	ev, err := runevent.NewActivitySnapshot(ContextCompaction, ContextCompaction, ContextStart{MessageID: no, UID: keepUID})
+	ev, err := runevent.NewActivitySnapshot(ContextCompaction, ContextCompaction, ContextStart{MessageID: no, UID: cutUID, Summary: summary})
 	if err != nil {
 		return err
 	}

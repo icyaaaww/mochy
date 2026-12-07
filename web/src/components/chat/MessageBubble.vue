@@ -85,6 +85,7 @@ import { useMessageImages } from './image/useMessageImages'
 import AssistantMarkdownSegments from './messageBubble/AssistantMarkdownSegments.vue'
 import { useMarkdownAttachments } from './messageBubble/useMarkdownAttachments'
 import { useReplySplit } from './messageBubble/replySplit'
+import { useHiddenContextFold } from './messageBubble/useHiddenContextFold'
 
 const { isDark } = useTheme()
 const { getModelById, resolveModelKey } = useModelManagement()
@@ -118,6 +119,8 @@ const props = defineProps<{
   stallHandedOff?: boolean
   /** Leave out the retries on the way (a screenshot); a stop still shows. */
   hideRetries?: boolean
+  /** Suppress first-token waiting dots while context compaction is running. */
+  hideWaitingDots?: boolean
 }>()
 
 if (props.retainKey) provideRetainedRow(props.retainKey)
@@ -760,52 +763,13 @@ const noticeLabel = computed(() => systemNoticeLabel(message.value))
 const hiddenMarkdown = computed(() =>
   (message.value.content || '').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 )
-const isHiddenCollapsed = useRetainedRef(
-  'hidden:collapsed',
+const hiddenContentRef = ref<HTMLElement>()
+const { isCollapsed: isHiddenCollapsed, toggle: toggleHidden } = useHiddenContextFold(
+  hiddenContentRef,
   () => secondaryLongContentAutoCollapse.value
 )
 // Recognized notices render as a pill; this fold only sees what was not recognized.
 const hiddenNoticeLabel = computed(() => (message.value.notice ? '后台任务通知' : 'system context'))
-const hiddenContentRef = ref<HTMLElement>()
-let hiddenPendingHandler: (() => void) | null = null
-
-// The fold reads its start from the screen, so a toggle mid-way reverses from there.
-function toggleHidden() {
-  const el = hiddenContentRef.value
-  if (!el) {
-    isHiddenCollapsed.value = !isHiddenCollapsed.value
-    return
-  }
-  if (hiddenPendingHandler) {
-    el.removeEventListener('transitionend', hiddenPendingHandler)
-    hiddenPendingHandler = null
-  }
-  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  const from = el.getBoundingClientRect().height
-  const collapsing = !isHiddenCollapsed.value
-  el.style.transition = 'none'
-  el.style.overflow = 'hidden'
-  el.style.maxHeight = collapsing ? '3.5rem' : 'none'
-  const to = collapsing ? parseFloat(getComputedStyle(el).maxHeight) : el.scrollHeight
-  isHiddenCollapsed.value = collapsing
-  if (reduced) {
-    el.style.maxHeight = el.style.overflow = el.style.transition = ''
-    return
-  }
-  el.style.maxHeight = `${from}px`
-  void el.offsetHeight
-  el.style.transition =
-    'max-height var(--motion-layout-duration) var(--motion-layout), mask-size var(--motion-layout-duration) var(--motion-layout), -webkit-mask-size var(--motion-layout-duration) var(--motion-layout)'
-  el.style.maxHeight = `${to}px`
-  const handler = (event: TransitionEvent) => {
-    if (event.target !== el || event.propertyName !== 'max-height') return
-    el.style.maxHeight = el.style.overflow = el.style.transition = ''
-    el.removeEventListener('transitionend', handler)
-    hiddenPendingHandler = null
-  }
-  hiddenPendingHandler = handler as () => void
-  el.addEventListener('transitionend', handler)
-}
 
 const agentInfo = computed(() => {
   if (message.value.mode !== 'agent') return null
@@ -1135,7 +1099,9 @@ watch(
     >
       <div
         v-if="
-          !isUser && (hasBubbleContent || (isWaitingForFirstToken && keepsWaitingDots(message)))
+          !isUser &&
+          (hasBubbleContent ||
+            (isWaitingForFirstToken && !hideWaitingDots && keepsWaitingDots(message)))
         "
         ref="bubbleRef"
         v-bind="isWaitingForFirstToken ? {} : surfaceAttrs('assistant')"
@@ -1147,7 +1113,7 @@ watch(
           shouldAnimateAI && hasToolCalls && !isWaitingForFirstToken ? 'ai-bubble-animate' : '',
         ]"
       >
-        <StreamWaitingDots v-if="isWaitingForFirstToken" />
+        <StreamWaitingDots v-if="isWaitingForFirstToken && !hideWaitingDots" />
         <!-- Content Area: 等待时隐藏 -->
         <div
           v-show="!isWaitingForFirstToken"

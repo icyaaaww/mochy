@@ -18,10 +18,12 @@ import type {
   BranchActivity,
   ContextStart,
   ConversationActivity,
+  NativeContextNotice,
   NativeMessageOrigin,
   NativeMessageRow,
   NativeSiblings,
   SessionMessage,
+  SessionMessagesResponse,
 } from '@/shared/types'
 import { hasMessageBody, messageUid, toolMessageId } from '@/features/chat/messageIdentity'
 
@@ -191,19 +193,141 @@ export const sessionMessageToMessage = (
   }
 }
 
+/** Whether a mapped message belongs to the server's compaction context start. */
+export const matchesContextStart = (m: Message, start?: ContextStart | null): boolean =>
+  !!start && (start.uid ? m.sourceMessageId === start.uid : m.dbId === start.no)
+
 /**
  * Puts the compaction divider above the first message built from the context
  * start; replaces any earlier one. Matched by public identity, or by DB id for
  * messages saved without one.
  */
 export const markContextStart = (list: Message[], start?: ContextStart | null): void => {
-  const at = start
-    ? list.findIndex((m) => (start.uid ? m.sourceMessageId === start.uid : m.dbId === start.no))
-    : -1
+  const at = start ? list.findIndex((m) => matchesContextStart(m, start)) : -1
+  const summary = start?.summary?.trim() ? start.summary : undefined
   list.forEach((m, i) => {
     // Assigned on every message: a history reconcile only copies keys it carries.
     m.compactedAbove = i === at || undefined
+    m.compactionSummary = i === at ? summary : undefined
   })
+}
+
+export const contextNoticeToMessage = (
+  notice: NativeContextNotice,
+  conversationId: string
+): Message => {
+  const parsedTime = notice.created_at ? Date.parse(notice.created_at) : NaN
+  const timestamp = Number.isFinite(parsedTime) && parsedTime > 0 ? parsedTime : 0
+  return {
+    id: notice.id,
+    sourceMessageId: notice.id,
+    conversationId,
+    role: 'user',
+    content: notice.text,
+    timestamp,
+    ...(timestamp > 0 ? { contentEnd: timestamp } : {}),
+    status: 'sent',
+    hidden: true,
+    notice: true,
+    continuesRun: true,
+    systemReminder: {
+      type: 'skill_update',
+      ...(notice.skills?.added?.length ? { added: notice.skills.added } : {}),
+      ...(notice.skills?.updated?.length ? { updated: notice.skills.updated } : {}),
+      ...(notice.skills?.removed?.length ? { removed: notice.skills.removed } : {}),
+    },
+  }
+}
+
+/**
+ * Inserts a live skill-update context notice into the conversation list, deduping by id.
+ * If an empty streaming assistant placeholder sits at the tail, the notice lands right
+ * above it so the upcoming reply remains below the notice.
+ */
+export const insertLiveContextNotice = (
+  list: Message[],
+  notice: NativeContextNotice,
+  conversationId: string,
+  activeMsg: Message | null
+): void => {
+  if (list.some((m) => m.id === notice.id)) return
+  const msg = contextNoticeToMessage(notice, conversationId)
+  const trailingPlaceholder =
+    activeMsg &&
+    list.at(-1) === activeMsg &&
+    activeMsg.status === 'streaming' &&
+    !hasMessageBody(activeMsg.content, activeMsg.images, activeMsg.imageItems) &&
+    !activeMsg.reasoning_content &&
+    !activeMsg.tool_calls?.length
+  if (trailingPlaceholder) {
+    list.splice(list.length - 1, 0, msg)
+    return
+  }
+  list.push(msg)
+}
+
+/**
+ * Interleaves persisted context notices into mapped history messages by `after_no` in a
+ * single linear pass (O(N+M) for log-ordered notices). Tracks each mapped message's
+ * originating row number across split tool-call rows, preserving log order on ties.
+ */
+export const interleaveContextNotices = (
+  mapped: Message[],
+  notices: readonly NativeContextNotice[] | undefined,
+  conversationId: string
+): Message[] => {
+  if (!notices?.length) return mapped
+  const existingIds = new Set(mapped.map((m) => m.id))
+  const originNos: number[] = []
+  let lastDbId = 0
+  for (const m of mapped) {
+    if (m.dbId !== undefined) lastDbId = m.dbId
+    originNos.push(lastDbId)
+  }
+  const beforeAll: Message[] = []
+  const afterIndex = new Map<number, Message[]>()
+  let cursor = -1
+  let prevAfterNo = 0
+  for (const notice of notices) {
+    if (existingIds.has(notice.id)) continue
+    existingIds.add(notice.id)
+    const msg = contextNoticeToMessage(notice, conversationId)
+    const afterNo = notice.after_no ?? 0
+    if (afterNo < prevAfterNo) cursor = -1
+    prevAfterNo = afterNo
+    while (cursor + 1 < originNos.length && originNos[cursor + 1]! <= afterNo) cursor++
+    const anchor = afterNo > 0 && cursor >= 0 && originNos[cursor]! > 0 ? cursor : -1
+    if (anchor < 0) {
+      beforeAll.push(msg)
+    } else {
+      let bucket = afterIndex.get(anchor)
+      if (!bucket) {
+        bucket = []
+        afterIndex.set(anchor, bucket)
+      }
+      bucket.push(msg)
+    }
+  }
+  const out: Message[] = [...beforeAll]
+  mapped.forEach((m, idx) => {
+    out.push(m)
+    const bucket = afterIndex.get(idx)
+    if (bucket) out.push(...bucket)
+  })
+  return out
+}
+
+export const mapBranchHistoryMessages = (
+  response: Pick<SessionMessagesResponse, 'messages' | 'context_notices' | 'context_start'>,
+  conversationId: string
+): Message[] => {
+  const loaded = interleaveContextNotices(
+    mapSessionMessages(response.messages, conversationId),
+    response.context_notices,
+    conversationId
+  )
+  markContextStart(loaded, response.context_start)
+  return loaded
 }
 
 // 原生后端消息列表 → 前端 Message 列表（直接映射 wire.Node：拆分 assistant(content+tc)、折叠 tool_result）

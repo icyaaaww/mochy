@@ -126,6 +126,7 @@ export function groupToolCallMessages(messages: Message[]): DisplayMessage[] {
       contentEnd: Math.max(...members.map((m) => m.contentEnd ?? m.timestamp)),
       // A boundary only ever opens a group, so the group sits below its divider.
       compactedAbove: first.compactedAbove,
+      compactionSummary: first.compactionSummary,
       role: 'assistant',
       content: body?.content ?? '',
       tool_calls: toolCalls,

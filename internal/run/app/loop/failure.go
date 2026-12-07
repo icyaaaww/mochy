@@ -205,21 +205,21 @@ func (a *attempt) commitSalvagedLocked(ctx context.Context, sv *modelapp.Salvage
 	if res.Fallback {
 		want = 1
 	}
-	if len(res.Refs) != want {
-		return nil, nil, fmt.Errorf("loop: salvaged round committed %d nodes, want %d", len(res.Refs), want)
+	if len(res.Refs) != want || len(res.Nos) != want {
+		return nil, nil, fmt.Errorf("loop: salvaged round committed %d nodes (%d nos), want %d", len(res.Refs), len(res.Nos), want)
 	}
 	if res.Fallback {
-		if aerr := a.fold(res.Refs[0], fbNode, fbOut); aerr != nil {
+		if aerr := a.fold(res.Refs[0], res.Nos[0], fbNode, fbOut); aerr != nil {
 			return nil, nil, aerr
 		}
 		return nil, nil, err
 	}
 	if remNodeID != "" {
-		if aerr := a.apply(res.Refs[0], remNode, nil); aerr != nil {
+		if aerr := a.apply(res.Refs[0], res.Nos[0], remNode, nil); aerr != nil {
 			return nil, nil, aerr
 		}
 	}
-	if aerr := a.fold(res.Refs[len(res.Refs)-1], keepNode, keepOut); aerr != nil {
+	if aerr := a.fold(res.Refs[len(res.Refs)-1], res.Nos[len(res.Nos)-1], keepNode, keepOut); aerr != nil {
 		return nil, nil, aerr
 	}
 	a.lastStop, a.lastFinish = domain.StopToolUse, ""

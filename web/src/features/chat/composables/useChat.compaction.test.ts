@@ -3,6 +3,7 @@ import { profile2 } from '@/features/chat/__tests__/profile2'
 import { createPinia, setActivePinia } from 'pinia'
 import { useChat } from '@/features/chat/composables/useChat'
 import { useChatStore } from '@/features/chat/stores/chatStore'
+import { readLastConversationMessages } from '@/features/chat/lastConversationCache'
 import type { StreamChatCallbacks } from '@/shared/api/chatApi'
 import type { WireEvent, NativeMessageRow } from '@/shared/types'
 import { nativeRow, nativeToolResultRow } from '@/features/chat/__tests__/nativeRowFixture'
@@ -18,6 +19,7 @@ vi.mock('@/features/chat/api/chatApi', () => ({
 
 const api = await import('@/features/chat/api/chatApi')
 const streamChat = vi.mocked(api.streamChatMessage)
+const streamEvents = vi.mocked(api.streamSessionEvents)
 const fetchMessages = vi.mocked(api.fetchSessionMessages)
 
 const THREAD = 'session_compaction'
@@ -103,6 +105,108 @@ describe('上下文压缩：历史分隔线', () => {
     await chat.loadSessionMessages(THREAD, { force: true })
     expect(chat.messages.value[THREAD]!.find((m) => m.compactedAbove)?.dbId).toBe(5)
   })
+
+  it('历史加载保存压缩摘要，未压缩或无摘要时清空；按 after_no 插入 skill_update 通知（跨拆分工具行保持顺序）', async () => {
+    const chat = setup()
+    fetchMessages.mockResolvedValueOnce({
+      messages: HISTORY,
+      context_start: { no: 4, uid: 'msg_a1', summary: 'Earlier turns summary' },
+      context_notices: [
+        {
+          id: 'ctx:s:1',
+          kind: 'skill_update',
+          after_no: 0,
+          skills: { added: ['boot'] },
+          text: '<system-reminder>boot</system-reminder>',
+        },
+        {
+          id: 'ctx:s:2',
+          kind: 'skill_update',
+          after_no: 2,
+          skills: { updated: ['pdf'] },
+          text: '<system-reminder>pdf</system-reminder>',
+        },
+        {
+          id: 'ctx:s:3',
+          kind: 'skill_update',
+          after_no: 2,
+          skills: { removed: ['old'] },
+          text: '<system-reminder>old</system-reminder>',
+        },
+      ],
+    })
+    await chat.loadSessionMessages(THREAD, { force: true })
+    expect(chat.messages.value[THREAD]!.find((m) => m.compactedAbove)?.compactionSummary).toBe(
+      'Earlier turns summary'
+    )
+    const ids = chat.messages.value[THREAD]!.map((m) => m.id)
+    // after_no=0 lands before first message; after_no=2 lands after msg_read AND its split tool row, in log order.
+    expect(ids[0]).toBe('ctx:s:1')
+    const toolIdx = ids.findIndex((id) => id.includes('tc1'))
+    expect(ids[toolIdx + 1]).toBe('ctx:s:2')
+    expect(ids[toolIdx + 2]).toBe('ctx:s:3')
+
+    // Cold-start cache retains compactionSummary on the boundary message across JSON round-trip.
+    const cached = readLastConversationMessages(THREAD, SESSION)?.find((m) => m.compactedAbove)
+    expect(cached?.compactionSummary).toBe('Earlier turns summary')
+
+    fetchMessages.mockResolvedValueOnce({ messages: HISTORY, context_start: null })
+    await chat.loadSessionMessages(THREAD, { force: true })
+    expect(chat.messages.value[THREAD]!.every((m) => m.compactionSummary === undefined)).toBe(true)
+  })
+
+  it('重新生成跳过续轮 skill_update 通知', async () => {
+    const chat = setup()
+    fetchMessages.mockResolvedValueOnce({
+      messages: HISTORY,
+      context_notices: [
+        {
+          id: 'ctx:s:9',
+          kind: 'skill_update',
+          after_no: 5,
+          skills: { updated: ['deploy'] },
+          text: '<system-reminder>deploy updated</system-reminder>',
+        },
+      ],
+    })
+    await chat.loadSessionMessages(THREAD, { force: true })
+    streamChat.mockResolvedValueOnce(undefined)
+    await chat.regenerateMessage(THREAD, 'msg_a2')
+    expect(streamChat).toHaveBeenCalledOnce()
+    const req = streamChat.mock.calls[0]![0]
+    expect(req.branchParentMessageId).toBe(5)
+    expect(req.messages[0]?.content).toEqual([{ type: 'text', text: 'q2' }])
+  })
+
+  it('重新生成仍锚定空闲到达并起轮的通知消息', async () => {
+    const chat = setup()
+    fetchMessages.mockResolvedValueOnce({
+      messages: [
+        ...HISTORY,
+        nativeRow({
+          no: 7,
+          branch_id: SESSION,
+          role: 'user',
+          text: '<system-reminder>monitor fired</system-reminder>',
+          display: {
+            system_reminder: {
+              type: 'monitor',
+              monitor_id: 'm1',
+              description: 'watch',
+              status: 'fired',
+              output: 'ok',
+            },
+          },
+        }),
+        nativeRow({ no: 8, branch_id: SESSION, id: 'msg_a3', role: 'assistant', text: 'a3' }),
+      ],
+    })
+    await chat.loadSessionMessages(THREAD, { force: true })
+    streamChat.mockResolvedValueOnce(undefined)
+    await chat.regenerateMessage(THREAD, 'msg_a3')
+    expect(streamChat).toHaveBeenCalledOnce()
+    expect(streamChat.mock.calls[0]![0].branchParentMessageId).toBe(7)
+  })
 })
 
 describe('上下文压缩：实时', () => {
@@ -172,17 +276,159 @@ describe('上下文压缩：实时', () => {
     expect(useChatStore().runTiming(THREAD)?.finishedAt).toBeDefined()
   })
 
-  it('其它步骤不触发压缩态', async () => {
+  it('其它步骤不触发压缩态，也不会清除进行中的压缩态与预期位置', async () => {
     const chat = setup()
-    let phase: string | undefined = 'unset'
+    const store = useChatStore()
+    let phaseBefore: string | undefined = 'unset'
+    let phaseDuring: string | undefined
+    let targetDuring: unknown
     streamChat.mockImplementationOnce(async (_req, cbs: StreamChatCallbacks) => {
       profile2(cbs)(STARTED)
       profile2(cbs)({ type: 'STEP_STARTED', stepName: 'planning' })
-      phase = useChatStore().runTiming(THREAD)?.phase
+      phaseBefore = store.runTiming(THREAD)?.phase
+      profile2(cbs)(step('STEP_STARTED'))
+      profile2(cbs)({
+        type: 'CUSTOM',
+        name: 'compaction_started',
+        value: { message_id: 2, message_uid: 'msg_keep' },
+      })
+      // Unrelated step events must not clobber active compaction state.
+      profile2(cbs)({ type: 'STEP_STARTED', stepName: 'planning' })
+      profile2(cbs)({ type: 'STEP_FINISHED', stepName: 'planning' })
+      phaseDuring = store.runTiming(THREAD)?.phase
+      targetDuring = store.runTiming(THREAD)?.compactingTarget
       profile2(cbs)({ type: 'RUN_FINISHED', threadId: THREAD, runId: 'run_1' })
       cbs.onDone?.()
     })
     await chat.sendMessage({ text: 'q' })
-    expect(phase).toBeUndefined()
+    expect(phaseBefore).toBeUndefined()
+    expect(phaseDuring).toBe('compacting')
+    expect(targetDuring).toEqual({ no: 2, uid: 'msg_keep' })
+  })
+
+  it('compaction_started 设置预期位置并保留旧分隔线，提交后写入摘要并清除预期位置，失败时回退', async () => {
+    const chat = setup()
+    const store = useChatStore()
+    chat.messages.value[THREAD] = [
+      {
+        id: 'a-old',
+        sourceMessageId: 'a-old',
+        dbId: 2,
+        conversationId: THREAD,
+        role: 'assistant',
+        content: 'old',
+        timestamp: 1,
+        status: 'sent',
+        compactedAbove: true,
+      },
+      {
+        id: 'a-new',
+        sourceMessageId: 'a-new',
+        dbId: 4,
+        conversationId: THREAD,
+        role: 'assistant',
+        content: 'new',
+        timestamp: 2,
+        status: 'sent',
+      },
+    ]
+    let duringTarget: unknown
+    let duringDividers: string[] = []
+    streamChat.mockImplementationOnce(async (_req, cbs: StreamChatCallbacks) => {
+      profile2(cbs)({ ...STARTED, runKind: 'compact' })
+      profile2(cbs)(step('STEP_STARTED'))
+      profile2(cbs)({
+        type: 'CUSTOM',
+        name: 'compaction_started',
+        value: { message_id: 4, message_uid: 'a-new' },
+      })
+      duringTarget = store.runTiming(THREAD)?.compactingTarget
+      duringDividers = dividers(chat)
+      // Fail without ACTIVITY_SNAPSHOT: old divider stays, pending target clears.
+      profile2(cbs)(step('STEP_FINISHED'))
+      profile2(cbs)({ type: 'RUN_FINISHED', threadId: THREAD, runId: 'run_1' })
+      cbs.onDone?.()
+    })
+    await chat.compactRun(THREAD)
+    expect(duringTarget).toEqual({ no: 4, uid: 'a-new' })
+    expect(duringDividers).toEqual(['a-old'])
+    expect(dividers(chat)).toEqual(['a-old'])
+    expect(store.runTiming(THREAD)?.compactingTarget).toBeUndefined()
+    // Manual compact never appended an empty streaming assistant bubble.
+    expect(chat.messages.value[THREAD]).toHaveLength(2)
+
+    streamChat.mockImplementationOnce(async (_req, cbs: StreamChatCallbacks) => {
+      profile2(cbs)({ ...STARTED, runKind: 'compact' })
+      profile2(cbs)(step('STEP_STARTED'))
+      profile2(cbs)({
+        type: 'CUSTOM',
+        name: 'compaction_started',
+        value: { message_id: 4, message_uid: 'a-new' },
+      })
+      profile2(cbs)({
+        type: 'ACTIVITY_SNAPSHOT',
+        messageId: 'context_compaction',
+        activityType: 'context_compaction',
+        content: { message_id: 4, message_uid: 'a-new', summary: 'Fresh summary' },
+        replace: true,
+      })
+      profile2(cbs)(step('STEP_FINISHED'))
+      profile2(cbs)({ type: 'RUN_FINISHED', threadId: THREAD, runId: 'run_1' })
+      cbs.onDone?.()
+    })
+    await chat.compactRun(THREAD)
+    expect(dividers(chat)).toEqual(['a-new'])
+    expect(chat.messages.value[THREAD]!.find((m) => m.id === 'a-new')?.compactionSummary).toBe(
+      'Fresh summary'
+    )
+  })
+
+  it('断线后游标过期重建流时清除过期的压缩态，不再遮挡已落库的压缩摘要', async () => {
+    const chat = setup()
+    const store = useChatStore()
+    streamEvents.mockReset()
+    fetchMessages.mockResolvedValueOnce({
+      messages: HISTORY,
+      context_start: { no: 4, uid: 'msg_a1', summary: 'Committed before reconnect' },
+    })
+    let phaseAfterResync: string | undefined = 'unset'
+    let targetAfterResync: unknown = 'unset'
+    let summaryAfterResync: string | undefined
+    streamChat.mockImplementationOnce(async (_req, cbs: StreamChatCallbacks) => {
+      profile2(cbs)(STARTED, '0.1')
+      profile2(cbs)(step('STEP_STARTED'), '0.2')
+      profile2(cbs)(
+        {
+          type: 'CUSTOM',
+          name: 'compaction_started',
+          value: { message_id: 4, message_uid: 'msg_a1' },
+        },
+        '0.3'
+      )
+      throw new TypeError('network drop')
+    })
+    // First reconnect sees cursor gap (no liveCursor); second replays the current round after compaction ended.
+    streamEvents
+      .mockImplementationOnce(async (_id, cbs, _signal, from) => {
+        cbs.onOpen?.()
+        profile2(cbs)({ ...STARTED, resumeCursor: from ?? '0.3' })
+        cbs.onDone?.()
+      })
+      .mockImplementationOnce(async (_id, cbs) => {
+        cbs.onOpen?.()
+        profile2(cbs)({ ...STARTED, resumeCursor: '0.9', liveCursor: '0.10' })
+        phaseAfterResync = store.runTiming(THREAD)?.phase
+        targetAfterResync = store.runTiming(THREAD)?.compactingTarget
+        summaryAfterResync = chat.messages.value[THREAD]!.find(
+          (m) => m.compactedAbove
+        )?.compactionSummary
+        profile2(cbs)({ type: 'RUN_FINISHED', threadId: THREAD, runId: 'run_1' })
+        cbs.onDone?.()
+      })
+
+    await chat.sendMessage({ text: 'q' })
+    expect(phaseAfterResync).toBeUndefined()
+    expect(targetAfterResync).toBeUndefined()
+    expect(summaryAfterResync).toBe('Committed before reconnect')
   })
 })

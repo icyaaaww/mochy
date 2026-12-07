@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
@@ -28,10 +29,12 @@ type callInfo struct {
 }
 
 // timelineEntry is a committed node or context entry as the attempt holds
-// it: where it was committed, the entry the view folds, and Msg, the
-// message the model is shown for it (nil for a context entry with no text).
+// it: where it was committed, its message number (0 for context entries),
+// the entry the view folds, and Msg, the message the model is shown for it
+// (nil for a context entry with no text).
 type timelineEntry struct {
 	Ref   wire.NodeRef
+	No    int64
 	Entry wire.Entry
 	Msg   *schema.Message
 }
@@ -141,12 +144,12 @@ func (d *Driver) newAttempt(in DriveInput) *attempt {
 	}
 }
 
-// apply folds an entry committed at ref into the attempt. shown is the
-// reply the model gave, for the round's own assistant node; nil for every
-// other entry, whose message is converted from it, as a later attempt
-// reading it from history converts it. Caller holds mu, or owns the
-// attempt alone.
-func (a *attempt) apply(ref wire.NodeRef, e wire.Entry, shown *schema.Message) error {
+// apply folds an entry committed at ref with message number no into the
+// attempt. shown is the reply the model gave, for the round's own assistant
+// node; nil for every other entry, whose message is converted from it, as a
+// later attempt reading it from history converts it. Caller holds mu, or owns
+// the attempt alone.
+func (a *attempt) apply(ref wire.NodeRef, no int64, e wire.Entry, shown *schema.Message) error {
 	n, isNode := e.(wire.Node)
 	if shown == nil && isNode {
 		m, err := msg.FromWire(a.d.registry, n)
@@ -165,7 +168,7 @@ func (a *attempt) apply(ref wire.NodeRef, e wire.Entry, shown *schema.Message) e
 		return err
 	}
 	a.view, a.emptyTurn = v, false
-	a.entries = append(a.entries, timelineEntry{Ref: ref, Entry: e, Msg: shown})
+	a.entries = append(a.entries, timelineEntry{Ref: ref, No: no, Entry: e, Msg: shown})
 	if isNode && n.Role == wire.RoleAssistant {
 		if n.Origin.Run == a.spec.Run {
 			a.lastRound = n.ID
@@ -186,7 +189,7 @@ func (a *attempt) apply(ref wire.NodeRef, e wire.Entry, shown *schema.Message) e
 // mu, or owns the attempt alone.
 func (a *attempt) applyAll(entries []wire.PathEntry) error {
 	for _, e := range entries {
-		if err := a.apply(e.Ref, e.Entry, nil); err != nil {
+		if err := a.apply(e.Ref, e.No, e.Entry, nil); err != nil {
 			return err
 		}
 	}
@@ -224,6 +227,43 @@ func (a *attempt) emitContextState(instructionsHash string) {
 		return
 	}
 	a.emit(ev)
+}
+
+// emitSkillNotice sends a live context_notice custom event when a committed
+// ContextDelta adds, updates, or removes skills. Caller holds mu.
+func (a *attempt) emitSkillNotice(entries []wire.PathEntry) {
+	for _, pe := range entries {
+		d, ok := wire.ContextDeltaOf(pe.Entry)
+		if !ok {
+			continue
+		}
+		added, updated, removed, hasSkills := wire.SkillChangesOf(d)
+		if !hasSkills {
+			continue
+		}
+		var afterNo int64
+		for _, e := range a.entries {
+			if e.Ref == pe.Ref {
+				break
+			}
+			if n, ok := e.Entry.(wire.Node); ok && wire.IsNoticeAnchor(n.Role) {
+				afterNo = e.No
+			}
+		}
+		ev, err := runevent.NewCustom(runevent.ContextNoticeName, runevent.ContextNotice{
+			ID:        wire.ContextNoticeID(pe.Ref),
+			Kind:      runevent.ContextNoticeSkillUpdate,
+			AfterNo:   afterNo,
+			CreatedAt: a.d.clock.Now().UTC().Format(time.RFC3339Nano),
+			Skills:    &runevent.SkillChanges{Added: added, Updated: updated, Removed: removed},
+			Text:      wire.ContextFrozenText(pe.Entry),
+		})
+		if err != nil {
+			a.d.log.Warn("context_notice not encodable; not sent", "run", a.spec.Run, "err", err)
+			continue
+		}
+		a.emit(ev)
+	}
 }
 
 // traits returns the active tool traits for name, falling back to the frozen
@@ -401,7 +441,7 @@ func (a *attempt) path(n int) []domain.PlanItem {
 func (a *attempt) timeline() []wire.PathEntry {
 	out := make([]wire.PathEntry, len(a.entries))
 	for i, e := range a.entries {
-		out[i] = wire.PathEntry{Ref: e.Ref, Entry: e.Entry}
+		out[i] = wire.PathEntry{Ref: e.Ref, No: e.No, Entry: e.Entry}
 	}
 	return out
 }
@@ -414,7 +454,7 @@ func (a *attempt) load(ctx context.Context) error {
 		return fmt.Errorf("read history: %w", err)
 	}
 	for _, e := range h.View.Entries {
-		if err := a.apply(e.Ref, e.Entry, nil); err != nil {
+		if err := a.apply(e.Ref, e.No, e.Entry, nil); err != nil {
 			return fmt.Errorf("fold history: %w", err)
 		}
 	}

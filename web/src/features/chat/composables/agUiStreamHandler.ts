@@ -11,7 +11,7 @@ import * as imageEvents from './agUiImageEvents'
 import { normalizeRunStartedImageParams, type ImageParams } from '@/shared/models/imageCapabilities'
 import type { MessageImageItem } from '@/shared/models/imageCapabilities'
 import { toRaw } from 'vue'
-import type { AguiEvent, AguiEventOf, InboxEntry, RunStop } from '@/shared/types'
+import type { AguiEvent, AguiEventOf, ContextStart, InboxEntry, RunStop } from '@/shared/types'
 import { contentText, isCancelled } from '@/shared/api/sse/agui'
 import {
   mochyName,
@@ -20,16 +20,13 @@ import {
   toolResultDisplay,
 } from '@/shared/api/sse/mochyProfile'
 import type { Message, RunTrouble, ToolCallState } from '@/features/chat/types'
-import {
-  isToolProgressEvent,
-  parseContextCompaction,
-  parseContextStateHash,
-} from './agUiCustomGuards'
+import * as customGuards from './agUiCustomGuards'
 import { hasMessageBody, toolMessageId } from '@/features/chat/messageIdentity'
 import { supersedeMessage } from '@/features/chat/utils/runContinuation'
 import { parseRunStop } from '@/features/chat/utils/runStop'
 import {
   inboxNoticeToMessage,
+  insertLiveContextNotice,
   markContextStart,
   sessionMessageToMessage,
 } from '@/features/chat/mappers/sessionMappers'
@@ -82,6 +79,10 @@ export interface StreamHandlerConfig {
   onContextState?: (instructionsHash: string) => void
   /** The run entered (true) or left a non-generating step, e.g. context compaction. */
   onStep?: (stepName: string, active: boolean) => void
+  /** Compaction started with its anticipated boundary message. */
+  onCompactionStarted?: (target: ContextStart) => void
+  /** Compaction committed its new boundary and optional summary. */
+  onCompactionCompleted?: (start: ContextStart) => void
 }
 
 export interface StreamHandlerState {
@@ -623,27 +624,16 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
         state.streamImageParams = normalizeRunStartedImageParams(run.imageParams)
         config.onRunStarted?.(event)
 
-        // Bind to existing streaming msg or create a placeholder
-        if (!activeMsg || activeMsg.status !== 'streaming') {
-          const list = getList()
-          let existing: Message | undefined
-          if (list) {
-            for (let i = list.length - 1; i >= 0; i--) {
-              if (list[i]!.role === 'assistant' && list[i]!.status === 'streaming') {
-                existing = list[i]
-                break
-              }
-            }
-          }
+        // Bind to existing streaming msg or create a placeholder (skipped for compact-only runs).
+        if (run.runKind !== 'compact' && (!activeMsg || activeMsg.status !== 'streaming')) {
+          const existing = getList()?.findLast(
+            (m) => m.role === 'assistant' && m.status === 'streaming'
+          )
           if (existing) {
             activeMsg = existing
           } else {
-            const placeholder = makeAssistantMsg(`stream-${Date.now()}`, {
-              reasoning_content: '',
-              images: [],
-            })
             const l = ensureList()
-            l.push(placeholder)
+            l.push(makeAssistantMsg(`stream-${Date.now()}`, { reasoning_content: '', images: [] }))
             activeMsg = l[l.length - 1]! // re-read Proxy from reactive array
           }
           activeKind = 'idle'
@@ -838,7 +828,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
         } else if (name === 'run_stopped') {
           // How the run stopped on its channels; its RUN_ERROR follows.
           runStop = parseRunStop(event.value)
-        } else if (name === 'tool_progress' && isToolProgressEvent(event.value)) {
+        } else if (name === 'tool_progress' && customGuards.isToolProgressEvent(event.value)) {
           // 工具进度（仅 live）：传输进度，或子 agent 的轮次。结果已到就不再回退，避免迟到的进度覆盖终态
           const { tool_call_id, done, total, bytes, total_bytes, round } = event.value
           const found = findTC(tool_call_id)
@@ -886,7 +876,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
           const machineId = (event.value as { machine_id?: unknown } | null)?.machine_id
           if (typeof machineId === 'string') config.onMachineMount?.(machineId)
         } else if (name === 'context_state') {
-          const instructionsHash = parseContextStateHash(event.value)
+          const instructionsHash = customGuards.parseContextStateHash(event.value)
           if (instructionsHash) config.onContextState?.(instructionsHash)
         } else if (name === 'inbox_withdrawn' && Array.isArray(event.value)) {
           const entries = event.value.filter(isInboxEntry).map(normalizeInboxEntry)
@@ -897,6 +887,13 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
           // A result's metadata when the result's own frame did not carry it.
           const v = event.value as { tool_call_id?: string; images?: unknown }
           if (v.tool_call_id) showToolResult(v.tool_call_id, v, parseToolImageItems(v.images))
+        } else if (name === 'compaction_started') {
+          const target = customGuards.parseContextCompaction(event.value)
+          if (target) config.onCompactionStarted?.(target)
+        } else if (name === 'context_notice') {
+          const notice = customGuards.parseContextNotice(event.value)
+          if (notice)
+            insertLiveContextNotice(ensureList(), notice, config.getConversationId(), activeMsg)
         }
         break
       }
@@ -907,12 +904,15 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
         break
 
       case 'ACTIVITY_SNAPSHOT': {
-        const list = getList()
         const start =
           event.activityType === 'context_compaction'
-            ? parseContextCompaction(event.content)
+            ? customGuards.parseContextCompaction(event.content)
             : undefined
-        if (list && start) markContextStart(list, start)
+        const list = start ? getList() : undefined
+        if (start && list) {
+          markContextStart(list, start)
+          config.onCompactionCompleted?.(start)
+        }
         break
       }
 

@@ -188,6 +188,7 @@ func oracleHistory(m domain.TreeMap, logs map[kernel.BranchID][]domain.LogEntry,
 		for _, row := range h.Rows {
 			if o, _ := path.Ord(row.Ref); o.Compare(upTo) > 0 {
 				h.ContextStart = row.No
+				h.ContextSummary = s.Summary
 				break
 			}
 		}

@@ -18,6 +18,29 @@ const contextLabels: [prefix: string, label: string][] = [
   ['<subagent-context>', '已附上委派说明'],
 ]
 
+const skillUpdateLabel = (reminder: {
+  added?: string[]
+  updated?: string[]
+  removed?: string[]
+}): string => {
+  const added = reminder.added?.filter(Boolean) ?? []
+  const updated = reminder.updated?.filter(Boolean) ?? []
+  const removed = reminder.removed?.filter(Boolean) ?? []
+  const kinds =
+    (added.length > 0 ? 1 : 0) + (updated.length > 0 ? 1 : 0) + (removed.length > 0 ? 1 : 0)
+  if (kinds === 0) return 'Skill 已更新'
+  if (kinds === 1) {
+    if (added.length) return `已新增 Skill：${added.join('、')}`
+    if (updated.length) return `Skill 已更新：${updated.join('、')}`
+    return `已移除 Skill：${removed.join('、')}`
+  }
+  const segments: string[] = []
+  if (added.length) segments.push(`新增 ${added.join('、')}`)
+  if (updated.length) segments.push(`更新 ${updated.join('、')}`)
+  if (removed.length) segments.push(`移除 ${removed.join('、')}`)
+  return `Skill 已变更：${segments.join('；')}`
+}
+
 /** The one-line label of a system-injected message, or undefined to show its raw text. */
 export function systemNoticeLabel(message: Message): string | undefined {
   if (!message.hidden) return undefined
@@ -31,6 +54,7 @@ export function systemNoticeLabel(message: Message): string | undefined {
     const why = lost ? '进程已丢失' : monitorEndLabels[reminder.status]
     return `Monitor 已停止（${why}）：${name}`
   }
+  if (reminder?.type === 'skill_update') return skillUpdateLabel(reminder)
   if (reminder?.type === 'background_task' || reminder?.type === 'task_notification')
     return taskLabel(reminder.status)
   const content = message.content.trimStart()

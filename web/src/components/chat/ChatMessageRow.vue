@@ -12,7 +12,9 @@ import { useTemplateRef, watch } from 'vue'
 import { ChevronDown, ChevronUp } from '@/shared/icons'
 import type { ComposerLimits, ImageAttachment, Message, MessageBranchInfo } from '@/features/chat'
 import ChatInput from './ChatInput.vue'
-import CompactionDivider from './CompactionDivider.vue'
+import CompactionDivider from './compaction/CompactionDivider.vue'
+import { revealCompactionDivider } from './compaction/compactionDividerMotion'
+import type { CompactionDividerState } from './compaction/useCompactionDividerState'
 import MessageBubble from './MessageBubble.vue'
 import MessageTimeSeparator from './MessageTimeSeparator.vue'
 import { useFlowEnterMotion } from './useFlowEnterMotion'
@@ -50,13 +52,14 @@ const props = defineProps<{
   fromPill?: boolean
   holdRoom?: number
   hideRetries?: boolean
+  hideWaitingDots?: boolean
+  dividerState?: CompactionDividerState
+  animateDivider?: boolean
 }>()
 
 const emit = defineEmits<{
   'toggle-superseded': [messageId: string]
-  /** The compaction line opens like a new row: ChatCard's row entry, in its hooks. */
-  'divider-before-enter': [el: Element]
-  'divider-enter': [el: Element]
+  'divider-entered': []
   /** The composer open in this row's place, for what is dropped on the card (null once closed). */
   editor: [messageId: string, composer: InstanceType<typeof ChatInput> | null]
   'confirm-edit': [payload: { text: string; attachments?: ImageAttachment[] }]
@@ -87,17 +90,43 @@ const FOLDED_STYLE = { display: 'none' } as const
 // fades in, rather than snapping in at full height: a bubble opening from the draft
 // dots below it starts where the dots sat and is pushed down smoothly as the time opens.
 const timeEntry = useFlowEnterMotion({ clip: true, fade: true })
+// The compaction divider opens in layout on the layout spring while keeping a pinned
+// viewport anchored frame-by-frame (pushing upper bubbles up when pinned, lower bubbles
+// down when unpinned). Only a cancelled/failed pending divider plays a collapse leave.
+const dividerEntry = useFlowEnterMotion({ clip: true, fade: true, pin: true })
+const enterDivider = (el: Element, done: () => void) => {
+  dividerEntry.enter(el, done)
+  if ((el as HTMLElement).dataset.flowEnter !== 'false') revealCompactionDivider(el)
+}
+const leaveDivider = (el: Element, done: () => void) => {
+  if ((el as HTMLElement).dataset.dividerState === 'compacting' && !props.sharing) {
+    dividerEntry.leave(el, done)
+  } else {
+    done()
+  }
+}
 </script>
 
 <template>
   <div class="flow-root" :class="sharing && !chosen ? 'opacity-45' : ''">
-    <!-- Opens like a new row (pushing earlier content up); no entrance on history load. -->
     <Transition
       :css="false"
-      @before-enter="emit('divider-before-enter', $event)"
-      @enter="emit('divider-enter', $event)"
+      :appear="animateDivider"
+      @before-enter="dividerEntry.beforeEnter"
+      @enter="enterDivider"
+      @enter-cancelled="dividerEntry.cancel"
+      @after-enter="emit('divider-entered')"
+      @leave="leaveDivider"
+      @leave-cancelled="dividerEntry.cancel"
     >
-      <CompactionDivider v-if="message.compactedAbove" :class="{ hidden: sharing }" />
+      <CompactionDivider
+        v-if="dividerState"
+        :state="dividerState"
+        :summary="dividerState === 'completed' ? message.compactionSummary : undefined"
+        :row-key="rowKey"
+        :data-flow-enter="animateDivider ? 'true' : 'false'"
+        :class="{ hidden: sharing }"
+      />
     </Transition>
     <Transition
       :css="false"
@@ -166,6 +195,7 @@ const timeEntry = useFlowEnterMotion({ clip: true, fade: true })
       :from-pill="fromPill"
       :hold-room="holdRoom"
       :hide-retries="hideRetries"
+      :hide-waiting-dots="hideWaitingDots"
       @render-state="emit('render-state', $event)"
       @branch="emit('branch', $event)"
     />

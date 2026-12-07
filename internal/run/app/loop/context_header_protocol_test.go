@@ -116,7 +116,7 @@ func TestLegacyLayout1OutboundHeaderInvariantAcrossProtocols(t *testing.T) {
 			byWire:    map[string]domain.CallKey{},
 		}
 		for _, e := range tl {
-			if err := a.apply(e.Ref, e.Entry, nil); err != nil {
+			if err := a.apply(e.Ref, e.No, e.Entry, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -298,7 +298,7 @@ func TestHeaderBoundStripsStaleThinkingBeforeHeaderCut(t *testing.T) {
 			byWire:    map[string]domain.CallKey{},
 		}
 		for _, e := range tl {
-			if err := a.apply(e.Ref, e.Entry, nil); err != nil {
+			if err := a.apply(e.Ref, e.No, e.Entry, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -435,7 +435,7 @@ func TestHeaderBoundStripsStaleThinkingBeforeHeaderCut(t *testing.T) {
 			byWire:    map[string]domain.CallKey{},
 		}
 		for _, e := range tl {
-			if err := a.apply(e.Ref, e.Entry, nil); err != nil {
+			if err := a.apply(e.Ref, e.No, e.Entry, nil); err != nil {
 				t.Fatal(err)
 			}
 		}

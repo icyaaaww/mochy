@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
+	"strings"
 )
 
 // EpochReason values explain why a ContextEpoch was opened.
@@ -243,4 +245,59 @@ func EntryInstructionsHash(e Entry) (string, bool) {
 		return InstructionsHash(*d.SetInstructions), true
 	}
 	return "", false
+}
+
+// SkillChangesOf extracts the sorted skill names added, updated, or removed by
+// d. ok is false when d carries no skill changes.
+func SkillChangesOf(d ContextDelta) (added, updated, removed []string, ok bool) {
+	if len(d.SkillsAdded) == 0 && len(d.SkillsUpdated) == 0 && len(d.SkillsRemoved) == 0 {
+		return nil, nil, nil, false
+	}
+	if len(d.SkillsAdded) > 0 {
+		added = make([]string, len(d.SkillsAdded))
+		for i, s := range d.SkillsAdded {
+			added[i] = s.Name
+		}
+		slices.Sort(added)
+	}
+	if len(d.SkillsUpdated) > 0 {
+		updated = make([]string, len(d.SkillsUpdated))
+		for i, s := range d.SkillsUpdated {
+			updated[i] = s.Name
+		}
+		slices.Sort(updated)
+	}
+	if len(d.SkillsRemoved) > 0 {
+		removed = slices.Clone(d.SkillsRemoved)
+		slices.Sort(removed)
+	}
+	return added, updated, removed, true
+}
+
+// ContextFrozenText returns the frozen model-visible text carried by e:
+// ContextText for native ContextEpochEntry/ContextDeltaEntry, or the
+// concatenated Text parts of a legacy RoleInjection Node.
+func ContextFrozenText(e Entry) string {
+	if n, ok := e.(Node); ok {
+		var b strings.Builder
+		for _, p := range n.Parts {
+			if t, ok := p.(Text); ok {
+				b.WriteString(t.Text)
+			}
+		}
+		return b.String()
+	}
+	return ContextText(e)
+}
+
+// IsNoticeAnchor reports whether a node of role r can serve as the display
+// anchor for a subsequent context notice (visible, non-tool messages).
+func IsNoticeAnchor(r Role) bool {
+	return r != RoleInjection && r != RoleTool
+}
+
+// ContextNoticeID is the stable display id of a context notice projected from
+// the log entry at ref.
+func ContextNoticeID(ref NodeRef) string {
+	return "ctx:" + FormatRef(ref)
 }

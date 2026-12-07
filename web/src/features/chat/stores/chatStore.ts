@@ -19,7 +19,7 @@ import type {
   QueuedInput,
 } from '@/features/chat/types'
 
-import type { ConversationActivity, TreeActivity } from '@/shared/types'
+import type { ContextStart, ConversationActivity, TreeActivity } from '@/shared/types'
 import { branchToActivity, branchToConversation } from '../mappers/sessionMappers'
 import { clearInboxRecovery, readInboxRecovery, writeInboxRecovery } from '../inboxRecoveryStorage'
 import { clearQuestionRecovery } from '../questionRecoveryStorage'
@@ -283,6 +283,7 @@ export const useChatStore = defineStore('chat', () => {
       timing.finishedAt = Date.now()
       // A phase is a step of the run in progress (compacting).
       timing.phase = undefined
+      timing.compactingTarget = undefined
       timing.stopping = undefined
     }
   }
@@ -631,7 +632,14 @@ export const useChatStore = defineStore('chat', () => {
 
   const setRunPhase = (requestId: number, phase: LocalRunTiming['phase']): void => {
     const timing = liveTiming(requestId)
-    if (timing) timing.phase = phase
+    if (!timing) return
+    timing.phase = phase
+    if (phase !== 'compacting') timing.compactingTarget = undefined
+  }
+
+  const setCompactingTarget = (requestId: number, target: ContextStart | undefined): void => {
+    const timing = liveTiming(requestId)
+    if (timing) timing.compactingTarget = target
   }
 
   const setActivityKind = (
@@ -856,6 +864,7 @@ export const useChatStore = defineStore('chat', () => {
     setRunStartedAt,
     setRunActorName,
     setRunPhase,
+    setCompactingTarget,
     setActivityKind,
     setRunActivityKind,
     setRunStopping,
