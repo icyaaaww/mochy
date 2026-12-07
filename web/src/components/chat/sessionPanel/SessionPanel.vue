@@ -333,7 +333,7 @@ useEventListener(
         <button type="button" class="foot-btn" :disabled="!canShare" @click="emit('share')">
           <Share2 :size="14" />截图分享
         </button>
-        <button type="button" class="foot-btn" @click="emit('save')">
+        <button v-if="mode === 'agent'" type="button" class="foot-btn" @click="emit('save')">
           <Bookmark :size="14" />存为 Agent
         </button>
         <button type="button" class="foot-btn" @click="emit('manage')">
@@ -390,7 +390,14 @@ useEventListener(
               </div>
               <p v-if="quickIdle" class="quick-note">{{ quickIdleNote }}</p>
               <div class="tiles-foot">
-                <button type="button" class="link-btn" @click="emit('save')">存为 Agent</button>
+                <button
+                  v-if="mode === 'agent'"
+                  type="button"
+                  class="link-btn"
+                  @click="emit('save')"
+                >
+                  存为 Agent
+                </button>
                 <button type="button" class="link-btn" @click="emit('manage')">
                   {{ manageLabel }}
                 </button>

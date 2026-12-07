@@ -19,7 +19,7 @@ vi.mock('@/features/agent/composables/useAgentSession', () => ({
     mode: ref('agent'),
     draft: ref({ model: '', tools: [], skills: [], thinking: 'high', imageModel: '' }),
     activeId: ref(''),
-    activeSaved: ref(null),
+    activeSaved: ref(undefined),
     activeInstruction: ref(''),
     effectiveInstruction: ref(''),
     currentName: ref(''),

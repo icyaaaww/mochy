@@ -18,7 +18,6 @@ export type OverrideWireKey = Exclude<keyof PatchAgentOverridesRequest, 'version
 export type RunEncodePolicy = 'alwaysSend' | 'sparse'
 
 export interface RunEncodeContext {
-  chat: boolean
   pureImage: boolean
   hasImageTool: boolean
 }
@@ -73,8 +72,8 @@ const listSpec = <K extends 'tools' | 'skills'>(wireKey: K): OverrideFieldSpec<K
   equals: sameList,
   clone: copyList,
   parse: parseList,
-  encodeForRun: (out, v, ctx) => {
-    if (!ctx.chat) out[wireKey] = [...v]
+  encodeForRun: (out, v) => {
+    out[wireKey] = [...v]
   },
 })
 
@@ -108,7 +107,7 @@ export const OVERRIDE_FIELD_SPECS: { [K in SessionOverrideKey]: OverrideFieldSpe
     clone: keepScalar,
     parse: (r) => (typeof r === 'string' ? r : undefined),
     encodeForRun: (out, v, ctx) => {
-      if (!ctx.chat && ctx.hasImageTool) out.image_model = v
+      if (ctx.hasImageTool) out.image_model = v
     },
     omitEmptyOnCreate: true,
   },

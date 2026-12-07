@@ -192,11 +192,17 @@ export const nativeToolRow = (
   },
 })
 
-export const branchMessages = (branchId: string, treeId: string, messages: NativeMessageRow[]) => ({
+export const branchMessages = (
+  branchId: string,
+  treeId: string,
+  messages: NativeMessageRow[],
+  instructionsHash?: string
+) => ({
   branch_id: branchId,
   tree_id: treeId,
   messages,
   context_start: null,
+  ...(instructionsHash ? { instructions_hash: instructionsHash } : {}),
 })
 
 export const treeMessages = (treeId: string, branchId: string, messages: NativeMessageRow[]) => ({

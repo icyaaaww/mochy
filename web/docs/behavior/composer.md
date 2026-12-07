@@ -115,6 +115,14 @@ Agent/Chat 形态、预设和模型合在一颗药丸里（`ComposerResponder`�
 - 代码：`src/components/chat/agent/ComposerResponder.vue`（`endDrag`）
 - 测试：`src/components/chat/agent/ComposerResponder.test.ts`「a click opens the menu; a drag switches mode without opening it」「a slide whose capture is lost before the release still lands where the pointer was」
 
+### Chat 模式与已保存 Agent 预设彻底解耦
+
+Chat 只代表"当前模型 + 当前思考档位"，永远不带任何已保存 Agent 预设的人设、工具、技能、记忆和画图模型，也不向已保存预设写入未保存覆盖。聊天输入框不展示、也不选中 `mode: "chat"` 的预设（仅设置页保留兼容）。从已保存预设切入 Chat 时，将该预设当前的模型和思考档位带入临时槽（`temporaryModel` / `temporaryOverride`），但不动该预设的覆盖，也不清掉记住的预设 ID（列表/SSE 刷新时按 `selectedSaved` 校验，存在则保留）；滑回 Agent 时恢复原预设及其未保存覆盖。切回 Agent 仅检查目标草稿模型（有记住预设看预设草稿，否则看临时草稿），目标模型不支持工具时才自动回退并提示，药丸上"切换为 Agent"的提示文案遵循同一规则。Chat 下发送永远走纯 Chat 路径：默认提示词 `trim()` 后为空发 `preset_id: "builtin:chat"`，非空发 `system_prompt`，缓存重建提示的哈希与实际发送严格一致；会话面板（抽屉与平铺）和药丸菜单在 Chat 下都不提供"存为 Agent"，设置入口指向当前模型。在途保存期间若切到 Chat，Chat 的编辑不记入预设的 `inFlightPatches`，新建保存落定也不干扰当前 Chat 状态。
+
+- 为什么：Chat 隐式带着上一个 Agent 预设会悄悄发出预设的 `system_prompt`、导致缓存提示与实际请求分叉，而且在 Chat 里换画图模型会污染原预设的覆盖。
+- 代码：`src/features/agent/composables/useAgentSession.ts`（`findSaved`、`selectedSaved`、`activeSaved`、`effectiveInstruction`、`switchMode`、`resume`、`save`、`settings`）；`src/components/chat/sessionPanel/SessionPanel.vue`（`v-if="mode === 'agent'"`）；`src/components/chat/agent/ComposerResponder.vue`（`agentTargetModel` / `agentAutoSwitch`）
+- 测试：`src/features/agent/composables/useAgentSession.test.ts`、`src/components/chat/sessionPanel/SessionPanel.test.ts`、`src/components/chat/agent/ComposerResponder.image.test.ts`、`src/components/chat/AgentChatCard.cacheNotice.test.ts`、`e2e/agent-configuration.spec.ts`
+
 ### 发送受阻的原因叠在药丸上，药丸下面永远不写字
 
 配置加载中：药丸上盖毛玻璃加转圈，打不开也拖不动；加载失败：淡红毛玻璃加重试图标，点它重新加载；状态一解除药丸就能用，毛玻璃淡出时不挡点按和拖动；没有任何可选模型，或所选模型已不在列表：药丸写 `--`。新增发送受阻的原因时，先找能叠在控件上的图标形态，不加文字行，不加常驻横幅。
@@ -133,7 +141,7 @@ Agent/Chat 形态、预设和模型合在一颗药丸里（`ComposerResponder`�
 
 ### 重开已有会话沿用它最后一轮的形态、预设和模型
 
-打开有历史的会话时，按最后一条带 `mode` 的 assistant 消息恢复选择器，每个会话只决定一次；用户在这之前已经动过选择器就不覆盖。"动没动过"由 `resume()` 判断，卡片只管时机（`flush: 'post'`，因为切会话时缓存消息可能和会话同一个 tick 到达）。新会话草稿、编辑或重试的视图、从演示会话发出的那一轮在 202 时变成新分支，是同一个会话接着走，不算打开别的会话：选择器、"动没动过"和开着的保存 Agent 对话框都原样留着，新分支随后到的回复也不再按它的形态改选择器；真换到别的会话才重新开始（对话框关掉，按那个会话最后一轮恢复）。
+打开有历史的会话时，按最后一条带 `mode` 的 assistant 消息恢复选择器（若最后一轮为 `chat`，忽略历史上的预设 ID，仅将模型写进临时槽），每个会话只决定一次；用户在这之前已经动过选择器就不覆盖。"动没动过"由 `resume()` 判断，卡片只管时机（`flush: 'post'`，因为切会话时缓存消息可能和会话同一个 tick 到达）。新会话草稿、编辑或重试的视图、从演示会话发出的那一轮在 202 时变成新分支，是同一个会话接着走，不算打开别的会话：选择器、"动没动过"和开着的保存 Agent 对话框都原样留着，新分支随后到的回复也不再按它的形态改选择器；真换到别的会话才重新开始（对话框关掉，按那个会话最后一轮恢复）。
 
 - 为什么：标题里的历史和输入框要一致；但不能盖掉用户刚做的选择。
 - 代码：`src/components/chat/AgentChatCard.vue` 的 `restorePending`、`lastRun` watch，`startSession` 和决定它的 watch（202 的交接按 `src/features/chat/shownKey.ts` 的 `goesOnAs` 判断）；`useAgentSession.ts` 的 `resume`、`newSession`

@@ -222,18 +222,18 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
     w.unmount()
   })
 
-  it('does not trim saved preset system_prompt in Chat mode, and trims temporary Chat default prompt', async () => {
+  it('ignores saved preset system_prompt in Chat mode and always hashes the trimmed default prompt', async () => {
     const store = useChatStore()
     const untrimmed = '  be concise  '
     store.setInstructionsHash('branch_1', sha256Hex(untrimmed))
     agentApiMocks.fetchAgents.mockResolvedValueOnce({
       agents: [
         {
-          id: 'spaced',
+          id: 'reviewer',
           version: 1,
           mode: 'agent',
-          name: 'Spaced',
-          system_prompt: untrimmed,
+          name: 'Reviewer',
+          system_prompt: 'You are a strict reviewer.',
           model: 'first-model',
           created_at: '',
           updated_at: '',
@@ -257,14 +257,34 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
     await flushPromises()
     expect(headerNotice(w).exists()).toBe(true)
 
-    // Saved preset in Chat mode: server uses raw preset system_prompt (not trimmed), so no false notice.
-    w.findComponent(ComposerResponder).vm.$emit('select', 'spaced')
-    await vi.waitFor(() => expect(headerNotice(w).exists()).toBe(false))
-
+    // Matching the trimmed default prompt clears the notice in Chat mode even with a saved preset selected.
     w.findComponent(ComposerResponder).vm.$emit('mode-change', 'agent')
+    w.findComponent(ComposerResponder).vm.$emit('select', 'reviewer')
+    await flushPromises()
+    store.setInstructionsHash('branch_1', sha256Hex('be concise'))
+    await flushPromises()
+    expect(headerNotice(w).exists()).toBe(true)
+
+    w.findComponent(ComposerResponder).vm.$emit('mode-change', 'chat')
     await vi.waitFor(() => expect(headerNotice(w).exists()).toBe(false))
 
+    // Returning to Agent restores reviewer's prompt, which diverges from trimmed default again.
+    w.findComponent(ComposerResponder).vm.$emit('mode-change', 'agent')
+    await vi.waitFor(() => expect(headerNotice(w).exists()).toBe(true))
     w.unmount()
+
+    // Empty default prompt: Chat matches builtin:chat empty hash sha256('') even when a saved preset is remembered.
+    store.setInstructionsHash('branch_2', sha256Hex(''))
+    const wEmpty = mountCard('branch_2', [{ ...HISTORY_MESSAGE, conversationId: 'branch_2' }])
+    await flushPromises()
+    wEmpty.findComponent(ComposerResponder).vm.$emit('select', 'reviewer')
+    await flushPromises()
+    expect(headerNotice(wEmpty).exists()).toBe(true)
+    wEmpty.findComponent(ComposerResponder).vm.$emit('mode-change', 'chat')
+    await vi.waitFor(() => expect(headerNotice(wEmpty).exists()).toBe(false))
+    wEmpty.findComponent(ComposerResponder).vm.$emit('mode-change', 'agent')
+    await vi.waitFor(() => expect(headerNotice(wEmpty).exists()).toBe(true))
+    wEmpty.unmount()
   })
 
   // A view over the branch (a map node, an edit, a retry): its send writes a new branch.
@@ -339,19 +359,39 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
         supportsTools: false,
       },
     ]
+    agentApiMocks.fetchAgents.mockResolvedValueOnce({
+      agents: [
+        {
+          id: 'reviewer',
+          version: 1,
+          mode: 'agent',
+          name: 'Reviewer',
+          system_prompt: 'You are a strict reviewer.',
+          model: 'first-model',
+          created_at: '',
+          updated_at: '',
+        },
+      ],
+      default_config: {
+        model: 'first-model',
+        thinking: null,
+        system_prompt: 'Default agent prompt',
+        tools: ['web'],
+        skills: [],
+      },
+    })
     const store = useChatStore()
     store.setInstructionsHash('branch_1', sha256Hex(''))
 
     const w = mountCard('branch_1', [HISTORY_MESSAGE])
     try {
       await flushPromises()
-      w.findComponent(ComposerResponder).vm.$emit('select', 'reviewer')
-      await flushPromises()
       expect(w.getComponent(ChatHeaderNotice).props('notice')).toEqual({
         kind: 'warning',
         message: '提示词已变更，下次发送将重建上下文缓存',
       })
 
+      // Temporary Agent: choosing a non-tool model in Chat auto-switches back on returning to Agent.
       w.findComponent(ComposerResponder).vm.$emit('mode-change', 'chat')
       w.findComponent(ComposerResponder).vm.$emit('update:model', 'img-only')
       await flushPromises()
@@ -371,6 +411,20 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
         kind: 'warning',
         message: '提示词已变更，下次发送将重建上下文缓存',
       })
+
+      // Saved preset with tool-capable model: choosing img-only in Chat does not auto-switch on return.
+      w.findComponent(ComposerResponder).vm.$emit('select', 'reviewer')
+      w.findComponent(ComposerResponder).vm.$emit('mode-change', 'chat')
+      w.findComponent(ComposerResponder).vm.$emit('update:model', 'img-only')
+      await flushPromises()
+      w.findComponent(ComposerResponder).vm.$emit('mode-change', 'agent')
+      await flushPromises()
+
+      expect(w.getComponent(ChatHeaderNotice).props('notice')).toEqual({
+        kind: 'warning',
+        message: '提示词已变更，下次发送将重建上下文缓存',
+      })
+      expect(w.findComponent(ComposerResponder).props('model')).toBe('first-model')
     } finally {
       vi.useRealTimers()
       w.unmount()

@@ -299,4 +299,44 @@ describe('ComposerResponder image capability presentation', () => {
       'claude-sonnet',
     ])
   })
+
+  it('shows auto-switch tooltip in Chat mode only when the Agent target model lacks tool support', () => {
+    // Remembered saved preset has a tool-capable model: returning to Agent restores it directly.
+    const compatibleW = mountImageResponder({
+      mode: 'chat',
+      model: 'gpt-image',
+      activeId: 'reviewer',
+      instances: [temporary, reviewer],
+    })
+    expect(compatibleW.get('[aria-label="切换为 Agent"]').attributes('title')).toBe('切换为 Agent')
+    compatibleW.unmount()
+
+    // Remembered saved preset itself points to a non-tool model: returning to Agent will auto-switch.
+    const imagePreset = {
+      id: 'img-preset',
+      name: 'Img Preset',
+      status: '已保存',
+      model: 'gpt-image',
+    }
+    const incompatibleW = mountImageResponder({
+      mode: 'chat',
+      model: 'claude-sonnet',
+      activeId: 'img-preset',
+      instances: [temporary, imagePreset],
+    })
+    expect(incompatibleW.get('[aria-label="切换为 Agent"]').attributes('title')).toBe(
+      '切换为 Agent（将自动切回兼容模型）'
+    )
+    incompatibleW.unmount()
+
+    // No tool-capable model exists in the catalog: tooltip must not promise auto-switch.
+    const noFallbackW = mountImageResponder({
+      mode: 'chat',
+      model: 'gpt-image',
+      models: [pureImageModel, multimodalImageModel],
+      activeId: TEMPORARY_ID,
+      instances: [temporary],
+    })
+    expect(noFallbackW.get('[aria-label="切换为 Agent"]').attributes('title')).toBe('切换为 Agent')
+  })
 })

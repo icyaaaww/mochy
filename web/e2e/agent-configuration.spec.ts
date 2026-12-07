@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto'
 import type { Page } from '@playwright/test'
 import { test, expect } from './fixtures/cdp'
 import { defaults, gate, installAgentApi } from './fixtures/agent-api'
+
+const sha256 = (value: string) => createHash('sha256').update(value).digest('hex')
 
 const composer = (p: Page) => p.getByRole('textbox', { name: '消息', exact: true })
 const sendButton = (p: Page) => p.getByRole('button', { name: '发送消息', exact: true })
@@ -252,22 +255,17 @@ for (const scope of ['temporary', 'preset-a']) {
     await switchTo(page, 'Chat')
     await expectQuickIdle(page)
     await expect(drawer(page).locator('.quick-detail')).toHaveCount(0)
+    await expect(drawer(page).getByRole('button', { name: '存为 Agent' })).toHaveCount(0)
     await responder(page).click()
     await expect(page.locator('[data-model="model-a"]')).toBeVisible()
     await expect(page.locator('[data-instance]')).toHaveCount(0)
     await page.keyboard.press('Escape')
     await send(page, 'chat turn')
-    expect(api.requests[0]!.body.agent).not.toHaveProperty('inline')
-    if (scope === 'temporary') {
-      expect(api.requests[0]!.body.agent.preset_id).toBe('builtin:chat')
-    } else {
-      expect(api.requests[0]!.body.agent).toEqual({
-        preset_id: 'preset-a',
-        chat: true,
-        model: 'model-a',
-        thinking: 'off',
-      })
-    }
+    expect(api.requests[0]!.body.agent).toEqual({
+      preset_id: 'builtin:chat',
+      model: 'model-a',
+      thinking: scope === 'preset-a' ? 'off' : 'high',
+    })
     await switchTo(page, 'Agent')
     await expect(await capsTile(page)).toHaveText('0 项已开')
     await send(page, 'agent turn')
@@ -464,6 +462,8 @@ test('list expansion and return preserve settings and Chat mode', async ({ page,
     await page.getByRole('separator', { name: '展开侧边栏' }).click()
   }
   await expectMode(page, 'Chat')
+  await switchTo(page, 'Agent')
+  await expect(page.getByTestId('responder-label')).toHaveText('Coder')
   await expect(await skillsTile(page)).toHaveText('1 个已开')
 })
 
@@ -497,8 +497,8 @@ for (const workspace of ['file', 'terminal'] as const) {
       await page.getByText('Conversation A', { exact: true }).first().click()
     }
     await expectMode(page, 'Chat')
-    await expect(await skillsTile(page)).toHaveText('1 个已开')
     await switchTo(page, 'Agent')
+    await expect(await skillsTile(page)).toHaveText('1 个已开')
     await expect(await capsTile(page)).toHaveText('1 项已开')
   })
 }
@@ -722,7 +722,7 @@ test('explicit empty server defaults are not replaced with all registry tools', 
   expect(api.requests[0]!.body.agent.inline.tools).toEqual([])
 })
 
-test('Chat changes to model and thinking survive returning to Agent with its original tools', async ({
+test('Chat changes to model and thinking stay isolated and restore the untouched preset on return to Agent', async ({
   page,
 }) => {
   const api = await start(page)
@@ -732,19 +732,52 @@ test('Chat changes to model and thinking survive returning to Agent with its ori
   await chooseThinking(page, 'medium')
   await send(page, 'chat settings')
   expect(api.requests[0]!.body.agent).toEqual({
-    preset_id: 'preset-a',
-    chat: true,
+    preset_id: 'builtin:chat',
     model: 'model-b',
     thinking: 'medium',
   })
   await switchTo(page, 'Agent')
+  await expect(page.getByTestId('responder-label')).toHaveText('Writer')
   await send(page, 'agent settings')
   expect(api.requests[1]!.body.agent).toEqual({
     preset_id: 'preset-a',
-    model: 'model-b',
-    thinking: 'medium',
+    model: 'model-a',
+    thinking: 'off',
   })
 })
+
+for (const [label, defaultPrompt, expectedSent] of [
+  ['empty default prompt', '', { preset_id: 'builtin:chat', model: 'model-a', thinking: 'off' }],
+  [
+    'non-empty default prompt',
+    '  always concise  ',
+    { system_prompt: 'always concise', model: 'model-a', thinking: 'off' },
+  ],
+] as const) {
+  test(`Chat from saved preset (${label}) omits preset ID and matches cache rebuild hash`, async ({
+    page,
+  }) => {
+    const api = await installAgentApi(page)
+    api.defaults.instructions = defaultPrompt
+    api.instructionsHashes['tree-a'] = sha256(defaultPrompt.trim())
+    await page.goto('/chat/c/tree-a')
+    await ready(page)
+
+    await choosePreset(page, 'preset-a')
+    const cacheWarning = page.getByRole('status').filter({ hasText: '重建上下文缓存' })
+    await expect(cacheWarning).toBeVisible()
+
+    await switchTo(page, 'Chat')
+    await expect(cacheWarning).toHaveCount(0)
+    await openPanel(page)
+    await expect(drawer(page).getByRole('button', { name: '存为 Agent' })).toHaveCount(0)
+
+    await send(page, 'decoupled chat turn')
+    expect(api.requests[0]!.body.agent).toEqual(expectedSent)
+    expect(api.requests[0]!.body.agent.preset_id).not.toBe('preset-a')
+    expect(api.requests[0]!.body.agent.image_model).toBeUndefined()
+  })
+}
 
 test('editing while configuration becomes invalid retains the edit until repaired', async ({
   page,

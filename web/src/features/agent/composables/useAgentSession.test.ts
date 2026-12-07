@@ -164,8 +164,12 @@ describe('Agent working instances', () => {
     scope.stop()
   })
 
-  it('emits sparse preset overrides in Agent mode and preset chat mode without inline or system_prompt', () => {
-    const { session: s, scope } = setup()
+  it('emits sparse preset overrides in Agent mode and pure Chat without saved preset ID or image_model', () => {
+    const {
+      store,
+      session: s,
+      scope,
+    } = setup([{ ...structuredClone(saved), tools: ['web', 'image'], image_model: 'img-1' }])
     s.select('saved-1')
     // Unmodified preset omits tools/skills/image_model
     expect(s.settings()).toEqual({
@@ -191,22 +195,45 @@ describe('Agent working instances', () => {
         tools: ['web', 'runner'],
       },
     })
-    // Switching to Chat mode emits preset_id + chat: true (never inline or systemPrompt)
-    s.mode.value = 'chat'
-    const chatSel = s.settings()
-    expect(chatSel).toEqual({
-      kind: 'preset',
-      presetId: 'saved-1',
+    // Switching to Chat emits pure temporary Chat (never saved preset_id, inline, or image_model)
+    s.switchMode('chat')
+    expect(s.activeSaved.value).toBeUndefined()
+    expect(s.effectiveInstruction.value).toBe('')
+    const chatSelEmpty = s.settings()
+    expect(chatSelEmpty).toEqual({
+      kind: 'temporary',
       chat: true,
-      overrides: {
-        model: 'model-a',
-        thinking: 'high',
-      },
+      model: 'model-a',
+      thinking: 'high',
     })
-    expect('inline' in chatSel).toBe(false)
-    expect('systemPrompt' in chatSel).toBe(false)
-    // Back to Agent mode keeps explicit empty tools override
-    s.mode.value = 'agent'
+    expect(encodeAgentSelection(chatSelEmpty, false)).toEqual({
+      preset_id: 'builtin:chat',
+      model: 'model-a',
+      thinking: 'high',
+    })
+    expect('inline' in chatSelEmpty).toBe(false)
+    expect('imageModel' in chatSelEmpty).toBe(false)
+
+    // With non-empty default system_prompt, Chat trims and sends system_prompt (still no saved preset_id)
+    store.defaultConfig = { ...store.defaultConfig!, system_prompt: '  be direct  ' }
+    expect(s.effectiveInstruction.value).toBe('be direct')
+    const chatSelPrompt = s.settings()
+    expect(chatSelPrompt).toEqual({
+      kind: 'temporary',
+      chat: true,
+      model: 'model-a',
+      thinking: 'high',
+      systemPrompt: 'be direct',
+    })
+    expect(encodeAgentSelection(chatSelPrompt, false)).toEqual({
+      system_prompt: 'be direct',
+      model: 'model-a',
+      thinking: 'high',
+    })
+
+    // Back to Agent mode restores saved-1 with explicit empty tools override intact
+    s.switchMode('agent')
+    expect(s.activeSaved.value?.id).toBe('saved-1')
     expect(s.settings()).toEqual({
       kind: 'preset',
       presetId: 'saved-1',
@@ -320,7 +347,7 @@ describe('Agent working instances', () => {
     scope.stop()
   })
 
-  it('syncs Chat mode when selecting a saved mode="chat" preset and omits capability overrides', () => {
+  it('excludes mode="chat" presets from the chat composer instances, select, resume, and reconcile', async () => {
     const chatPreset: Agent = {
       ...structuredClone(saved),
       id: 'chat-preset',
@@ -329,21 +356,25 @@ describe('Agent working instances', () => {
       tools: [],
       skills: [],
     }
-    const { session: s, scope } = setup([structuredClone(saved), chatPreset])
-    expect(s.mode.value).toBe('agent')
+    const { store, session: s, scope } = setup([structuredClone(saved), chatPreset])
+    expect(s.instances.value.map((i) => i.id)).toEqual(['temporary', 'saved-1'])
 
     s.select('chat-preset')
-    expect(s.mode.value).toBe('chat')
-    const wire = encodeAgentSelection(s.settings(), false)
-    expect(wire).toEqual({
-      preset_id: 'chat-preset',
-      chat: true,
-      model: 'model-a',
-      thinking: 'high',
-    })
-    expect('tools' in (wire ?? {})).toBe(false)
-    expect('skills' in (wire ?? {})).toBe(false)
-    expect('image_model' in (wire ?? {})).toBe(false)
+    expect(s.mode.value).toBe('agent')
+    expect(s.activeId.value).toBe('temporary')
+
+    // Resuming an Agent turn referencing a mode="chat" preset falls back to temporary.
+    s.resume({ mode: 'agent', agent: 'chat-preset', model: 'model-b' })
+    expect(s.activeId.value).toBe('temporary')
+    expect(s.draft.value.model).toBe('model-b')
+
+    // If an active Agent preset is converted to mode="chat" on the server, reconcile falls back to temporary.
+    s.select('saved-1')
+    expect(s.activeId.value).toBe('saved-1')
+    store.agents = [{ ...structuredClone(saved), mode: 'chat' }]
+    await nextTick()
+    expect(s.activeId.value).toBe('temporary')
+    expect(s.mode.value).toBe('agent')
     scope.stop()
   })
 
@@ -430,17 +461,17 @@ describe('Agent working instances', () => {
     // Remember saved-1 with thinking='low' in Agent mode
     s.select('saved-1')
     s.setField('thinking', 'low')
-    // Start a fresh session then resume a historical Chat conversation on saved-2 with model-b
+    // Start a fresh session then resume a historical Agent conversation on saved-2 with model-b
     s.newSession()
-    s.resume({ mode: 'chat', agent: 'saved-2', model: 'model-b' })
-    expect(s.mode.value).toBe('chat')
+    s.resume({ mode: 'agent', agent: 'saved-2', model: 'model-b' })
+    expect(s.mode.value).toBe('agent')
     expect(s.activeId.value).toBe('saved-2')
 
     // SSE deletes saved-2 while user has not touched anything in the resumed conversation
     store.agents = [structuredClone(saved)]
     await nextTick()
 
-    // UI fell back to temporary, while localStorage kept remembered Agent mode + saved-1 (never leaked resumed chat/model-b)
+    // UI fell back to temporary, while localStorage kept remembered Agent mode + saved-1 (never leaked resumed model-b)
     expect(s.activeId.value).toBe('temporary')
     const stored = JSON.parse(readAppStorage('lastManualChatSelection')!)
     expect(stored.mode).toBe('agent')
@@ -500,13 +531,12 @@ describe('Agent working instances', () => {
     scope.stop()
   })
 
-  it('updates existing preset via PATCH with locked version and sparse overrides, even in Chat mode', async () => {
+  it('updates existing preset via PATCH with locked version and sparse overrides', async () => {
     const { session: s, scope } = setup()
     s.select('saved-1')
     s.setField('thinking', 'off')
     s.setField('tools', [])
     expect(s.modified.value).toBe(true)
-    s.mode.value = 'chat'
 
     const locked = s.captureSaveSnapshot()
     vi.mocked(patchAgentOverrides).mockImplementation(async (id, req) => ({
@@ -855,15 +885,25 @@ describe('Remembered selection & poisoned storage self-healing', () => {
     const { session: s, scope } = setup()
     s.select('saved-1')
     s.setField('tools', ['web', 'runner'])
-    s.mode.value = 'chat'
+    s.switchMode('chat')
     s.newSession()
     expect(s.mode.value).toBe('chat')
     expect(s.activeId.value).toBe('saved-1')
+    expect(s.activeSaved.value).toBeUndefined()
+    expect(s.activeInstruction.value).toBe('')
+    expect(s.modified.value).toBe(false)
+    expect(s.settings()).toEqual({
+      kind: 'temporary',
+      chat: true,
+      model: 'model-a',
+      thinking: 'high',
+    })
+    s.switchMode('agent')
     expect(s.draft.value.tools).toEqual(['web', 'runner'])
     expect(s.modified.value).toBe(true)
     scope.stop()
 
-    // A fresh page reads the same sparse override record.
+    // A fresh page reads the same sparse override record; Chat stays pure until returning to Agent.
     const again = setup()
     expect(again.session.activeId.value).toBe('saved-1')
     expect(again.session.draft.value.tools).toEqual(['web', 'runner'])
@@ -975,8 +1015,8 @@ describe('Remembered selection & poisoned storage self-healing', () => {
 
   it("does not remember what continuing a conversation's last reply set up", () => {
     const { session: s, scope } = setup()
-    s.resume({ mode: 'chat', agent: 'saved-1', model: 'model-b' })
-    expect(s.mode.value).toBe('chat')
+    s.resume({ mode: 'agent', agent: 'saved-1', model: 'model-b' })
+    expect(s.mode.value).toBe('agent')
     expect(s.activeId.value).toBe('saved-1')
     expect(s.captureSaveSnapshot().overrideSnapshot).toEqual({ model: 'model-b' })
     s.newSession()
@@ -988,10 +1028,10 @@ describe('Remembered selection & poisoned storage self-healing', () => {
 
   it('a change after continuing a conversation remembers the selector on screen', () => {
     const { session: s, scope } = setup()
-    s.resume({ mode: 'chat', agent: 'saved-1', model: 'model-b' })
+    s.resume({ mode: 'agent', agent: 'saved-1', model: 'model-b' })
     s.setField('thinking', 'low')
     s.newSession()
-    expect(s.mode.value).toBe('chat')
+    expect(s.mode.value).toBe('agent')
     expect(s.activeId.value).toBe('saved-1')
     expect(s.draft.value).toMatchObject({ model: 'model-b', thinking: 'low' })
     scope.stop()
@@ -1140,6 +1180,296 @@ describe('Agent configuration readiness', () => {
     await session.load()
     expect(session.ready.value).toBe(true)
     expect(session.loadError.value).toBe('')
+    scope.stop()
+  })
+})
+
+describe('Chat mode decoupled from saved presets', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    localStorage.clear()
+    vi.clearAllMocks()
+    usable.value = 'model-a'
+  })
+
+  it('carries preset model and thinking into temporary slot on switchMode("chat"), isolates Chat edits, and restores untouched preset on return', () => {
+    const presetB: Agent = {
+      ...structuredClone(saved),
+      id: 'saved-b',
+      name: '深度写作',
+      model: 'model-b',
+      thinking: 'low',
+    }
+    const { session: s, scope } = setup([presetB])
+    s.select('saved-b')
+    s.setField('tools', ['web', 'runner'])
+
+    const toChat = s.switchMode('chat')
+    expect(toChat).toEqual({ ok: true })
+    expect(s.mode.value).toBe('chat')
+    expect(s.activeId.value).toBe('saved-b')
+    expect(s.activeSaved.value).toBeUndefined()
+    expect(s.currentName.value).toBe('临时 Agent')
+    expect(s.draft.value).toMatchObject({ model: 'model-b', thinking: 'low' })
+
+    // Editing model and thinking in Chat writes only to temporary slot, never to overrides['saved-b'].
+    s.setField('model', 'model-a')
+    s.setField('thinking', 'off')
+    expect(s.settings()).toEqual({
+      kind: 'temporary',
+      chat: true,
+      model: 'model-a',
+      thinking: 'off',
+    })
+    const stored = JSON.parse(readAppStorage('lastManualChatSelection')!)
+    expect(stored.overrides?.['saved-b']).toEqual({ tools: ['web', 'runner'] })
+
+    // Returning to Agent restores saved-b with its own model, thinking, and untouched tools override.
+    expect(s.switchMode('agent')).toEqual({ ok: true })
+    expect(s.activeSaved.value?.id).toBe('saved-b')
+    expect(s.draft.value).toMatchObject({
+      model: 'model-b',
+      thinking: 'low',
+      tools: ['web', 'runner'],
+    })
+    expect(s.captureSaveSnapshot().overrideSnapshot).toEqual({ tools: ['web', 'runner'] })
+    scope.stop()
+  })
+
+  it('keeps remembered activeId across SSE store.agents refresh in Chat mode and falls back only when deleted', async () => {
+    const { store, session: s, scope } = setup()
+    s.select('saved-1')
+    s.switchMode('chat')
+    expect(s.activeId.value).toBe('saved-1')
+    expect(s.activeSaved.value).toBeUndefined()
+
+    // Live preset update while in Chat must not clear remembered activeId.
+    store.agents = [{ ...structuredClone(saved), version: 2, system_prompt: '更新人设' }]
+    await nextTick()
+    expect(s.activeId.value).toBe('saved-1')
+    expect(s.activeSaved.value).toBeUndefined()
+    expect(s.effectiveInstruction.value).toBe('')
+
+    // Deleting the preset while in Chat cleanly falls back to temporary.
+    store.agents = []
+    await nextTick()
+    expect(s.activeId.value).toBe('temporary')
+    scope.stop()
+  })
+
+  it('checks target Agent model on switchMode("agent"): no auto-switch when remembered preset supports tools, auto-switches when target lacks tools', () => {
+    const imagePreset: Agent = {
+      ...structuredClone(saved),
+      id: 'saved-img',
+      name: '画图预设',
+      model: 'img-1',
+    }
+    const { session: s, scope } = setup([structuredClone(saved), imagePreset])
+
+    // 1) Remembered preset has tool-capable model-a; choosing img-1 in Chat does NOT auto-switch or pollute preset.
+    s.select('saved-1')
+    s.switchMode('chat')
+    s.setField('model', 'img-1')
+    expect(s.switchMode('agent')).toEqual({ ok: true })
+    expect(s.activeId.value).toBe('saved-1')
+    expect(s.draft.value.model).toBe('model-a')
+    expect(s.modified.value).toBe(false)
+
+    // 2) Temporary Agent: choosing img-1 in Chat auto-switches back to compatible model.
+    s.select('temporary')
+    s.switchMode('chat')
+    s.setField('model', 'img-1')
+    const tempBack = s.switchMode('agent')
+    expect(tempBack.ok).toBe(true)
+    expect(tempBack.switchedModel?.id).toBe('model-a')
+    expect(s.draft.value.model).toBe('model-a')
+
+    // 3) Remembered preset whose OWN model lacks tools auto-switches on return to Agent.
+    s.select('saved-img')
+    s.switchMode('chat')
+    s.setField('model', 'model-b')
+    const imgPresetBack = s.switchMode('agent')
+    expect(imgPresetBack.ok).toBe(true)
+    expect(imgPresetBack.switchedModel?.id).toBe('model-a')
+    expect(s.activeId.value).toBe('saved-img')
+    expect(s.draft.value.model).toBe('model-a')
+    scope.stop()
+  })
+
+  it('ignores last.agent when resuming a historical Chat turn and stores last.model in temporary slot', () => {
+    const { session: s, scope } = setup()
+    s.resume({ mode: 'chat', agent: 'saved-1', model: 'model-b' })
+    expect(s.mode.value).toBe('chat')
+    expect(s.activeId.value).toBe('temporary')
+    expect(s.activeSaved.value).toBeUndefined()
+    expect(s.draft.value.model).toBe('model-b')
+    expect(s.settings()).toEqual({
+      kind: 'temporary',
+      chat: true,
+      model: 'model-b',
+      thinking: 'high',
+    })
+    // Editing in resumed Chat remembers temporary Chat, never saved-1.
+    s.setField('thinking', 'low')
+    s.newSession()
+    expect(s.mode.value).toBe('chat')
+    expect(s.activeId.value).toBe('temporary')
+    expect(s.draft.value).toMatchObject({ model: 'model-b', thinking: 'low' })
+    scope.stop()
+  })
+
+  it('self-heals legacy localStorage { mode: "chat", agentId } without migration and restores preset on Agent switch', () => {
+    writeAppStorage(
+      'lastManualChatSelection',
+      JSON.stringify({ mode: 'chat', agentId: 'saved-1', modelId: 'model-b' })
+    )
+    const { session: s, scope } = setup([
+      { ...structuredClone(saved), tools: ['web', 'image'], image_model: 'img-1' },
+    ])
+    expect(s.mode.value).toBe('chat')
+    expect(s.activeId.value).toBe('saved-1')
+    expect(s.activeSaved.value).toBeUndefined()
+    expect(s.effectiveInstruction.value).toBe('')
+    expect(encodeAgentSelection(s.settings(), false)).toEqual({
+      preset_id: 'builtin:chat',
+      model: 'model-b',
+      thinking: 'high',
+    })
+
+    expect(s.switchMode('agent')).toEqual({ ok: true })
+    expect(s.activeSaved.value?.id).toBe('saved-1')
+    expect(s.effectiveInstruction.value).toBe('简洁')
+    expect(s.draft.value.model).toBe('model-a')
+    scope.stop()
+  })
+
+  it('guards in-flight PATCH and POST saves when switching to Chat mid-flight', async () => {
+    // 1) In-flight PATCH: edits made after switching to Chat must not enter inFlightPatches or pollute saved-1.
+    const patchCase = setup()
+    patchCase.session.select('saved-1')
+    patchCase.session.setField('thinking', 'off')
+    const lockedPatch = patchCase.session.captureSaveSnapshot()
+    let resolvePatch!: (a: Agent) => void
+    vi.mocked(patchAgentOverrides).mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          resolvePatch = r
+        })
+    )
+    const pendingPatch = patchCase.session.save('写作', true, lockedPatch)
+    patchCase.session.switchMode('chat')
+    patchCase.session.setField('model', 'model-b')
+    patchCase.session.setField('thinking', 'low')
+
+    resolvePatch({ ...saved, version: 2, thinking: 'off' })
+    await pendingPatch
+
+    expect(patchCase.session.mode.value).toBe('chat')
+    expect(patchCase.session.draft.value).toMatchObject({ model: 'model-b', thinking: 'low' })
+    patchCase.session.switchMode('agent')
+    expect(patchCase.session.draft.value).toMatchObject({ model: 'model-a', thinking: 'off' })
+    expect(patchCase.session.modified.value).toBe(false)
+    patchCase.scope.stop()
+
+    // 2) In-flight POST: settling while in Chat must not wipe temporaryOverride or switch activeId.
+    setActivePinia(createPinia())
+    localStorage.clear()
+    vi.clearAllMocks()
+    const postCase = setup()
+    postCase.session.setField('thinking', 'low')
+    postCase.session.setField('tools', ['web', 'runner'])
+    const lockedPost = postCase.session.captureSaveSnapshot()
+    let resolvePost!: (a: Agent) => void
+    vi.mocked(createAgent).mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          resolvePost = r
+        })
+    )
+    const pendingPost = postCase.session.save('新建', false, lockedPost)
+    postCase.session.switchMode('chat')
+
+    resolvePost({
+      ...saved,
+      id: 'new-post',
+      name: '新建',
+      thinking: 'low',
+      tools: ['web', 'runner'],
+    })
+    await pendingPost
+
+    expect(postCase.session.mode.value).toBe('chat')
+    expect(postCase.session.activeId.value).toBe('temporary')
+    expect(postCase.session.draft.value.thinking).toBe('low')
+    postCase.scope.stop()
+  })
+
+  it('auto-falls back temporary image model when entering Temporary Agent via select() or SSE deletion', async () => {
+    const { store, session: s, scope } = setup([structuredClone(saved)])
+    s.select('saved-1')
+    s.switchMode('chat')
+    s.setField('model', 'img-1')
+    expect(s.switchMode('agent')).toEqual({ ok: true })
+    expect(s.activeId.value).toBe('saved-1')
+
+    // Explicitly selecting Temporary Agent must fall back from img-1 to a tool-capable model.
+    const switched = s.select('temporary')
+    expect(switched?.id).toBe('model-a')
+    expect(s.draft.value.model).toBe('model-a')
+
+    // Same when saved preset is deleted via SSE while temporary slot still holds a pure-image model.
+    s.select('saved-1')
+    s.switchMode('chat')
+    s.setField('model', 'img-1')
+    s.switchMode('agent')
+    store.agents = []
+    await nextTick()
+    expect(s.activeId.value).toBe('temporary')
+    expect(s.draft.value.model).toBe('model-a')
+    scope.stop()
+  })
+
+  it('ignores an unavailable historical Chat model and keeps the default usable model', async () => {
+    const loaded = setup()
+    loaded.session.resume({ mode: 'chat', agent: 'saved-1', model: 'retired-model' })
+    expect(loaded.session.mode.value).toBe('chat')
+    expect(loaded.session.draft.value.model).toBe('model-a')
+    loaded.scope.stop()
+
+    // Same when catalog loads after resume and does not contain the retired model.
+    setActivePinia(createPinia())
+    localStorage.clear()
+    usable.value = ''
+    const deferred = setup([structuredClone(saved)], [])
+    deferred.session.resume({ mode: 'chat', agent: 'saved-1', model: 'retired-model' })
+    expect(deferred.session.draft.value.model).toBe('')
+    usable.value = 'model-a'
+    deferred.modelsRef.value = defaultModels()
+    await nextTick()
+    expect(deferred.session.draft.value.model).toBe('model-a')
+    deferred.scope.stop()
+  })
+
+  it('preserves remembered Agent mode/preset/model across SSE updates during an untouched resumed Chat', async () => {
+    const secondPreset: Agent = { ...structuredClone(saved), id: 'saved-2', name: '调研' }
+    const { store, session: s, scope } = setup([structuredClone(saved), secondPreset])
+    s.select('saved-1')
+    s.setField('thinking', 'low')
+
+    s.newSession()
+    s.resume({ mode: 'chat', model: 'model-b' })
+    expect(s.mode.value).toBe('chat')
+    expect(s.draft.value.model).toBe('model-b')
+
+    // SSE updates agent list while user has not edited the resumed Chat conversation.
+    store.agents = [structuredClone(saved)]
+    await nextTick()
+
+    s.newSession()
+    expect(s.mode.value).toBe('agent')
+    expect(s.activeId.value).toBe('saved-1')
+    expect(s.draft.value.model).toBe('model-a')
+    expect(s.draft.value.thinking).toBe('low')
     scope.stop()
   })
 })

@@ -121,6 +121,7 @@ export async function installAgentApi(page: Page) {
       'model-a': ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
       'model-b': ['off', 'low', 'medium', 'high'],
     } as Record<string, string[]>,
+    instructionsHashes: {} as Record<string, string>,
     unexpected: [] as string[],
   }
   let nextId = 10
@@ -463,7 +464,14 @@ export async function installAgentApi(page: Page) {
     const branchMsgs = path.match(/^\/branches\/([^/]+)\/messages$/)
     if (branchMsgs && req.method() === 'GET') {
       const id = decodeURIComponent(branchMsgs[1]!)
-      return route.fulfill({ json: branchMessages(id, `tree_${id}`, histories.get(id) || []) })
+      return route.fulfill({
+        json: branchMessages(
+          id,
+          `tree_${id}`,
+          histories.get(id) || [],
+          state.instructionsHashes[id]
+        ),
+      })
     }
     const treeMsgs = path.match(/^\/trees\/([^/]+)\/messages$/)
     if (treeMsgs && req.method() === 'GET') {

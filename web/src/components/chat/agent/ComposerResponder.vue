@@ -3,11 +3,14 @@
 // menu shows the containment: Agent presets, then the model the current preset uses.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { MessageSquare, ChevronUp, Loader2, RotateCcw } from '@/shared/icons'
-import { supportsAgentTools, type ModelCapabilityLike } from '@/shared/models/imageCapabilities'
+import type { ModelCapabilityLike } from '@/shared/models/imageCapabilities'
 import AgentSymbol from '../AgentSymbol.vue'
 import ModelAvatar from '../ModelAvatar.vue'
 import ComposerResponderMenu from './ComposerResponderMenu.vue'
-import { TEMPORARY_ID } from '@/features/agent/composables/useAgentSession'
+import {
+  TEMPORARY_ID,
+  willAgentSwitchAutoFallback,
+} from '@/features/agent/composables/useAgentSession'
 import type { WorkMode } from '@/features/agent/sessionTypes'
 import { responderAvatars } from '@/features/chat/utils/responders'
 import { layoutSize, sharedSpring, type SpringOwner } from '@/shared/motion/sharedSpring'
@@ -37,8 +40,15 @@ const root = ref<HTMLElement>()
 const thumb = ref<HTMLButtonElement>()
 const menu = ref<InstanceType<typeof ComposerResponderMenu>>()
 const chosen = computed(() => props.models.find((m) => m.id === model.value))
+const agentTargetModel = computed(() => {
+  if (props.activeId !== TEMPORARY_ID) {
+    const saved = props.instances.find((i) => i.id === props.activeId)
+    if (saved) return props.models.find((m) => m.id === saved.model)
+  }
+  return chosen.value
+})
 const agentAutoSwitch = computed(
-  () => props.mode === 'chat' && !!chosen.value && !supportsAgentTools(chosen.value)
+  () => props.mode === 'chat' && willAgentSwitchAutoFallback(agentTargetModel.value, props.models)
 )
 // The pill's avatar is the next reply's sender, by the message sender's rule. With no model
 // chosen there is no sender yet: an empty slot with the mode's icon in gray, like the label.

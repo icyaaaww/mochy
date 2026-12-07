@@ -416,14 +416,18 @@ describe('SessionPanel drawer', () => {
     expect(w.text()).toContain('还没有用量数据')
   })
 
-  it('rests computer, capabilities and skills together in Chat mode', async () => {
+  it('rests computer, capabilities and skills together in Chat mode and hides save-as-Agent', async () => {
     const { w } = await render()
+    expect(button(w, '存为 Agent')).toBeDefined()
     await tile(w, '能力').trigger('click')
     await w.setProps({ mode: 'chat' })
     for (const label of ['电脑', '能力', 'Skills'])
       expect(tile(w, label).attributes('disabled')).toBeDefined()
     expect(w.find('.quick-detail').exists()).toBe(false)
     expect(w.find('.quick-note').exists()).toBe(true)
+    expect(button(w, '存为 Agent')).toBeUndefined()
+    expect(button(w, '截图分享')).toBeDefined()
+    expect(button(w, '管理 Agent')).toBeDefined()
   })
 
   it('shares, saves and manages from the foot; sharing needs a message', async () => {
@@ -564,5 +568,13 @@ describe('SessionPanel tiles', () => {
   it('dims the share tile with no message to share', async () => {
     const { w } = await render({ layout: 'tiles', canShare: false })
     expect(tile(w, '截图').attributes('disabled')).toBeDefined()
+  })
+
+  it('hides save-as-Agent in tiles layout when in Chat mode while keeping manage visible', async () => {
+    const { w } = await render({ layout: 'tiles', mode: 'agent', manageLabel: '管理 Agent' })
+    expect(button(w, '存为 Agent')).toBeDefined()
+    await w.setProps({ mode: 'chat', manageLabel: '管理模型' })
+    expect(button(w, '存为 Agent')).toBeUndefined()
+    expect(button(w, '管理模型')).toBeDefined()
   })
 })

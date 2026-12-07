@@ -434,6 +434,12 @@ function handleModeChange(nextMode: WorkMode) {
     showTopNotice('当前没有支持 Agent 模式的模型', 'error')
   }
 }
+function handleSelect(id: string) {
+  const switched = select(id)
+  if (switched) {
+    showTopNotice(`已切换至 ${switched.name} 进入 Agent 模式`, 'success')
+  }
+}
 // The save dialog loads on its first opening, not with the app.
 const saveDialogLoader = lazyComponent(() => import('./agent/SaveAgentDialog.vue'))
 const SaveAgentDialog = saveDialogLoader.component
@@ -848,7 +854,7 @@ function manageFromPanel() {
                 :settings-label="entry.label"
                 @update:model="setField('model', $event)"
                 @mode-change="handleModeChange"
-                @select="select"
+                @select="handleSelect"
                 @save="openSave"
                 @reset="resetCurrent"
                 @open-settings="openSettings"

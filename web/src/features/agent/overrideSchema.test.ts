@@ -179,7 +179,6 @@ describe('overrideSchema contract and sparse operations', () => {
       const ov = setOverrideField(undefined, base, key, sampleOverrides[key] as never)
       const draft = resolveDraft(base, ov)
       const wireOverrides = buildPresetWireOverrides(draft, ov, {
-        chat: false,
         pureImage: false,
         hasImageTool: draft.tools.includes('image'),
       })

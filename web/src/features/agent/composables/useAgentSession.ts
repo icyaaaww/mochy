@@ -37,6 +37,7 @@ import {
   sanitizeImageParams,
   supportsAgentTools,
   type ImageParams,
+  type ModelCapabilityLike,
 } from '@/shared/models/imageCapabilities'
 import type { NativeAgentSelection } from '@/shared/types'
 import { readThinking } from '../thinking'
@@ -47,6 +48,13 @@ export interface ModeSwitchResult {
   ok: boolean
   switchedModel?: Model
   reason?: 'no_agent_model'
+}
+
+export function willAgentSwitchAutoFallback(
+  targetModel: ModelCapabilityLike | undefined,
+  models: readonly ModelCapabilityLike[]
+): boolean {
+  return !!targetModel && !supportsAgentTools(targetModel) && models.some(supportsAgentTools)
 }
 
 const sameDraft = (a: DraftConfig, b: DraftConfig): boolean =>
@@ -117,39 +125,47 @@ export function useAgentSession(
     return candidate
   }
 
-  const findSaved = (id: string) => store.agents.find((a) => a.id === id)
+  const isComposerPreset = (a: Agent) => a.mode !== 'chat'
+  const findSaved = (id: string) => store.agents.find((a) => a.id === id && isComposerPreset(a))
   const temporaryBase = () => baseFromDefaultConfig(store.defaultConfig, temporaryModel.value)
   const savedBase = (a: Agent) => baseFromSavedAgent(a, firstUsable())
 
-  const activeSaved = computed(() => findSaved(activeId.value))
-  const isSavedActive = () => activeId.value !== TEMPORARY_ID && !!activeSaved.value
+  // `selectedSaved` tracks the remembered Agent preset even while in Chat mode so SSE/list
+  // refreshes keep `activeId` intact for returning to Agent; `activeSaved` is Agent-only so
+  // Chat never reads or mutates saved preset prompts, overrides, or save targets.
+  const selectedSaved = computed(() =>
+    activeId.value === TEMPORARY_ID ? undefined : findSaved(activeId.value)
+  )
+  const activeSaved = computed(() => (mode.value === 'agent' ? selectedSaved.value : undefined))
 
   // Settings-only prompt derived live from the authoritative server record or defaults.
-  // Saved presets never trim; temporary Chat trims to match what is sent.
+  // Saved presets never trim; Chat ignores saved presets and trims the default prompt to match what is sent.
   const activeInstruction = computed(
     () => activeSaved.value?.system_prompt ?? store.defaultConfig?.system_prompt ?? ''
   )
   const effectiveInstruction = computed(() =>
-    activeSaved.value || mode.value === 'agent'
-      ? activeInstruction.value
-      : activeInstruction.value.trim()
+    mode.value === 'chat'
+      ? (store.defaultConfig?.system_prompt ?? '').trim()
+      : activeInstruction.value
   )
 
-  const currentDraft = (): DraftConfig => {
-    if (activeId.value !== TEMPORARY_ID && activeSaved.value) {
-      return resolveDraft(savedBase(activeSaved.value), overrides.value[activeId.value])
-    }
-    return resolveDraft(temporaryBase(), temporaryOverride.value)
-  }
+  const savedDraft = (saved: Agent): DraftConfig =>
+    resolveDraft(savedBase(saved), overrides.value[saved.id])
+
+  const currentDraft = (): DraftConfig =>
+    activeSaved.value
+      ? savedDraft(activeSaved.value)
+      : resolveDraft(temporaryBase(), temporaryOverride.value)
 
   let quiet = false
   let touched = false
   function quietly(update: () => void) {
+    const prev = quiet
     quiet = true
     try {
       update()
     } finally {
-      quiet = false
+      quiet = prev
     }
   }
 
@@ -163,7 +179,9 @@ export function useAgentSession(
     return !isOverrideEmpty(pruneOverrideAgainstBase(overrides.value[id], savedBase(saved)))
   }
 
-  const modified = computed(() => isModified(activeId.value))
+  const modified = computed(
+    () => mode.value === 'agent' && isModified(activeSaved.value?.id ?? TEMPORARY_ID)
+  )
 
   const status = (id: string) =>
     id === TEMPORARY_ID
@@ -188,11 +206,11 @@ export function useAgentSession(
       status: status(TEMPORARY_ID),
       model: temporaryModel.value,
     },
-    ...store.agents.map((a) => ({
+    ...store.agents.filter(isComposerPreset).map((a) => ({
       id: a.id,
       name: a.name,
       status: status(a.id),
-      model: overrides.value[a.id]?.model || a.model || firstUsable(),
+      model: savedDraft(a).model,
     })),
   ])
 
@@ -267,7 +285,8 @@ export function useAgentSession(
   }
 
   function setField<K extends SessionOverrideKey>(key: K, value: OverrideValueMap[K]) {
-    if (activeId.value === TEMPORARY_ID || !activeSaved.value) {
+    const saved = activeSaved.value
+    if (!saved) {
       if (key === 'model') {
         if (!quiet) temporaryUntouched = false
         temporaryModel.value = value as string
@@ -278,7 +297,6 @@ export function useAgentSession(
       recordUserChange()
       return
     }
-    const saved = activeSaved.value
     setPresetOverride(
       saved.id,
       setOverrideField(overrides.value[saved.id], savedBase(saved), key, value)
@@ -318,7 +336,7 @@ export function useAgentSession(
   }
 
   const effectiveImageModel = computed(() => {
-    const candidate = isSavedActive()
+    const candidate = activeSaved.value
       ? draft.value.imageModel
       : temporaryOverride.value.imageModel === ''
         ? ''
@@ -330,18 +348,41 @@ export function useAgentSession(
   })
 
   function setImageModel(modelId: string) {
-    if (!isSavedActive()) rememberedImageModel.value = modelId
+    if (!activeSaved.value) rememberedImageModel.value = modelId
     setField('imageModel', modelId)
   }
 
   function switchMode(nextMode: WorkMode): ModeSwitchResult {
     if (nextMode === mode.value) return { ok: true }
     if (nextMode === 'chat') {
-      mode.value = 'chat'
+      const saved = activeSaved.value
+      if (saved) {
+        const current = savedDraft(saved)
+        quietly(() => {
+          if (current.model) {
+            temporaryModel.value = current.model
+            temporaryUntouched = false
+          }
+          temporaryOverride.value =
+            setOverrideField(
+              temporaryOverride.value,
+              temporaryBase(),
+              'thinking',
+              current.thinking
+            ) ?? {}
+          mode.value = 'chat'
+        })
+        recordUserChange()
+      } else {
+        mode.value = 'chat'
+      }
       return { ok: true }
     }
-    const current = findModel(draft.value.model)
-    if (!current || supportsAgentTools(current)) {
+    const targetDraft = selectedSaved.value
+      ? savedDraft(selectedSaved.value)
+      : resolveDraft(temporaryBase(), temporaryOverride.value)
+    const targetModel = findModel(targetDraft.model)
+    if (!targetModel || supportsAgentTools(targetModel)) {
       mode.value = 'agent'
       return { ok: true }
     }
@@ -374,8 +415,18 @@ export function useAgentSession(
     pendingModel = undefined
     quietly(() => {
       setField('model', key)
-      if (activeId.value === TEMPORARY_ID) temporaryUntouched = false
+      if (!activeSaved.value) temporaryUntouched = false
     })
+  }
+
+  function fallbackTemporaryForAgent(): Model | undefined {
+    const current = findModel(temporaryModel.value)
+    if (!current || supportsAgentTools(current)) return undefined
+    const fallback = findAgentModel()
+    if (!fallback) return undefined
+    temporaryModel.value = fallback.id
+    temporaryUntouched = false
+    return fallback
   }
 
   function reconcileWithAgents() {
@@ -389,14 +440,11 @@ export function useAgentSession(
 
     const { next: nextOverrides, changed } = pruneOverridesMap(overrides.value)
     let fellBack = false
-    if (activeId.value !== TEMPORARY_ID && !activeSaved.value) {
+    if (activeId.value !== TEMPORARY_ID && !selectedSaved.value) {
       fellBack = true
       quietly(() => {
         activeId.value = TEMPORARY_ID
-      })
-    } else if (activeSaved.value?.mode === 'chat' && mode.value !== 'chat') {
-      quietly(() => {
-        mode.value = 'chat'
+        if (mode.value === 'agent') fallbackTemporaryForAgent()
       })
     }
     if (changed) overrides.value = nextOverrides
@@ -444,27 +492,24 @@ export function useAgentSession(
     { deep: true }
   )
 
-  function select(id: string) {
-    const saved = id === TEMPORARY_ID ? undefined : findSaved(id)
-    if (id !== TEMPORARY_ID && !saved) return
-    if (saved?.mode === 'chat' && mode.value !== 'chat') {
-      const apply = () => {
+  function select(id: string): Model | undefined {
+    if (id !== TEMPORARY_ID && !findSaved(id)) return undefined
+    if (mode.value === 'agent' && id === TEMPORARY_ID) {
+      let switched: Model | undefined
+      quietly(() => {
         activeId.value = id
-        mode.value = 'chat'
-      }
-      if (quiet) apply()
-      else {
-        quietly(apply)
-        recordUserChange()
-      }
-      return
+        switched = fallbackTemporaryForAgent()
+      })
+      recordUserChange()
+      return switched
     }
     activeId.value = id
+    return undefined
   }
 
   function resetCurrent() {
-    if (!isSavedActive()) temporaryOverride.value = {}
-    else setPresetOverride(activeId.value, undefined)
+    if (!activeSaved.value) temporaryOverride.value = {}
+    else setPresetOverride(activeSaved.value.id, undefined)
     recordUserChange()
   }
 
@@ -491,17 +536,20 @@ export function useAgentSession(
 
   // Continue with what a previous turn used, unless the user has already chosen something for the
   // next one. Only the resumed model is applied; the rest of the preset stays live from server.
+  // Historical Chat turns never bind a saved preset: their model lands in the temporary slot.
   function resume(last: { mode: WorkMode; agent?: string; model?: string }) {
     pendingAgent = undefined
     pendingModel = undefined
     if (touched) return
     quietly(() => {
       mode.value = last.mode
-      select(last.agent && findSaved(last.agent) ? last.agent : TEMPORARY_ID)
+      select(
+        last.mode === 'agent' && last.agent && findSaved(last.agent) ? last.agent : TEMPORARY_ID
+      )
       const key = resolveModelKey(last.model)
       if (key) {
         setField('model', key)
-        if (activeId.value === TEMPORARY_ID) temporaryUntouched = false
+        if (!activeSaved.value) temporaryUntouched = false
       } else if (last.model) {
         pendingModel = last.model
       }
@@ -616,8 +664,8 @@ export function useAgentSession(
       : baseReq
 
     const agent = await management.addAgent(createReq)
-    // Do not discard newer edits made while a save request was in flight.
-    if (version === sessionVersion) {
+    // Do not discard newer edits or disturb Chat mode if the user moved while save was in flight.
+    if (version === sessionVersion && mode.value === 'agent') {
       const originId = snap.targetId ?? TEMPORARY_ID
       if (activeId.value === originId && sameDraft(draft.value, snap.draftSnapshot)) {
         quietly(() => {
@@ -642,24 +690,23 @@ export function useAgentSession(
         )
       : undefined
     const saved = activeSaved.value
-    const isChat = mode.value === 'chat' || saved?.mode === 'chat'
 
     if (saved) {
       const ov = pruneOverrideAgainstBase(overrides.value[saved.id], savedBase(saved))
       const wireOverrides = buildPresetWireOverrides(config, ov, {
-        chat: isChat,
         pureImage,
-        hasImageTool: !isChat && config.tools.includes('image'),
+        hasImageTool: config.tools.includes('image'),
       })
       return {
         kind: 'preset',
         presetId: saved.id,
-        chat: isChat,
+        chat: false,
         overrides: wireOverrides,
         ...(imageParams ? { imageParams } : {}),
       }
     }
 
+    const isChat = mode.value === 'chat'
     const instruction = effectiveInstruction.value
     const imageModel =
       !isChat && config.tools.includes('image') && effectiveImageModel.value
