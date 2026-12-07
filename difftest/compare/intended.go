@@ -215,6 +215,21 @@ var Registry = []Intended{
 	{ID: "exec-command-description", Decision: decidedToolBarrier, Channel: "upstream/*",
 		Path: "tools.defs.exec_command.description",
 		Old:  show(text("exec-command-description.old.txt")), New: show(text("exec-command-description.new.txt"))},
+
+	// cloud_pull and cloud_push compare both size and SHA-256 content hash
+	// rather than size alone, so their descriptions state that accurately.
+	{ID: "cloud-pull-description", Decision: "D-mp46-2 (architecture/06-decisions.md)", Channel: "upstream/*",
+		Path: "tools.defs.cloud_pull.description", Old: "size-only diff", New: "size and SHA-256 content hash",
+		Same: textEdit(
+			"skips files with matching size (size-only diff, not content hash — files changed without size change will not be re-synced)",
+			"skips files with matching size and SHA-256 content hash",
+		)},
+	{ID: "cloud-push-description", Decision: "D-mp46-2 (architecture/06-decisions.md)", Channel: "upstream/*",
+		Path: "tools.defs.cloud_push.description", Old: "size-only diff", New: "size and SHA-256 content hash",
+		Same: textEdit(
+			"skips files with matching size (size-only diff, not content hash)",
+			"skips files with matching size and SHA-256 content hash",
+		)},
 }
 
 func (r Intended) matches(ch string, oldFrame, newFrame any, keys []seg, o, n string) bool {

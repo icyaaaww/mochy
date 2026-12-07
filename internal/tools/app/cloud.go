@@ -71,10 +71,10 @@ func startsInBackground(name tool.ToolName) bool {
 
 const (
 	cloudPullDesc = "Sync files from cloud storage to the active environment. Supports single files or recursive " +
-		"directories. Incremental: skips files with matching size (size-only diff, not content hash — files changed " +
-		"without size change will not be re-synced). An environment is auto-created on first call."
+		"directories. Incremental: skips files with matching size and SHA-256 content hash. " +
+		"An environment is auto-created on first call."
 	cloudPushDesc = "Sync files from the active environment to cloud storage. Supports single files or recursive " +
-		"directories. Incremental: skips files with matching size (size-only diff, not content hash). Paths under " +
+		"directories. Incremental: skips files with matching size and SHA-256 content hash. Paths under " +
 		"/cloud/ auto-map to cloud relative paths. An environment is auto-created on first call."
 	cloudTreeDesc   = "View cloud storage files in a tree structure with sizes. Supports path prefix filter and depth limit."
 	runInBackground = "Start in the background immediately."

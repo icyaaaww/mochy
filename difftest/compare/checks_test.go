@@ -265,3 +265,40 @@ func TestSubagentNoteEnvironment(t *testing.T) {
 	applied(t, Registry, msg(head+separate+"\n</subagent-context>"), msg(head+" Same.\n</subagent-context>"), 0,
 		`upstream/main[0] messages[0].text: old `+show(head+separate+"\n</subagent-context>")+`, new `+show(head+" Same.\n</subagent-context>"))
 }
+
+// cloud_pull and cloud_push descriptions change only the size-only clause to
+// size and SHA-256 content hash.
+func TestCloudSyncDescriptions(t *testing.T) {
+	cases := []struct {
+		tool, oldClause, newClause string
+	}{
+		{
+			"cloud_pull",
+			"skips files with matching size (size-only diff, not content hash — files changed without size change will not be re-synced)",
+			"skips files with matching size and SHA-256 content hash",
+		},
+		{
+			"cloud_push",
+			"skips files with matching size (size-only diff, not content hash)",
+			"skips files with matching size and SHA-256 content hash",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.tool, func(t *testing.T) {
+			o, n := PairTools(
+				upstreamTools(t, []def{{name: tc.tool, desc: "Incremental: " + tc.oldClause + "."}}),
+				upstreamTools(t, []def{{name: tc.tool, desc: "Incremental: " + tc.newClause + "."}}),
+			)
+			if o, n, marked := ApplyIntended(Registry, o, n); len(marked) != 1 || len(Transcripts(o, n)) != 0 {
+				t.Errorf("exact edit: marked %v, diffs %v", marked, Transcripts(o, n))
+			}
+			o, n = PairTools(
+				upstreamTools(t, []def{{name: tc.tool, desc: "Incremental: " + tc.oldClause + "."}}),
+				upstreamTools(t, []def{{name: tc.tool, desc: "Incremental: " + tc.newClause + " (extra)."}}),
+			)
+			if o, n, marked := ApplyIntended(Registry, o, n); len(marked) != 0 || len(Transcripts(o, n)) != 1 {
+				t.Errorf("extra edit: marked %v, diffs %v", marked, Transcripts(o, n))
+			}
+		})
+	}
+}
