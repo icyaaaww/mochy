@@ -77,7 +77,7 @@ func (u RunAttempt) supervise(held context.Context, cancel context.CancelCauseFu
 	for {
 		select {
 		case out := <-result:
-			if errors.Is(context.Cause(held), store.ErrProcessStopped) {
+			if errors.Is(context.Cause(held), store.ErrProcessStopped) || out.Recorded {
 				return
 			}
 			u.end(held, in, spec, out)

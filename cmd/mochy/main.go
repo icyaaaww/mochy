@@ -225,7 +225,7 @@ func prepareRun(opts runOptions) (string, *os.File, error) {
 // server that speaks another protocol leaves the pairing alone.
 func serve(ctx context.Context, cfg *config, key ed25519.PrivateKey, workDir string) error {
 	logger := newLogger(os.Stderr)
-	c, err := newClient(cfg, key, workDir, logger)
+	c, err := newClient(ctx, cfg, key, workDir, logger)
 	if err != nil {
 		return err
 	}

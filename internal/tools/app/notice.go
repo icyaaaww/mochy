@@ -9,6 +9,13 @@ import (
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
+// CompletionNoticeKey is the inbox idempotency key of the completion notice
+// for background execution exec. Both completion delivery and ended-session
+// write_stdin lookup derive the notice key and item ID from it.
+func CompletionNoticeKey(exec kernel.ExecID) inboxdomain.IdempotencyKey {
+	return inboxdomain.IdempotencyKey(exec)
+}
+
 // TaskNotice names background task exec and how it ended, in the status
 // vocabulary the model has always read (completed, failed, cancelled).
 // run writes it for background calls and background delegations alike.

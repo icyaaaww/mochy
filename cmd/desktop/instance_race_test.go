@@ -17,6 +17,7 @@ import (
 )
 
 func TestTwoConcurrentFirstLaunches(t *testing.T) {
+	useStubShell(t)
 	dir := shortDir(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -65,6 +66,7 @@ func TestDesktopRestartsAfterCrashedHolder(t *testing.T) {
 		return
 	}
 	dir := shortDir(t)
+	useStubShell(t)
 	cfg := servingConfig(t, dir)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestDesktopRestartsAfterCrashedHolder$")
 	cmd.Env = append(os.Environ(), "MOCHY_TEST_CRASH_HOLDER=1", "MOCHY_TEST_CRASH_DIR="+dir, "MOCHY_TEST_CRASH_LISTEN="+cfg.Listen)
@@ -103,6 +105,7 @@ func TestDesktopRestartsAfterCrashedHolder(t *testing.T) {
 // Reading the existing root key can block during boot. The control socket
 // must already acknowledge another launch while that read is pending.
 func TestSecondLaunchDuringSlowBoot(t *testing.T) {
+	useStubShell(t)
 	dir := shortDir(t)
 	path := filepath.Join(dir, "root-key")
 	if err := syscall.Mkfifo(path, 0600); err != nil {

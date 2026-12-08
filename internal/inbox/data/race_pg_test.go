@@ -340,3 +340,141 @@ func (h *harness) raceRound(t *testing.T, rr *raceRound, b kernel.BranchID, ids 
 	}
 	return claimedN, withdrawnN
 }
+
+// Concurrent ClaimIn and WithdrawNoticeIn on the same TaskNotices: each notice
+// ends either claimed by one run (with 1 ItemsClaimed fact and 0 withdrawals
+// reporting true) or withdrawn (with 1 ItemWithdrawn fact and exactly 1
+// WithdrawNoticeIn returning true), with zero errors and zero Tx redos. PG only.
+func TestNoticeClaimWithdrawRacePG(t *testing.T) {
+	var redos storetest.Redos
+	matrix.Run(t, []store.Migrations{inboxdata.Migrations()}, func(t *testing.T, db store.DB) {
+		if db.Engine() != store.EnginePG {
+			t.Skip("needs concurrent writers")
+		}
+		h := newHarness(t, db)
+		var claimedN, withdrawnN int
+		for round := range 12 {
+			b := kernel.BranchID(fmt.Sprintf("nb%02d", round))
+			var ids []domain.ItemID
+			for i := range 20 {
+				it, _ := h.enqueue(taskNotice("o1", string(b), fmt.Sprintf("%s-x%02d", b, i)))
+				ids = append(ids, it.ID())
+			}
+			h.facts()
+			c, w := h.noticeRaceRound(t, b, ids)
+			claimedN, withdrawnN = claimedN+c, withdrawnN+w
+		}
+		t.Logf("%d notices claimed, %d withdrawn over the rounds; redos %+v", claimedN, withdrawnN, redos.Counts())
+		if c := redos.Counts(); c.Total() != 0 {
+			t.Errorf("a Tx was redone: %+v", c)
+		}
+	}, matrix.Wrap(redos.Wrap))
+}
+
+func (h *harness) noticeRaceRound(t *testing.T, b kernel.BranchID, ids []domain.ItemID) (claimedN, withdrawnN int) {
+	t.Helper()
+	ctx := context.Background()
+	start := make(chan struct{})
+	rr := &raceRound{}
+	var (
+		mu       sync.Mutex
+		withdrew = map[domain.ItemID]int{}
+		wg       sync.WaitGroup
+	)
+	for _, run := range []kernel.RunID{"run-a", "run-b"} {
+		wg.Go(func() {
+			<-start
+			for {
+				got, err := h.claim(b, run)
+				switch {
+				case errors.Is(err, store.ErrVersionConflict):
+				case err != nil:
+					t.Errorf("%s claim: %v", run, err)
+					return
+				case len(got) == 0:
+					return
+				default:
+					rr.add(run, got)
+				}
+			}
+		})
+	}
+	rev := slices.Clone(ids)
+	slices.Reverse(rev)
+	for _, order := range [][]domain.ItemID{ids, rev} {
+		wg.Go(func() {
+			<-start
+			for _, id := range order {
+				var ok bool
+				err := h.write(func(r app.Repos) (err error) {
+					ok, err = app.WithdrawNoticeIn(ctx, r, "o1", b, id)
+					return err
+				})
+				if err != nil {
+					t.Errorf("withdraw notice %s: %v", id, err)
+					return
+				}
+				if ok {
+					mu.Lock()
+					withdrew[id]++
+					mu.Unlock()
+				}
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	if left := h.pending(b); len(left) != 0 {
+		t.Errorf("%s: %d notices still pending", b, len(left))
+	}
+	byRun := map[domain.ItemID]kernel.RunID{}
+	for _, batch := range rr.batches {
+		for _, it := range batch.items {
+			if prev, dup := byRun[it.ID()]; dup {
+				t.Errorf("%s: notice %s claimed by %s and %s", b, it.ID(), prev, batch.run)
+			}
+			byRun[it.ID()] = batch.run
+		}
+	}
+	claimedFact, withdrawnFact := map[domain.ItemID]kernel.RunID{}, map[domain.ItemID]int{}
+	for _, f := range h.facts() {
+		switch f := f.(type) {
+		case app.ItemsClaimedV1:
+			for _, id := range f.Items {
+				if prev, dup := claimedFact[id]; dup {
+					t.Errorf("%s: notice %s in two ItemsClaimed facts (%s, %s)", b, id, prev, f.Run)
+				}
+				claimedFact[id] = f.Run
+			}
+		case app.ItemWithdrawnV1:
+			withdrawnFact[f.Item]++
+		default:
+			t.Errorf("%s: unexpected fact %s", b, f.FactType())
+		}
+	}
+	for _, id := range ids {
+		it := h.item(id)
+		switch it.State() {
+		case domain.StateClaimed:
+			claimedN++
+			if run := byRun[id]; it.ClaimedBy() != run || claimedFact[id] != run {
+				t.Errorf("%s: notice %s claimed by %q, batch=%q, fact=%q", b, id, it.ClaimedBy(), run, claimedFact[id])
+			}
+			if withdrawnFact[id] != 0 || withdrew[id] != 0 {
+				t.Errorf("%s: claimed notice %s also withdrawn (facts=%d, ok=%d)", b, id, withdrawnFact[id], withdrew[id])
+			}
+		case domain.StateWithdrawn:
+			withdrawnN++
+			if withdrawnFact[id] != 1 || withdrew[id] != 1 {
+				t.Errorf("%s: withdrawn notice %s has facts=%d ok=%d, want 1/1", b, id, withdrawnFact[id], withdrew[id])
+			}
+			if _, ok := byRun[id]; ok || claimedFact[id] != "" {
+				t.Errorf("%s: withdrawn notice %s was also claimed", b, id)
+			}
+		default:
+			t.Errorf("%s: notice %s ended %s, want claimed or withdrawn", b, id, it.State())
+		}
+	}
+	return claimedN, withdrawnN
+}

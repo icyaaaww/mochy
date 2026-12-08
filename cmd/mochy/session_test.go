@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -105,14 +106,29 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 }
 func (b *syncBuffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return b.b.String() }
 
+// useStubShell isolates Unix tests from the host's real login shell profile.
+func useStubShell(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return
+	}
+	sh := filepath.Join(t.TempDir(), "stub-shell")
+	script := "#!/bin/sh\nif [ \"$1\" = \"-i\" ] && [ \"$2\" = \"-l\" ] && [ \"$3\" = \"-c\" ]; then exec /bin/sh -c \"$4\"; fi\nexec /bin/sh \"$@\"\n"
+	if err := os.WriteFile(sh, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", sh)
+}
+
 func runClient(t *testing.T, cfg *config, key ed25519.PrivateKey) (cancel func() error, log *syncBuffer) {
 	t.Helper()
 	log = &syncBuffer{}
-	c, err := newClient(cfg, key, t.TempDir(), slog.New(slog.NewTextHandler(log, nil)))
+	ctx, stop := context.WithCancel(context.Background())
+	c, err := newClient(ctx, cfg, key, t.TempDir(), slog.New(slog.NewTextHandler(log, nil)))
 	if err != nil {
+		stop()
 		t.Fatal(err)
 	}
-	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- c.run(ctx) }()
 	return func() error { stop(); return <-done }, log
@@ -131,6 +147,7 @@ func until(t *testing.T, what string, d time.Duration, ok func() bool) {
 // The client connects, comes online, runs the server's call and reports
 // it; Ctrl-C stops it and its machine goes offline.
 func TestClientConnectsAndRunsCalls(t *testing.T) {
+	useStubShell(t)
 	t.Setenv("MOCHY_HOME", t.TempDir())
 	s := newRealServer(t)
 	cfg, key := s.paired(t)
@@ -165,6 +182,7 @@ func invoke(svc *app.Service, id, kind, payload string) (string, domain.Outcome,
 // A revoked machine stops the client and forgets its pairing, keeping the
 // server so running again pairs anew.
 func TestServeRevokedForgetsPairingKeepsServer(t *testing.T) {
+	useStubShell(t)
 	dir := t.TempDir()
 	t.Setenv("MOCHY_HOME", dir)
 	s := newRealServer(t)
@@ -193,6 +211,7 @@ func TestServeRevokedForgetsPairingKeepsServer(t *testing.T) {
 // A server that does not speak this client's version stops it with the
 // upgrade message, and the pairing and key stay.
 func TestServeProtocolMismatchKeepsTheKey(t *testing.T) {
+	useStubShell(t)
 	dir := t.TempDir()
 	t.Setenv("MOCHY_HOME", dir)
 	up := websocket.Upgrader{}

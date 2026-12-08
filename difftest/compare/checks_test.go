@@ -302,3 +302,38 @@ func TestCloudSyncDescriptions(t *testing.T) {
 		})
 	}
 }
+
+// exec_command's yield_time_ms description changes only its default and upper bound.
+func TestExecCommandYieldBoundsDescription(t *testing.T) {
+	wrap := func(desc string) map[string]any {
+		raw, _ := json.Marshal(map[string]any{
+			"upstream": map[string]any{
+				"main": []any{map[string]any{
+					"lane": "main",
+					"tools": []any{map[string]any{
+						"name": "exec_command",
+						"parameters": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"yield_time_ms": map[string]any{"type": "integer", "description": desc},
+							},
+						},
+					}},
+				}},
+			},
+		})
+		return decodeTranscript(t, string(raw))
+	}
+	const (
+		oldDesc = "How long to wait for output before yielding. Defaults to 10000 ms; bounded to 250-30000 ms. Timing has some overhead: to wait for a command to finish, set it a little longer than you expect the command to take."
+		newDesc = "How long to wait for output before yielding. Defaults to 120000 ms; bounded to 250-600000 ms. Timing has some overhead: to wait for a command to finish, set it a little longer than you expect the command to take."
+	)
+	o, n := PairTools(wrap(oldDesc), wrap(newDesc))
+	if o, n, marked := ApplyIntended(Registry, o, n); len(marked) != 1 || len(Transcripts(o, n)) != 0 {
+		t.Errorf("exact edit: marked %v, diffs %v", marked, Transcripts(o, n))
+	}
+	o, n = PairTools(wrap(oldDesc), wrap(newDesc+" Extra."))
+	if o, n, marked := ApplyIntended(Registry, o, n); len(marked) != 0 || len(Transcripts(o, n)) != 1 {
+		t.Errorf("extra edit: marked %v, diffs %v", marked, Transcripts(o, n))
+	}
+}

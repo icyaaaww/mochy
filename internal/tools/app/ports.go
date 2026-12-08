@@ -11,6 +11,7 @@ import (
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	filesapp "github.com/mochyai/mochy/internal/files/app"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/msg/wire"
@@ -57,6 +58,14 @@ type Sessions interface {
 type Reads interface {
 	WaitRead(ctx context.Context, exec kernel.ExecID) (execapp.ReadState, error)
 	ReadOf(ctx context.Context, exec kernel.ExecID) (execapp.ReadState, bool, error)
+}
+
+// Notices looks up a pending completion notice on a branch by idempotency key;
+// inbox/app.PendingNotice satisfies it. write_stdin reads it when an empty poll
+// lands on a session that just ended so it can return the pending completion
+// notice instead of reporting the session gone.
+type Notices interface {
+	Do(ctx context.Context, p kernel.Principal, branch kernel.BranchID, key inboxdomain.IdempotencyKey) (inboxdomain.Item, bool, error)
 }
 
 // ImageStore holds the owner's images by blob key. PutImage stores what Read

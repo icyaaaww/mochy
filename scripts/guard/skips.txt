@@ -48,6 +48,7 @@ skip internal/activity/data TestEveryLiveFollowerReachesTheFinalSnapshot no-acti
 skip internal/activity/data TestEveryLiveFollowerReachesTheFinalSnapshot(/sqlite)?/? always PG only: the soak needs concurrent writers and cross-process NOTIFY; a skipped parent covers the leg
 skip internal/inbox/data TestSameKeyEnqueueRacePG/sqlite always PG only: the race needs concurrent writers, which SQLite's one writer cannot give
 skip internal/inbox/data TestClaimWithdrawDeleteRacePG/sqlite always PG only: the race needs concurrent writers, which SQLite's one writer cannot give
+skip internal/inbox/data TestNoticeClaimWithdrawRacePG/sqlite always PG only: the race needs concurrent writers, which SQLite's one writer cannot give
 skip internal/inbox/data TestConcurrentEnqueueAtBoundAndClaimEachItemOncePG/sqlite always PG only: the bound and the claim race need concurrent writers, which SQLite's one writer cannot give
 skip internal/monitor/data TestStreamDeliveriesFromOneCursorPG/sqlite always PG only: the two holders' commits need concurrent writers, which SQLite's one writer cannot give
 skip internal/monitor/app Test(StopCommittedFirstDeliversNothing|DeliveryCommittedFirstThenStops|ParentAndSubAgentRaceForTheLastSlot|ConcurrentReplaysOfOneCallCreateOnce|StopRacingDeadConverges)PG/sqlite always PG only: each order holds one transaction's row or tree lock while a second waits on it, which SQLite's one writer cannot interleave

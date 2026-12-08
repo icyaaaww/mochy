@@ -155,7 +155,7 @@ func awaitOutcome(e *execdomain.Execution, end execdomain.Outcome) execdomain.Ou
 // that ends it or, after Abandon ended it, in work's terminal hook.
 func (s Stores) deliverBackground(ctx context.Context, l *actapp.Listing, e *execdomain.Execution,
 	branch kernel.BranchID, o execdomain.Outcome, text func() (string, error)) error {
-	if err := s.queueBackgroundReport(ctx, l, e, branch, o, inboxdomain.IdempotencyKey(e.ID()), text); err != nil {
+	if err := s.queueBackgroundReport(ctx, l, e, branch, o, toolsapp.CompletionNoticeKey(e.ID()), text); err != nil {
 		return err
 	}
 	return s.Exec.ClaimDeliveryIn(ctx, s.Exec.Unit(l.Tx()), e.ID(), execdomain.ToInbox)

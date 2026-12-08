@@ -134,7 +134,8 @@ func (a *attempt) runInactive(ctx context.Context, k domain.CallKey, c callInfo,
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	w := a.resultWrite(k, text, true, nil)
-	return text, a.recordLocked(ctx, w)
+	_, err := a.recordLocked(ctx, w)
+	return text, err
 }
 
 func (a *attempt) callScope(k domain.CallKey, c callInfo, rawTraits tool.Traits, exec kernel.ExecID) toolrt.Scope {
@@ -281,9 +282,18 @@ func (a *attempt) settle(ctx context.Context, act domain.Action, o toolrt.Outcom
 	w.End = toolsapp.CallOutcome(o)
 	w.Events = o.Events
 	w.Read = o.Read
-	err := a.recordLocked(ctx, w)
+	if o.WithdrawNotice != nil {
+		c := a.calls[act.Key]
+		fb := ResultNode(w.Node.ID, a.spec.Run, c.WireID, c.Name, o.WithdrawNotice.Fallback, true)
+		fb.Display = a.resumed[act.Key].Display
+		w.WithdrawNotice = &NoticeWithdraw{Item: o.WithdrawNotice.Item, Fallback: &fb}
+	}
+	rec, err := a.recordLocked(ctx, w)
 	if err == nil {
 		delete(a.inFlightImageGen, act.Key)
+		if len(rec.Nodes) == 1 {
+			text = resultText(rec.Nodes[0])
+		}
 	}
 	return text, err
 }
@@ -337,7 +347,7 @@ func (a *attempt) settleAsk(ctx context.Context, act domain.Action) error {
 	for _, k2 := range toClose {
 		rs = append(rs, a.resultWrite(k2, domain.TextEnvSwitchPending, true, nil))
 	}
-	if err := a.recordLocked(ctx, rs...); err != nil {
+	if _, err := a.recordLocked(ctx, rs...); err != nil {
 		return err
 	}
 	for _, k2 := range toClose {

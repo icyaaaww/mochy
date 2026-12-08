@@ -6,7 +6,6 @@ import (
 	"context"
 	"net"
 	"net/http"
-	"os"
 	"testing"
 	"time"
 
@@ -44,7 +43,7 @@ func TestDefaultListenIsInstallPort(t *testing.T) {
 	dir := t.TempDir()
 	cfg := testConfig(dir)
 	cfg.Listen = ""
-	d, err := newDesktop(cfg, os.Environ, nil)
+	d, err := newDesktop(cfg, procEnv, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +83,7 @@ func TestServeReportsPage(t *testing.T) {
 		got <- page{base, ticket, runs}
 	}}
 	go func() {
-		_, err := serve(ctx, testConfig(dir), inst, sh, os.Environ)
+		_, err := serve(ctx, testConfig(dir), inst, sh, procEnv)
 		done <- err
 	}()
 	var p page

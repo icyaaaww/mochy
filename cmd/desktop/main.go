@@ -162,7 +162,7 @@ func run(ctx context.Context, cfg config, args []string, open func(app.OpenWindo
 		return err
 	}
 	defer inst.Release()
-	_, err = serve(ctx, cfg, inst, shell{open: open}, os.Environ)
+	_, err = serve(ctx, cfg, inst, shell{open: open}, loginEnv(ctx))
 	return err
 }
 
@@ -202,7 +202,7 @@ func activeRuns(r *app.Running) func(context.Context) (int, error) {
 // open until draining finishes so a second launch during a slow drain hands
 // off silently instead of reporting not responding. A signal during boot
 // drains it too. env is the local machine's environment.
-func serve(ctx context.Context, cfg config, inst *app.Instance, sh shell, env func() []string) (domain.StopReason, error) {
+func serve(ctx context.Context, cfg config, inst *app.Instance, sh shell, env func() localExecEnv) (domain.StopReason, error) {
 	d, err := newDesktop(cfg, env, sh.ui)
 	if err != nil {
 		return "", err

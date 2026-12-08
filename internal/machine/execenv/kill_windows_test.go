@@ -15,7 +15,6 @@ const worldShell = "sh"
 
 // notApplicableOnOS is what a Windows host lacks of a POSIX one.
 var notApplicableOnOS = map[string]string{
-	"LoginShell": "a POSIX shell on Windows runs a script with -c, not as a login shell: MSYS profiles change to the home directory",
 	"Signals":    "Windows has no signals: every stop ends the command's job at once, and a job ended so reads as KILL",
 	"FileModes":  "NTFS keeps no Unix mode bits; Go reports 0666 or 0444",
 	"Symlinks":   "Git for Windows' ln -s copies the file unless symlinks are enabled for the user",

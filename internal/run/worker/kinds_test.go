@@ -157,6 +157,8 @@ func TestKindsHandlers(t *testing.T) {
 		want    workdomain.Outcome
 	}{
 		{"attempt done", app.KindAttempt, attempt, app.AttemptResult{Kind: app.ResultDone}, nil, call, succeeded},
+		{"attempt done already recorded", app.KindAttempt, attempt, app.AttemptResult{Kind: app.ResultDone, Ended: true}, nil, call,
+			workdomain.Outcome{Kind: workdomain.OutcomeSucceeded, Recorded: true}},
 		{"attempt waits", app.KindAttempt, attempt, app.AttemptResult{Kind: app.ResultWait}, nil, call,
 			workdomain.Outcome{Kind: workdomain.OutcomeParked}},
 		{"attempt waits until a foreground deadline", app.KindAttempt, attempt, app.AttemptResult{Kind: app.ResultWait, Next: deadline},

@@ -30,6 +30,7 @@ func shortDir(t *testing.T) string {
 // A second launch hands its arguments to the running instance and returns
 // ErrHandedOff; the running instance gets the open-window request.
 func TestSecondLaunchOpensWindowInFirst(t *testing.T) {
+	useStubShell(t)
 	dir := shortDir(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -117,7 +118,7 @@ func TestSecondLaunchDuringDrainHandsOffSilently(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
-	d, err := newDesktop(cfg, os.Environ, nil)
+	d, err := newDesktop(cfg, procEnv, nil)
 	if err != nil {
 		inst.Release()
 		t.Fatalf("newDesktop: %v", err)

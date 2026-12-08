@@ -78,11 +78,13 @@ const (
 	ResultLost AttemptResultKind = "lost"
 )
 
-// AttemptResult is how an attempt ended. Next, on a Wait, is when the
-// earliest foreground child it waits on is due for the background,
-// zero when it waits on none.
+// AttemptResult is how an attempt ended. Ended is set when this attempt
+// already ended its work item with EndTx in its own committed Tx. Next, on
+// a Wait, is when the earliest foreground child it waits on is due for the
+// background, zero when it waits on none.
 type AttemptResult struct {
 	Kind    AttemptResultKind
+	Ended   bool
 	WaitGen int64
 	Next    time.Time
 }

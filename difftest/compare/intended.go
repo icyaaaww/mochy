@@ -215,6 +215,12 @@ var Registry = []Intended{
 	{ID: "exec-command-description", Decision: decidedToolBarrier, Channel: "upstream/*",
 		Path: "tools.defs.exec_command.description",
 		Old:  show(text("exec-command-description.old.txt")), New: show(text("exec-command-description.new.txt"))},
+	// exec_command's foreground yield bounds align with Claude Code's Bash
+	// (2m default, 10m max) instead of Codex's 10s / 30s.
+	{ID: "exec-command-yield-bounds", Decision: "exec_command yield bounds (docs/decisions.md)", Channel: "upstream/*",
+		Path: "tools.defs.exec_command.parameters.properties.yield_time_ms.description",
+		Old:  show("How long to wait for output before yielding. Defaults to 10000 ms; bounded to 250-30000 ms. Timing has some overhead: to wait for a command to finish, set it a little longer than you expect the command to take."),
+		New:  show("How long to wait for output before yielding. Defaults to 120000 ms; bounded to 250-600000 ms. Timing has some overhead: to wait for a command to finish, set it a little longer than you expect the command to take.")},
 
 	// cloud_pull and cloud_push compare both size and SHA-256 content hash
 	// rather than size alone, so their descriptions state that accurately.

@@ -29,15 +29,14 @@ func commandEnv(base, env []string) []string {
 	return append(out, env...)
 }
 
-// shellProbeTimeout bounds starting a candidate shell; profiles that load
-// version managers can take a few seconds.
+// shellProbeTimeout bounds starting a candidate shell and running `exit 0`.
 const shellProbeTimeout = 10 * time.Second
 
-// discoverShell picks the shell scripts run in: on Unix the user's default
+// DiscoverShell picks the shell scripts run in: on Unix the user's default
 // shell, whatever it is, then bash, then sh; on Windows PowerShell 7, then
 // Windows PowerShell, then cmd.exe. A candidate must start and run `exit 0`
 // the way scripts will run (910e189 cmd/mochy/shell.go:14-56).
-func discoverShell() string {
+func DiscoverShell() string {
 	return pickShell(shellCandidates(), probeShell, slog.Default())
 }
 
@@ -79,9 +78,8 @@ const powerShellUTF8 = "try { [Console]::OutputEncoding = [System.Text.Encoding]
 
 // scriptArgv runs script in shell, worded for its dialect: PowerShell
 // takes -Command and loads its profile; cmd.exe takes the line as typed
-// (Windows only); any other shell runs it with -c, as a login shell on
-// Unix so it sees the user's PATH (910e189 cmd/mochy/shell.go:61-82,
-// shell_unix.go:17-20, shell_windows.go:31-46).
+// (Windows only); any other shell runs it with -c on the environment
+// captured at host startup.
 func scriptArgv(shell, script string) []string {
 	if shellKind(shell) == "powershell" {
 		return []string{shell, "-Command", powerShellUTF8 + script}

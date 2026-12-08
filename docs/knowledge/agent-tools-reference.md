@@ -10,7 +10,7 @@
 
 - 事实：默认 120000ms，上限 600000ms；实际超时是 `min(传入值 > 0 ? 传入值 : 默认值, 上限)`。超时不杀进程，自动转到后台。
 - 后果：照搬成“超时就杀”，长命令的输出会丢，行为也和模型预期的不一样。
-- 我们的处理：照旧系统用 Codex unified exec 的 exec_command：前台等 yield_time_ms（默认 10 秒，钳在 250ms–30s，`tools/domain/exec.go` 的 `ExecYield`）后转后台，不能转后台的前台上限 10 分钟（`domain.ForegroundLimit`），超时被杀（D-mp35-1）。
+- 我们的处理：命令工具采用 Codex unified exec 的 `exec_command` / `write_stdin` 接口，前台等待边界对齐 Claude Code：前台等 `yield_time_ms`（设定默认 120 秒、钳在 250ms–600s，`tools/domain/exec.go` 的 `ExecYield`）后自动转后台；不能转后台的前台上限 10 分钟（`domain.ForegroundLimit`），超时被杀（D-mp35-1）。空 `write_stdin` 轮询命中刚结束且完成通知仍未认领的会话时，直接返回通知正文并在同事务撤回该通知，避免重复投递。
 - 适用：Claude Code 2026-10 版。
 
 ### Read 的限制

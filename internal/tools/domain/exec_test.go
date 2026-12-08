@@ -74,8 +74,9 @@ func TestTruncateMiddleKeepsRunesWhole(t *testing.T) {
 // Port of 910e189 TestExecYieldBounds (code:tools#27).
 func TestExecYieldBounds(t *testing.T) {
 	for requested, want := range map[int]time.Duration{
-		0: 10 * time.Second, -5: 10 * time.Second, 1: 250 * time.Millisecond,
-		2000: 2 * time.Second, 30000: 30 * time.Second, 600000: 30 * time.Second,
+		0: 120 * time.Second, -5: 120 * time.Second, 1: 250 * time.Millisecond,
+		2000: 2 * time.Second, 30000: 30 * time.Second, 600000: 600 * time.Second,
+		700000: 600 * time.Second,
 	} {
 		if got := ExecYield(requested); got != want {
 			t.Errorf("ExecYield(%d) = %v, want %v", requested, got, want)

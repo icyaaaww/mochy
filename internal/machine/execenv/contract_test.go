@@ -119,8 +119,9 @@ func newSubject(t *testing.T, db store.DB) execenvtest.Subject {
 
 func notApplicable() contract.NotApplicable {
 	na := contract.NotApplicable{
-		"List":   "the server keeps no world rows to list by label",
-		"Revoke": "open: the harness has no hook that revokes the machine",
+		"List":       "the server keeps no world rows to list by label",
+		"Revoke":     "open: the harness has no hook that revokes the machine",
+		"LoginShell": "scripts run in a non-login shell -c; the host captures the login shell's environment once at startup",
 	}
 	for k, v := range notApplicableOnOS {
 		na[k] = v

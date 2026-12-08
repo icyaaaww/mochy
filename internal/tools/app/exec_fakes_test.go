@@ -15,6 +15,7 @@ import (
 	"github.com/mochyai/mochy/internal/execenv"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -55,7 +56,7 @@ func (s *sessions) add(t *testing.T, inv toolrt.Invocation, o toolrt.Outcome) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.tasks[inv.Exec] = &task{view: execapp.TaskView{ID: inv.Exec, Tool: inv.Name, Status: execapp.TaskRunning,
+	s.tasks[inv.Exec] = &task{view: execapp.TaskView{ID: inv.Exec, Session: inv.Branch, Tool: inv.Name, Status: execapp.TaskRunning,
 		StartedAt: s.clock.Now()}, handle: o.Deferred.Handle}
 	if _, ok := s.reads[inv.Exec]; !ok {
 		s.reads[inv.Exec] = execapp.ReadState{StartedAt: s.clock.Now()}
@@ -174,15 +175,48 @@ func (s *sessions) ReadOf(_ context.Context, exec kernel.ExecID) (execapp.ReadSt
 	return st, st.Reader != "", nil
 }
 
+// fakeNotices is inbox's PendingNotice query in memory for write_stdin ended-session tests.
+type fakeNotices struct {
+	mu    sync.Mutex
+	items map[inboxdomain.ItemID]inboxdomain.Item
+	fail  error
+}
+
+func newFakeNotices() *fakeNotices {
+	return &fakeNotices{items: map[inboxdomain.ItemID]inboxdomain.Item{}}
+}
+
+func (n *fakeNotices) add(it inboxdomain.Item) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.items[it.ID()] = it
+}
+
+func (n *fakeNotices) Do(_ context.Context, p kernel.Principal, branch kernel.BranchID, key inboxdomain.IdempotencyKey) (inboxdomain.Item, bool, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.fail != nil {
+		return inboxdomain.Item{}, false, n.fail
+	}
+	it, ok := n.items[inboxdomain.ItemIDFor(p.Owner, key)]
+	if !ok || !inboxdomain.OwnedBy(it.Owner(), p.Owner) || it.Branch() != branch ||
+		it.Kind() != inboxdomain.TaskNotice || it.State() != inboxdomain.StatePending {
+		return inboxdomain.Item{}, false, nil
+	}
+	return it, true, nil
+}
+
 var (
 	_ app.Sessions = (*sessions)(nil)
 	_ app.Reads    = (*sessions)(nil)
+	_ app.Notices  = (*fakeNotices)(nil)
 )
 
 // shellEnv is an env with the general tools over one sessions fake.
 type shellEnv struct {
 	*env
 	s *sessions
+	n *fakeNotices
 }
 
 func newShellEnv(t *testing.T, d app.Deps) shellEnv {
@@ -198,10 +232,11 @@ func newShellEnv(t *testing.T, d app.Deps) shellEnv {
 func newShellEnvTimed(t *testing.T, d app.Deps, tools kernel.Clock) shellEnv {
 	t.Helper()
 	s := newSessions(tools)
+	n := newFakeNotices()
 	var worlds app.Worlds
-	e := newEnvWith(t, d, app.GeneralTools(app.GeneralDeps{Sessions: s, Reads: s, Worlds: lateWorlds{&worlds}, Clock: tools}))
+	e := newEnvWith(t, d, app.GeneralTools(app.GeneralDeps{Sessions: s, Reads: s, Notices: n, Worlds: lateWorlds{&worlds}, Clock: tools}))
 	worlds = e.prov
-	return shellEnv{env: e, s: s}
+	return shellEnv{env: e, s: s, n: n}
 }
 
 // lateWorlds opens through the provisioner the env makes after the tools.

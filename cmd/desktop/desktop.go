@@ -44,10 +44,10 @@ type desktop struct {
 }
 
 // newDesktop assembles one boot over cfg's state directory; env is the
-// local machine's environment and ui the windows' screen (nil headless).
-// Only a page load carrying a ticket gets the launch cookie, so nothing
-// else on this host gets in by asking for the page.
-func newDesktop(cfg config, env func() []string, ui hostui.UI) (*desktop, error) {
+// local machine's resolved shell and environment and ui the windows' screen
+// (nil headless). Only a page load carrying a ticket gets the launch cookie,
+// so nothing else on this host gets in by asking for the page.
+func newDesktop(cfg config, env func() localExecEnv, ui hostui.UI) (*desktop, error) {
 	stateDir, err := filepath.Abs(cfg.StateDir)
 	if err != nil {
 		return nil, err
@@ -182,13 +182,14 @@ func userEnv(env []string) []string {
 // it in-process to hostexec, which keeps its records under dir. A world
 // ensured without a root works in the user's home directory. Commands
 // start from env, less the server's own variables.
-func localMachine(dir string, env func() []string) func(context.Context, *machineapp.Service, kernel.OwnerID, string) (io.Closer, error) {
+func localMachine(dir string, env func() localExecEnv) func(context.Context, *machineapp.Service, kernel.OwnerID, string) (io.Closer, error) {
 	return func(ctx context.Context, svc *machineapp.Service, owner kernel.OwnerID, install string) (io.Closer, error) {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return nil, err
 		}
-		x, err := hostexec.New(hostexec.Config{Dir: dir, Root: home, Env: userEnv(env())})
+		le := env()
+		x, err := hostexec.New(hostexec.Config{Dir: dir, Root: home, Shell: le.shell, Env: userEnv(le.env)})
 		if err != nil {
 			return nil, err
 		}

@@ -90,9 +90,11 @@ func shellCandidates() []string {
 
 func fallbackShell() string { return "/bin/sh" }
 
-// nativeArgv runs script in a login shell, so it sees the user's PATH.
+// nativeArgv runs script in a non-login shell; the host captures the login
+// shell's environment once at startup (LoginEnv) so commands avoid paying the
+// profile startup cost on every invocation.
 func nativeArgv(shell, script string) []string {
-	return []string{shell, "-l", "-c", script}
+	return []string{shell, "-c", script}
 }
 
 // openShared opens a record's file for reading.

@@ -86,7 +86,7 @@ func TestParseConfig(t *testing.T) {
 // The desktop boots with the configured timings in its plan.
 func TestNewDesktopCarriesTimings(t *testing.T) {
 	tm := domain.Timings{LivenessTTL: 2 * time.Second, DrainGrace: 3 * time.Second, DrainProbeDelay: time.Second}
-	d, err := newDesktop(config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Timings: tm}, os.Environ, nil)
+	d, err := newDesktop(config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Timings: tm}, procEnv, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestNewDesktopLaunchToken(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Timings: domain.DefaultTimings(), LaunchToken: tt.tok}
-			d, err := newDesktop(cfg, os.Environ, nil)
+			d, err := newDesktop(cfg, procEnv, nil)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("newDesktop = %v, want %v", err, tt.wantErr)
 			}

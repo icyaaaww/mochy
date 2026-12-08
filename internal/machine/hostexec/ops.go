@@ -151,7 +151,8 @@ type ReadDirRes struct {
 }
 
 // StartReq claims Key and starts Argv (not through a shell) or Script (in
-// Shell, or else the executor's login shell), with the user's environment.
+// Shell, or else the executor's non-login shell), with the user's environment
+// (captured from the login shell once at host startup).
 // With TTY set the process runs as a session leader on a fresh PTY of Rows
 // x Cols, and process.input and process.resize reach it. Keep rotates the
 // output as execenv.Cmd.Keep does; a daemon that predates it keeps all.

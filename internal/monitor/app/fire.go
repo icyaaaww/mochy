@@ -190,7 +190,7 @@ func (s *Service) commit(ctx context.Context, lease kernel.LeaseRef, m domain.Mo
 			return err
 		}
 		if !moved {
-			out = &workdomain.Outcome{Kind: workdomain.OutcomeSucceeded, Next: &now}
+			out = &workdomain.Outcome{Kind: workdomain.OutcomeSucceeded, Next: &now, Recorded: true}
 			return s.d.Work.EndTx(ctx, tx, lease, *out)
 		}
 		if n := step.Notice; n != nil {
@@ -210,7 +210,7 @@ func (s *Service) commit(ctx context.Context, lease kernel.LeaseRef, m domain.Mo
 			return nil
 		}
 		due := step.Due(now)
-		out = &workdomain.Outcome{Kind: workdomain.OutcomeSucceeded, Next: &due}
+		out = &workdomain.Outcome{Kind: workdomain.OutcomeSucceeded, Next: &due, Recorded: true}
 		return s.d.Work.EndTx(ctx, tx, lease, *out)
 	}, store.Fenced(lease))
 	if err != nil {
@@ -245,7 +245,7 @@ func (s *Service) deliverable(ctx context.Context, l *actapp.Listing, m domain.M
 // left open for good. A lost lease writes nothing; the attempt that took
 // the item over closes again, and the releases are idempotent.
 func (s *Service) markClosed(ctx context.Context, lease kernel.LeaseRef, id domain.ID) workdomain.Outcome {
-	out := workdomain.Outcome{Kind: workdomain.OutcomeSucceeded}
+	out := workdomain.Outcome{Kind: workdomain.OutcomeSucceeded, Recorded: true}
 	err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
 		if err := s.d.Bind(tx).MarkClosed(id); err != nil {
 			return err

@@ -94,7 +94,7 @@ func (execCommand) Info(context.Context) (*schema.ToolInfo, error) {
 		"workdir": str("Working directory; relative paths resolve against the environment's working directory, which is also the default."),
 		"shell":   str("Shell to run cmd with, a path or a name on PATH such as bash, zsh, pwsh or cmd. Defaults to the environment's default shell."),
 		"tty":     boolean("Run on a pseudo-terminal so write_stdin can send input. Defaults to false: stdin is closed, and stdout and stderr are merged."),
-		"yield_time_ms": integer("How long to wait for output before yielding. Defaults to 10000 ms; bounded to 250-30000 ms. " +
+		"yield_time_ms": integer("How long to wait for output before yielding. Defaults to 120000 ms; bounded to 250-600000 ms. " +
 			"Timing has some overhead: to wait for a command to finish, set it a little longer than you expect the command to take."),
 		"max_output_tokens": integer(descMaxOutputTokens),
 		"description":       str("Clear, concise description of what this command does in 5-10 words, shown to the user."),

@@ -13,6 +13,7 @@ import (
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
@@ -260,5 +261,221 @@ func TestRecordApprovalsOneAtATime(t *testing.T) {
 		if q, ok := question(t, d, w, rs[2]); !ok || q.Shares() != "" || q.Subject() != "m2" {
 			t.Fatalf("after the first call's result: %+v, %v; want m2 asked", q, ok)
 		}
+	})
+}
+
+// RecordResults withdraws a pending same-branch TaskNotice named by
+// r.WithdrawNotice in the same Tx as the tool result (without needing r.Read).
+// A Tx failure after WithdrawNoticeIn rolls back both the withdrawal and the
+// result node; when the notice was already claimed or belongs to another
+// branch, WithdrawNotice.Fallback replaces both the persisted node and the
+// streamed TOOL_CALL_RESULT event so the notice is never delivered twice.
+func TestRecordResultWithdrawsReadNotice(t *testing.T) {
+	const (
+		noticeText   = "Process exited with code 0\nOutput:\ndone\n"
+		fallbackText = `{"error":"Session ended"}`
+	)
+	enqueueNotice := func(t *testing.T, d fx, owner kernel.OwnerID, branch kernel.BranchID, exec kernel.ExecID) inboxdomain.Item {
+		t.Helper()
+		var it inboxdomain.Item
+		err := d.Stores.Loop().InTx(ctx, func(ctx context.Context, tx store.Tx, l *actapp.Listing) error {
+			var err error
+			it, _, err = inboxapp.EnqueueIn(ctx, d.Inbox.Bind(tx, inboxapp.Listed{List: l}), d.Clock.Now(), inboxapp.NewItem{
+				Owner:   owner,
+				Branch:  branch,
+				Kind:    inboxdomain.TaskNotice,
+				Mode:    inboxdomain.NextCall,
+				Key:     toolsapp.CompletionNoticeKey(exec),
+				Content: inboxdomain.Content{Text: noticeText, Notice: toolsapp.TaskNotice(exec, execdomain.Completed)},
+			})
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return it
+	}
+	getItem := func(t *testing.T, d fx, id inboxdomain.ItemID) inboxdomain.Item {
+		t.Helper()
+		var it inboxdomain.Item
+		err := d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			var err error
+			it, _, err = d.Inbox.Bind(tx, nil).Items.Get(ctx, id)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return it
+	}
+	streamedResult := func(t *testing.T, d fx, w loopapp.Write, nodeID kernel.NodeID) string {
+		t.Helper()
+		for _, c := range chunks(t, d, w) {
+			if c.Kind != execdomain.ChunkData {
+				continue
+			}
+			var ev runevent.Event
+			if err := json.Unmarshal(c.Payload, &ev); err != nil {
+				t.Fatal(err)
+			}
+			if ev.Type == runevent.ToolCallResult && ev.MessageID == string(nodeID) {
+				return ev.Content
+			}
+		}
+		t.Fatalf("no TOOL_CALL_RESULT event streamed for node %s", nodeID)
+		return ""
+	}
+	persistedResult := func(t *testing.T, d fx, b kernel.BranchID, nodeID kernel.NodeID) wire.ToolResult {
+		t.Helper()
+		h, err := d.Stores.Conversation.ReadMessages(ctx, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range h.View.Entries {
+			if n, ok := e.Entry.(wire.Node); ok && n.ID == nodeID {
+				res, ok := n.Result()
+				if !ok {
+					t.Fatalf("node %s is not a tool result", nodeID)
+				}
+				return res
+			}
+		}
+		t.Fatalf("result node %s not found in branch history", nodeID)
+		return wire.ToolResult{}
+	}
+
+	t.Run("mid-tx rollback after withdraw then atomic commit", func(t *testing.T) {
+		both(t, func(t *testing.T, d fx) {
+			w := write(t, d, "1")
+			rs := adopted(t, d, &w, 2)
+			bg := rs[0]
+			bg.Effect, bg.Node = loopapp.EffectBackground, result(w, bg, "running", false)
+			bg.Deferred = &tool.Deferred{Kind: tool.DeferBackground, Exec: bg.Exec, Pos: bg.Key.Pos(), Handle: []byte("h1")}
+			rec, err := writes(d).RecordResults(ctx, w, []loopapp.ResultWrite{bg})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.Expected = rec.Head
+			notice := enqueueNotice(t, d, w.Owner, w.Branch, bg.Exec)
+
+			poll := rs[1]
+			poll.Effect, poll.Node = loopapp.EffectEnd, result(w, poll, noticeText, false)
+			poll.WithdrawNotice = &loopapp.NoticeWithdraw{
+				Item:     string(notice.ID()),
+				Fallback: result(w, poll, fallbackText, true),
+			}
+			// Second ResultWrite triggers ErrNoDeferred *after* WithdrawNoticeIn
+			// and appendNodes execute inside the same Tx.
+			bad := loopapp.ResultWrite{Exec: "x-bad", Effect: loopapp.EffectBackground}
+			if _, err := writes(d).RecordResults(ctx, w, []loopapp.ResultWrite{poll, bad}); !errors.Is(err, loopapp.ErrNoDeferred) {
+				t.Fatalf("failing RecordResults = %v, want ErrNoDeferred", err)
+			}
+			if st := getItem(t, d, notice.ID()).State(); st != inboxdomain.StatePending {
+				t.Fatalf("notice after mid-Tx rollback = %s, want pending", st)
+			}
+			if h := head(t, d, w.Branch); h != w.Expected {
+				t.Fatalf("branch head after rollback = %d, want %d", h, w.Expected)
+			}
+
+			// Retry cleanly: notice is withdrawn atomically and noticeText is both persisted and streamed.
+			got, err := writes(d).RecordResults(ctx, w, []loopapp.ResultWrite{poll})
+			if err != nil {
+				t.Fatalf("RecordResults retry: %v", err)
+			}
+			if st := getItem(t, d, notice.ID()).State(); st != inboxdomain.StateWithdrawn {
+				t.Fatalf("notice after commit = %s, want withdrawn", st)
+			}
+			if items, err := d.Stores.Inbox.Pending(ctx, w.Branch); err != nil || len(items) != 0 {
+				t.Fatalf("pending after commit = %v, %v; want empty", items, err)
+			}
+			if len(got.Nodes) != 1 {
+				t.Fatalf("committed nodes = %d, want 1", len(got.Nodes))
+			}
+			res := persistedResult(t, d, w.Branch, poll.Node.ID)
+			if res.Status != wire.ToolOK || res.Content != noticeText {
+				t.Fatalf("persisted result = %+v, want OK %q", res, noticeText)
+			}
+			if streamed := streamedResult(t, d, w, poll.Node.ID); streamed != noticeText {
+				t.Fatalf("streamed TOOL_CALL_RESULT = %q, want %q", streamed, noticeText)
+			}
+			if o := execution(t, d, poll.Exec).Outcome(); o.Status != execdomain.Completed {
+				t.Fatalf("poll execution outcome = %+v, want completed", o)
+			}
+		})
+	})
+
+	t.Run("already claimed notice substitutes fallback result", func(t *testing.T) {
+		both(t, func(t *testing.T, d fx) {
+			w := write(t, d, "2")
+			rs := adopted(t, d, &w, 2)
+			bg := rs[0]
+			bg.Effect, bg.Node = loopapp.EffectBackground, result(w, bg, "running", false)
+			bg.Deferred = &tool.Deferred{Kind: tool.DeferBackground, Exec: bg.Exec, Pos: bg.Key.Pos(), Handle: []byte("h2")}
+			rec, err := writes(d).RecordResults(ctx, w, []loopapp.ResultWrite{bg})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.Expected = rec.Head
+			notice := enqueueNotice(t, d, w.Owner, w.Branch, bg.Exec)
+			if err := d.Stores.Loop().InTx(ctx, func(ctx context.Context, tx store.Tx, l *actapp.Listing) error {
+				_, err := inboxapp.ClaimIn(ctx, d.Inbox.Bind(tx, inboxapp.Listed{List: l}), w.Branch, w.Ref.Run, inboxdomain.RoundBoundary)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			poll := rs[1]
+			poll.Effect, poll.Node = loopapp.EffectEnd, result(w, poll, noticeText, false)
+			poll.WithdrawNotice = &loopapp.NoticeWithdraw{
+				Item:     string(notice.ID()),
+				Fallback: result(w, poll, fallbackText, true),
+			}
+			got, err := writes(d).RecordResults(ctx, w, []loopapp.ResultWrite{poll})
+			if err != nil {
+				t.Fatalf("RecordResults with already-claimed notice: %v", err)
+			}
+			if st := getItem(t, d, notice.ID()).State(); st != inboxdomain.StateClaimed {
+				t.Fatalf("claimed notice state = %s, want claimed", st)
+			}
+			if len(got.Nodes) != 1 {
+				t.Fatalf("committed nodes = %d, want 1", len(got.Nodes))
+			}
+			res := persistedResult(t, d, w.Branch, poll.Node.ID)
+			if res.Status != wire.ToolError || res.Content != fallbackText {
+				t.Fatalf("persisted result = %+v, want error %q", res, fallbackText)
+			}
+			if streamed := streamedResult(t, d, w, poll.Node.ID); streamed != fallbackText {
+				t.Fatalf("streamed TOOL_CALL_RESULT = %q, want %q", streamed, fallbackText)
+			}
+			if o := execution(t, d, poll.Exec).Outcome(); o.Status != execdomain.Failed {
+				t.Fatalf("poll execution outcome = %+v, want failed", o)
+			}
+		})
+	})
+
+	t.Run("foreign branch notice is untouched and substitutes fallback", func(t *testing.T) {
+		both(t, func(t *testing.T, d fx) {
+			w := write(t, d, "3")
+			rs := adopted(t, d, &w, 1)
+			notice := enqueueNotice(t, d, w.Owner, "other-branch", "x-other")
+			poll := rs[0]
+			poll.Effect, poll.Node = loopapp.EffectEnd, result(w, poll, noticeText, false)
+			poll.WithdrawNotice = &loopapp.NoticeWithdraw{
+				Item:     string(notice.ID()),
+				Fallback: result(w, poll, fallbackText, true),
+			}
+			if _, err := writes(d).RecordResults(ctx, w, []loopapp.ResultWrite{poll}); err != nil {
+				t.Fatalf("RecordResults with foreign-branch notice: %v", err)
+			}
+			if st := getItem(t, d, notice.ID()).State(); st != inboxdomain.StatePending {
+				t.Fatalf("foreign-branch notice state = %s, want pending", st)
+			}
+			res := persistedResult(t, d, w.Branch, poll.Node.ID)
+			if res.Status != wire.ToolError || res.Content != fallbackText {
+				t.Fatalf("persisted result = %+v, want error %q", res, fallbackText)
+			}
+			if streamed := streamedResult(t, d, w, poll.Node.ID); streamed != fallbackText {
+				t.Fatalf("streamed TOOL_CALL_RESULT = %q, want %q", streamed, fallbackText)
+			}
+		})
 	})
 }

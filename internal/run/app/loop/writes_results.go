@@ -43,7 +43,24 @@ func (c *Writes) RecordResults(ctx context.Context, w Write, rs []ResultWrite) (
 		if !cancelled && t.stopping {
 			return fmt.Errorf("%w: run %s refuses results", execdomain.ErrStopped, w.Ref.Run)
 		}
-		for _, r := range rs {
+		resolved := append([]ResultWrite(nil), rs...)
+		for i := range resolved {
+			wn := resolved[i].WithdrawNotice
+			if wn == nil || wn.Item == "" {
+				continue
+			}
+			withdrawn, err := inboxapp.WithdrawNoticeIn(ctx, c.s.inbox(t.l), t.w.Owner, t.w.Branch, inboxdomain.ItemID(wn.Item))
+			if err != nil {
+				return fmt.Errorf("withdraw notice %s: %w", wn.Item, err)
+			}
+			if !withdrawn && wn.Fallback != nil {
+				resolved[i].Node = wn.Fallback
+				resolved[i].End = execdomain.Outcome{}
+				resolved[i].Events = nil
+				resolved[i].Metadata = nil
+			}
+		}
+		for _, r := range resolved {
 			if r.Effect != EffectAsk {
 				continue
 			}
@@ -51,7 +68,7 @@ func (c *Writes) RecordResults(ctx context.Context, w Write, rs []ResultWrite) (
 				return fmt.Errorf("exec %s: %w", r.Exec, err)
 			}
 		}
-		for _, r := range rs {
+		for _, r := range resolved {
 			if r.Node == nil {
 				continue
 			}
@@ -97,7 +114,7 @@ func (c *Writes) RecordResults(ctx context.Context, w Write, rs []ResultWrite) (
 			return err
 		}
 		var nodes []wire.Node
-		for _, r := range rs {
+		for _, r := range resolved {
 			if r.Node != nil {
 				nodes = append(nodes, *r.Node)
 			}
@@ -106,9 +123,9 @@ func (c *Writes) RecordResults(ctx context.Context, w Write, rs []ResultWrite) (
 		if err != nil {
 			return err
 		}
-		rec := Recorded{Head: head, Refs: refsOf(committed), Nos: nosOf(committed)}
+		rec := Recorded{Head: head, Refs: refsOf(committed), Nos: nosOf(committed), Nodes: nodes}
 		t.tx.OnCommit(func() { out = rec })
-		for _, r := range rs {
+		for _, r := range resolved {
 			if err := c.effect(ctx, t, r); err != nil {
 				return fmt.Errorf("exec %s: %w", r.Exec, err)
 			}

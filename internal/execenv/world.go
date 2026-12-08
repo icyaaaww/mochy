@@ -201,8 +201,10 @@ type StartKey string
 type Cmd struct {
 	Argv []string // not interpreted by a shell
 	// Script is a command line for the world's own shell: on a user's
-	// machine the user's default shell as a login shell, so it sees the
-	// user's PATH. It is written so POSIX shells and fish read it alike.
+	// machine the user's default shell run non-login (-c) with the login
+	// environment captured once at host startup, so it sees the user's PATH
+	// without re-running shell profiles on every call. It is written so POSIX
+	// shells and fish read it alike.
 	Script string
 	// Shell runs Script in this shell instead, a path or a name on the
 	// world's PATH, worded for its dialect (PowerShell takes -Command).

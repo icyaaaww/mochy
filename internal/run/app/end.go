@@ -96,7 +96,7 @@ func (u *Attempts) endRun(ctx context.Context, s EndScope, r domain.Record, leas
 	if err != nil {
 		return AttemptResult{}, err
 	}
-	return AttemptResult{Kind: ResultDone}, nil
+	return AttemptResult{Kind: ResultDone, Ended: s.Tx == nil}, nil
 }
 
 func (u *Attempts) commitEnd(ctx context.Context, s EndScope, r domain.Record, lease kernel.LeaseRef, e ending) error {

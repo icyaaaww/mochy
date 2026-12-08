@@ -29,6 +29,18 @@ func (r reader) Queue(ctx context.Context, o kernel.OwnerID, b kernel.BranchID) 
 	return out, err
 }
 
+// ItemByID returns o's item id by primary key, app.ErrNotFound when there is none.
+func (r reader) ItemByID(ctx context.Context, o kernel.OwnerID, id domain.ItemID) (domain.Item, error) {
+	var out domain.Item
+	err := r.read(ctx, func(q query.Q) error {
+		v, err := scanItem(q.QueryRow(`SELECT `+itemCols+` FROM inbox_items WHERE id = ? AND owner = ?`,
+			string(id), string(o)))
+		out = v.Item
+		return notFound(err, fmt.Sprintf("item %s", id))
+	})
+	return out, err
+}
+
 // Item returns o's item seq on b, app.ErrNotFound when there is none.
 func (r reader) Item(ctx context.Context, o kernel.OwnerID, b kernel.BranchID, seq domain.Seq) (domain.Item, error) {
 	var out domain.Item

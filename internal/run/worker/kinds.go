@@ -105,7 +105,7 @@ func storeFault(ctx context.Context, err error) bool {
 func attemptOutcome(r app.AttemptResult) workdomain.Outcome {
 	switch r.Kind {
 	case app.ResultDone:
-		return workdomain.Outcome{Kind: workdomain.OutcomeSucceeded}
+		return workdomain.Outcome{Kind: workdomain.OutcomeSucceeded, Recorded: r.Ended}
 	case app.ResultWait:
 		o := workdomain.Outcome{Kind: workdomain.OutcomeParked}
 		if !r.Next.IsZero() {

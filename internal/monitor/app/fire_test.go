@@ -442,3 +442,57 @@ func TestFireRootDeletedBeforeAStatusNoticeEndsAtCommit(t *testing.T) {
 		})
 	}
 }
+
+// Fire sets Recorded on outcomes whose work item it already ended with EndTx
+// (commit on both the normal and stale-CAS paths, and markClosed), and leaves
+// Recorded false when it returns early without EndTx.
+func TestFireRecordedFlag(t *testing.T) {
+	both(t, func(t *testing.T, f *fx) {
+		m := f.create(f.in("c1", once(start.Add(time.Minute), "")))
+		// Early claim before NextAt returns without EndTx.
+		f.to(start.Add(10 * time.Second))
+		err := f.db.InTx(f.ctx(), func(ctx context.Context, tx store.Tx) error {
+			return f.queue.WakeTx(ctx, tx, workapp.RefKey(domain.KindFire, workdomain.DedupeKey(domain.WorkKey(m.ID))), f.clock.Now())
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		early := f.fire()
+		if early.Kind != workdomain.OutcomeSucceeded || early.Recorded {
+			t.Fatalf("early claim outcome = %+v, want Succeeded with Recorded=false", early)
+		}
+
+		// Normal commit ends the item with EndTx -> Recorded=true.
+		committed := f.fireAt(m.ID)
+		if committed.Kind != workdomain.OutcomeSucceeded || !committed.Recorded {
+			t.Fatalf("commit outcome = %+v, want Succeeded with Recorded=true", committed)
+		}
+
+		// Close claim calls markClosed -> EndTx -> Recorded=true.
+		closed := f.fire()
+		if closed.Kind != workdomain.OutcomeSucceeded || closed.Next != nil || !closed.Recorded {
+			t.Fatalf("markClosed outcome = %+v, want Succeeded with Next=nil Recorded=true", closed)
+		}
+
+		// Concurrent stop before commit hits the !moved branch -> EndTx -> Recorded=true.
+		f.world.script("slow", run{hang: true})
+		m2 := f.create(f.in("c2", every(everyMinute, "slow")))
+		f.to(m2.NextAt)
+		key := tick(m2, m2.NextAt)
+		in, ok := f.claim()
+		if !ok {
+			t.Fatal("expected due item for m2")
+		}
+		ch := make(chan workdomain.Outcome, 1)
+		go func() { ch <- f.attempt(f.ctx(), in) }()
+		f.world.waitRead(t, key)
+		if _, err := f.svc.Stop(f.ctx(), toolReach, m2.ID); err != nil {
+			t.Fatal(err)
+		}
+		f.world.finish(t, key, "", 0)
+		stale := <-ch
+		if stale.Kind != workdomain.OutcomeSucceeded || !stale.Recorded {
+			t.Fatalf("stale-CAS commit outcome = %+v, want Succeeded with Recorded=true", stale)
+		}
+	})
+}

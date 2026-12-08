@@ -65,8 +65,8 @@ type stdinArgs struct {
 // for it. A rerun would type the input again, so it is not Idempotent.
 // Like TaskStop it is in every run's set, with or without the shell group
 // (old biz/task_stop.go configureBackgroundTools).
-func writeStdin(s Sessions, worlds Worlds, clock kernel.Clock) toolrt.Tool {
-	st := stdin{s: s, worlds: worlds, clock: clock}
+func writeStdin(s Sessions, worlds Worlds, notices Notices, clock kernel.Clock) toolrt.Tool {
+	st := stdin{s: s, worlds: worlds, notices: notices, clock: clock}
 	return outcomeTool{
 		info: info(ToolWriteStdin, "Writes characters to an existing exec_command session and returns recent output. "+
 			"Prefer automatic completion notifications over routine polling; use write_stdin only when you need intermediate output or must answer a prompt.",
@@ -84,11 +84,11 @@ func writeStdin(s Sessions, worlds Worlds, clock kernel.Clock) toolrt.Tool {
 			if err := decode(args, &a); err != nil {
 				return errorOutcome(err), nil
 			}
-			text, read, err := st.interact(ctx, sc, a)
+			out, err := st.interact(ctx, sc, a)
 			if err != nil {
 				return settle(ctx, err)
 			}
-			return toolrt.Outcome{Result: textResult(text), Read: read}, nil
+			return out, nil
 		},
 	}
 }
@@ -99,30 +99,51 @@ var errAwaiting = errors.New("tools: session awaits input")
 
 // stdin is what write_stdin reaches sessions through.
 type stdin struct {
-	s      Sessions
-	worlds Worlds
-	clock  kernel.Clock
+	s       Sessions
+	worlds  Worlds
+	notices Notices
+	clock   kernel.Clock
 }
 
-func (x stdin) interact(ctx context.Context, sc toolrt.Scope, a stdinArgs) (string, *tool.ProcessRead, error) {
+func (x stdin) interact(ctx context.Context, sc toolrt.Scope, a stdinArgs) (toolrt.Outcome, error) {
 	id := strings.TrimSpace(a.SessionID)
 	sess, err := x.lookup(ctx, sc, id)
 	if err != nil {
-		return "", nil, err
+		return toolrt.Outcome{}, err
+	}
+	if sess.Ended {
+		//lint:ignore ST1005 model-facing text, the old words
+		endedErr := fmt.Errorf("Session %s is no longer running (status: %s)%s", id, sess.View.Status, x.running(ctx, sc))
+		if a.Chars == "" {
+			text, notice, ok, err := x.endedNotice(ctx, sc, sess, a.MaxOutputTokens)
+			if err != nil {
+				return toolrt.Outcome{}, fmt.Errorf("look up notice for %s: %w", id, err)
+			}
+			if ok {
+				return toolrt.Outcome{
+					Result: textResult(text),
+					WithdrawNotice: &toolrt.NoticeWithdraw{
+						Item:     notice,
+						Fallback: toolrt.ErrorText(endedErr),
+					},
+				}, nil
+			}
+		}
+		return toolrt.Outcome{}, endedErr
 	}
 	h, err := domain.DecodeHandle(sess.Handle)
 	if err != nil {
-		return "", nil, err
+		return toolrt.Outcome{}, err
 	}
 	var ea execArgs
 	_ = decode(h.Args, &ea) // exec_command's Start already parsed them
 	w, err := x.worlds.Open(ctx, execenv.Ref{Provider: h.Provider, Handle: h.RefHandle})
 	if err != nil {
-		return "", nil, err
+		return toolrt.Outcome{}, err
 	}
 	key := execenv.StartKey(h.StartKey)
 	if err := send(ctx, w, key, a.Chars); err != nil {
-		return "", nil, err
+		return toolrt.Outcome{}, err
 	}
 	start := x.clock.Now()
 	wctx, cancel := kernel.ClockTimeout(ctx, x.clock, domain.WriteStdinYield(a.Chars, a.YieldTimeMs))
@@ -150,7 +171,7 @@ func (x stdin) interact(ctx context.Context, sc toolrt.Scope, a stdinArgs) (stri
 	switch {
 	case err == nil, errors.Is(err, errAwaiting), ctx.Err() == nil && wctx.Err() != nil:
 	default:
-		return "", nil, err
+		return toolrt.Outcome{}, err
 	}
 	out, end := tl.Unread(sess.Read.Offset, exit != nil)
 	p := domain.Poll{Output: out, Wall: x.clock.Now().Sub(start), Exited: exit != nil}
@@ -158,11 +179,16 @@ func (x stdin) interact(ctx context.Context, sc toolrt.Scope, a stdinArgs) (stri
 		p.ExitCode = domain.ExitCode(exit.Code, exit.Signal)
 	}
 	saved := saveOutput(ctx, w, id, sess.Read.Offset, out, a.MaxOutputTokens)
-	return domain.FormatPoll(id, p, a.MaxOutputTokens, saved), &tool.ProcessRead{Session: sess.View.ID, Offset: end, Exit: exit != nil}, nil
+	return toolrt.Outcome{
+		Result: textResult(domain.FormatPoll(id, p, a.MaxOutputTokens, saved)),
+		Read:   &tool.ProcessRead{Session: sess.View.ID, Offset: end, Exit: exit != nil},
+	}, nil
 }
 
-// lookup marks the read of session id and returns it, or answers why it
-// cannot be read in the old words.
+// lookup fetches session id, marking this call as its reader when it is still
+// running, or answers why it is not an exec_command session in the old words.
+// Ended exec_command sessions are returned with Ended set so interact can
+// serve a pending completion notice on an empty poll.
 func (x stdin) lookup(ctx context.Context, sc toolrt.Scope, id string) (execapp.Session, error) {
 	exec, err := kernel.ParseID[kernel.ExecID](id)
 	if err != nil {
@@ -176,11 +202,40 @@ func (x stdin) lookup(ctx context.Context, sc toolrt.Scope, id string) (execapp.
 		return execapp.Session{}, fmt.Errorf("look up process %s: %w", id, err)
 	case sess.View.Tool != ToolExecCommand:
 		return execapp.Session{}, errNotSession
-	case sess.Ended:
-		//lint:ignore ST1005 model-facing text, the old words
-		return execapp.Session{}, fmt.Errorf("Session %s is no longer running (status: %s)%s", id, sess.View.Status, x.running(ctx, sc))
 	}
 	return sess, nil
+}
+
+// endedNotice returns the pending completion notice for an ended exec_command
+// session of the caller's own branch so an empty poll receives its final output
+// directly and commits the notice's withdrawal with the tool result. Sessions
+// started on another branch keep their notice for that branch.
+func (x stdin) endedNotice(ctx context.Context, sc toolrt.Scope, sess execapp.Session, maxOutputTokens int) (string, string, bool, error) {
+	if x.notices == nil || sess.View.Session != sc.Branch {
+		return "", "", false, nil
+	}
+	it, ok, err := x.notices.Do(ctx, kernel.Principal{Owner: sc.Owner}, sc.Branch, CompletionNoticeKey(sess.View.ID))
+	if err != nil || !ok {
+		return "", "", false, err
+	}
+	return truncateEndedNotice(it.Content().Text, maxOutputTokens), string(it.ID()), true, nil
+}
+
+// truncateEndedNotice applies an explicit max_output_tokens budget to a
+// completion notice while preserving the header lines up through "Output:\n"
+// (including exit status and any saved-output reference).
+func truncateEndedNotice(text string, maxTokens int) string {
+	if maxTokens <= 0 {
+		return text
+	}
+	const sep = "Output:\n"
+	header, body, ok := strings.Cut(text, sep)
+	if !ok {
+		out, _ := domain.TruncateMiddle(text, domain.OutputBudget(maxTokens))
+		return out
+	}
+	out, _ := domain.TruncateMiddle(body, domain.OutputBudget(maxTokens))
+	return header + sep + out
 }
 
 func (x stdin) unknown(ctx context.Context, sc toolrt.Scope, id string) error {

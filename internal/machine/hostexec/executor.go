@@ -27,7 +27,7 @@ type Config struct {
 	// Root is the working directory of a world ensured without a root of
 	// its own; empty makes such an Ensure invalid.
 	Root string
-	// Shell runs a request's Script as a login shell; empty discovers the
+	// Shell runs a request's Script with -c; empty discovers the
 	// user's default shell once, at New.
 	Shell string
 	// Env is the user environment every command starts from; nil is this
@@ -116,7 +116,7 @@ func New(cfg Config) (*Executor, error) {
 	}
 	shell := cfg.Shell
 	if shell == "" {
-		shell = discoverShell()
+		shell = DiscoverShell()
 	}
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()

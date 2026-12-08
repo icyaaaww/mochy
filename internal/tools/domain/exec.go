@@ -13,12 +13,13 @@ const (
 	ToolWriteStdin  = "write_stdin"
 )
 
-// exec_command and write_stdin bounds, Codex unified exec's; their schemas
-// state them (910e189 exec_command.go:23-37, write_stdin.go:13-19).
+// Shell yield bounds stated in the tool schemas: exec_command's default and
+// cap follow Claude Code's Bash (2m / 10m, floor 250ms); write_stdin's
+// bounds follow Codex unified exec.
 const (
-	ExecYieldDefault  = 10 * time.Second
+	ExecYieldDefault  = 120 * time.Second
 	ExecYieldMin      = 250 * time.Millisecond
-	ExecYieldMax      = 30 * time.Second
+	ExecYieldMax      = 600 * time.Second
 	WriteYieldDefault = 250 * time.Millisecond
 	WriteYieldMax     = 30 * time.Second
 	PollYieldMin      = 5 * time.Second

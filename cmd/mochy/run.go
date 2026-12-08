@@ -52,12 +52,17 @@ type client struct {
 	stopped  chan struct{}
 }
 
-func newClient(cfg *config, key ed25519.PrivateKey, workDir string, logger *slog.Logger) (*client, error) {
+func newClient(ctx context.Context, cfg *config, key ed25519.PrivateKey, workDir string, logger *slog.Logger) (*client, error) {
 	dir, err := configDir()
 	if err != nil {
 		return nil, err
 	}
-	x, err := hostexec.New(hostexec.Config{Dir: filepath.Join(dir, stateDir), Root: workDir, Log: logger, LogCalls: true})
+	sh := hostexec.DiscoverShell()
+	env, err := hostexec.LoginEnv(ctx, sh, os.Environ())
+	if err != nil {
+		logger.Warn("login shell environment unavailable; commands get this process's environment", "err", err)
+	}
+	x, err := hostexec.New(hostexec.Config{Dir: filepath.Join(dir, stateDir), Root: workDir, Shell: sh, Env: env, Log: logger, LogCalls: true})
 	if err != nil {
 		return nil, err
 	}

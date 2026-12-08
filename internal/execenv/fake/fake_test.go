@@ -51,7 +51,10 @@ func subject(t *testing.T, givenRoot bool) execenvtest.Subject {
 		Restore:         b.Restore,
 		Revoke:          b.Revoke,
 		ObserveRead:     b.ObserveRead,
-		NotApplicable:   contract.NotApplicable{"MoveHolder": "the fake's worlds live in this process; there is no holder to move"},
+		NotApplicable: contract.NotApplicable{
+			"MoveHolder": "the fake's worlds live in this process; there is no holder to move",
+			"LoginShell": "scripts run in a non-login shell -c, mirroring the machine provider",
+		},
 	}
 }
 

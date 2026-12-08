@@ -67,12 +67,22 @@ type CommitResult struct {
 	Nos      []int64
 }
 
-// Recorded is returned by RecordResults: the head after it and the ref and
-// message number each result node was committed at, in order.
+// Recorded is returned by RecordResults: the head after it and the ref,
+// message number, and committed node of each result, in order.
 type Recorded struct {
-	Head kernel.Seq
-	Refs []wire.NodeRef
-	Nos  []int64
+	Head  kernel.Seq
+	Refs  []wire.NodeRef
+	Nos   []int64
+	Nodes []wire.Node
+}
+
+// NoticeWithdraw names a pending same-branch TaskNotice to withdraw in the
+// same Tx as a tool result commit. If the notice is no longer pending (e.g.
+// already claimed or withdrawn), Fallback replaces the committed and streamed
+// result node so the notice is never delivered twice.
+type NoticeWithdraw struct {
+	Item     string
+	Fallback *wire.Node
 }
 
 // ExecStart is an ordinary call whose execution the attempt takes.
@@ -136,4 +146,8 @@ type ResultWrite struct {
 	// Read is how far the call read a command's output, committed with
 	// its result.
 	Read *tool.ProcessRead
+	// WithdrawNotice, when set, names a pending same-branch TaskNotice
+	// whose output this result already returned, withdrawn in the same Tx;
+	// if it was already taken, WithdrawNotice.Fallback replaces Node.
+	WithdrawNotice *NoticeWithdraw
 }

@@ -61,24 +61,71 @@ func TestProcessEnvKeepsUserLocale(t *testing.T) {
 	}
 }
 
-// A Script runs in the user's shell as a login shell, so it sees the PATH
-// the user's profile sets (910e189 cmd/mochy/shell_unix.go:17-20).
-func TestScriptRunsInLoginShell(t *testing.T) {
-	h := newHost(t, t.TempDir(), "boot")
-	w, _ := h.world()
-	home := t.TempDir()
-	bin := filepath.Join(home, "bin")
-	_ = os.Mkdir(bin, 0o755)
-	_ = os.WriteFile(filepath.Join(bin, "only-on-login-path"), []byte("#!/bin/sh\necho found\n"), 0o755)
-	_ = os.WriteFile(filepath.Join(home, ".profile"), []byte(`PATH="`+bin+`:$PATH"; export PATH`+"\n"), 0o644)
-	req := hostexec.StartReq{World: w, Key: "s", Script: "only-on-login-path", Env: []string{"HOME=" + home}}
-	h.ok(hostexec.OpProcessStart, req, nil)
-	if out, e := h.readOut(w, "s"); out != "found\n" || e.Code != 0 {
-		t.Fatalf("login shell = %q %+v", out, e)
+// A Script runs in a non-login shell: it does not re-read login profiles on
+// every command, and instead sees the login PATH captured once via LoginEnv.
+func TestScriptDoesNotReadProfileAndSeesLoginEnv(t *testing.T) {
+	shells := []string{"/bin/sh"}
+	for _, cand := range []string{"/bin/bash", "/bin/zsh"} {
+		if _, err := os.Stat(cand); err == nil {
+			shells = append(shells, cand)
+		}
 	}
-	both := hostexec.StartReq{World: w, Key: "b", Script: "true", Argv: []string{"true"}}
-	if got := h.refused(hostexec.OpProcessStart, both); got != hostexec.CodeInvalid {
-		t.Fatalf("argv and script = %q", got)
+	for _, sh := range shells {
+		t.Run(filepath.Base(sh), func(t *testing.T) {
+			home := t.TempDir()
+			bin := filepath.Join(home, "bin")
+			marker := filepath.Join(home, "profile-ran")
+			if err := os.Mkdir(bin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(bin, "only-on-login-path"), []byte("#!/bin/sh\necho found\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			profile := `PATH="` + bin + `:$PATH"; export PATH; echo ran >> "` + marker + `"` + "\n"
+			for _, name := range []string{".profile", ".bash_profile", ".zprofile"} {
+				if err := os.WriteFile(filepath.Join(home, name), []byte(profile), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// Capture login env once through a real login shell using that HOME.
+			base := []string{"HOME=" + home, "ZDOTDIR=" + home, "PATH=" + os.Getenv("PATH")}
+			captured, err := hostexec.LoginEnv(t.Context(), sh, base)
+			if err != nil {
+				t.Fatalf("LoginEnv(%s): %v", sh, err)
+			}
+			if _, err := os.Stat(marker); err != nil {
+				t.Fatalf("LoginEnv(%s) did not run login profile: %v", sh, err)
+			}
+			// Clear the marker created by the one-time capture; subsequent scripts
+			// must not trigger the login profile again.
+			if err := os.Remove(marker); err != nil {
+				t.Fatal(err)
+			}
+
+			dir := t.TempDir()
+			x, err := hostexec.New(hostexec.Config{Dir: dir, BootID: "boot", Shell: sh, Env: captured})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(x.Close)
+			h := &host{t: t, x: x, sink: newSink(), dir: dir}
+			x.Attach(1, h.sink.send)
+			w, _ := h.world()
+
+			req := hostexec.StartReq{World: w, Key: "s", Script: "only-on-login-path"}
+			h.ok(hostexec.OpProcessStart, req, nil)
+			if out, e := h.readOut(w, "s"); out != "found\n" || e.Code != 0 {
+				t.Fatalf("script with LoginEnv(%s) = %q %+v", sh, out, e)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("login profile ran during %s script execution: stat err = %v", sh, err)
+			}
+			both := hostexec.StartReq{World: w, Key: "b", Script: "true", Argv: []string{"true"}}
+			if got := h.refused(hostexec.OpProcessStart, both); got != hostexec.CodeInvalid {
+				t.Fatalf("argv and script = %q", got)
+			}
+		})
 	}
 }
 

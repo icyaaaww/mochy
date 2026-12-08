@@ -295,3 +295,55 @@ func TestDriveInMapsTheRun(t *testing.T) {
 		}
 	})
 }
+
+type secondGetEnded struct {
+	runapp.RunStore
+	gets int
+}
+
+func (s *secondGetEnded) Get(ctx context.Context, id kernel.RunID) (domain.Record, error) {
+	rec, err := s.RunStore.Get(ctx, id)
+	s.gets++
+	if err == nil && s.gets == 2 {
+		rec.State = execdomain.StateEnded
+	}
+	return rec, err
+}
+
+// RunAttempt sets Ended only when its own EndRun committed work's EndTx: true
+// on a normal end, false when the run was already ended before driving
+// (AttemptDone) or found already ended after EndRun hit ErrCanceled.
+func TestRunAttemptEndedFlag(t *testing.T) {
+	t.Parallel()
+	rigs(t, func(t *testing.T, r *rig) {
+		out, lease := r.admitOn(t, "k1")
+		r.drive = drivesDone
+		res := r.attempt(t, runapp.Attempt{Run: out.Run, Lease: lease})
+		if res.Kind != runapp.ResultDone || !res.Ended {
+			t.Fatalf("normal end = %+v, want ResultDone with Ended=true", res)
+		}
+
+		// Re-claiming an already-ended run returns ResultDone without calling EndRun.
+		res = r.attempt(t, runapp.Attempt{Run: out.Run, Lease: lease})
+		if res.Kind != runapp.ResultDone || res.Ended {
+			t.Fatalf("already-ended attempt = %+v, want ResultDone with Ended=false", res)
+		}
+
+		// EndRun returns ErrCanceled when a concurrent stop lands mid-drive; if
+		// re-reading the run finds it already ended, EndTx did not run here.
+		out2, lease2 := r.admitOn(t, "k2")
+		sg := &secondGetEnded{}
+		r.runs = func(s runapp.RunStore) runapp.RunStore {
+			sg.RunStore = s
+			return sg
+		}
+		r.drive = func(loop.DriveInput) (loop.DriveResult, error) {
+			stopUnseen(t, r, out2.Exec)
+			return ended(ldomain.OutcomeDone), nil
+		}
+		res = r.attempt(t, runapp.Attempt{Run: out2.Run, Lease: lease2})
+		if sg.gets != 2 || res.Kind != runapp.ResultDone || res.Ended {
+			t.Fatalf("canceled-then-ended = %+v (gets=%d), want ResultDone with Ended=false", res, sg.gets)
+		}
+	})
+}

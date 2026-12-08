@@ -95,12 +95,15 @@ func (k OutcomeKind) failure() bool {
 
 // Outcome is the result of one attempt. Retryable matters only for Failed;
 // Class is a free-form failure class ("panic", ...). Next is allowed only
-// with Succeeded and schedules the next run of a periodic item.
+// with Succeeded and schedules the next run of a periodic item. Recorded is
+// set when the handler already ended this attempt with EndTx in a committed
+// Tx, so RunAttempt skips its own End.
 type Outcome struct {
 	Kind      OutcomeKind
 	Retryable bool
 	Class     string
 	Next      *time.Time
+	Recorded  bool
 }
 
 // spendsRetry reports an outcome that spends one retry: a lease expiry, a

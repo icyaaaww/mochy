@@ -100,8 +100,8 @@ func TestArgvNeedsExactlyOneForm(t *testing.T) {
 		want          []string
 	}{
 		{[]string{"echo", "x"}, "", "", []string{"echo", "x"}},
-		{nil, "echo x", "", []string{"/bin/zsh", "-l", "-c", "echo x"}},
-		{nil, "echo x", "bash", []string{"bash", "-l", "-c", "echo x"}},
+		{nil, "echo x", "", []string{"/bin/zsh", "-c", "echo x"}},
+		{nil, "echo x", "bash", []string{"bash", "-c", "echo x"}},
 		{nil, "echo x", "/usr/local/bin/pwsh", []string{"/usr/local/bin/pwsh", "-Command", powerShellUTF8 + "echo x"}},
 		{nil, "echo x", "PowerShell.exe", []string{"PowerShell.exe", "-Command", powerShellUTF8 + "echo x"}},
 		{nil, "", "", nil},

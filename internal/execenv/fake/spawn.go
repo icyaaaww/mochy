@@ -15,30 +15,30 @@ import (
 	"github.com/mochyai/mochy/internal/execenv"
 )
 
-// processEnv and loginShell mirror the machine provider: the host's own
-// environment plus non-interactive defaults, and Script in a login shell.
+// processEnv and defaultShell mirror the machine provider: the host's own
+// environment plus non-interactive defaults, and Script in a non-login shell.
 var processEnv = []string{"TERM=dumb", "NO_COLOR=1", "PAGER=cat", "GIT_PAGER=cat", "GH_PAGER=cat"}
 
-const loginShell = "/bin/sh"
+const defaultShell = "/bin/sh"
 
 func commandEnv(env []string) []string {
 	return append(append(os.Environ(), processEnv...), env...)
 }
 
-// argv is c's command: Argv, or Script in c.Shell (the login shell when
-// empty), worded for its dialect as the machine provider does.
+// argv is c's command: Argv, or Script in c.Shell (defaultShell when empty),
+// worded for its dialect as the machine provider does.
 func argv(c execenv.Cmd) []string {
 	if c.Script == "" {
 		return c.Argv
 	}
 	sh := c.Shell
 	if sh == "" {
-		sh = loginShell
+		sh = defaultShell
 	}
 	if name := strings.TrimSuffix(strings.ToLower(filepath.Base(sh)), ".exe"); name == "pwsh" || name == "powershell" {
 		return []string{sh, "-Command", c.Script}
 	}
-	return []string{sh, "-l", "-c", c.Script}
+	return []string{sh, "-c", c.Script}
 }
 
 func (x process) Kill(ctx context.Context, key execenv.StartKey, grace time.Duration) error {

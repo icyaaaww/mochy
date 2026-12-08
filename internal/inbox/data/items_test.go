@@ -120,6 +120,13 @@ func testClaimAndWithdraw(t *testing.T, h *harness) {
 	if len(queue) != 1 || queue[0].ID() != queued.ID() {
 		t.Fatalf("queue after claim = %v", queue)
 	}
+	got, err := h.st.ItemByID(ctx, "o1", queued.ID())
+	must(t, "get own item", err)
+	if got.ID() != queued.ID() || got.Key() != queued.Key() {
+		t.Fatalf("ItemByID = %+v, want %s", got, queued.ID())
+	}
+	wantErr(t, "get foreign item", func() error { _, err := h.st.ItemByID(ctx, "o2", queued.ID()); return err }(), app.ErrNotFound)
+	wantErr(t, "get missing item", func() error { _, err := h.st.ItemByID(ctx, "o1", "missing-id"); return err }(), app.ErrNotFound)
 	withdraw := app.NewWithdrawItem(h.atomic())
 	wantErr(t, "foreign withdraw", withdraw.Do(ctx, principal("o2"), queued.ID()), app.ErrNotFound)
 	must(t, "withdraw", withdraw.Do(ctx, principal("o1"), queued.ID()))

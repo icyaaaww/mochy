@@ -28,8 +28,8 @@ import (
 // ErrCanceled and writes nothing. The same Tx ends the attempt's work
 // item and lets the WriterKey go (work's EndTx), as the old system ended
 // a run and its Task in one commit: a turn sent once the list shows the
-// run ended is admitted, never queued behind a key still held. The
-// attempt's own work End then finds its attempt ended.
+// run ended is admitted, never queued behind a key still held. The attempt
+// then returns Recorded so RunAttempt skips a second work End.
 func (s Stores) EndRun(ctx context.Context, p RunEndPlan) error {
 	return s.Loop().CutTx(ctx, p.Lease, func(ctx context.Context, tx store.Tx, l *actapp.Listing) error {
 		if err := s.endIn(ctx, l, p); err != nil {

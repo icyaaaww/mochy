@@ -104,6 +104,8 @@ type FactSink interface {
 // row Owner. It serves display and queries, never wake decisions.
 type Reader interface {
 	Queue(ctx context.Context, o kernel.OwnerID, b kernel.BranchID) ([]domain.Item, error)
+	// ItemByID returns o's item id by primary key, ErrNotFound when there is none.
+	ItemByID(ctx context.Context, o kernel.OwnerID, id domain.ItemID) (domain.Item, error)
 	// Item is o's item seq on b, ErrNotFound when there is none.
 	Item(ctx context.Context, o kernel.OwnerID, b kernel.BranchID, seq domain.Seq) (domain.Item, error)
 	// Turns lists o's Turns on b for the client: the one under key, or the

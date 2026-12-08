@@ -110,11 +110,12 @@ func testFSWholeFile(t *testing.T, s Subject) {
 	}
 }
 
-// A Script runs in the world's login shell: the PATH a login profile sets
-// is seen (910e189 cmd/mochy/shell_unix.go:17-20). A world whose scripts
-// run in a plain shell, as the old container runner's did, declares
-// LoginShell not applicable. HOME is given in Env, so
-// the profile is the case's own, whatever the provider's default shell.
+// A Script runs in the world's login shell when the provider declares login
+// shells applicable: the PATH a login profile sets is seen. Providers whose
+// scripts run in a non-login shell (capturing the login environment once at
+// host startup, or running in a plain container shell) declare LoginShell not
+// applicable. HOME is given in Env, so the profile is the case's own, whatever
+// the provider's default shell.
 func testScriptLoginPath(t *testing.T, s Subject) {
 	w := ensure(t, s).w
 	home := tempOutside(t, w)

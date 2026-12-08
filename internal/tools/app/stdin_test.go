@@ -13,6 +13,7 @@ import (
 
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -310,4 +311,113 @@ func TestExecSessionStopUnconfirmed(t *testing.T) {
 	defer stopNow(t, e.env, inv, o)
 	wantExact(t, e.exec(t, e.inv(domain.ToolTaskStop, `{"task_id":"`+string(inv.Exec)+`"}`)), true,
 		errText("could not confirm the process stopped"))
+}
+
+// An empty write_stdin poll on a just-ended exec_command session of the same
+// branch returns its pending TaskNotice output (respecting max_output_tokens)
+// and marks that notice for withdrawal in the round commit (with the ended
+// error as fallback if the notice was already claimed, and leaving Read nil).
+// Non-empty writes (including Ctrl-C), cross-branch polls, and sessions whose
+// notice is absent still report the session no longer running.
+func TestWriteStdinEndedSessionPendingNotice(t *testing.T) {
+	setup := func(t *testing.T, noticeText string) (shellEnv, toolrt.Invocation, inboxdomain.Item) {
+		t.Helper()
+		e := newShellEnv(t, app.Deps{})
+		done, _ := e.background(t, "echo start; sleep 30", "yield_time_ms", 250)
+		t.Cleanup(func() { stopNow(t, e.env, done, toolrt.Outcome{Deferred: deferredOf(t, e, done)}) })
+		e.s.end(done.Exec, execdomain.Completed)
+
+		var notice inboxdomain.Item
+		if noticeText != "" {
+			key := app.CompletionNoticeKey(done.Exec)
+			var err error
+			notice, _, err = inboxdomain.NewItem(
+				inboxdomain.ItemIDFor(done.Owner, key), done.Branch, done.Owner,
+				inboxdomain.TaskNotice, inboxdomain.NextCall,
+				inboxdomain.Content{Text: noticeText, Notice: app.TaskNotice(done.Exec, execdomain.Completed)},
+				key, time.Now(),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.n.add(notice)
+		}
+		return e, done, notice
+	}
+
+	const defaultNotice = "Wall time: 1.2500 seconds\nProcess exited with code 0\nOutput:\nfinished\n"
+
+	t.Run("non-empty write still errors while notice is pending", func(t *testing.T) {
+		e, done, _ := setup(t, defaultNotice)
+		wantErr := errText("Session " + string(done.Exec) + " is no longer running (status: completed)\nNo exec_command sessions are running in this conversation.")
+		for _, chars := range []string{"y\n", "\x03"} {
+			got := e.stdin(t, done.Exec, chars)
+			wantExact(t, got, true, wantErr)
+			if got.Read != nil || got.WithdrawNotice != nil {
+				t.Errorf("chars=%q returned Read=%+v WithdrawNotice=%+v, want zero", chars, got.Read, got.WithdrawNotice)
+			}
+		}
+	})
+
+	t.Run("cross-branch empty poll does not steal another branch's notice", func(t *testing.T) {
+		e, done, _ := setup(t, defaultNotice)
+		inv := e.inv(app.ToolWriteStdin, `{"session_id":"`+string(done.Exec)+`"}`)
+		inv.Branch = "other-branch"
+		got := e.exec(t, inv)
+		wantErr := errText("Session " + string(done.Exec) + " is no longer running (status: completed)\nNo exec_command sessions are running in this conversation.")
+		wantExact(t, got, true, wantErr)
+		if got.Read != nil || got.WithdrawNotice != nil {
+			t.Fatalf("cross-branch Read=%+v WithdrawNotice=%+v, want zero", got.Read, got.WithdrawNotice)
+		}
+	})
+
+	t.Run("empty poll returns pending notice and marks withdrawal with fallback", func(t *testing.T) {
+		e, done, notice := setup(t, defaultNotice)
+		got := e.stdin(t, done.Exec, "")
+		wantExact(t, got, false, defaultNotice)
+		if got.Read != nil {
+			t.Fatalf("Read = %+v, want nil", got.Read)
+		}
+		wantFallback := errText("Session " + string(done.Exec) + " is no longer running (status: completed)\nNo exec_command sessions are running in this conversation.")
+		if got.WithdrawNotice == nil || got.WithdrawNotice.Item != string(notice.ID()) || got.WithdrawNotice.Fallback != wantFallback {
+			t.Fatalf("WithdrawNotice = %+v, want item=%q fallback=%q", got.WithdrawNotice, notice.ID(), wantFallback)
+		}
+	})
+
+	t.Run("max_output_tokens preserves header lines and truncates body", func(t *testing.T) {
+		header := "Wall time: 2.0000 seconds\nProcess exited with code 0\n" +
+			domain.SavedNote("/tmp/tool-results/s-0.txt") + "\nOutput:\n"
+		body := strings.Repeat("abcdefgh\n", 200)
+		e, done, notice := setup(t, header+body)
+
+		got := e.stdin(t, done.Exec, "", "max_output_tokens", 20)
+		wantBody, truncated := domain.TruncateMiddle(body, domain.OutputBudget(20))
+		if !truncated {
+			t.Fatal("expected body to truncate")
+		}
+		wantExact(t, got, false, header+wantBody)
+		if !strings.HasPrefix(text(got), header) {
+			t.Fatalf("truncated ended notice lost header:\n%s", text(got))
+		}
+		if got.WithdrawNotice == nil || got.WithdrawNotice.Item != string(notice.ID()) {
+			t.Fatalf("WithdrawNotice = %+v, want item %q", got.WithdrawNotice, notice.ID())
+		}
+	})
+
+	t.Run("notice storage failure surfaces instead of hiding as missing", func(t *testing.T) {
+		e, done, _ := setup(t, defaultNotice)
+		e.n.fail = errDown
+		got := e.stdin(t, done.Exec, "")
+		wantExact(t, got, true, errText("look up notice for "+string(done.Exec)+": database down"))
+	})
+
+	t.Run("empty poll when notice is absent returns ended error", func(t *testing.T) {
+		e, done, _ := setup(t, "")
+		wantErr := errText("Session " + string(done.Exec) + " is no longer running (status: completed)\nNo exec_command sessions are running in this conversation.")
+		got := e.stdin(t, done.Exec, "")
+		wantExact(t, got, true, wantErr)
+		if got.Read != nil || got.WithdrawNotice != nil {
+			t.Fatalf("Read=%+v WithdrawNotice=%+v, want zero", got.Read, got.WithdrawNotice)
+		}
+	})
 }

@@ -11,6 +11,7 @@ import (
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	hostdomain "github.com/mochyai/mochy/internal/host/domain"
 	"github.com/mochyai/mochy/internal/host/netguard"
+	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxtool "github.com/mochyai/mochy/internal/inbox/tool"
 	"github.com/mochyai/mochy/internal/inject"
 	monitortool "github.com/mochyai/mochy/internal/monitor/tool"
@@ -52,7 +53,7 @@ func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, 
 		cloudSpace = s.Files.Space
 	}
 	tools := toolsapp.GeneralTools(toolsapp.GeneralDeps{Images: s.Files.Keys, CloudSpace: cloudSpace, Conversation: s.Conv,
-		Sessions: bg, Reads: bg, Worlds: s.Worlds, Clock: s.Clock, TaskStopper: monitortool.Stopper{Svc: s.Monitor}})
+		Sessions: bg, Reads: bg, Notices: inboxapp.NewPendingNotice(s.Inbox), Worlds: s.Worlds, Clock: s.Clock, TaskStopper: monitortool.Stopper{Svc: s.Monitor}})
 	if !opt.DisableCloudSpace {
 		tools = append(tools, toolsapp.CloudTools(toolsapp.CloudDeps{
 			Space:        s.Files.Space,

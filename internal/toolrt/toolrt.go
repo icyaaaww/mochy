@@ -104,6 +104,16 @@ type AwaitScope struct {
 	Lease   *kernel.LeaseRef  `json:"-"`
 }
 
+// NoticeWithdraw names a pending same-branch TaskNotice whose output a tool
+// result already returned, withdrawn atomically when the result commits. If
+// the notice was already claimed or withdrawn before commit, Fallback (an
+// error result text) replaces the result so the notice is never delivered
+// twice.
+type NoticeWithdraw struct {
+	Item     string
+	Fallback string
+}
+
 // Outcome is the end of one tool call: a Result (an error result when
 // IsError), or a Deferred settled later. Failed marks a result that is not
 // an error to the model but whose work failed, a command that exited
@@ -131,9 +141,13 @@ type Outcome struct {
 	// Running marks a Resumable's result for a command that still runs
 	// once its wait ended: the call goes to the background with this
 	// result as its receipt. Read is how far the call read a command's
-	// output, committed with its result.
-	Running bool
-	Read    *tool.ProcessRead
+	// output, committed with its result. WithdrawNotice, when set, names a
+	// pending same-branch TaskNotice whose output this result already
+	// returned (and the fallback error text if it was already taken),
+	// withdrawn in the same Tx so it is not delivered twice.
+	Running        bool
+	Read           *tool.ProcessRead
+	WithdrawNotice *NoticeWithdraw
 	// Events are custom stream events the run shows right before the
 	// call's result, not kept in history.
 	Events []runevent.Event

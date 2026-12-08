@@ -265,13 +265,14 @@ func (a *attempt) resultWrite(k domain.CallKey, text string, isError bool, spill
 func (a *attempt) record(ctx context.Context, rs ...ResultWrite) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.recordLocked(ctx, rs...)
+	_, err := a.recordLocked(ctx, rs...)
+	return err
 }
 
 // recordLocked is record with a.mu already held by the caller. Each
 // result's display-only metadata commits in its Tx; a result whose display
 // is not an object commits without metadata, with a warning.
-func (a *attempt) recordLocked(ctx context.Context, rs ...ResultWrite) error {
+func (a *attempt) recordLocked(ctx context.Context, rs ...ResultWrite) (Recorded, error) {
 	// A copy's original is on the path the attempt has applied; the path
 	// is copied and indexed once, and only when a result shows a copy.
 	var lookup func(resourceuri.AttachmentRef) (string, bool)
@@ -293,10 +294,10 @@ func (a *attempt) recordLocked(ctx context.Context, rs ...ResultWrite) error {
 	}
 	rec, err := a.d.w.RecordResults(ctx, a.write(), rs)
 	if err != nil {
-		return fmt.Errorf("record results: %w", err)
+		return Recorded{}, fmt.Errorf("record results: %w", err)
 	}
 	a.head = rec.Head
-	refs, nos := rec.Refs, rec.Nos
+	refs, nos, nodes := rec.Refs, rec.Nos, rec.Nodes
 	for _, r := range rs {
 		if r.Effect == EffectEnd || r.Effect == EffectBackground {
 			delete(a.execLeases, r.Exec)
@@ -307,15 +308,15 @@ func (a *attempt) recordLocked(ctx context.Context, rs ...ResultWrite) error {
 		if r.Node == nil {
 			continue
 		}
-		if len(refs) == 0 || len(nos) == 0 {
-			return fmt.Errorf("loop: result %s committed at no ref", r.Node.ID)
+		if len(refs) == 0 || len(nos) == 0 || len(nodes) == 0 {
+			return Recorded{}, fmt.Errorf("loop: result %s committed at no ref", r.Node.ID)
 		}
-		if err := a.apply(refs[0], nos[0], *r.Node, nil); err != nil {
-			return err
+		if err := a.apply(refs[0], nos[0], nodes[0], nil); err != nil {
+			return Recorded{}, err
 		}
-		refs, nos = refs[1:], nos[1:]
+		refs, nos, nodes = refs[1:], nos[1:], nodes[1:]
 	}
-	return nil
+	return rec, nil
 }
 
 // backgroundDisplay is display d of a receipt that names task exec, with

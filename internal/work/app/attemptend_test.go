@@ -95,3 +95,29 @@ func TestHandlerFailures(t *testing.T) {
 		})
 	}
 }
+
+// A handler that already ended its attempt in its own committed Tx sets
+// Recorded, so RunAttempt skips Items.End; without Recorded, RunAttempt calls
+// Items.End once.
+func TestRecordedOutcomeSkipsEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		recorded bool
+		wantEnds int
+	}{
+		{"recorded skips End", true, 0},
+		{"unrecorded calls End once", false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, handlerFunc(func(context.Context, AttemptInput) domain.Outcome {
+				return domain.Outcome{Kind: domain.OutcomeSucceeded, Recorded: tc.recorded}
+			}), 1)
+			id := e.enqueue(t, "")
+			_, done := e.start(t, e.process("h1"), id)
+			<-done
+			if ends := e.items.endCalls(); len(ends) != tc.wantEnds {
+				t.Fatalf("End calls = %d (%+v), want %d", len(ends), ends, tc.wantEnds)
+			}
+		})
+	}
+}
