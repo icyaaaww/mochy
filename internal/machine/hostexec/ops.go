@@ -19,6 +19,7 @@ const (
 	OpFSWrite        = "fs.write"
 	OpFSRemove       = "fs.remove"
 	OpFSReadDir      = "fs.readdir"
+	OpFSWalk         = "fs.walk"
 	OpProcessStart   = "process.start"
 	OpProcessRead    = "process.read"
 	OpProcessWait    = "process.wait"

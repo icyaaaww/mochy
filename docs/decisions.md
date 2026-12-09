@@ -458,3 +458,13 @@
 - **没选什么**：每次命令继续跑 `shell -l -c`（每次调用重复加载 profile，慢机上带来秒级开销，且 macOS `path_helper` 会把系统目录顶回 `PATH` 前面）；用 `--no-rcs` / `--noprofile` 丢掉用户 `PATH`；维持常驻 shell 池（破坏每次独立进程组与重启后记录存活的语义）。
 - **为什么**：桌面端此前已在启动时捕获过一次登录环境，每次脚本再用 `-l` 纯属重复开销；把一次捕获提升到两个本机执行器入口后，既保留用户登录 profile 导出的 `PATH` 和环境变量，又消除每条命令的 profile 启动税，并保持测试默认隔离。
 - **何时重新考虑**：如果用户强烈依赖不重启执行器即可立即生效的 profile 修改，再评估按需刷新登录环境的显式机制，而不是回到每次命令都起登录 shell。
+
+## 远端子树遍历收口为 `FS.Walk`（协议 1.1），守护进程改用两级动词日志
+
+- **选了什么**：
+  1. **子树元数据遍历收口进 `execenv.FS.Walk`**：在 `execenv.FS` 增加 `Walk(ctx, t, WalkSpec{MatchRegex, HashUpTo, MaxMatches, MaxBytes})`，按名称排序深度优先遍历常规文件、不跟随符号链接、跳过不可读子目录，支持下推 Go RE2 正则过滤、按大小上限可选算 SHA-256，以及条数/字节数/软截止截断（`Truncated: true`）。`RootFS`、Docker 容器（NUL 分隔输出）、`fake` 与用户电脑（`machine`）共用同一契约；从 `execenv.Trees` 退休旧 `Walk` 与 `TreeFile`，`Trees` 只保留 tar 流的 `Archive`/`Extract`。`Glob` 与云空间同步（`cloud_pull`/`cloud_push`）统一改走单次 `FS.Walk`，不再逐目录往返 `fs.resolve`/`fs.readdir`；编译出 0 条正则的空模式（如 `/`、`{,}`）在 `Glob` 层直接短路返回无匹配。
+  2. **守护进程协议升级到 `1.1` 并硬切老客户端**：`machine/proto.Current` 升至 `1.1`，新增 `fs.walk`（`ProtoWalk = 1.1`），`hostexec` 在调用截止前预留 2 秒软停止并返回已收集条目加 `Truncated: true`。不保留 `< 1.1` 客户端的 `ReadDir` 回退循环，由 `machine/domain.NewCall` 直接返回 `ErrCapabilityMissing`（映射为 `execenv.ErrUnsupported`）。
+  3. **守护进程两级人话动词审计日志**：`machine/hostexec/calllog.go` 默认 `INFO` 仅以简短人话动词记录实质动作（`read`、`write`、`remove`、`walk`、`grep`、`run`、`input`、`kill`、`interrupt`、`release`、`destroy`、`relay`），把协议胶水（`world.ensure`、`fs.resolve`、`fs.stat`、`fs.readdir`）降到 `DEBUG`（由 `mochy -v` / `--verbose` 打开），失败与拒绝统一升至 `WARN`；`process.read`/`process.wait` 轮询仍不记日志。不向守护进程透传 AI 工具名。
+- **没选什么**：为 `Glob` 另开 `fs.glob` 或塞进 `Searcher`；保留老版守护进程的逐目录 `ReadDir` 慢路径回退；把 AI 工具名沿协议透传给守护进程。
+- **为什么**：此前 `Glob` 扫描大型目录树会按目录串行发数千次 WAN RPC，把单次查找拖到十多分钟并在用户终端刷屏 `fs.resolve`/`fs.readdir`。子树元数据枚举加正则/哈希下推是文件系统的通用原语，统一为 `FS.Walk` 后，`Glob` 与云同步在所有世界都缩成常数次往返且不把工具语义泄漏进执行器；两级动词日志让终端诚实呈现本机动作，清晰可读且零跨层耦合。
+- **何时重新考虑**：若后续需要支持 `.gitignore` 感知或超大规模树的流式分页遍历，再在 `WalkSpec` 上扩展，而不是为单个工具另建遍历协议。

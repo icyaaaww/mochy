@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"strings"
 	"sync"
 
@@ -78,59 +79,57 @@ type localFile struct {
 	sum  []byte
 }
 
-// maxListBytes bounds a listing the world gives one directory at a time,
-// counted as the old client's listing did (path plus an entry's overhead).
-const (
-	maxListBytes  = 4 << 20
-	listEntrySize = 64
-)
+// maxListBytes bounds a subtree listing returned by FS.Walk.
+const maxListBytes = 4 << 20
 
 var errListTooLarge = errors.New("too many files to list in one result")
 
-// worldFS opens the call's FS.
-func (x *transfer) worldFS() error {
+// resolve opens the call's FS, resolves p, and refreshes x.fs so it exposes
+// the opened world's concrete capabilities (such as execenv.Trees).
+func (x *transfer) resolve(p string) (execenv.Target, error) {
 	fsys, err := worldFS(x.sc)
-	x.fs = fsys
-	return err
+	if err != nil {
+		return execenv.Target{}, err
+	}
+	t, err := fsys.Resolve(x.ctx, p)
+	if err != nil {
+		return execenv.Target{}, err
+	}
+	x.fs = x.sc.World.FS()
+	return t, nil
 }
 
-// walkDirs lists the regular files below dir one directory at a time, by
-// path relative to dir; symbolic links are not followed and a missing dir
-// lists empty. A listing that does not fit fails rather than coming back
-// partial: a diff against it would skip files.
-func (x *transfer) walkDirs(dir execenv.Target) (map[string]localFile, error) {
-	out := map[string]localFile{}
-	size := 0
-	var walk func(t execenv.Target, rel string) error
-	walk = func(t execenv.Target, rel string) error {
-		infos, err := x.fs.ReadDir(x.ctx, t)
-		if err != nil {
-			return err
-		}
-		for _, in := range infos {
-			r := domain.JoinCloud(rel, in.Name)
-			switch {
-			case in.IsDir:
-				if err := walk(child(t, in.Name), r); err != nil {
-					return err
-				}
-			case in.Mode.IsRegular():
-				if size += listEntrySize + len(r); size > maxListBytes {
-					return errListTooLarge
-				}
-				out[r] = localFile{t: child(t, in.Name), size: in.Size}
-			}
-		}
-		return nil
+// hashLimit is the largest local file size walkLocal hashes inline; files above
+// the configured transfer limit are skipped or rejected by size before hashing.
+func (x *transfer) hashLimit() int64 {
+	if x.d.MaxFileSize > 0 {
+		return x.d.MaxFileSize
 	}
-	err := walk(dir, "")
-	if errors.Is(err, fs.ErrNotExist) && len(out) == 0 {
-		return out, nil
+	return math.MaxInt64
+}
+
+// walkLocal lists the regular files below dir via FS.Walk, hashing files up to
+// hashUpTo bytes when > 0. Symbolic links are not followed and a missing dir
+// lists empty. Callers that diff against the listing must reject truncated
+// results and pass failOnUnreadable=true so unreadable subdirectories are
+// never silently treated as absent.
+func (x *transfer) walkLocal(dir execenv.Target, hashUpTo int64, failOnUnreadable bool) (map[string]localFile, bool, error) {
+	res, err := x.fs.Walk(x.ctx, dir, execenv.WalkSpec{
+		HashUpTo:         hashUpTo,
+		MaxBytes:         maxListBytes,
+		FailOnUnreadable: failOnUnreadable,
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return map[string]localFile{}, false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("list local files: %w", err)
+		return nil, false, fmt.Errorf("list local files: %w", err)
 	}
-	return out, nil
+	out := make(map[string]localFile, len(res.Entries))
+	for _, e := range res.Entries {
+		out[e.Rel] = localFile{t: child(dir, e.Rel), size: e.Size, sum: e.SHA256}
+	}
+	return out, res.Truncated, nil
 }
 
 // child is the target rel below t. A slash separates segments in every

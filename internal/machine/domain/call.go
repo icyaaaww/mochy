@@ -55,6 +55,10 @@ func NewCall(id CallID, m *Machine, route Route, op Op, caller kernel.LeaseRef, 
 	if err := m.caps.Supports(op.Kind); err != nil {
 		return nil, CallQueued{}, err
 	}
+	if op.Kind == OpFSWalk && m.proto.less(ProtoWalk) {
+		return nil, CallQueued{}, fmt.Errorf("%w: %s requires protocol %d.%d (client %d.%d); upgrade the mochy client",
+			ErrCapabilityMissing, op.Kind, ProtoWalk.Major, ProtoWalk.Minor, m.proto.Major, m.proto.Minor)
+	}
 	if caller != (kernel.LeaseRef{}) && (caller.Key == "" || caller.Gen <= 0) {
 		return nil, CallQueued{}, ErrCallerInvalid
 	}

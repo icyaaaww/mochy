@@ -45,6 +45,48 @@ type FS interface {
 	Write(ctx context.Context, t Target, data []byte, g Guard) (Version, error)
 	Remove(ctx context.Context, t Target, g Guard) error
 	ReadDir(ctx context.Context, t Target) ([]Info, error)
+	// Walk visits regular files under the directory t in deterministic
+	// name-sorted depth-first order without following symlinks, skipping
+	// unreadable subdirectories unless spec.FailOnUnreadable is set. A
+	// missing t returns fs.ErrNotExist. Reaching spec.MaxMatches,
+	// spec.MaxBytes, or a provider walk deadline stops cleanly and returns
+	// the collected entries with Truncated=true.
+	Walk(ctx context.Context, t Target, spec WalkSpec) (WalkResult, error)
+}
+
+// WalkSpec bounds and filters FS.Walk.
+type WalkSpec struct {
+	// MatchRegex, when non-empty, keeps only regular files whose
+	// slash-separated path relative to t matches at least one Go RE2
+	// regular expression. Empty matches every regular file.
+	MatchRegex []string
+	// HashUpTo computes SHA-256 for matched regular files whose size is at
+	// most HashUpTo bytes. Zero disables hashing.
+	HashUpTo int64
+	// MaxMatches caps the number of matched entries returned (Truncated=true
+	// when more matches exist). Zero means no count cap.
+	MaxMatches int
+	// MaxBytes caps the estimated listing size (entry overhead plus path
+	// length) and stops with Truncated=true when exceeded. Zero uses only
+	// the provider's transport ceiling.
+	MaxBytes int64
+	// FailOnUnreadable returns an error when a subdirectory cannot be read
+	// instead of silently skipping it.
+	FailOnUnreadable bool
+}
+
+// WalkEntry is one matched regular file reported by FS.Walk.
+type WalkEntry struct {
+	Rel     string
+	Size    int64
+	ModTime time.Time
+	SHA256  []byte
+}
+
+// WalkResult is the output of FS.Walk.
+type WalkResult struct {
+	Entries   []WalkEntry
+	Truncated bool
 }
 
 // Searcher is an FS that searches file contents on its own host, as rg

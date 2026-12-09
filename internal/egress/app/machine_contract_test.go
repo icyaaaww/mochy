@@ -20,6 +20,7 @@ import (
 	machinesql "github.com/mochyai/mochy/internal/machine/data/sql"
 	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
 	"github.com/mochyai/mochy/internal/machine/hostexec"
+	machineproto "github.com/mochyai/mochy/internal/machine/proto"
 	"github.com/mochyai/mochy/internal/machine/transport/inproc"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
@@ -74,7 +75,7 @@ func machineService(t *testing.T, db store.DB) *machineapp.Service {
 	st := machinesql.New(db)
 	svc, err := machineapp.New(machineapp.Config{Tx: db, Bind: st.Bind, Reader: st, Wakeups: st, Sealer: plainSealer{},
 		Holds: db.Process(), Clock: wallclock.Clock{},
-		Supported: machinedomain.Supported{Min: machinedomain.ProtocolVersion{Major: 1}, Max: machinedomain.ProtocolVersion{Major: 1}}})
+		Supported: machinedomain.SupportedThrough(machinedomain.ProtocolVersion(machineproto.Current))})
 	if err != nil {
 		t.Fatal(err)
 	}

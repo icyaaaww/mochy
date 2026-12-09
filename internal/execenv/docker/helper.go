@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/docker/docker/api/types/container"
@@ -59,6 +60,10 @@ func (w *limitedWriter) String() string {
 	return string(data) + "\n... [output truncated]"
 }
 
+// errStopStream is returned by a streaming stdout io.Writer passed to
+// execStream to stop reading early cleanly (reported as truncated=true).
+var errStopStream = errors.New("docker: stop stream")
+
 // helperResult is one helper command's outcome.
 type helperResult struct {
 	stdout, stderr []byte
@@ -71,17 +76,36 @@ type helperResult struct {
 // no deadline. Output past MaxOutputBytes is cut. The exit is the exec's
 // own, learned as waitExec learns it once output ended.
 func (p *Provider) helper(ctx context.Context, cid string, argv []string, in []byte) (helperResult, error) {
-	ctx, cancel := p.withTaskTimeout(ctx)
+	runCtx, cancel := p.withTaskTimeout(ctx)
 	defer cancel()
-	ex, err := p.cli.ContainerExecCreate(ctx, cid, container.ExecOptions{
+	out := &limitedWriter{max: p.cfg.MaxOutputBytes}
+	stderr, code, truncated, err := p.execStream(ctx, runCtx, cid, argv, in, out, false)
+	if err != nil {
+		return helperResult{}, err
+	}
+	return helperResult{stdout: out.buf.Bytes(), stderr: stderr, truncated: truncated || out.truncated, code: code}, nil
+}
+
+// shStream runs a container script with an independent timeout budget,
+// streaming stdout directly into outW without buffering the whole output.
+// Returning errStopStream from outW or hitting timeout while ctx is still live
+// returns truncated=true and code=0.
+func (p *Provider) shStream(ctx context.Context, cid, script string, timeout time.Duration, in []byte, outW io.Writer, args ...string) (stderr []byte, code int, truncated bool, err error) {
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return p.execStream(ctx, runCtx, cid, append([]string{"sh", "-c", script, "mochy-execenv"}, args...), in, outW, true)
+}
+
+func (p *Provider) execStream(callerCtx, runCtx context.Context, cid string, argv []string, in []byte, outW io.Writer, allowPartial bool) (stderr []byte, code int, truncated bool, err error) {
+	ex, err := p.cli.ContainerExecCreate(runCtx, cid, container.ExecOptions{
 		Cmd: argv, AttachStdin: in != nil, AttachStdout: true, AttachStderr: true,
 	})
 	if err != nil {
-		return helperResult{}, classify(err)
+		return nil, -1, false, classify(err)
 	}
-	att, err := p.cli.ContainerExecAttach(ctx, ex.ID, container.ExecAttachOptions{})
+	att, err := p.cli.ContainerExecAttach(runCtx, ex.ID, container.ExecAttachOptions{})
 	if err != nil {
-		return helperResult{}, classify(err)
+		return nil, -1, false, classify(err)
 	}
 	var closeOnce sync.Once
 	closeConn := func() { closeOnce.Do(att.Close) }
@@ -90,7 +114,7 @@ func (p *Provider) helper(ctx context.Context, cid string, argv []string, in []b
 	defer close(done)
 	go func() {
 		select {
-		case <-ctx.Done():
+		case <-runCtx.Done():
 			closeConn()
 		case <-done:
 		}
@@ -107,23 +131,32 @@ func (p *Provider) helper(ctx context.Context, cid string, argv []string, in []b
 	} else {
 		writeErr <- nil
 	}
-	out := &limitedWriter{max: p.cfg.MaxOutputBytes}
 	errOut := &limitedWriter{max: 64 << 10}
-	_, copyErr := stdcopy.StdCopy(out, errOut, att.Reader)
-	if err := ctx.Err(); err != nil {
-		return helperResult{}, err
+	_, copyErr := stdcopy.StdCopy(outW, errOut, att.Reader)
+	if errors.Is(copyErr, errStopStream) {
+		closeConn()
+		if err := callerCtx.Err(); err != nil {
+			return nil, -1, false, err
+		}
+		return errOut.buf.Bytes(), 0, true, nil
+	}
+	if err := runCtx.Err(); err != nil {
+		if allowPartial && callerCtx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			return errOut.buf.Bytes(), 0, true, nil
+		}
+		return nil, -1, false, err
 	}
 	if copyErr != nil && copyErr != io.EOF {
-		return helperResult{}, fmt.Errorf("docker: read exec output: %w", classify(copyErr))
+		return nil, -1, false, fmt.Errorf("docker: read exec output: %w", classify(copyErr))
 	}
 	if err := <-writeErr; err != nil {
-		return helperResult{}, fmt.Errorf("docker: write exec input: %w", classify(err))
+		return nil, -1, false, fmt.Errorf("docker: write exec input: %w", classify(err))
 	}
-	code, err := p.execExit(ctx, ex.ID)
+	code, err = p.execExit(runCtx, ex.ID)
 	if err != nil {
-		return helperResult{}, err
+		return nil, -1, false, err
 	}
-	return helperResult{stdout: out.buf.Bytes(), stderr: errOut.buf.Bytes(), truncated: out.truncated, code: code}, nil
+	return errOut.buf.Bytes(), code, false, nil
 }
 
 // execExit is the exit code of an exec whose output ended. An inspection

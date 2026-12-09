@@ -111,14 +111,33 @@ func glob(ctx context.Context, fsys execenv.FS, policy *toolrt.PathPolicy, a dom
 	if err := policy.Check(toolrt.PathSpaceWorld, toolrt.PathRead, root.Path); err != nil {
 		return nil, false, err
 	}
-	var hits []globHit
-	if err := walk(ctx, fsys, policy, root, "", m, &hits); err != nil {
+	// Empty compiled expressions (e.g. "/" or "{,}") match no regular files;
+	// do not pass an empty MatchRegex to FS.Walk, which means "match everything".
+	exprs := m.Exprs()
+	if len(exprs) == 0 {
+		return nil, false, nil
+	}
+	if len(exprs) > execenv.MaxWalkPatterns {
+		exprs = []string{"(?:" + strings.Join(exprs, ")|(?:") + ")"}
+	}
+	res, err := fsys.Walk(ctx, root, execenv.WalkSpec{
+		MatchRegex: exprs,
+		MaxMatches: domain.GlobWalkLimit,
+	})
+	if err != nil {
 		return nil, false, fmt.Errorf("glob search failed: %w", err)
+	}
+	hits := make([]globHit, 0, len(res.Entries))
+	for _, e := range res.Entries {
+		if policy.Check(toolrt.PathSpaceWorld, toolrt.PathRead, path.Join(root.Path, e.Rel)) != nil {
+			continue
+		}
+		hits = append(hits, globHit{rel: e.Rel, mtime: e.ModTime})
 	}
 	slices.SortFunc(hits, func(x, y globHit) int {
 		return cmp.Or(x.mtime.Compare(y.mtime), strings.Compare(x.rel, y.rel))
 	})
-	truncated := len(hits) > domain.GlobMaxResults
+	truncated := len(hits) > domain.GlobMaxResults || res.Truncated
 	hits = hits[:min(len(hits), domain.GlobMaxResults)]
 	files := make([]string, 0, len(hits))
 	for _, h := range hits {
@@ -155,46 +174,6 @@ func searchRoot(ctx context.Context, fsys execenv.FS, dir string) (execenv.Targe
 		return execenv.Target{}, fmt.Errorf("Path is not a directory: %s", dir)
 	}
 	return root, nil
-}
-
-// walk visits dir depth first and collects the regular files whose path
-// relative to the search root, rel, matches. An unreadable subdirectory is
-// skipped, as rg skips it.
-func walk(ctx context.Context, fsys execenv.FS, policy *toolrt.PathPolicy, dir execenv.Target, rel string, m domain.GlobMatcher, hits *[]globHit) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	ents, err := fsys.ReadDir(ctx, dir)
-	if err != nil {
-		if rel == "" {
-			return err
-		}
-		return nil
-	}
-	for _, e := range ents {
-		r := path.Join(rel, e.Name)
-		switch {
-		case e.Mode&fs.ModeSymlink != 0, !e.IsDir && !e.Mode.IsRegular():
-			continue
-		case e.IsDir:
-			sub, err := fsys.Resolve(ctx, path.Join(dir.DisplayPath, e.Name))
-			if err != nil {
-				continue
-			}
-			if policy.Check(toolrt.PathSpaceWorld, toolrt.PathRead, sub.Path) != nil {
-				continue
-			}
-			if err := walk(ctx, fsys, policy, sub, r, m, hits); err != nil {
-				return err
-			}
-		case m.Match(r):
-			if policy.Check(toolrt.PathSpaceWorld, toolrt.PathRead, path.Join(dir.Path, e.Name)) != nil {
-				continue
-			}
-			*hits = append(*hits, globHit{rel: r, mtime: e.ModTime})
-		}
-	}
-	return nil
 }
 
 var errGlobLimit = errors.New("cloud glob limit reached")
@@ -300,6 +279,16 @@ func globCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, a domain.
 	m, err := domain.NewGlobMatcher(domain.ExpandBraces(pattern))
 	if err != nil {
 		return "", fmt.Errorf("glob search failed: %w", err)
+	}
+	if len(m.Exprs()) == 0 {
+		disp := a.Path
+		if disp == "" {
+			disp = resourceuri.FormatSpace(dirPath.String())
+		}
+		if err := checkCloudNotFile(ctx, space, sc.Owner, dirPath, disp); err != nil {
+			return "", err
+		}
+		return domain.GlobText(nil, false), nil
 	}
 
 	var (

@@ -22,6 +22,7 @@ var handlers = map[string]handler{
 	OpFSWrite:          decode(func(e *Executor, ctx context.Context, r FSWriteReq) (any, error) { return e.writeFile(ctx, r) }),
 	OpFSRemove:         decode(func(e *Executor, ctx context.Context, r FSRemoveReq) (any, error) { return nil, e.removeFile(ctx, r) }),
 	OpFSReadDir:        decode(func(e *Executor, _ context.Context, r PathReq) (any, error) { return e.readDir(r) }),
+	OpFSWalk:           decode(func(e *Executor, ctx context.Context, r WalkReq) (any, error) { return e.walk(ctx, r) }),
 	OpFSGrep:           decode(func(e *Executor, ctx context.Context, r GrepReq) (any, error) { return e.grep(ctx, r) }),
 	OpExecRun:          decode(func(e *Executor, ctx context.Context, r ExecReq) (any, error) { return e.execRun(ctx, r) }),
 	OpProcessStart:     decode(func(e *Executor, _ context.Context, r StartReq) (any, error) { return nil, e.start(r) }),

@@ -19,17 +19,4 @@ type Trees interface {
 	// Extract creates the directory t and unpacks the regular files of
 	// the tar stream r into it, entry names relative to t.
 	Extract(ctx context.Context, t Target, r io.Reader) error
-	// Walk lists every regular file below the directory t, with its size
-	// and, when the world can hash, its SHA-256. A missing t is an empty
-	// listing; a listing the provider cannot give whole is an error, never
-	// a partial one.
-	Walk(ctx context.Context, t Target) ([]TreeFile, error)
-}
-
-// TreeFile is one file Walk found. Rel is slash-separated and relative to
-// the walked directory; SHA256 is nil when the world did not hash it.
-type TreeFile struct {
-	Rel    string
-	Size   int64
-	SHA256 []byte
 }

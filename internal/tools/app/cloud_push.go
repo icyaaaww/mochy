@@ -25,10 +25,7 @@ func (x *transfer) push(src, dest string) (PushOutput, error) {
 		return PushOutput{}, domain.UnsafePathError(src)
 	}
 	cloudDest := domain.PushDest(src, dest)
-	if err := x.worldFS(); err != nil {
-		return PushOutput{}, err
-	}
-	t, err := x.fs.Resolve(x.ctx, src)
+	t, err := x.resolve(src)
 	if err != nil {
 		return PushOutput{}, err
 	}
@@ -93,14 +90,14 @@ func (x *transfer) put(ctx context.Context, p filesdomain.Path, name string, dat
 }
 
 // pushProgress sizes a push up front: the archive reveals its entries only
-// as they come, so a folder takes one listing more.
+// as they come, so a folder takes one metadata-only listing more.
 func (x *transfer) pushProgress(t execenv.Target, st execenv.Info) {
 	if !st.IsDir {
 		x.progress = newProgress(x.sc, x.d.Clock, 1, st.Size)
 		return
 	}
-	locals, _, err := x.listed(t)
-	if err != nil {
+	locals, truncated, err := x.walkLocal(t, 0, false)
+	if err != nil || truncated {
 		x.progress = newProgress(x.sc, x.d.Clock, 0, 0)
 		return
 	}
@@ -247,9 +244,13 @@ func uploadSize(it uploadItem) int64 { return it.local.size }
 func (x *transfer) batchPush(t execenv.Target, st execenv.Info, dest string, remotes map[string]filesdomain.EntryView) error {
 	locals := map[string]localFile{"": {t: t, size: st.Size}}
 	if st.IsDir {
+		var truncated bool
 		var err error
-		if locals, err = x.walkDirs(t); err != nil {
+		if locals, truncated, err = x.walkLocal(t, 0, true); err != nil {
 			return err
+		}
+		if truncated {
+			return fmt.Errorf("list local files: %w", errListTooLarge)
 		}
 	}
 	var items []uploadItem

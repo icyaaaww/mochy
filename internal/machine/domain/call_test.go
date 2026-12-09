@@ -13,6 +13,7 @@ var allCaps = Capabilities{Exec: true, FS: true, Process: true, HTTPRelay: true}
 func capableMachine() *Machine {
 	m := NewLocalMachine("alice", "i", Metadata{})
 	m.caps = allCaps
+	m.proto = ProtoWalk
 	return m
 }
 
@@ -24,6 +25,8 @@ func connectedView(m *Machine, epoch Epoch) HolderView {
 
 func TestNewCallValidates(t *testing.T) {
 	m := capableMachine()
+	oldProto := capableMachine()
+	oldProto.proto = ProtocolVersion{Major: 1, Minor: 0}
 	bare := NewLocalMachine("alice", "j", Metadata{})
 	local := Route{Kind: RouteLocal, Epoch: 1}
 	dl := t0.Add(time.Minute)
@@ -36,6 +39,8 @@ func TestNewCallValidates(t *testing.T) {
 		want   error
 	}{
 		{"exec", m, "exec.run", kernel.LeaseRef{}, local, nil},
+		{"walk on 1.1", m, OpFSWalk, kernel.LeaseRef{}, local, nil},
+		{"walk rejected on 1.0", oldProto, OpFSWalk, kernel.LeaseRef{}, local, ErrCapabilityMissing},
 		{"relay with caller", m, "httprelay.request", relayCaller, local, nil},
 		{"relay without caller (a probe)", m, "httprelay.request", kernel.LeaseRef{}, local, nil},
 		{"relay with a half caller", m, "httprelay.request", kernel.LeaseRef{Key: "egress/req1"}, local, ErrCallerInvalid},

@@ -26,7 +26,7 @@ Usage:
       Connects. The first time, or after the machine was revoked, it pairs
       first: it opens the confirmation page in your browser.
   mochy pair --server https://your-server [--account ACCOUNT [--yes]]
-  mochy run [--workdir DIR] [--allow-root]
+  mochy run [--workdir DIR] [--allow-root] [-v|--verbose]
   mochy status
   mochy unpair
   mochy version
@@ -41,6 +41,7 @@ var (
 type runOptions struct {
 	workDir   string
 	allowRoot bool
+	verbose   bool
 }
 
 func main() {
@@ -118,6 +119,8 @@ func runFlags(fs *flag.FlagSet) *runOptions {
 	o := &runOptions{}
 	fs.StringVar(&o.workDir, "workdir", "", "default working directory (default: home directory)")
 	fs.BoolVar(&o.allowRoot, "allow-root", false, "allow running as root")
+	fs.BoolVar(&o.verbose, "v", false, "log protocol-level operations (resolve, stat, readdir, ...)")
+	fs.BoolVar(&o.verbose, "verbose", false, "alias for -v")
 	return o
 }
 
@@ -163,7 +166,7 @@ func start(ctx context.Context, server string, popts pairOptions, ropts runOptio
 	cfg, key, err := loadConfig()
 	switch {
 	case err == nil && (server == "" || server == cfg.Server):
-		return serveFunc(ctx, cfg, key, workDir)
+		return serveFunc(ctx, cfg, key, workDir, ropts.verbose)
 	case err != nil && !errors.Is(err, errNotPaired):
 		return err
 	}
@@ -178,7 +181,7 @@ func start(ctx context.Context, server string, popts pairOptions, ropts runOptio
 	}
 	u := newUI(os.Stdout)
 	u.printf("%s\n", u.dim("Next time, just run: ")+u.bold("mochy")) // the banner opens with a blank line
-	return serveFunc(ctx, cfg, key, workDir)
+	return serveFunc(ctx, cfg, key, workDir, ropts.verbose)
 }
 
 func runCmd(ctx context.Context, opts runOptions) error {
@@ -191,7 +194,7 @@ func runCmd(ctx context.Context, opts runOptions) error {
 	if err != nil {
 		return err
 	}
-	return serveFunc(ctx, cfg, key, workDir)
+	return serveFunc(ctx, cfg, key, workDir, opts.verbose)
 }
 
 // prepareRun refuses root, takes the single-instance lock and resolves the
@@ -223,8 +226,8 @@ func prepareRun(opts runOptions) (string, *os.File, error) {
 // serve keeps this machine connected until ctx ends or the server stops it.
 // A revoked machine forgets its pairing, so running again pairs anew; a
 // server that speaks another protocol leaves the pairing alone.
-func serve(ctx context.Context, cfg *config, key ed25519.PrivateKey, workDir string) error {
-	logger := newLogger(os.Stderr)
+func serve(ctx context.Context, cfg *config, key ed25519.PrivateKey, workDir string, verbose bool) error {
+	logger := newLogger(os.Stderr, verbose)
 	c, err := newClient(ctx, cfg, key, workDir, logger)
 	if err != nil {
 		return err

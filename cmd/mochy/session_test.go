@@ -194,7 +194,7 @@ func TestServeRevokedForgetsPairingKeepsServer(t *testing.T) {
 	defer devNull.Close()
 	oldErr := os.Stderr
 	os.Stderr = devNull
-	err := serve(context.Background(), cfg, key, t.TempDir())
+	err := serve(context.Background(), cfg, key, t.TempDir(), false)
 	os.Stderr = oldErr
 	if !errors.Is(err, errRevoked) {
 		t.Fatalf("serve = %v", err)
@@ -236,7 +236,7 @@ func TestServeProtocolMismatchKeepsTheKey(t *testing.T) {
 	defer devNull.Close()
 	oldErr := os.Stderr
 	os.Stderr = devNull
-	err := serve(context.Background(), cfg, priv, t.TempDir())
+	err := serve(context.Background(), cfg, priv, t.TempDir(), false)
 	os.Stderr = oldErr
 	if !errors.Is(err, errProtocol) || !strings.Contains(err.Error(), "Settings → Devices") {
 		t.Fatalf("serve = %v", err)

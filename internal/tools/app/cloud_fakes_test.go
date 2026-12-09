@@ -174,6 +174,58 @@ func (f *memFS) ReadDir(_ context.Context, t execenv.Target) ([]execenv.Info, er
 	return out, nil
 }
 
+func (f *memFS) Walk(_ context.Context, t execenv.Target, spec execenv.WalkSpec) (execenv.WalkResult, error) {
+	f.walks.Add(1)
+	res, err := execenv.CompileWalkRegex(spec.MatchRegex)
+	if err != nil {
+		return execenv.WalkResult{}, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.isDir(t.Path) {
+		return execenv.WalkResult{}, fmt.Errorf("%s: %w", t.Path, fs.ErrNotExist)
+	}
+	var keys []string
+	prefix := t.Path + "/"
+	if t.Path == "/" {
+		prefix = "/"
+	}
+	for p := range f.files {
+		if strings.HasPrefix(p, prefix) {
+			keys = append(keys, p)
+		}
+	}
+	slices.Sort(keys)
+	var (
+		out   execenv.WalkResult
+		bytes int64
+	)
+	for _, p := range keys {
+		rel := strings.TrimPrefix(p, prefix)
+		if !execenv.MatchWalkRegex(res, rel) {
+			continue
+		}
+		b := f.files[p]
+		entry := execenv.WalkEntry{Rel: rel, Size: int64(len(b))}
+		if spec.HashUpTo > 0 && int64(len(b)) <= spec.HashUpTo {
+			sum := sha256.Sum256(b)
+			entry.SHA256 = sum[:]
+		}
+		if spec.MaxMatches > 0 && len(out.Entries) >= spec.MaxMatches {
+			out.Truncated = true
+			return out, nil
+		}
+		eb := execenv.WalkEntryBytes(rel)
+		if spec.MaxBytes > 0 && bytes+eb > spec.MaxBytes {
+			out.Truncated = true
+			return out, nil
+		}
+		bytes += eb
+		out.Entries = append(out.Entries, entry)
+	}
+	return out, nil
+}
+
 // treesFS adds execenv.Trees to a memFS.
 type treesFS struct{ *memFS }
 
@@ -237,20 +289,6 @@ func (f treesFS) Extract(_ context.Context, t execenv.Target, r io.Reader) error
 		f.files[path.Join(t.Path, hdr.Name)] = data
 		f.mu.Unlock()
 	}
-}
-
-func (f treesFS) Walk(_ context.Context, t execenv.Target) ([]execenv.TreeFile, error) {
-	f.walks.Add(1)
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []execenv.TreeFile
-	for p, b := range f.files {
-		if rel, ok := strings.CutPrefix(p, t.Path+"/"); ok {
-			sum := sha256.Sum256(b)
-			out = append(out, execenv.TreeFile{Rel: rel, Size: int64(len(b)), SHA256: sum[:]})
-		}
-	}
-	return out, nil
 }
 
 func writeEntry(tw *tar.Writer, name string, data []byte) {

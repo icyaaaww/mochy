@@ -4,7 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"io"
+	"io/fs"
 	"slices"
 	"testing"
 	"time"
@@ -57,11 +59,11 @@ func TestTrees(t *testing.T) {
 		t.Fatalf("Extract: %v", err)
 	}
 	b.sh(t, "ln -s /etc/passwd /tmp/trees-test/new/dir/link")
-	got, err := tr.Walk(ctx, dir)
-	if err != nil || len(got) != 2 {
+	got, err := b.w.FS().Walk(ctx, dir, execenv.WalkSpec{HashUpTo: 1 << 20})
+	if err != nil || got.Truncated || len(got.Entries) != 2 {
 		t.Fatalf("Walk = %+v, %v", got, err)
 	}
-	for _, f := range got {
+	for _, f := range got.Entries {
 		sum := sha256.Sum256([]byte(files[f.Rel]))
 		if f.Size != int64(len(files[f.Rel])) || !bytes.Equal(f.SHA256, sum[:]) {
 			t.Errorf("walked %+v, want %q", f, files[f.Rel])
@@ -92,7 +94,7 @@ func TestTrees(t *testing.T) {
 	if want := []string{"dir/a.txt", "dir/sub/b c.md", "symlink:dir/link"}; !slices.Equal(names, want) {
 		t.Fatalf("archive = %v, want %v", names, want)
 	}
-	if got, err := tr.Walk(ctx, target(t, b, "/tmp/trees-test/missing")); err != nil || len(got) != 0 {
-		t.Fatalf("missing dir = %+v, %v", got, err)
+	if _, err := b.w.FS().Walk(ctx, target(t, b, "/tmp/trees-test/missing"), execenv.WalkSpec{}); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing dir err = %v, want fs.ErrNotExist", err)
 	}
 }

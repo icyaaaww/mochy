@@ -333,16 +333,74 @@ func TestIsSafePath(t *testing.T) {
 	}
 }
 
-// The walk listing: sizes and sums matched by path, a name with spaces
-// kept, a line that does not parse skipped, and a file the image could not
-// hash left without a sum.
-func TestParseWalk(t *testing.T) {
+// Streaming walk writers: NUL-separated sizes/mtimes and sums matched by path,
+// names with spaces or newlines kept, bad records skipped, trailing partial
+// record dropped on truncation, regex filtering discards huge unmatched output
+// without tripping MaxBytes, and MaxMatches stops with errStopStream.
+func TestWalkStreamWriters(t *testing.T) {
 	sum := strings.Repeat("ab", 32)
-	out := "3 ./a.txt\n5 ./d/b c.md\nnope\n7 ./unhashed\n" + walkSep + "\n" + sum + "  ./a.txt\n" + sum + "  ./d/b c.md\nshort\n"
-	got := parseWalk(out)
-	if len(got) != 3 || got[0].Rel != "a.txt" || got[0].Size != 3 || len(got[0].SHA256) != 32 ||
-		got[1].Rel != "d/b c.md" || got[1].Size != 5 || len(got[1].SHA256) != 32 ||
-		got[2].Rel != "unhashed" || got[2].SHA256 != nil {
-		t.Fatalf("parseWalk = %+v", got)
+	statRaw := []byte("3 1700000001 ./a.txt\x00" +
+		"5 1700000002 ./d/b c\n.md\x00" +
+		"6 1700000004 ./ lead.txt\x00" +
+		"nope\x00" +
+		"7 1700000003 ./unhashed\x00" +
+		"9 1700000005 ./partial_no_nul")
+	w := &walkStreamWriter{}
+	// Feed in small chunks to exercise cross-chunk NUL reassembly.
+	for i := 0; i < len(statRaw); i += 7 {
+		if _, err := w.Write(statRaw[i:min(i+7, len(statRaw))]); err != nil {
+			t.Fatalf("walkStreamWriter.Write: %v", err)
+		}
+	}
+	if w.truncated || len(w.entries) != 4 {
+		t.Fatalf("entries = %+v truncated=%v", w.entries, w.truncated)
+	}
+	index := map[string]int{}
+	for i, e := range w.entries {
+		index[e.Rel] = i
+	}
+	hashRaw := []byte(sum + "  ./a.txt\x00" + // sha256sum -z double-space format
+		`\` + sum + " ./d/b c\n.md\x00" + // escaped backslash prefix from GNU sha256sum
+		sum + "  ./ lead.txt\x00" + // leading space in filename preserved
+		"short\x00")
+	hw := &hashStreamWriter{entries: w.entries, index: index}
+	for i := 0; i < len(hashRaw); i += 11 {
+		if _, err := hw.Write(hashRaw[i:min(i+11, len(hashRaw))]); err != nil {
+			t.Fatalf("hashStreamWriter.Write: %v", err)
+		}
+	}
+	got := w.entries
+	if got[0].Rel != "a.txt" || got[0].Size != 3 || got[0].ModTime.Unix() != 1700000001 || len(got[0].SHA256) != 32 ||
+		got[1].Rel != "d/b c\n.md" || got[1].Size != 5 || len(got[1].SHA256) != 32 ||
+		got[2].Rel != " lead.txt" || got[2].Size != 6 || len(got[2].SHA256) != 32 ||
+		got[3].Rel != "unhashed" || got[3].SHA256 != nil {
+		t.Fatalf("stream walk = %+v", got)
+	}
+
+	// Filtering happens before MaxBytes: 1 MiB of unmatched noise + 1 match under
+	// a tiny MaxBytes succeeds without truncating.
+	matchers, err := execenv.CompileWalkRegex([]string{`\.go$`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fw := &walkStreamWriter{matchers: matchers, maxBytes: 1024}
+	noise := []byte("1 1700000000 ./node_modules/pkg/very_long_unmatched_file_name_0123456789.js\x00")
+	for range 20_000 {
+		if _, err := fw.Write(noise); err != nil {
+			t.Fatalf("unmatched noise failed: %v", err)
+		}
+	}
+	if _, err := fw.Write([]byte("42 1700000009 ./cmd/main.go\x00")); err != nil {
+		t.Fatalf("matched entry failed: %v", err)
+	}
+	if fw.truncated || len(fw.entries) != 1 || fw.entries[0].Rel != "cmd/main.go" {
+		t.Fatalf("filtered stream = %+v truncated=%v", fw.entries, fw.truncated)
+	}
+
+	// MaxMatches stops with errStopStream once exceeded.
+	cw := &walkStreamWriter{maxMatches: 1}
+	_, err = cw.Write([]byte("1 1 ./a.txt\x002 1 ./b.txt\x00"))
+	if !errors.Is(err, errStopStream) || !cw.truncated || len(cw.entries) != 1 || cw.entries[0].Rel != "a.txt" {
+		t.Fatalf("capped stream = %+v truncated=%v err=%v", cw.entries, cw.truncated, err)
 	}
 }

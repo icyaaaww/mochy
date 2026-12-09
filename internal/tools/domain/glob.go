@@ -10,6 +10,11 @@ import (
 // GlobMaxResults is the most paths Glob returns (5c7889d glob.go:15).
 const GlobMaxResults = 100
 
+// GlobWalkLimit caps how many matching entries one world Glob asks FS.Walk to
+// collect before stopping, keeping wire traffic bounded on huge trees while
+// leaving headroom to sort by modification time before returning GlobMaxResults.
+const GlobWalkLimit = 10_000
+
 // GlobArgs are the arguments of Glob.
 type GlobArgs struct {
 	Pattern string `json:"pattern"`
@@ -111,12 +116,21 @@ func (m GlobMatcher) Match(rel string) bool {
 	return false
 }
 
+// Exprs returns the compiled RE2 pattern strings for pushdown to FS.Walk.
+func (m GlobMatcher) Exprs() []string {
+	out := make([]string, len(m.res))
+	for i, re := range m.res {
+		out[i] = re.String()
+	}
+	return out
+}
+
 // GlobText renders Glob's result (5c7889d glob.go:34-50).
 func GlobText(files []string, truncated bool) string {
-	if len(files) == 0 {
-		return "No files found"
+	s := "No files found"
+	if len(files) > 0 {
+		s = strings.Join(files, "\n")
 	}
-	s := strings.Join(files, "\n")
 	if truncated {
 		s += globTruncatedMark + " Consider using a more specific path or pattern.)"
 	}

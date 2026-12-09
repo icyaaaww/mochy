@@ -290,6 +290,9 @@ func (f trackingFS) Remove(context.Context, execenv.Target, execenv.Guard) error
 func (f trackingFS) ReadDir(context.Context, execenv.Target) ([]execenv.Info, error) {
 	return nil, nil
 }
+func (f trackingFS) Walk(context.Context, execenv.Target, execenv.WalkSpec) (execenv.WalkResult, error) {
+	return execenv.WalkResult{}, nil
+}
 
 type staticResolver struct {
 	w     execenv.World

@@ -13,7 +13,7 @@ import (
 
 func TestLogHandlerPlainHasNoEscapes(t *testing.T) {
 	var buf bytes.Buffer
-	slog.New(newLogHandler(&buf, false, false)).Warn("disconnected; reconnecting", "in", "1s", "err", errors.New("boom"))
+	slog.New(newLogHandler(&buf, false, false, slog.LevelInfo)).Warn("disconnected; reconnecting", "in", "1s", "err", errors.New("boom"))
 	out := buf.String()
 	if strings.Contains(out, "\x1b[") {
 		t.Fatalf("plain output has ANSI escapes: %q", out)
@@ -28,7 +28,7 @@ func TestLogHandlerPlainHasNoEscapes(t *testing.T) {
 func TestLogHandlerTerminal(t *testing.T) {
 	for _, color := range []bool{true, false} {
 		var buf bytes.Buffer
-		slog.New(newLogHandler(&buf, true, color)).Warn("disconnected", "err", errors.New("boom"))
+		slog.New(newLogHandler(&buf, true, color, slog.LevelInfo)).Warn("disconnected", "err", errors.New("boom"))
 		out := buf.String()
 		if got := strings.Contains(out, "\x1b["); got != color {
 			t.Errorf("color=%v: escapes=%v in %q", color, got, out)
@@ -42,10 +42,24 @@ func TestLogHandlerTerminal(t *testing.T) {
 // An error is red whichever package logged it, under any key.
 func TestLogHandlerPaintsErrors(t *testing.T) {
 	var plain, painted bytes.Buffer
-	slog.New(newLogHandler(&plain, true, true)).Info("op", "why", "boom")
-	slog.New(newLogHandler(&painted, true, true)).Info("op", "why", errors.New("boom"))
+	slog.New(newLogHandler(&plain, true, true, slog.LevelInfo)).Info("op", "why", "boom")
+	slog.New(newLogHandler(&painted, true, true, slog.LevelInfo)).Info("op", "why", errors.New("boom"))
 	if plain.String() == painted.String() || !strings.Contains(painted.String(), "boom") {
 		t.Fatalf("an error is styled like a string: %q vs %q", painted.String(), plain.String())
+	}
+}
+
+func TestLogHandlerLevelFiltersDebug(t *testing.T) {
+	for _, tty := range []bool{false, true} {
+		var quiet, verbose bytes.Buffer
+		slog.New(newLogHandler(&quiet, tty, false, slog.LevelInfo)).Debug("fs.resolve", "path", "/tmp")
+		slog.New(newLogHandler(&verbose, tty, false, slog.LevelDebug)).Debug("fs.resolve", "path", "/tmp")
+		if quiet.Len() != 0 {
+			t.Errorf("tty=%v info level printed debug record: %q", tty, quiet.String())
+		}
+		if !strings.Contains(verbose.String(), "fs.resolve") {
+			t.Errorf("tty=%v debug level dropped debug record: %q", tty, verbose.String())
+		}
 	}
 }
 

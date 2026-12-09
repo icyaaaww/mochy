@@ -15,6 +15,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -640,5 +642,51 @@ func TestObjectTools(t *testing.T) {
 	del := cloudCatalog(t, space, 1<<20, true)
 	if got := text(runCloud(t, del, domain.ToolDeleteObject, `{"s3_key":"test.txt"}`, nil, nil)); got != `{"success":true}` || space.data["test.txt"] != nil {
 		t.Fatalf("delete = %q, %v", got, space.data)
+	}
+}
+
+type rootFSWorld struct{ fs execenv.FS }
+
+func (w rootFSWorld) Capabilities() execenv.Capabilities { return execenv.Capabilities{FS: true} }
+func (w rootFSWorld) FS() execenv.FS                     { return w.fs }
+func (w rootFSWorld) Process() execenv.Process           { return nil }
+func (w rootFSWorld) Ref() execenv.Ref                   { return execenv.Ref{Provider: "root", Handle: "w"} }
+
+// batchPush passes FailOnUnreadable=true so an unreadable subdirectory fails
+// the push instead of silently omitting its files.
+func TestCloudPushFailsOnUnreadableSubdir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		return
+	}
+	space := newMemSpace()
+	dir := t.TempDir()
+	okFile := filepath.Join(dir, "src", "ok.txt")
+	lockedDir := filepath.Join(dir, "src", "locked")
+	if err := os.MkdirAll(lockedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(okFile, []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lockedDir, "secret.txt"), []byte("s"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(lockedDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(lockedDir, 0o755); err != nil {
+			t.Errorf("restore perms: %v", err)
+		}
+	})
+	fsys, err := execenv.NewRootFS(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := rootFSWorld{fs: fsys}
+	cat := cloudCatalog(t, space, 1<<20, false)
+	o := runCloud(t, cat, domain.ToolCloudPush, `{"src":"src"}`, w, nil)
+	if !o.IsError {
+		t.Fatalf("cloud_push succeeded despite unreadable subdir: %q", text(o))
 	}
 }

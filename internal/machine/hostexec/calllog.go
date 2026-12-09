@@ -15,11 +15,14 @@ import (
 	"github.com/mochyai/mochy/internal/machine/proto"
 )
 
-// callLog is one call's log line: the op is the message, so each line
-// starts with what ran, and args says on what.
+// callLog is one call's log line: verb is the message (a human-readable
+// host action at INFO, or a protocol plumbing op at DEBUG), and args says
+// on what.
 type callLog struct {
+	kind  string
 	op    string
 	args  string
+	level slog.Level
 	start time.Time
 }
 
@@ -36,8 +39,9 @@ func newCallLog(c proto.Call) callLog {
 	// The message goes to a terminal unescaped, so only a known op is one;
 	// any other kind is a value, which the handler escapes.
 	if _, ok := handlers[c.Kind]; !ok && c.Kind != OpHTTPRelay {
-		return callLog{op: "unknown op", args: c.Kind}
+		return callLog{op: "unknown op", args: c.Kind, level: slog.LevelInfo}
 	}
+	verb, level := callVerbAndLevel(c)
 	args := callArgs(c)
 	if len(args) > maxLogArgs {
 		n := maxLogArgs
@@ -47,7 +51,57 @@ func newCallLog(c proto.Call) callLog {
 		args = args[:n] + "…"
 	}
 	// Raw: the log handlers quote and escape values themselves.
-	return callLog{op: c.Kind, args: args}
+	return callLog{kind: c.Kind, op: verb, args: args, level: level}
+}
+
+// callVerbAndLevel maps every known op to a short human-readable verb and
+// splits host actions (logged at INFO) from internal protocol plumbing
+// (logged at DEBUG, shown with -v). Process termination ops (destroy, kill,
+// interrupt) stay at INFO; normal process.release cleanup stays at DEBUG
+// (stopping a still-running command warns separately in kill.go).
+func callVerbAndLevel(c proto.Call) (string, slog.Level) {
+	switch c.Kind {
+	case OpFSRead:
+		var r struct{ Off int64 }
+		if json.Unmarshal(c.Payload, &r) == nil && r.Off > 0 {
+			return "read", slog.LevelDebug
+		}
+		return "read", slog.LevelInfo
+	case OpFSWrite:
+		return "write", slog.LevelInfo
+	case OpFSRemove:
+		return "remove", slog.LevelInfo
+	case OpFSWalk:
+		return "walk", slog.LevelInfo
+	case OpFSGrep:
+		return "grep", slog.LevelInfo
+	case OpExecRun, OpProcessStart:
+		return "run", slog.LevelInfo
+	case OpProcessInput:
+		return "input", slog.LevelInfo
+	case OpProcessKill:
+		return "kill", slog.LevelInfo
+	case OpProcessInterrupt:
+		return "interrupt", slog.LevelInfo
+	case OpWorldDestroy:
+		return "destroy", slog.LevelInfo
+	case OpHTTPRelay:
+		return "relay", slog.LevelInfo
+	case OpFSResolve:
+		return "resolve", slog.LevelDebug
+	case OpFSStat:
+		return "stat", slog.LevelDebug
+	case OpFSReadDir:
+		return "readdir", slog.LevelDebug
+	case OpWorldEnsure:
+		return "ensure", slog.LevelDebug
+	case OpProcessRelease:
+		return "release", slog.LevelDebug
+	case OpProcessResize:
+		return "resize", slog.LevelDebug
+	default:
+		return c.Kind, slog.LevelDebug
+	}
 }
 
 func callArgs(c proto.Call) string {
@@ -115,11 +169,11 @@ func relayURL(raw string) string {
 	return u.String()
 }
 
-// logCall logs a call that ended after dur: a refused or failed one is a
-// warning, so it stands out among the rest.
+// logCall logs a call that ended after dur: a refused or failed one is
+// always elevated to WARN, even for DEBUG plumbing ops.
 func (e *Executor) logCall(l callLog, dur time.Duration, end proto.End, refused *Error) {
 	attrs := []any{"args", l.args, "dur", logDuration(dur)}
-	level := slog.LevelInfo
+	level := l.level
 	if end.Outcome != proto.OutcomeCompleted {
 		level = slog.LevelWarn
 		attrs = append(attrs, "outcome", string(end.Outcome))
@@ -127,7 +181,11 @@ func (e *Executor) logCall(l callLog, dur time.Duration, end proto.End, refused 
 			attrs = append(attrs, "err", errors.New(end.Detail))
 		}
 	} else if refused != nil {
-		level = slog.LevelWarn
+		// stat returning not_exist is a routine existence probe (e.g. before
+		// creating a new file), not a warning-worthy failure.
+		if !(l.kind == OpFSStat && refused.Code == CodeNotExist) {
+			level = slog.LevelWarn
+		}
 		attrs = append(attrs, "err", error(refused))
 	}
 	e.log.Log(e.ctx, level, l.op, attrs...)

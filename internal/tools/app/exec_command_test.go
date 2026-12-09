@@ -696,6 +696,9 @@ func (f failFS) Remove(context.Context, execenv.Target, execenv.Guard) error { r
 func (f failFS) ReadDir(context.Context, execenv.Target) ([]execenv.Info, error) {
 	return nil, f.err
 }
+func (f failFS) Walk(context.Context, execenv.Target, execenv.WalkSpec) (execenv.WalkResult, error) {
+	return execenv.WalkResult{}, f.err
+}
 
 // TestForegroundToolsReturnErrorResultWhenWorldUnreachable verifies that
 // foreground Read, Edit, Glob, and write_stdin return model-facing error

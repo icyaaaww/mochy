@@ -115,6 +115,37 @@ func (f fsys) ReadDir(ctx context.Context, t execenv.Target) ([]execenv.Info, er
 	return out, nil
 }
 
+// walkWait is how long one subtree walk may run on the machine; the host
+// reserves a small margin before its deadline to return partial results
+// with Truncated=true.
+const walkWait = 5 * time.Minute
+
+func (f fsys) Walk(ctx context.Context, t execenv.Target, spec execenv.WalkSpec) (execenv.WalkResult, error) {
+	req := walkReq{
+		World:            f.w.h.world(),
+		Path:             t.Path,
+		MatchRegex:       spec.MatchRegex,
+		HashUpTo:         spec.HashUpTo,
+		MaxMatches:       spec.MaxMatches,
+		MaxBytes:         spec.MaxBytes,
+		FailOnUnreadable: spec.FailOnUnreadable,
+	}
+	var res walkRes
+	if err := f.w.call(ctx, opFSWalk, req, &res, walkWait); err != nil {
+		return execenv.WalkResult{}, err
+	}
+	entries := make([]execenv.WalkEntry, len(res.Entries))
+	for i, e := range res.Entries {
+		entries[i] = execenv.WalkEntry{
+			Rel:     e.Rel,
+			Size:    e.Size,
+			ModTime: time.Unix(0, e.ModUnix),
+			SHA256:  e.SHA256,
+		}
+	}
+	return execenv.WalkResult{Entries: entries, Truncated: res.Truncated}, nil
+}
+
 // grepWait is how long one search may run on the machine; a search the
 // caller leaves is cancelled there.
 const grepWait = 10 * time.Minute
@@ -152,4 +183,7 @@ func (unsupportedFS) Remove(context.Context, execenv.Target, execenv.Guard) erro
 }
 func (unsupportedFS) ReadDir(context.Context, execenv.Target) ([]execenv.Info, error) {
 	return nil, execenv.ErrUnsupported
+}
+func (unsupportedFS) Walk(context.Context, execenv.Target, execenv.WalkSpec) (execenv.WalkResult, error) {
+	return execenv.WalkResult{}, execenv.ErrUnsupported
 }

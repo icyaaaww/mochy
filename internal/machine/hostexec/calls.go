@@ -84,6 +84,13 @@ func (e *Executor) Ack(epoch int64, a proto.Ack) {
 }
 
 func (e *Executor) run(ctx context.Context, c proto.Call) {
+	if c.Kind == OpFSWalk {
+		if timeout := time.Duration(c.TimeoutMS) * time.Millisecond; timeout > 2*walkDeadlineMargin {
+			softCtx, softCancel := context.WithTimeout(ctx, timeout-walkDeadlineMargin)
+			defer softCancel()
+			ctx = withWalkSoftCtx(ctx, softCtx)
+		}
+	}
 	res, err := e.dispatch(ctx, c.Kind, c.Payload)
 	var body []byte
 	end := proto.End{Outcome: proto.OutcomeCompleted}

@@ -74,10 +74,7 @@ func (x *transfer) pull(src, dest string) (PullOutput, error) {
 	if len(remotes) == 0 {
 		return PullOutput{Dest: dest}, nil
 	}
-	if err := x.worldFS(); err != nil {
-		return PullOutput{}, err
-	}
-	root, err := x.fs.Resolve(x.ctx, dest)
+	root, err := x.resolve(dest)
 	if err != nil {
 		return PullOutput{}, err
 	}
@@ -132,23 +129,19 @@ func (x *transfer) pull(src, dest string) (PullOutput, error) {
 	return x.pulled(dest), nil
 }
 
-// listed is list, and the world's Trees when its listing came through it.
+// listed walks root with hashes up to the transfer size limit, rejecting a
+// truncated listing so diffing never treats omitted files as absent, and
+// returns the world's Trees interface when it supports tar streaming.
 func (x *transfer) listed(root execenv.Target) (map[string]localFile, execenv.Trees, error) {
-	if tr, ok := x.fs.(execenv.Trees); ok {
-		files, err := tr.Walk(x.ctx, root)
-		if err == nil {
-			out := make(map[string]localFile, len(files))
-			for _, f := range files {
-				out[f.Rel] = localFile{t: child(root, f.Rel), size: f.Size, sum: f.SHA256}
-			}
-			return out, tr, nil
-		}
-		if !errors.Is(err, execenv.ErrUnsupported) {
-			return nil, nil, fmt.Errorf("list local files: %w", err)
-		}
+	locals, truncated, err := x.walkLocal(root, x.hashLimit(), true)
+	if err != nil {
+		return nil, nil, err
 	}
-	locals, err := x.walkDirs(root)
-	return locals, nil, err
+	if truncated {
+		return nil, nil, fmt.Errorf("list local files: %w", errListTooLarge)
+	}
+	tr, _ := x.fs.(execenv.Trees)
+	return locals, tr, nil
 }
 
 // pulled is the pull's result, with the sandbox the call made, if any.
@@ -437,10 +430,7 @@ func (x *transfer) pullAttachment(rawURI string, ref resourceuri.AttachmentRef, 
 	if dest == "" {
 		dest = domain.AttachmentsDir
 	}
-	if err := x.worldFS(); err != nil {
-		return PullOutput{}, err
-	}
-	root, err := x.fs.Resolve(x.ctx, dest)
+	root, err := x.resolve(dest)
 	if err != nil {
 		return PullOutput{}, err
 	}

@@ -472,3 +472,85 @@ func TestRootFSReadMidReadModificationConflict(t *testing.T) {
 		}
 	})
 }
+
+func TestRootFSWalkContainmentAndOptions(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	base := t.TempDir()
+	rootDir := filepath.Join(base, "root")
+	outsideDir := filepath.Join(base, "outside")
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideDir, "secret.txt"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fsys, err := execenv.NewRootFS(rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Crafted target outside root is rejected.
+	if _, err := fsys.Walk(ctx, execenv.Target{Path: outsideDir, DisplayPath: "outside"}, execenv.WalkSpec{}); !errors.Is(err, execenv.ErrOutsideRoot) {
+		t.Fatalf("Walk outside err = %v, want ErrOutsideRoot", err)
+	}
+	// Missing root directory returns fs.ErrNotExist.
+	dot, err := fsys.Resolve(ctx, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsys.Walk(ctx, dot, execenv.WalkSpec{}); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Walk missing root err = %v, want fs.ErrNotExist", err)
+	}
+	// Seed files plus escaping symlink.
+	for rel, body := range map[string]string{"a/one.go": "one", "a/big.txt": "0123456789abcdef", "z.go": "z"} {
+		tg, err := fsys.Resolve(ctx, rel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fsys.Write(ctx, tg, []byte(body), execenv.Any()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(rootDir, "esc")); err != nil {
+		t.Fatal(err)
+	}
+	res, err := fsys.Walk(ctx, dot, execenv.WalkSpec{MatchRegex: []string{`\.go$`}, HashUpTo: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Truncated || len(res.Entries) != 2 || res.Entries[0].Rel != "a/one.go" || res.Entries[1].Rel != "z.go" {
+		t.Fatalf("Walk = %+v", res)
+	}
+	wantOne := sha256.Sum256([]byte("one"))
+	if !bytes.Equal(res.Entries[0].SHA256, wantOne[:]) {
+		t.Fatalf("hash = %x, want %x", res.Entries[0].SHA256, wantOne)
+	}
+	// Unreadable subdirectory: skipped by default, returned as error when
+	// FailOnUnreadable is set (when not running as root).
+	if os.Geteuid() != 0 {
+		locked := filepath.Join(rootDir, "locked")
+		if err := os.MkdirAll(locked, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(locked, "hidden.txt"), []byte("h"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Chmod(locked, 0o755); err != nil {
+				t.Errorf("restore perms: %v", err)
+			}
+		})
+		if _, err := fsys.Walk(ctx, dot, execenv.WalkSpec{}); err != nil {
+			t.Fatalf("default Walk should skip unreadable subdir, got %v", err)
+		}
+		if _, err := fsys.Walk(ctx, dot, execenv.WalkSpec{FailOnUnreadable: true}); err == nil {
+			t.Fatal("FailOnUnreadable RootFS.Walk succeeded on unreadable subdir")
+		}
+		if _, err := execenv.WalkHost(ctx, nil, rootDir, execenv.WalkSpec{FailOnUnreadable: true}); err == nil {
+			t.Fatal("FailOnUnreadable WalkHost succeeded on unreadable subdir")
+		}
+	}
+}

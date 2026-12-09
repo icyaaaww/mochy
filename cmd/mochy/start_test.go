@@ -163,6 +163,7 @@ type serveCall struct {
 	cfg     config
 	key     ed25519.PrivateKey
 	workDir string
+	verbose bool
 }
 
 // setupStart stubs the connection itself and the root check.
@@ -172,8 +173,8 @@ func setupStart(t *testing.T, answer string) (string, *[]serveCall) {
 	recordBrowser(t)
 	var calls []serveCall
 	oldServe, oldPriv := serveFunc, isPrivileged
-	serveFunc = func(_ context.Context, cfg *config, key ed25519.PrivateKey, workDir string) error {
-		calls = append(calls, serveCall{*cfg, key, workDir})
+	serveFunc = func(_ context.Context, cfg *config, key ed25519.PrivateKey, workDir string, verbose bool) error {
+		calls = append(calls, serveCall{*cfg, key, workDir, verbose})
 		return nil
 	}
 	isPrivileged = func() bool { return false }

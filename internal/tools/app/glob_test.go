@@ -3,12 +3,15 @@
 package app_test
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/tools/app"
 )
 
@@ -111,5 +114,88 @@ func TestGlobAbsolutePatternChecksPath(t *testing.T) {
 	wantExact(t, s.call(t, app.ToolGlob, args("pattern", abs, "path", "a.go")), true, errText("Path is not a directory: a.go"))
 	if got := strings.Join(globLines(t, s, args("pattern", abs, "path", ".")), ","); got != "z/a.ts" {
 		t.Fatalf("absolute pattern with a valid path: %s", got)
+	}
+}
+
+// Patterns that compile to zero regexes (e.g. "/" or "{,}") must never fall
+// through to an unfiltered Walk; they return "No files found".
+func TestGlobZeroRegexPatternsReturnNoFiles(t *testing.T) {
+	s := newSession(t)
+	s.put(t, "a.go", "x")
+	s.put(t, "sub/b.go", "y")
+	for _, pat := range []string{"/", "{,}"} {
+		wantExact(t, s.call(t, app.ToolGlob, args("pattern", pat)), false, "No files found")
+	}
+}
+
+type walkCountingWorld struct {
+	execenv.World
+	walks    *atomic.Int32
+	readDirs *atomic.Int32
+	forceTr  bool
+	empty    bool
+}
+
+func (w walkCountingWorld) FS() execenv.FS {
+	return walkCountingFS{FS: w.World.FS(), walks: w.walks, readDirs: w.readDirs, forceTr: w.forceTr, empty: w.empty}
+}
+
+type walkCountingFS struct {
+	execenv.FS
+	walks    *atomic.Int32
+	readDirs *atomic.Int32
+	forceTr  bool
+	empty    bool
+}
+
+func (f walkCountingFS) ReadDir(ctx context.Context, t execenv.Target) ([]execenv.Info, error) {
+	f.readDirs.Add(1)
+	return f.FS.ReadDir(ctx, t)
+}
+
+func (f walkCountingFS) Walk(ctx context.Context, t execenv.Target, spec execenv.WalkSpec) (execenv.WalkResult, error) {
+	f.walks.Add(1)
+	if f.empty {
+		return execenv.WalkResult{Truncated: f.forceTr}, nil
+	}
+	res, err := f.FS.Walk(ctx, t, spec)
+	if f.forceTr {
+		res.Truncated = true
+	}
+	return res, err
+}
+
+// Glob traverses a nested directory tree in a single FS.Walk call (zero ReadDir
+// calls) and surfaces Walk's Truncated flag even when zero entries were returned.
+func TestGlobUsesSingleWalkAndSurfacesTruncation(t *testing.T) {
+	s := newSession(t)
+	for i := range 20 {
+		s.put(t, fmt.Sprintf("d%02d/sub/f%02d.go", i, i), "x")
+	}
+	var walks, readDirs atomic.Int32
+	inv := s.e.inv(app.ToolGlob, jsonArgs(args("pattern", "**/*.go")))
+	inv.World = walkCountingWorld{World: s.world, walks: &walks, readDirs: &readDirs}
+	o := s.e.exec(t, inv)
+	if o.IsError || len(strings.Split(text(o), "\n")) != 20 {
+		t.Fatalf("Glob nested = isErr=%v text=%q", o.IsError, text(o))
+	}
+	if walks.Load() != 1 || readDirs.Load() != 0 {
+		t.Fatalf("walks=%d readDirs=%d, want 1 and 0", walks.Load(), readDirs.Load())
+	}
+
+	invTr := s.e.inv(app.ToolGlob, jsonArgs(args("pattern", "**/*.go")))
+	invTr.World = walkCountingWorld{World: s.world, walks: &walks, readDirs: &readDirs, forceTr: true, empty: true}
+	oTr := s.e.exec(t, invTr)
+	wantExact(t, oTr, false, "No files found\n(Results are truncated. Consider using a more specific path or pattern.)")
+
+	// Brace expansion beyond execenv.MaxWalkPatterns (64) collapses into one
+	// alternation instead of failing pattern-count validation.
+	exts := make([]string, 70)
+	for i := range exts {
+		exts[i] = fmt.Sprintf("e%02d", i)
+	}
+	s.put(t, "many/hit.e69", "ok")
+	if got := strings.Join(globLines(t, s, args("pattern", "**/*.{"+strings.Join(exts, ",")+"}")), ","); got != "many/hit.e69" {
+		t.Fatalf("Glob 70 braces = %q, want many/hit.e69", got)
 	}
 }

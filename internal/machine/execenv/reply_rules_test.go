@@ -161,6 +161,10 @@ var (
 		es, err := w.FS().ReadDir(ctx, execenv.Target{Path: "d"})
 		return es == nil, err
 	}}
+	opWalk = op{"fs.walk", func(ctx context.Context, w execenv.World) (bool, error) {
+		r, err := w.FS().Walk(ctx, execenv.Target{Path: "d"}, execenv.WalkSpec{})
+		return len(r.Entries) == 0 && !r.Truncated, err
+	}}
 	opWrite = op{"fs.write", func(ctx context.Context, w execenv.World) (bool, error) {
 		v, err := w.FS().Write(ctx, execenv.Target{Path: "f"}, []byte("x"), execenv.Any())
 		return v == "", err
@@ -193,6 +197,7 @@ func TestMalformedDaemonRepliesAreErrorsNamingTheOp(t *testing.T) {
 		{"size is text", opStat, body(`{"result":{"size":"big"}}`)},
 		{"size overflows", opStat, body(`{"result":{"size":99999999999999999999}}`)},
 		{"entries are numbers", opReadDir, body(`{"result":{"entries":[1,2]}}`)},
+		{"walk entries are numbers", opWalk, body(`{"result":{"entries":[1,2]}}`)},
 		{"write result is a list", opWrite, body(`{"result":[]}`)},
 		{"next is text", opProcRead, body(`{"result":{"next":"x"}}`)},
 		{"exit is text", opProcWait, body(`{"result":{"exit":"gone"}}`)},

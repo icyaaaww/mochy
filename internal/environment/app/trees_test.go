@@ -4,7 +4,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -35,12 +34,10 @@ func (treesFS) Archive(context.Context, execenv.Target) (io.ReadCloser, error) {
 	return io.NopCloser(strings.NewReader("tar")), nil
 }
 func (treesFS) Extract(context.Context, execenv.Target, io.Reader) error { return nil }
-func (treesFS) Walk(context.Context, execenv.Target) ([]execenv.TreeFile, error) {
-	return []execenv.TreeFile{{Rel: "a", Size: 1}}, nil
-}
 
-// A call's world moves trees when the world it opens does, and answers
-// ErrUnsupported when that world moves files one at a time.
+// Once a call's world is opened (e.g. via Resolve), its FS exposes the
+// underlying world's execenv.Trees capability honestly: present when the
+// opened world streams trees, absent when it moves files one at a time.
 func TestCallWorldTrees(t *testing.T) {
 	ctx := context.Background()
 	for _, moves := range []bool{true, false} {
@@ -57,16 +54,26 @@ func TestCallWorldTrees(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tr, ok := CallWorld(w).FS().(execenv.Trees)
-		if !ok {
-			t.Fatal("a call's FS does not forward Trees")
+		cw := CallWorld(w)
+		if _, ok := cw.FS().(execenv.Trees); ok {
+			t.Fatal("unopened lazyFS must not claim execenv.Trees")
 		}
-		files, err := tr.Walk(ctx, execenv.Target{Path: "/w"})
-		if moves && (err != nil || len(files) != 1) {
-			t.Fatalf("Walk through a world that moves trees = %v, %v", files, err)
+		tg, err := cw.FS().Resolve(ctx, ".")
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
 		}
-		if !moves && !errors.Is(err, execenv.ErrUnsupported) {
-			t.Fatalf("Walk through a world that does not = %v, want ErrUnsupported", err)
+		tr, hasTrees := cw.FS().(execenv.Trees)
+		if hasTrees != moves {
+			t.Fatalf("opened FS().(Trees) = %v, want %v", hasTrees, moves)
+		}
+		if moves {
+			rc, err := tr.Archive(ctx, tg)
+			if err != nil {
+				t.Fatalf("Archive through a world that moves trees: %v", err)
+			}
+			if err := rc.Close(); err != nil {
+				t.Fatalf("Close archive: %v", err)
+			}
 		}
 	}
 }

@@ -2,9 +2,11 @@ package execenvtest
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"io/fs"
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/execenv"
@@ -16,6 +18,7 @@ var fsCases = []testCase{
 	{"FSBoundedRead", testFSBoundedRead},
 	{"FSMissingFile", testFSMissingFile},
 	{"FSReadDirKeepsSymlinks", testFSReadDirKeepsSymlinks},
+	{"FSWalk", testFSWalk},
 }
 
 func testFSRoundTripInPlace(t *testing.T, s Subject) {
@@ -176,5 +179,103 @@ func testFSReadDirKeepsSymlinks(t *testing.T, s Subject) {
 		if e.IsDir || e.Mode.IsDir() || e.Mode&fs.ModeSymlink == 0 {
 			t.Fatalf("%s = %+v (mode %v), want symlink with IsDir=false", name, e, e.Mode)
 		}
+	}
+}
+
+func testFSWalk(t *testing.T, s Subject) {
+	ctx := testCtx(t)
+	w := ensure(t, s).w
+
+	missing, err := w.FS().Resolve(ctx, "no-such-walk-dir")
+	must(t, "Resolve missing", err)
+	if _, err := w.FS().Walk(ctx, missing, execenv.WalkSpec{}); !errors.Is(err, fs.ErrNotExist) || errors.Is(err, execenv.ErrNotFound) {
+		t.Fatalf("Walk missing err = %v, want fs.ErrNotExist (not ErrNotFound)", err)
+	}
+
+	writeFile(t, w, "wt/b.txt", "bb")
+	writeFile(t, w, "wt/a/x.go", "package x")
+	writeFile(t, w, "wt/a/y.txt", "long-content-over-five-bytes")
+	writeFile(t, w, "wt/.hidden.go", "package h")
+	// Probe symlink support outside wt/ so a copying ln -s does not add an extra file to wt/.
+	if out, e := run(t, w, "ln -s wt/b.txt probe-sym"); e.Code != 0 {
+		t.Fatalf("probe link: %q %+v", out, e)
+	}
+	if out, _ := run(t, w, "test -L probe-sym && echo link"); s.NotApplicable.Has(t, "Symlinks", out == "link\n") {
+		if out, e := run(t, w, "ln -s b.txt wt/symfile && ln -s a wt/symdir && ln -s . wt/loop && ln -s missing wt/dangling"); e.Code != 0 {
+			t.Fatalf("make links: %q %+v", out, e)
+		}
+	}
+
+	root, err := w.FS().Resolve(ctx, "wt")
+	must(t, "Resolve wt", err)
+
+	// Full walk: regular files only (no symlinks), deterministic name-sorted DFS.
+	all, err := w.FS().Walk(ctx, root, execenv.WalkSpec{})
+	must(t, "Walk all", err)
+	if all.Truncated {
+		t.Fatalf("Walk all unexpectedly truncated: %+v", all)
+	}
+	wantRels := []string{".hidden.go", "a/x.go", "a/y.txt", "b.txt"}
+	gotRels := make([]string, len(all.Entries))
+	for i, e := range all.Entries {
+		gotRels[i] = e.Rel
+		if e.ModTime.IsZero() {
+			t.Errorf("entry %s has zero ModTime", e.Rel)
+		}
+		if len(e.SHA256) != 0 {
+			t.Errorf("entry %s unexpectedly hashed when HashUpTo=0", e.Rel)
+		}
+	}
+	if !slices.Equal(gotRels, wantRels) {
+		t.Fatalf("Walk all rels = %v, want %v", gotRels, wantRels)
+	}
+
+	// MatchRegex pushdown (multiple patterns OR'd).
+	filtered, err := w.FS().Walk(ctx, root, execenv.WalkSpec{
+		MatchRegex: []string{`\.go$`, `^b\.txt$`},
+	})
+	must(t, "Walk regex", err)
+	var filtRels []string
+	for _, e := range filtered.Entries {
+		filtRels = append(filtRels, e.Rel)
+	}
+	if !slices.Equal(filtRels, []string{".hidden.go", "a/x.go", "b.txt"}) || filtered.Truncated {
+		t.Fatalf("Walk regex = %v truncated=%v", filtRels, filtered.Truncated)
+	}
+
+	// Invalid regex returns error.
+	if _, err := w.FS().Walk(ctx, root, execenv.WalkSpec{MatchRegex: []string{"("}}); err == nil {
+		t.Fatal("Walk invalid regex succeeded")
+	}
+
+	// HashUpTo hashes files <= limit and omits larger ones.
+	hashed, err := w.FS().Walk(ctx, root, execenv.WalkSpec{HashUpTo: 10})
+	must(t, "Walk hashed", err)
+	wantBB := sha256.Sum256([]byte("bb"))
+	for _, e := range hashed.Entries {
+		switch e.Rel {
+		case "b.txt":
+			if !bytes.Equal(e.SHA256, wantBB[:]) || e.Size != 2 {
+				t.Fatalf("b.txt = size %d hash %x, want 2 %x", e.Size, e.SHA256, wantBB)
+			}
+		case "a/y.txt":
+			if len(e.SHA256) != 0 {
+				t.Fatalf("a/y.txt (> HashUpTo) unexpectedly hashed: %x", e.SHA256)
+			}
+		}
+	}
+
+	// MaxMatches stops cleanly with Truncated=true.
+	capped, err := w.FS().Walk(ctx, root, execenv.WalkSpec{MaxMatches: 2})
+	must(t, "Walk MaxMatches", err)
+	if !capped.Truncated || len(capped.Entries) != 2 {
+		t.Fatalf("Walk MaxMatches=2 = len %d truncated=%v", len(capped.Entries), capped.Truncated)
+	}
+
+	// MaxBytes stops cleanly with Truncated=true.
+	byteCapped, err := w.FS().Walk(ctx, root, execenv.WalkSpec{MaxBytes: execenv.WalkEntryBytes(".hidden.go")})
+	must(t, "Walk MaxBytes", err)
+	if !byteCapped.Truncated || len(byteCapped.Entries) != 1 {
+		t.Fatalf("Walk MaxBytes = len %d truncated=%v", len(byteCapped.Entries), byteCapped.Truncated)
 	}
 }

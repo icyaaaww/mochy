@@ -50,6 +50,10 @@ func (f *recordingFS) ReadDir(context.Context, execenv.Target) ([]execenv.Info, 
 	return nil, execenv.ErrUnsupported
 }
 
+func (f *recordingFS) Walk(context.Context, execenv.Target, execenv.WalkSpec) (execenv.WalkResult, error) {
+	return execenv.WalkResult{}, execenv.ErrUnsupported
+}
+
 func (f *recordingFS) Read(ctx context.Context, _ execenv.Target, off, max int64) ([]byte, execenv.Version, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", err

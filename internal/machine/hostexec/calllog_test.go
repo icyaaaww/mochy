@@ -35,10 +35,14 @@ func (s *syncBuffer) lines() []string {
 }
 
 func newLoggedHost(t *testing.T, logCalls bool) (*host, *syncBuffer) {
+	return newLoggedHostLevel(t, logCalls, slog.LevelInfo)
+}
+
+func newLoggedHostLevel(t *testing.T, logCalls bool, level slog.Level) (*host, *syncBuffer) {
 	t.Helper()
 	buf := &syncBuffer{}
 	x, err := hostexec.New(hostexec.Config{Dir: t.TempDir(), BootID: "b1", Shell: testShell(),
-		Log: slog.New(slog.NewTextHandler(buf, nil)), LogCalls: logCalls})
+		Log: slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: level})), LogCalls: logCalls})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,8 +75,17 @@ func TestLogCallsRecordsWhatRan(t *testing.T) {
 
 	// A poll runs many times a command and gets no line.
 	h.refused(hostexec.OpProcessRead, hostexec.ProcReadReq{World: w, Key: "nokey", Max: 10})
+	// Plumbing calls (resolve, stat, readdir) stay at DEBUG unless they fail.
+	h.ok(hostexec.OpFSResolve, hostexec.PathReq{World: w, Path: "."}, nil)
+	h.ok(hostexec.OpFSReadDir, hostexec.PathReq{World: w, Path: "."}, nil)
+	h.ok(hostexec.OpFSWalk, hostexec.WalkReq{World: w, Path: "."}, nil)
+	walkLine := logLine(t, buf, "walk")
+	if !strings.Contains(walkLine, "level=INFO") || !strings.Contains(walkLine, "args=.") {
+		t.Errorf("walk line %q: want INFO with args=.", walkLine)
+	}
+
 	h.exec(hostexec.ExecReq{World: w, Script: "echo hi"}, 20*time.Second)
-	line := logLine(t, buf, hostexec.OpExecRun)
+	line := logLine(t, buf, "run")
 	for _, want := range []string{"level=INFO", `args="echo hi"`, "dur="} {
 		if !strings.Contains(line, want) {
 			t.Errorf("exec line %q lacks %q", line, want)
@@ -80,16 +93,25 @@ func TestLogCallsRecordsWhatRan(t *testing.T) {
 	}
 
 	h.refused(hostexec.OpFSRead, hostexec.FSReadReq{World: w, Path: "missing.txt", Max: 10})
-	line = logLine(t, buf, hostexec.OpFSRead)
+	line = logLine(t, buf, "read")
 	for _, want := range []string{"level=WARN", "args=missing.txt", `err="` + hostexec.CodeNotExist} {
 		if !strings.Contains(line, want) {
 			t.Errorf("refused read line %q lacks %q", line, want)
 		}
 	}
 
+	// Routine existence probe (stat -> not_exist) stays at DEBUG, while a real
+	// plumbing refusal (e.g. stat on a missing world) elevates to WARN.
+	h.refused(hostexec.OpFSStat, hostexec.PathReq{World: w, Path: "missing.txt"})
+	h.refused(hostexec.OpFSStat, hostexec.PathReq{World: hostexec.World{Key: "gone", Inc: "0"}, Path: "."})
+	statLine := logLine(t, buf, "stat")
+	if !strings.Contains(statLine, "level=WARN") || !strings.Contains(statLine, hostexec.CodeWorldGone) {
+		t.Errorf("refused stat line %q: want WARN with %s", statLine, hostexec.CodeWorldGone)
+	}
+
 	// Typed input may be a password: only its size is logged.
 	h.refused(hostexec.OpProcessInput, hostexec.InputReq{World: w, Key: "nokey", Data: []byte("hunter2")})
-	line = logLine(t, buf, hostexec.OpProcessInput)
+	line = logLine(t, buf, "input")
 	if !strings.Contains(line, `args="nokey (7 bytes)"`) || strings.Contains(line, "hunter2") {
 		t.Errorf("input line %q: want its size, not its data", line)
 	}
@@ -109,6 +131,27 @@ func TestLogCallsRecordsWhatRan(t *testing.T) {
 		if strings.Contains(l, "msg="+hostexec.OpProcessRead+" ") {
 			t.Errorf("a poll was logged: %q", l)
 		}
+		if strings.Contains(l, "msg=resolve ") || strings.Contains(l, "msg=readdir ") {
+			t.Errorf("successful plumbing was logged at INFO: %q", l)
+		}
+		if strings.Contains(l, "msg=stat ") && strings.Contains(l, "args=missing.txt") {
+			t.Errorf("routine stat not_exist probe was logged at INFO/WARN: %q", l)
+		}
+	}
+}
+
+func TestLogCallsVerboseShowsPlumbing(t *testing.T) {
+	h, buf := newLoggedHostLevel(t, true, slog.LevelDebug)
+	w, _ := h.world()
+	h.ok(hostexec.OpFSResolve, hostexec.PathReq{World: w, Path: "."}, nil)
+	got := logLine(t, buf, "resolve")
+	if !strings.Contains(got, "level=DEBUG") {
+		t.Errorf("resolve line %q: want DEBUG", got)
+	}
+	h.refused(hostexec.OpFSStat, hostexec.PathReq{World: w, Path: "missing.txt"})
+	statLine := logLine(t, buf, "stat")
+	if !strings.Contains(statLine, "level=DEBUG") || !strings.Contains(statLine, hostexec.CodeNotExist) {
+		t.Errorf("verbose stat not_exist line %q: want DEBUG with %s", statLine, hostexec.CodeNotExist)
 	}
 }
 
@@ -123,7 +166,7 @@ func TestLogCallsRelayKeepsTheKeyOut(t *testing.T) {
 	h.x.Call(proto.Call{ID: "r1", Kind: hostexec.OpHTTPRelay, Payload: append(line, '\n'),
 		Headers: map[string][]string{"Authorization": {"Bearer sk-header"}}, Epoch: 1, TimeoutMS: 5000})
 	h.sink.ended(t, "r1")
-	got := logLine(t, buf, hostexec.OpHTTPRelay)
+	got := logLine(t, buf, "relay")
 	if !strings.Contains(got, `args="POST http://127.0.0.1:1/v1/models"`) || !strings.Contains(got, "level=WARN") {
 		t.Errorf("relay line %q: want a warning naming POST and the bare URL", got)
 	}
@@ -154,7 +197,8 @@ func TestLogCallsOff(t *testing.T) {
 	h.exec(hostexec.ExecReq{World: w, Script: "echo hi"}, 20*time.Second)
 	h.refused(hostexec.OpFSRead, hostexec.FSReadReq{World: w, Path: "missing.txt", Max: 10})
 	for _, l := range buf.lines() {
-		if strings.Contains(l, "msg="+hostexec.OpExecRun) || strings.Contains(l, "msg="+hostexec.OpFSRead) {
+		if strings.Contains(l, "msg=run ") || strings.Contains(l, "msg=read ") ||
+			strings.Contains(l, "msg="+hostexec.OpExecRun) || strings.Contains(l, "msg="+hostexec.OpFSRead) {
 			t.Errorf("logged without LogCalls: %q", l)
 		}
 	}

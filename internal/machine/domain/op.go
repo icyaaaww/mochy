@@ -13,7 +13,11 @@ type OpKind string
 const (
 	OpWorldEnsure  OpKind = "world.ensure"
 	OpWorldDestroy OpKind = "world.destroy"
+	OpFSWalk       OpKind = "fs.walk"
 )
+
+// ProtoWalk is the minimum negotiated protocol version that supports fs.walk.
+var ProtoWalk = ProtocolVersion{Major: 1, Minor: 1}
 
 // Op is one bounded primitive: a kind plus a payload only the daemon reads.
 type Op struct {

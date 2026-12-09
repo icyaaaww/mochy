@@ -18,6 +18,7 @@ const (
 	opFSWrite        = "fs.write"
 	opFSRemove       = "fs.remove"
 	opFSReadDir      = "fs.readdir"
+	opFSWalk         = "fs.walk"
 	opFSGrep         = "fs.grep"
 	opProcessStart   = "process.start"
 	opProcessRead    = "process.read"
@@ -110,6 +111,25 @@ type (
 	}
 	readDirRes struct {
 		Entries []info `json:"entries"`
+	}
+	walkReq struct {
+		World            worldRef `json:"world"`
+		Path             string   `json:"path"`
+		MatchRegex       []string `json:"match_regex,omitempty"`
+		HashUpTo         int64    `json:"hash_up_to,omitempty"`
+		MaxMatches       int      `json:"max_matches,omitempty"`
+		MaxBytes         int64    `json:"max_bytes,omitempty"`
+		FailOnUnreadable bool     `json:"fail_on_unreadable,omitempty"`
+	}
+	walkEntry struct {
+		Rel     string `json:"rel"`
+		Size    int64  `json:"size"`
+		ModUnix int64  `json:"mod_ns"`
+		SHA256  []byte `json:"sha256,omitempty"`
+	}
+	walkRes struct {
+		Entries   []walkEntry `json:"entries,omitempty"`
+		Truncated bool        `json:"truncated,omitempty"`
 	}
 	grepReq struct {
 		World       worldRef `json:"world"`

@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
-	"io"
 	"sync"
 	"time"
 
@@ -224,7 +222,14 @@ func (w *lazyWorld) Ref() execenv.Ref {
 	return execenv.Ref{}
 }
 
-func (w *lazyWorld) FS() execenv.FS           { return lazyFS{w.o} }
+func (w *lazyWorld) FS() execenv.FS {
+	if c, ok := w.o.(*callOpener); ok {
+		if x := c.opened(); x != nil {
+			return x.FS()
+		}
+	}
+	return lazyFS{w.o}
+}
 func (w *lazyWorld) Process() execenv.Process { return lazyProcess{w.o} }
 
 type lazyFS struct{ o opener }
@@ -285,43 +290,12 @@ func (f lazyFS) ReadDir(ctx context.Context, t execenv.Target) ([]execenv.Info, 
 	return x.ReadDir(ctx, t)
 }
 
-var _ execenv.Trees = lazyFS{}
-
-// trees is the opened world's Trees; a world without one is ErrUnsupported.
-func (f lazyFS) trees(ctx context.Context) (execenv.Trees, error) {
+func (f lazyFS) Walk(ctx context.Context, t execenv.Target, spec execenv.WalkSpec) (execenv.WalkResult, error) {
 	x, err := f.fs(ctx)
 	if err != nil {
-		return nil, err
+		return execenv.WalkResult{}, err
 	}
-	t, ok := x.(execenv.Trees)
-	if !ok {
-		return nil, fmt.Errorf("%w: the world moves files one at a time", execenv.ErrUnsupported)
-	}
-	return t, nil
-}
-
-func (f lazyFS) Archive(ctx context.Context, t execenv.Target) (io.ReadCloser, error) {
-	x, err := f.trees(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return x.Archive(ctx, t)
-}
-
-func (f lazyFS) Extract(ctx context.Context, t execenv.Target, r io.Reader) error {
-	x, err := f.trees(ctx)
-	if err != nil {
-		return err
-	}
-	return x.Extract(ctx, t, r)
-}
-
-func (f lazyFS) Walk(ctx context.Context, t execenv.Target) ([]execenv.TreeFile, error) {
-	x, err := f.trees(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return x.Walk(ctx, t)
+	return x.Walk(ctx, t, spec)
 }
 
 // Grep is the opened world's search; a world whose FS has none returns
