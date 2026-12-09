@@ -13,7 +13,7 @@ import (
 	"github.com/mochyai/mochy/internal/toolrt"
 )
 
-const beginReadFinishTimeout = 2 * time.Second
+const onReadTouchTimeout = 2 * time.Second
 
 // SetLocalWorldPrefix updates the trusted local machine WorldKey prefix used
 // to isolate Desktop memory card reads/writes from remote paired machines and
@@ -44,16 +44,16 @@ func (s *Service) matchesLocalWorld(worldKey string) bool {
 }
 
 // ResolvePathPolicy returns the per-run toolrt.PathPolicy (zero DB queries):
-//   - All runs: summary.md and _internal/manual-edits paths under the memory
-//     root are declaratively denied via DenyWrite (case-folded with single-
-//     segment wildcard for sections/*/summary.md).
+//   - All runs: summary.md paths under the memory root are declaratively denied
+//     via DenyWrite (case-folded with single-segment wildcard for
+//     sections/*/summary.md).
 //   - Maintenance runs (trusted built-in preset): add AllowOnly jail to
 //     <mem_root>, bind LocalWorld when configured, attach slotCheck Commit
-//     fence, and leave BeginRead nil (0 stats writes).
-//   - Non-maintenance hidden runs: DenyWrite + foregroundCardCommit, BeginRead nil.
+//     fence, and leave OnRead nil (0 stats writes).
+//   - Non-maintenance hidden runs: DenyWrite + foregroundCardCommit, OnRead nil.
 //   - Visible foreground and delegated runs: DenyWrite + foregroundCardCommit
-//     (enqueues idempotent memory.refresh on card write/delete) + BeginRead
-//     (two-step epoch-fenced last_used_at LRU touch for delivered card reads).
+//     (enqueues idempotent memory.refresh on card write/delete) + OnRead
+//     (single-step last_used_at LRU touch after delivered card reads).
 func (s *Service) ResolvePathPolicy(_ context.Context, req toolrt.PathPolicyReq) (*toolrt.PathPolicy, error) {
 	root := s.memRootRule()
 	deny := memoryDenyWriteRules(root)
@@ -69,7 +69,7 @@ func (s *Service) ResolvePathPolicy(_ context.Context, req toolrt.PathPolicyReq)
 		Commit:    s.foregroundCardCommit(req.Owner),
 	}
 	if !req.Hidden {
-		p.BeginRead = s.foregroundCardBeginRead(req.Owner)
+		p.OnRead = s.foregroundCardOnRead(req.Owner)
 	}
 	return p, nil
 }
@@ -86,7 +86,9 @@ func memoryDenyWriteRules(root toolrt.PathRule) []toolrt.PathRule {
 		{Space: root.Space, Prefix: join(domain.GlobalSummaryRelPath), FoldCase: true},
 		{Space: root.Space, Prefix: join(domain.LegacyGlobalPrefix + domain.V2SummaryFilename), FoldCase: true},
 		{Space: root.Space, Prefix: join(domain.SectionsPrefix + "*/" + domain.V2SummaryFilename), FoldCase: true},
-		{Space: root.Space, Prefix: join(strings.TrimRight(domain.ManualEditSnapshotPrefix, "/")), FoldCase: true},
+		// Keep legacy snapshot directory write-protected for one release window
+		// so foreground/maintenance runs cannot corrupt N-1 rollback files.
+		{Space: root.Space, Prefix: join("_internal/manual-edits"), FoldCase: true},
 	}
 }
 
@@ -130,11 +132,29 @@ func (s *Service) slotCheck(o kernel.OwnerID, run kernel.RunID) func(context.Con
 	}
 }
 
+func (s *Service) scheduleRefreshIfEnabledTx(ctx context.Context, tx store.Tx, o kernel.OwnerID, now time.Time) error {
+	r := s.d.Bind(tx)
+	enabled, err := r.V2.SettingsEnabled(ctx, o)
+	if err != nil || !enabled {
+		return err
+	}
+	if err := r.V2.LockScope(o, domain.DefaultScopeID); err != nil {
+		return err
+	}
+	epoch, err := r.V2.GetResetEpoch(o, domain.DefaultScopeID)
+	if err != nil {
+		return err
+	}
+	return s.scheduleRefreshTx(ctx, tx, o, domain.DefaultScopeID, epoch, now)
+}
+
 // foregroundCardCommit schedules an idempotent memory.refresh whenever a
 // foreground Write, Edit, cloud_push, or delete_object mutates a card under
 // global/cards/*.md or sections/*/cards/*.md. Non-card paths incur zero SQL.
 // On Cloud, the refresh is enqueued inside the same metadata transaction; on
-// Desktop, it is enqueued strictly after publish() returns nil.
+// Desktop, an idempotent refresh is enqueued before publish() so a crash right
+// after local disk publish still heals on restart, and rescheduled after
+// publish() in case an earlier worker raced ahead.
 func (s *Service) foregroundCardCommit(o kernel.OwnerID) func(context.Context, store.Tx, toolrt.WriteCommit, func() error) error {
 	root := s.memRootRule()
 	return func(ctx context.Context, tx store.Tx, ev toolrt.WriteCommit, publish func() error) error {
@@ -143,119 +163,55 @@ func (s *Service) foregroundCardCommit(o kernel.OwnerID) func(context.Context, s
 			if !isCard || s.d.Work == nil {
 				return nil
 			}
-			r := s.d.Bind(tx)
-			enabled, err := r.V2.SettingsEnabled(ctx, o)
-			if err != nil || !enabled {
-				return err
-			}
-			if err := r.V2.LockScope(o, domain.DefaultScopeID); err != nil {
-				return err
-			}
-			epoch, err := r.V2.GetResetEpoch(o, domain.DefaultScopeID)
-			if err != nil {
-				return err
-			}
-			return s.scheduleRefreshTx(ctx, tx, o, domain.DefaultScopeID, epoch, s.d.Clock.Now())
+			return s.scheduleRefreshIfEnabledTx(ctx, tx, o, s.d.Clock.Now())
 		}
+		scheduleLocal := func() {
+			if !isCard || s.d.Work == nil {
+				return
+			}
+			now := s.d.Clock.Now()
+			if err := s.d.DB.InTx(ctx, func(txCtx context.Context, tx store.Tx) error {
+				return s.scheduleRefreshIfEnabledTx(txCtx, tx, o, now)
+			}); err != nil {
+				s.d.Log.WarnContext(ctx, "memory: schedule refresh for local card write", "owner", o, "target", ev.Target, "err", err)
+			}
+		}
+		scheduleLocal()
 		if publish != nil {
 			if err := publish(); err != nil {
 				return err
 			}
 		}
-		if !isCard || s.d.Work == nil {
-			return nil
-		}
-		now := s.d.Clock.Now()
-		if err := s.d.DB.InTx(ctx, func(txCtx context.Context, tx store.Tx) error {
-			r := s.d.Bind(tx)
-			enabled, err := r.V2.SettingsEnabled(txCtx, o)
-			if err != nil || !enabled {
-				return err
-			}
-			if err := r.V2.LockScope(o, domain.DefaultScopeID); err != nil {
-				return err
-			}
-			epoch, err := r.V2.GetResetEpoch(o, domain.DefaultScopeID)
-			if err != nil {
-				return err
-			}
-			return s.scheduleRefreshTx(txCtx, tx, o, domain.DefaultScopeID, epoch, now)
-		}); err != nil {
-			s.d.Log.WarnContext(ctx, "memory: schedule refresh after local card write", "owner", o, "target", ev.Target, "err", err)
-		}
+		scheduleLocal()
 		return nil
 	}
 }
 
-// foregroundCardBeginRead implements the two-step epoch-fenced LRU touch for
-// foreground/delegated card reads:
-//  1. Before lockFile: pure in-memory path + local-world check returns nil
-//     with 0 DB queries for non-card reads. Only for matching memory cards,
-//     takes a read-only snapshot of (snapEpoch, enabled, resetBusy).
-//  2. After closing the reader, releasing lockFile, and confirming non-empty
-//     card body delivery: runs a bounded InTx verifying LockScope +
-//     st.ResetEpoch == snapEpoch + !resetBusy + enabled before monotonically
-//     advancing memory_card_stats.last_used_at.
-func (s *Service) foregroundCardBeginRead(o kernel.OwnerID) func(context.Context, toolrt.ReadEvent) func(context.Context, time.Time) {
+// foregroundCardOnRead records a monotonic last_used_at LRU touch after a
+// foreground or delegated Read delivers a non-empty memory card body and
+// releases its file lock. Non-card and remote-world paths incur zero DB work.
+func (s *Service) foregroundCardOnRead(o kernel.OwnerID) func(context.Context, toolrt.ReadEvent) {
 	root := s.memRootRule()
-	return func(ctx context.Context, ev toolrt.ReadEvent) func(context.Context, time.Time) {
+	return func(ctx context.Context, ev toolrt.ReadEvent) {
 		rel, ok := s.matchCardTarget(root, ev.Space, ev.WorldKey, ev.Target)
-		if !ok || s.d.BindRead == nil {
-			return nil
+		if !ok || s.d.Clock == nil {
+			return
 		}
-		const scope = domain.DefaultScopeID
-		var (
-			snapEpoch int64
-			enabled   bool
-			resetBusy bool
-		)
-		if err := s.d.DB.Read(ctx, func(rctx context.Context, sn store.Snapshot) error {
-			snapEpoch, enabled, resetBusy = 0, false, false
-			v2 := s.d.BindRead(sn)
-			var err error
-			if enabled, err = v2.SettingsEnabled(rctx, o); err != nil || !enabled {
+		usedAt := s.d.Clock.Now()
+		tctx, cancel := kernel.ClockTimeout(context.WithoutCancel(ctx), s.d.Clock, onReadTouchTimeout)
+		defer cancel()
+		if err := s.d.DB.InTx(tctx, func(txCtx context.Context, tx store.Tx) error {
+			r := s.d.Bind(tx)
+			on, err := r.V2.SettingsEnabled(txCtx, o)
+			if err != nil || !on {
 				return err
 			}
-			if snapEpoch, err = v2.GetResetEpoch(o, scope); err != nil {
+			if busy, err := s.resetBusy(txCtx, tx, o); err != nil || busy {
 				return err
 			}
-			resetBusy, err = s.resetBusyAt(rctx, sn, o)
-			return err
+			return r.V2.TouchCardUsed(o, domain.DefaultScopeID, rel, usedAt, usedAt)
 		}); err != nil {
-			s.d.Log.WarnContext(ctx, "memory: snapshot epoch before card read", "owner", o, "path", rel, "err", err)
-			return nil
-		}
-		if !enabled || resetBusy {
-			return nil
-		}
-		startedAt := ev.StartedAt
-		if startedAt.IsZero() && s.d.Clock != nil {
-			startedAt = s.d.Clock.Now()
-		}
-		return func(fctx context.Context, fileMtime time.Time) {
-			tctx, cleanup := withClockTimeout(context.WithoutCancel(fctx), s.d.Clock, beginReadFinishTimeout)
-			defer cleanup()
-			if err := s.d.DB.InTx(tctx, func(txCtx context.Context, tx store.Tx) error {
-				r := s.d.Bind(tx)
-				if err := r.V2.LockScope(o, scope); err != nil {
-					return err
-				}
-				epoch, err := r.V2.GetResetEpoch(o, scope)
-				if err != nil || epoch != snapEpoch {
-					return err
-				}
-				if busy, err := s.resetBusy(txCtx, tx, o); err != nil || busy {
-					return err
-				}
-				on, err := r.V2.SettingsEnabled(txCtx, o)
-				if err != nil || !on {
-					return err
-				}
-				createdAt := domain.InitCreatedAt(startedAt, fileMtime)
-				return r.V2.TouchCardUsed(o, scope, rel, startedAt, createdAt)
-			}); err != nil {
-				s.d.Log.WarnContext(fctx, "memory: touch card last_used_at", "owner", o, "path", rel, "err", err)
-			}
+			s.d.Log.WarnContext(ctx, "memory: touch card last_used_at", "owner", o, "path", rel, "err", err)
 		}
 	}
 }
@@ -322,25 +278,4 @@ func canonicalCardRelPath(rel string, foldCase bool) (string, bool) {
 		return "", false
 	}
 	return norm, true
-}
-
-func withClockTimeout(ctx context.Context, clk kernel.Clock, d time.Duration) (context.Context, func()) {
-	if clk == nil || d <= 0 {
-		return ctx, func() {}
-	}
-	tctx, cancel := context.WithCancel(ctx)
-	timer := clk.NewTimer(d)
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-timer.C():
-			cancel()
-		case <-done:
-		}
-	}()
-	return tctx, func() {
-		close(done)
-		timer.Stop()
-		cancel()
-	}
 }

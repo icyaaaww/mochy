@@ -46,5 +46,14 @@ ON CONFLICT (owner, scope_id, rel_path) DO NOTHING`,
 	if !changed {
 		return nil
 	}
-	return s.SaveSummaryBaselines(o, sc, expectedEpoch, tokens, summaries)
+	if tokens == nil {
+		tokens = map[string]string{}
+	}
+	if summaries == nil {
+		summaries = map[string]string{}
+	}
+	return s.SaveSummaryState(o, sc, expectedEpoch, domain.SummaryStatePatch{
+		Tokens:    tokens,
+		Summaries: summaries,
+	})
 }

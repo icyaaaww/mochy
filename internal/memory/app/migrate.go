@@ -22,9 +22,6 @@ const (
 	// completed for this scope so Maintain/Refresh hot paths perform zero
 	// legacy table reads.
 	legacyCheckedKey = "sys:legacy_checked"
-	// modelSeededKey marks that one-shot upgrade seeding of memory_settings.model
-	// from historical memory_state.last_tool_model has run (regardless of epoch).
-	modelSeededKey = "sys:model_seeded"
 	// disabledForksCheckedKey marks that one-shot physical-parent disabled-branch
 	// cursor closure has run (regardless of epoch, since memory_threads persists
 	// across Reset).
@@ -77,30 +74,23 @@ func physicalAncestors(ctx context.Context, br convapp.BranchRepo, tree kernel.T
 	return out, nil
 }
 
-// ensureLegacyMigrated runs three one-shot upgrade gates so hot paths perform
+// ensureLegacyMigrated runs two one-shot upgrade gates so hot paths perform
 // zero legacy table reads:
-//  1. One-shot model seeding (both epoch == 0 and epoch > 0): if
-//     memory_settings.model is unset and historical last_tool_model is non-empty,
-//     copy it once so upgrading desktop users without custom presets keep running.
-//  2. One-shot physical-parent disabled-branch cursor closure (both epoch == 0
+//  1. One-shot physical-parent disabled-branch cursor closure (both epoch == 0
 //     and epoch > 0, and after Restore): close any open cursor whose physical
 //     conv_branches.parent ancestor is disabled in memory_threads.
-//  3. Legacy file / stage-1 output migration (only on epoch == 0 or explicit
+//  2. Legacy file / stage-1 output migration (only on epoch == 0 or explicit
 //     Restore; skipped on epoch > 0 without restorePendingKey so Reset stays clean).
 func (s *Service) ensureLegacyMigrated(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) error {
 	var (
 		done            bool
-		modelSeeded     bool
 		disabledChecked bool
 		restorePending  bool
 	)
 	if err := s.tx.do(ctx, func(r Repos) error {
-		done, modelSeeded, disabledChecked, restorePending = false, false, false, false
+		done, disabledChecked, restorePending = false, false, false
 		var err error
 		if done, err = r.V2.Migrated(o, scopeID, legacyCheckedKey); err != nil {
-			return err
-		}
-		if modelSeeded, err = r.V2.Migrated(o, scopeID, modelSeededKey); err != nil {
 			return err
 		}
 		if disabledChecked, err = r.V2.Migrated(o, scopeID, disabledForksCheckedKey); err != nil {
@@ -111,15 +101,16 @@ func (s *Service) ensureLegacyMigrated(ctx context.Context, o kernel.OwnerID, sc
 	}); err != nil {
 		return err
 	}
-	if !modelSeeded {
-		if err := s.seedLegacyModelOnce(ctx, o, scopeID, expectedEpoch); err != nil {
-			return err
-		}
-	}
+	var (
+		legacyThreads []Thread
+		threadsLoaded bool
+	)
 	if !disabledChecked || restorePending {
-		if err := s.closeDisabledPhysicalForks(ctx, o, scopeID, expectedEpoch); err != nil {
+		var err error
+		if legacyThreads, err = s.closeDisabledPhysicalForks(ctx, o, scopeID, expectedEpoch, true); err != nil {
 			return err
 		}
+		threadsLoaded = true
 	}
 	if done && !restorePending {
 		return nil
@@ -136,48 +127,21 @@ func (s *Service) ensureLegacyMigrated(ctx context.Context, o kernel.OwnerID, sc
 			return err
 		})
 	}
-	return s.migrateLegacy(ctx, o, scopeID, expectedEpoch, restorePending)
+	return s.migrateLegacy(ctx, o, scopeID, expectedEpoch, restorePending, legacyThreads, threadsLoaded)
 }
 
-func (s *Service) seedLegacyModelOnce(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) error {
-	return s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(txCtx context.Context, _ store.Tx, r Repos, _ domain.MemoryState) error {
-		if seeded, err := r.V2.Migrated(o, scopeID, modelSeededKey); err != nil || seeded {
-			return err
-		}
-		set, ver, err := r.Settings.Get(txCtx, o)
-		if err != nil {
-			return err
-		}
-		if set.Model() == "" {
-			legacyModel, err := r.V2.GetLegacyLastToolModel(o, scopeID)
-			if err != nil {
-				return err
-			}
-			if legacyModel != "" {
-				if next, changed := set.SetModel(legacyModel); changed {
-					if err := r.Settings.Save(txCtx, next, ver); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		_, err = r.V2.MarkMigrated(o, scopeID, modelSeededKey, s.d.Clock.Now())
-		return err
-	})
-}
-
-func (s *Service) closeDisabledPhysicalForks(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) error {
+func (s *Service) closeDisabledPhysicalForks(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64, markChecked bool) ([]Thread, error) {
 	var (
 		legacyThreads []Thread
 		openCursors   []kernel.BranchID
+		hasDisabled   bool
 	)
 	if err := s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(_ context.Context, _ store.Tx, r Repos, _ domain.MemoryState) error {
-		legacyThreads, openCursors = nil, nil
+		legacyThreads, openCursors, hasDisabled = nil, nil, false
 		var err error
 		if legacyThreads, err = r.State.ListLegacyThreads(o); err != nil {
 			return err
 		}
-		hasDisabled := false
 		for _, th := range legacyThreads {
 			if legacyClosed(th) {
 				hasDisabled = true
@@ -187,22 +151,24 @@ func (s *Service) closeDisabledPhysicalForks(ctx context.Context, o kernel.Owner
 			}
 		}
 		if !hasDisabled {
-			_, err = r.V2.MarkMigrated(o, scopeID, disabledForksCheckedKey, s.d.Clock.Now())
+			if markChecked {
+				_, err = r.V2.MarkMigrated(o, scopeID, disabledForksCheckedKey, s.d.Clock.Now())
+			}
 			return err
 		}
 		openCursors, err = r.V2.ListOpenCursors(o, scopeID)
 		return err
 	}); err != nil {
-		return err
+		return nil, err
+	}
+	if !hasDisabled {
+		return legacyThreads, nil
 	}
 	disabledBranches := map[kernel.BranchID]bool{}
 	for _, th := range legacyThreads {
 		if legacyClosed(th) {
 			disabledBranches[th.Branch] = true
 		}
-	}
-	if len(disabledBranches) == 0 {
-		return nil
 	}
 	var toClose []kernel.BranchID
 	if len(openCursors) > 0 && s.d.Conv != nil {
@@ -242,18 +208,27 @@ func (s *Service) closeDisabledPhysicalForks(ctx context.Context, o kernel.Owner
 			}
 			return nil
 		}); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(_ context.Context, _ store.Tx, r Repos, _ domain.MemoryState) error {
+	if len(toClose) == 0 && !markChecked {
+		return legacyThreads, nil
+	}
+	if err := s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(_ context.Context, _ store.Tx, r Repos, _ domain.MemoryState) error {
 		for _, b := range toClose {
 			if _, err := r.V2.MarkCursorClosed(o, scopeID, b); err != nil {
 				return err
 			}
 		}
-		_, err := r.V2.MarkMigrated(o, scopeID, disabledForksCheckedKey, s.d.Clock.Now())
-		return err
-	})
+		if markChecked {
+			_, err := r.V2.MarkMigrated(o, scopeID, disabledForksCheckedKey, s.d.Clock.Now())
+			return err
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return legacyThreads, nil
 }
 
 // MigrateLegacy idempotently migrates legacy memory files (memory_summary.md,
@@ -269,103 +244,24 @@ func (s *Service) MigrateLegacy(ctx context.Context, o kernel.OwnerID, scopeID s
 	}); err != nil {
 		return err
 	}
-	return s.migrateLegacy(ctx, o, scopeID, expectedEpoch, restorePending)
+	return s.migrateLegacy(ctx, o, scopeID, expectedEpoch, restorePending, nil, false)
 }
 
-func (s *Service) migrateLegacy(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64, startedWithRestore bool) error {
-	var (
-		legacyOutputs []domain.Stage1Output
-		legacyThreads []Thread
-		openCursors   []kernel.BranchID
-	)
-	if err := s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(_ context.Context, _ store.Tx, r Repos, _ domain.MemoryState) error {
-		legacyOutputs, legacyThreads, openCursors = nil, nil, nil
+func (s *Service) migrateLegacy(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64, startedWithRestore bool, legacyThreads []Thread, threadsLoaded bool) error {
+	if !threadsLoaded {
 		var err error
-		if legacyOutputs, err = r.State.ListLegacyOutputs(o); err != nil {
+		if legacyThreads, err = s.closeDisabledPhysicalForks(ctx, o, scopeID, expectedEpoch, false); err != nil {
 			return err
 		}
-		if legacyThreads, err = r.State.ListLegacyThreads(o); err != nil {
-			return err
-		}
-		hasDisabled := false
-		for _, th := range legacyThreads {
-			if legacyClosed(th) {
-				hasDisabled = true
-				if _, err := r.V2.MarkCursorClosed(o, scopeID, th.Branch); err != nil {
-					return err
-				}
-			}
-		}
-		if hasDisabled {
-			openCursors, err = r.V2.ListOpenCursors(o, scopeID)
-			return err
-		}
-		return nil
+	}
+	var legacyOutputs []domain.Stage1Output
+	if err := s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(_ context.Context, _ store.Tx, r Repos, _ domain.MemoryState) error {
+		legacyOutputs = nil
+		var err error
+		legacyOutputs, err = r.State.ListLegacyOutputs(o)
+		return err
 	}); err != nil {
 		return err
-	}
-
-	disabledBranches := map[kernel.BranchID]bool{}
-	for _, th := range legacyThreads {
-		if legacyClosed(th) {
-			disabledBranches[th.Branch] = true
-		}
-	}
-	// Sparse fork migration: walk physical conv_branches.parent chains (plus
-	// timeline segments) for any still-open cursor and persist closed=true when
-	// any ancestor is legacy-disabled.
-	if len(disabledBranches) > 0 && len(openCursors) > 0 && s.d.Conv != nil {
-		var toClose []kernel.BranchID
-		if err := s.d.Conv.View(ctx, func(vctx context.Context, r convapp.Reads) error {
-			toClose = nil
-			treeCache := map[kernel.TreeID]convdomain.TreeMap{}
-			for _, b := range openCursors {
-				v, err := r.Branches().WriteView(vctx, b)
-				if isGone(err) {
-					continue
-				}
-				if err != nil {
-					return err
-				}
-				ancestors, err := physicalAncestors(vctx, r.Branches(), v.Tree, b, treeCache)
-				if err != nil {
-					return err
-				}
-				closed := false
-				for _, anc := range ancestors {
-					if disabledBranches[anc] {
-						closed = true
-						break
-					}
-				}
-				if !closed {
-					for _, seg := range v.Path {
-						if disabledBranches[seg.Branch] {
-							closed = true
-							break
-						}
-					}
-				}
-				if closed {
-					toClose = append(toClose, b)
-				}
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		if len(toClose) > 0 {
-			if err := s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(_ context.Context, _ store.Tx, r Repos, _ domain.MemoryState) error {
-				for _, b := range toClose {
-					if _, err := r.V2.MarkCursorClosed(o, scopeID, b); err != nil {
-						return err
-					}
-				}
-				return nil
-			}); err != nil {
-				return err
-			}
-		}
 	}
 
 	branchOf := make(map[string]kernel.BranchID, len(legacyThreads))

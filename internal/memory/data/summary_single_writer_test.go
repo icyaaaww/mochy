@@ -492,9 +492,10 @@ func TestLegacyInlineSummaryUpgradeZeroLoss(t *testing.T) {
 		_, sTok, err := f.clouds.Read(f.ctx(), f.owner, secPath)
 		must(t, "read section", err)
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			return r.V2.SaveSummaryBaselines(f.owner, domain.DefaultScopeID, 0,
-				map[string]string{domain.GlobalSummaryRelPath: gTok, secPath: sTok},
-				map[string]string{domain.GlobalSummaryRelPath: legacyGlobal, secPath: legacySec})
+			return r.V2.SaveSummaryState(f.owner, domain.DefaultScopeID, 0, domain.SummaryStatePatch{
+				Tokens:    map[string]string{domain.GlobalSummaryRelPath: gTok, secPath: sTok},
+				Summaries: map[string]string{domain.GlobalSummaryRelPath: legacyGlobal, secPath: legacySec},
+			})
 		})
 
 		// First refresh on rolling upgrade must NOT overwrite N-1 inline prose.
@@ -541,7 +542,10 @@ func TestLegacyInlineSummaryUpgradeZeroLoss(t *testing.T) {
 		tokens := map[string]string{domain.GlobalSummaryRelPath: rbTok, secPath: st.LastTokens[secPath]}
 		sums := map[string]string{domain.GlobalSummaryRelPath: rollbackGlobal, secPath: st.LastGeneratedSummaries[secPath]}
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			return r.V2.SaveSummaryBaselines(f.owner, domain.DefaultScopeID, st.ResetEpoch, tokens, sums)
+			return r.V2.SaveSummaryState(f.owner, domain.DefaultScopeID, st.ResetEpoch, domain.SummaryStatePatch{
+				Tokens:    tokens,
+				Summaries: sums,
+			})
 		})
 		refreshAll(f)
 		if got := editSummary(f, domain.GlobalSummaryRelPath); got != rollbackGlobal {
@@ -646,8 +650,8 @@ func TestManualEditWholeFileBudgetLeavesOverflowUnhanded(t *testing.T) {
 		if len(diffs) != 1 {
 			t.Fatalf("expected 1 prompt diff fitting 24KB budget, got %d diffs", len(diffs))
 		}
-		if h1, ok := handed[s1Path]; !ok || !h1.Complete() {
-			t.Fatalf("expected s1 handed complete in pass 1, got %+v", handed)
+		if h1, ok := handed[s1Path]; !ok || h1.ObservedToken == "" {
+			t.Fatalf("expected s1 handed in pass 1, got %+v", handed)
 		}
 		if _, ok := handed[s2Path]; ok {
 			t.Fatalf("overflowing s2 must NOT be placed in handed, got %+v", handed[s2Path])
@@ -659,8 +663,8 @@ func TestManualEditWholeFileBudgetLeavesOverflowUnhanded(t *testing.T) {
 		if len(diffs2) != 1 || len(handed2) != 1 {
 			t.Fatalf("pass 2 expected s2 diff, got %d diffs and %d handed", len(diffs2), len(handed2))
 		}
-		if h2, ok := handed2[s2Path]; !ok || !h2.Complete() {
-			t.Fatalf("pass 2 expected s2 handed complete, got %+v", handed2)
+		if h2, ok := handed2[s2Path]; !ok || h2.ObservedToken == "" {
+			t.Fatalf("pass 2 expected s2 handed, got %+v", handed2)
 		}
 		editCompleteHandedPass(f, handed2)
 
@@ -670,8 +674,8 @@ func TestManualEditWholeFileBudgetLeavesOverflowUnhanded(t *testing.T) {
 		f.putFile(s1Path, []byte(nonASCIINote+editSummary(f, s1Path)))
 		f.putFile(s2Path, []byte(nonASCIINote+editSummary(f, s2Path)))
 		mbDiffs, mbHanded := editAbsorbWithHanded(f)
-		if len(mbDiffs) != 1 || !mbHanded[s1Path].Complete() {
-			t.Fatalf("multi-byte overflow: expected s1 complete, got %d diffs / %+v", len(mbDiffs), mbHanded)
+		if len(mbDiffs) != 1 || mbHanded[s1Path].ObservedToken == "" {
+			t.Fatalf("multi-byte overflow: expected s1 handed, got %d diffs / %+v", len(mbDiffs), mbHanded)
 		}
 		if _, ok := mbHanded[s2Path]; ok {
 			t.Fatalf("multi-byte overflow: overflowing s2 must NOT be in handed, got %+v", mbHanded[s2Path])

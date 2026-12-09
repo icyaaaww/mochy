@@ -539,14 +539,13 @@ func TestReadSessionSeqRangeChronologicalRedactionAndPagination(t *testing.T) {
 		bigBr := bigRows[0].Branch
 		// 3a. Lossless nextCursor pagination across oversized 42KB CJK item + 19 normal items.
 		var (
-			seenUnique     []int64
-			seenSet        = map[int64]bool{}
-			rebuiltCJK     strings.Builder
-			sawMidItemNil  bool
-			sawWholeSeqPtr bool
-			curTok         string
-			curFrom        = int64(2)
-			pages          = 0
+			seenUnique      []int64
+			seenSet         = map[int64]bool{}
+			sawTruncatedCJK bool
+			sawWholeSeqPtr  bool
+			curTok          string
+			curFrom         = int64(2)
+			pages           = 0
 		)
 		for {
 			pages++
@@ -573,8 +572,8 @@ func TestReadSessionSeqRangeChronologicalRedactionAndPagination(t *testing.T) {
 			}
 			for _, m := range p["items"].([]map[string]any) {
 				seq := m["seq"].(int64)
-				if seq == 2 {
-					rebuiltCJK.WriteString(m["text"].(string))
+				if seq == 2 && m["textTruncated"] == true && strings.HasPrefix(m["text"].(string), "HUGE_CJK ") {
+					sawTruncatedCJK = true
 				}
 				if !seenSet[seq] {
 					seenSet[seq] = true
@@ -587,21 +586,13 @@ func TestReadSessionSeqRangeChronologicalRedactionAndPagination(t *testing.T) {
 			if nextCur == nil {
 				break
 			}
-			if pages == 1 {
-				if nextFrom != nil {
-					t.Fatalf("mid-item split on 42KB CJK must set nextFromSeq=nil, got %d", *nextFrom)
-				}
-				sawMidItemNil = true
-			} else if nextFrom != nil {
+			if nextFrom != nil {
 				sawWholeSeqPtr = true
 			}
 			curTok = *nextCur
 		}
-		if pages < 4 || !sawMidItemNil || !sawWholeSeqPtr {
-			t.Fatalf("expected multi-page pagination with mid-item nil and whole-seq nextFromSeq, got pages=%d midNil=%v wholePtr=%v", pages, sawMidItemNil, sawWholeSeqPtr)
-		}
-		if rebuiltCJK.String() != "HUGE_CJK "+strings.Repeat("中", 14000) {
-			t.Fatalf("rebuilt 42KB CJK length = %d, want exact lossless match", rebuiltCJK.Len())
+		if pages < 2 || !sawTruncatedCJK || !sawWholeSeqPtr {
+			t.Fatalf("expected seq-level pagination with truncated CJK and whole-seq nextFromSeq, got pages=%d trunc=%v wholePtr=%v", pages, sawTruncatedCJK, sawWholeSeqPtr)
 		}
 		if len(seenUnique) != 20 {
 			t.Fatalf("paginated read saw %d unique seqs, want 20 (seqs=%v)", len(seenUnique), seenUnique)

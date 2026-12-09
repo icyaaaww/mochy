@@ -198,8 +198,10 @@ func (s *Service) onForegroundEnded(ctx context.Context, tx store.Tx, e rundomai
 		return err
 	}
 	firstEnable := !found || prevState.EnabledAt == nil
-	if _, err := repos.V2.EnsureEnabledAt(e.Owner, scope, now); err != nil {
-		return err
+	if firstEnable {
+		if _, err := repos.V2.EnsureEnabledAt(e.Owner, scope, now); err != nil {
+			return err
+		}
 	}
 	if err := s.ensureCursorIn(ctx, tx, repos, e.Owner, scope, e.Branch); err != nil {
 		return err
@@ -236,7 +238,7 @@ func (s *Service) onForegroundEnded(ctx context.Context, tx store.Tx, e rundomai
 		return s.enqueueMaintainTx(ctx, tx, e.Owner, scope, prevState.ResetEpoch, later(*minDue, *prevState.BackoffUntil))
 	}
 	if !minDue.After(now) {
-		live, err := s.hasLiveWorkTx(ctx, tx, KindMaintain, maintainKey(e.Owner, scope))
+		live, err := s.hasLiveWorkAt(ctx, tx, KindMaintain, maintainKey(e.Owner, scope))
 		if err != nil || live {
 			return err
 		}
@@ -282,10 +284,8 @@ func (s *Service) onMaintenanceEndedLocked(ctx context.Context, tx store.Tx, rep
 		if _, err := repos.V2.ReleaseActiveRun(e.Owner, scope, e.Run, now); err != nil {
 			return err
 		}
-		var morePages bool
 		if e.Succeeded {
-			var err error
-			if morePages, err = adoptHandedEditsIn(repos.V2, e.Owner, scope, st); err != nil {
+			if err := adoptHandedEditsIn(repos.V2, e.Owner, scope, st); err != nil {
 				return err
 			}
 		}
@@ -301,12 +301,7 @@ func (s *Service) onMaintenanceEndedLocked(ctx context.Context, tx store.Tx, rep
 			t := *minDue
 			next = &t
 		}
-		if e.Succeeded {
-			if morePages && (next == nil || now.Before(*next)) {
-				t := now
-				next = &t
-			}
-		} else {
+		if !e.Succeeded {
 			backoffAt := now.Add(domain.ComputeBackoff(st.FailCount + 1))
 			if next != nil {
 				t := later(*next, backoffAt)
@@ -329,23 +324,20 @@ func (s *Service) onMaintenanceEndedLocked(ctx context.Context, tx store.Tx, rep
 
 func hasPendingManualEdits(st domain.MemoryState, run kernel.RunID) bool {
 	for _, h := range st.HandedEdits {
-		if !h.Adopted && (h.RunID == run || (h.TotalBytes > 0 && h.DeliveredBytes < h.TotalBytes)) {
+		if h.RunID == run {
 			return true
 		}
 	}
 	return false
 }
 
-// adoptHandedEditsIn promotes PendingDeliveredBytes -> DeliveredBytes for each
-// handed owner edit on the succeeded holder run inside RunEnded's Tx (zero file
-// I/O). Once full delivery is proved (Complete), it advances the stored summary
-// token and baseline (inline ObservedText, or empty text + AdoptedRef for >256
-// KiB summaries) and records an Adopted marker until KindRefresh publishes the
-// replacement card-only render. Returns morePages=true when at least one manual
-// edit still has undelivered bytes so KindMaintain is scheduled immediately.
-func adoptHandedEditsIn(v2 V2Repo, o kernel.OwnerID, scope string, st domain.MemoryState) (bool, error) {
+// adoptHandedEditsIn advances the stored summary token and baseline for each
+// manual edit handed to the succeeded holder run inside RunEnded's Tx (zero
+// file I/O) and records an Adopted marker until KindRefresh publishes the
+// replacement card-only render.
+func adoptHandedEditsIn(v2 V2Repo, o kernel.OwnerID, scope string, st domain.MemoryState) error {
 	if len(st.HandedEdits) == 0 {
-		return false, nil
+		return nil
 	}
 	tokens := maps.Clone(st.LastTokens)
 	if tokens == nil {
@@ -357,62 +349,48 @@ func adoptHandedEditsIn(v2 V2Repo, o kernel.OwnerID, scope string, st domain.Mem
 	}
 	nextHanded := make(map[string]domain.HandedEdit, len(st.HandedEdits))
 	changed := false
-	morePages := false
 	for _, p := range slices.Sorted(maps.Keys(st.HandedEdits)) {
 		h := st.HandedEdits[p]
-		wasActive := h.RunID == st.ActiveRunID
-		if wasActive {
-			h.RunID = ""
-		}
-		if !h.Adopted && wasActive && tokens[p] == h.BaseToken {
-			if h.PendingDeliveredBytes > h.DeliveredBytes {
-				h.DeliveredBytes = h.PendingDeliveredBytes
-				changed = true
-			}
-			h.PendingDeliveredBytes = 0
-			if h.Complete() {
-				tokens[p] = h.ObservedToken
-				if h.ObservedRef != "" {
-					if h.ObservedPrefix != "" {
-						summaries[p] = h.ObservedPrefix
-					} else {
-						summaries[p] = domain.AdoptedRefBaselineMarker
+		if h.RunID == st.ActiveRunID {
+			if h.LegacyIncomplete() {
+				// Incomplete N-1 multi-page or snapshot-only handoff: keep
+				// baseline unchanged so the next Maintain cleanly redelivers
+				// the diff, preserving any prior adopted baseline marker.
+				if adoptedTok := h.EffectiveAdoptedToken(); adoptedTok != "" && adoptedTok == tokens[p] {
+					nextHanded[p] = domain.HandedEdit{
+						BaseToken:     adoptedTok,
+						ObservedToken: adoptedTok,
+						Adopted:       true,
+						AdoptedToken:  adoptedTok,
 					}
-				} else {
-					summaries[p] = h.ObservedText
 				}
-				retired := append([]string(nil), h.RetiredRefs...)
-				if old := h.EffectiveAdoptedRef(); old != "" && old != h.ObservedRef && !slices.Contains(retired, old) {
-					retired = append(retired, old)
-				}
-				if h.RevertFromRef != "" && h.RevertFromRef != h.ObservedRef && !slices.Contains(retired, h.RevertFromRef) {
-					retired = append(retired, h.RevertFromRef)
-				}
+				continue
+			}
+			if tokens[p] == h.BaseToken {
+				tokens[p] = h.ObservedToken
+				summaries[p] = h.ObservedText
 				nextHanded[p] = domain.HandedEdit{
+					BaseToken:     h.ObservedToken,
 					ObservedToken: h.ObservedToken,
 					Adopted:       true,
 					AdoptedToken:  h.ObservedToken,
-					AdoptedRef:    h.ObservedRef,
-					RetiredRefs:   retired,
 				}
 				changed = true
-				continue
 			}
-			if h.TotalBytes > 0 && h.DeliveredBytes < h.TotalBytes {
-				morePages = true
-			}
-		} else {
-			h.PendingDeliveredBytes = 0
-			if !h.Adopted && h.TotalBytes > 0 && h.DeliveredBytes < h.TotalBytes {
-				morePages = true
-			}
+			continue
 		}
-		nextHanded[p] = h
+		if h.RunID == "" && h.EffectiveAdoptedToken() != "" {
+			nextHanded[p] = h
+		}
 	}
 	if !changed {
-		return morePages, nil
+		return nil
 	}
-	return morePages, v2.AdoptHandedEdits(o, scope, st.ResetEpoch, tokens, summaries, nextHanded)
+	return v2.SaveSummaryState(o, scope, st.ResetEpoch, domain.SummaryStatePatch{
+		Tokens:    tokens,
+		Summaries: summaries,
+		Handed:    nextHanded,
+	})
 }
 
 // commitIncrement advances the slot's source cursor to its target, due again

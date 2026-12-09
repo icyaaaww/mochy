@@ -131,7 +131,7 @@ func (d *deps) uploadFile(w http.ResponseWriter, r *http.Request) {
 	}
 	target, err := filesdomain.ParsePath(rel)
 	if err == nil {
-		_, err = d.space.Put(r.Context(), p.Owner, target, data, ct)
+		_, err = d.space.Put(r.Context(), p.Owner, target, data, ct, nil)
 	}
 	if errors.Is(err, filesdomain.ErrTooLarge) {
 		fail(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("file too large: max %d bytes", d.maxSize))
@@ -176,7 +176,7 @@ func (d *deps) deleteFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	err := d.space.Delete(r.Context(), p.Owner, fp)
+	err := d.space.Delete(r.Context(), p.Owner, fp, nil)
 	switch {
 	case errors.Is(err, filesdomain.ErrNotFound):
 		fail(w, http.StatusNotFound, "file not found")

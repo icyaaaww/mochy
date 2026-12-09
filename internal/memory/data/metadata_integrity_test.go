@@ -40,8 +40,8 @@ func TestSelectActiveCardsClampsFutureTimestamps(t *testing.T) {
 		},
 	}
 	stats := map[string]domain.CardStats{
-		"global/cards/future-old.md":  {ReadCount: 0, CitedCount: 0, CreatedAt: old},
-		"global/cards/real-recent.md": {ReadCount: 0, CitedCount: 0, CreatedAt: recent},
+		"global/cards/future-old.md":  {CreatedAt: old},
+		"global/cards/real-recent.md": {CreatedAt: recent},
 	}
 
 	got := domain.SelectActiveCards(cards, stats, now, 1)
@@ -75,6 +75,7 @@ func TestSummaryDenyWriteAndLenientCardRead(t *testing.T) {
 			".agents/memories/sections/new/summary.md",
 			".agents/memories/sections/global/summary.md",
 			".agents/memories/sections/Work/Summary.MD",
+			".agents/memories/_internal/manual-edits/global/snap.md",
 		}
 		for _, p := range []*toolrt.PathPolicy{pol, fgPol} {
 			for _, sumPath := range deniedCloud {
@@ -152,8 +153,8 @@ func TestPostRunCompatEnqueuesRefreshWithoutHistoryScan(t *testing.T) {
 		if _, ok := l.claim(app.KindRefresh); !ok {
 			t.Fatal("PostRun compat handler did not enqueue KindRefresh")
 		}
-		if st, found := cardStatsOf(l.fx, "global/cards/editor.md"); found && st.CitedCount != 0 {
-			t.Fatalf("PostRun unexpectedly wrote cited_count: %+v", st)
+		if st, found := cardStatsOf(l.fx, "global/cards/editor.md"); found {
+			t.Fatalf("PostRun unexpectedly wrote card stats: %+v", st)
 		}
 	})
 }

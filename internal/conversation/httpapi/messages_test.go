@@ -367,7 +367,7 @@ func TestMessagesImageSigningAndInlineFallback(t *testing.T) {
 
 			// Nil files handler degrades cleanly without panicking.
 			noFiles := http.NewServeMux()
-			httpapi.Register(noFiles, f.svc, f.deps, httpapi.Config{})
+			httpapi.Register(noFiles, f.svc, f.deps, httpapi.Config{Branches: allowAllBranches()})
 			req := httptest.NewRequest(http.MethodGet, "/branches/b-inl/messages", nil)
 			req = req.WithContext(withPrincipal(req.Context(), "o1"))
 			nfRec := httptest.NewRecorder()
@@ -410,6 +410,7 @@ func TestMessagesImageSigningAndInlineFallback(t *testing.T) {
 				Files:          f.keys,
 				Imports:        f.imp,
 				Registry:       f.reg,
+				Branches:       allowAllBranches(),
 				Clock:          f.clock,
 				Log:            slog.New(slog.DiscardHandler),
 				MaxInlineBytes: 12,

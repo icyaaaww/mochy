@@ -64,7 +64,7 @@ func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, 
 		})...)
 	}
 	tools = append(tools, toolsapp.NewWebTools(s.Web)...)
-	reads := runapp.SessionReads{DB: s.DB, Exec: s.Exec, Inbox: s.InboxSvc, Activity: actapp.NewGetSessions(s.Activity.SessionEntries), Conversation: s.Conv}
+	reads := s.sessionReads()
 	tools = append(tools, delegatetool.ListSessions{Reads: reads}, delegatetool.ReadSession{Reads: reads}, inboxtool.AskUser{Policy: askPolicy(plan.Timings())}, s.AgentCfg.skillTool(),
 		delegatetool.New(runapp.NewDelegations(s.Runs, s.Conv)), delegatetool.SendMessage{})
 	tools = append(tools, toolsapp.EnvTools(env)...)
@@ -79,6 +79,16 @@ func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, 
 	tools = append(tools, monitortool.Tools(s.Monitor)...)
 	s.Tools, err = toolsapp.RegisterTools(ctx, toolsapp.Deps{Clock: s.Clock, Worlds: s.Worlds, YieldAfter: toolsdomain.ExecYieldDefault}, tools)
 	return err
+}
+
+func (s *stack) sessionReads() runapp.SessionReads {
+	return runapp.SessionReads{
+		DB:           s.DB,
+		Exec:         s.Exec,
+		Inbox:        s.InboxSvc,
+		Activity:     actapp.NewGetSessions(s.Activity.SessionEntries),
+		Conversation: s.Conv,
+	}
 }
 
 // buildDriver is run's loop Driver on the lower services and its writes

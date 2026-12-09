@@ -7,9 +7,11 @@ import (
 	"sync"
 	"time"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
 	"github.com/mochyai/mochy/internal/environment/app"
 	"github.com/mochyai/mochy/internal/environment/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 // errNotFound stands in for store.ErrNotFound, which host passes as
@@ -104,8 +106,17 @@ func machineOf(i domain.MachineInfo) *machinedomain.Machine {
 
 var t0 = time.Date(2026, 10, 30, 9, 0, 0, 0, time.UTC)
 
+type allowAllReadDB struct{ store.DB }
+
+func (allowAllReadDB) Read(ctx context.Context, fn func(context.Context, store.Snapshot) error) error {
+	return fn(ctx, nil)
+}
+
 func newRepos() (*branches, app.Repos) {
 	b := &branches{rows: map[kernel.BranchID]row{}}
 	d := &defaultsRepo{rows: map[kernel.OwnerID]kernel.MachineID{}}
-	return b, app.Repos{Branches: b, Defaults: d}
+	access := actapp.NewBranchAccess(allowAllReadDB{}, actapp.NewGetSessions(func(_ store.Snapshot, q actapp.SessionPage) ([]actapp.SessionEntry, error) {
+		return []actapp.SessionEntry{{Tree: q.Tree, Branch: q.Branch}}, nil
+	}))
+	return b, app.Repos{Branches: b, Defaults: d, Access: access}
 }

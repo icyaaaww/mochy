@@ -37,20 +37,20 @@ const valueButton = (w: VueWrapper) => w.get('button[aria-haspopup="dialog"]')
 const options = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
 const option = (text: string) => options().find((o) => o.textContent?.includes(text))
 const dialog = () => document.querySelector('[role="dialog"]')
-const NO_DEFAULT = '不选时无可用默认模型，记忆整理将暂停。'
+const NO_DEFAULT = '不选时跟随各对话最后使用的模型。'
 const WITH_DEFAULT = '不选时用默认模型（Grok 5）。'
 const VEIL = '开启记忆后可选'
 const line = (w: VueWrapper, text: string) => w.findAll('span').find((s) => s.text() === text)!
 
 describe('the memory model row', () => {
-  it('reads 默认 while no model is chosen, saying no default model is configured', async () => {
+  it('reads 默认 while no model is chosen, saying it follows each session model', async () => {
     const w = await open()
     expect(valueButton(w).text()).toBe('默认')
     expect(w.text()).toContain('记忆模型')
     expect(line(w, NO_DEFAULT).isVisible()).toBe(true)
     expect(line(w, VEIL).isVisible()).toBe(false)
     await valueButton(w).trigger('click')
-    expect(options()[0]!.textContent?.trim()).toBe('默认（未配置）')
+    expect(options()[0]!.textContent?.trim()).toBe('默认（跟随对话模型）')
   })
 
   it('names the deployment default where the server has one', async () => {

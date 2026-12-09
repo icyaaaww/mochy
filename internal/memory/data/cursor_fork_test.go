@@ -219,8 +219,8 @@ func TestPathPolicyCloudRoot(t *testing.T) {
 			{"legacy disabled", rundomain.KindUser, "b-disabled"},
 			{"continue foreground", rundomain.KindContinue, "b-cont"},
 		} {
-			if p := forkPolicy(f, tc.kind, tc.b); p == nil || len(p.AllowOnly) != 0 || p.Commit == nil || p.BeginRead == nil || len(p.DenyWrite) == 0 {
-				t.Fatalf("%s policy = %+v, want DenyWrite + Commit + BeginRead with no path restriction", tc.name, p)
+			if p := forkPolicy(f, tc.kind, tc.b); p == nil || len(p.AllowOnly) != 0 || p.Commit == nil || p.OnRead == nil || len(p.DenyWrite) == 0 {
+				t.Fatalf("%s policy = %+v, want DenyWrite + Commit + OnRead with no path restriction", tc.name, p)
 			} else {
 				forkCheck(t, p, cloud, toolrt.PathWrite, "notes/free.md", true)
 				forkCheck(t, p, cloud, toolrt.PathWrite, ".agents/memories/global/summary.md", false)
@@ -253,8 +253,8 @@ func TestPathPolicyLocalRoot(t *testing.T) {
 			forkCheck(t, jail, world, toolrt.PathRead, outside, false)
 		}
 
-		if p := forkPolicy(f, rundomain.KindUser, "b-clean"); p == nil || len(p.AllowOnly) != 0 || p.Commit == nil || p.BeginRead == nil || len(p.DenyWrite) == 0 {
-			t.Fatalf("foreground policy = %+v, want DenyWrite + Commit + BeginRead with no path restriction", p)
+		if p := forkPolicy(f, rundomain.KindUser, "b-clean"); p == nil || len(p.AllowOnly) != 0 || p.Commit == nil || p.OnRead == nil || len(p.DenyWrite) == 0 {
+			t.Fatalf("foreground policy = %+v, want DenyWrite + Commit + OnRead with no path restriction", p)
 		} else {
 			forkCheck(t, p, world, toolrt.PathWrite, other, true)
 		}

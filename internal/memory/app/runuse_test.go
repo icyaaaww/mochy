@@ -48,9 +48,8 @@ func (fakeStateRepo) ListLegacyThreads(kernel.OwnerID) ([]Thread, error) { retur
 
 type fakeV2Repo struct{}
 
-func (fakeV2Repo) LockScope(kernel.OwnerID, string) error                        { return nil }
-func (fakeV2Repo) GetResetEpoch(kernel.OwnerID, string) (int64, error)           { return 0, nil }
-func (fakeV2Repo) GetLegacyLastToolModel(kernel.OwnerID, string) (string, error) { return "", nil }
+func (fakeV2Repo) LockScope(kernel.OwnerID, string) error              { return nil }
+func (fakeV2Repo) GetResetEpoch(kernel.OwnerID, string) (int64, error) { return 0, nil }
 func (fakeV2Repo) GetState(kernel.OwnerID, string) (domain.MemoryState, bool, error) {
 	return domain.MemoryState{}, false, nil
 }
@@ -63,16 +62,7 @@ func (fakeV2Repo) TryAcquireActiveRun(kernel.OwnerID, string, kernel.RunID, doma
 func (fakeV2Repo) ReleaseActiveRun(kernel.OwnerID, string, kernel.RunID, time.Time) (bool, error) {
 	return true, nil
 }
-func (fakeV2Repo) SaveSummaryBaselines(kernel.OwnerID, string, int64, map[string]string, map[string]string) error {
-	return nil
-}
-func (fakeV2Repo) SavePendingPublish(kernel.OwnerID, string, int64, map[string]domain.PendingSummaryPublish) error {
-	return nil
-}
-func (fakeV2Repo) CommitSummaryPublish(kernel.OwnerID, string, int64, map[string]string, map[string]string, map[string]domain.PendingSummaryPublish, map[string]domain.HandedEdit) error {
-	return nil
-}
-func (fakeV2Repo) AdoptHandedEdits(kernel.OwnerID, string, int64, map[string]string, map[string]string, map[string]domain.HandedEdit) error {
+func (fakeV2Repo) SaveSummaryState(kernel.OwnerID, string, int64, domain.SummaryStatePatch) error {
 	return nil
 }
 func (fakeV2Repo) RecordRunSuccess(kernel.OwnerID, string, time.Time) error { return nil }
@@ -103,12 +93,13 @@ func (fakeV2Repo) ListOpenCursors(kernel.OwnerID, string) ([]kernel.BranchID, er
 func (fakeV2Repo) TouchCardUsed(kernel.OwnerID, string, string, time.Time, time.Time) error {
 	return nil
 }
-func (fakeV2Repo) SeedCardCreatedAt(kernel.OwnerID, string, map[string]time.Time) error { return nil }
-func (fakeV2Repo) DeleteCardStatsForPaths(kernel.OwnerID, string, []string) error       { return nil }
-func (fakeV2Repo) ListCardStats(kernel.OwnerID, string) ([]domain.CardStats, error)     { return nil, nil }
-func (fakeV2Repo) SettingsEnabled(context.Context, kernel.OwnerID) (bool, error)        { return true, nil }
-func (fakeV2Repo) MoveGlobalRows(kernel.OwnerID, string, int64) error                   { return nil }
-func (fakeV2Repo) Migrated(kernel.OwnerID, string, string) (bool, error)                { return false, nil }
+func (fakeV2Repo) DeleteCardStatsForPaths(kernel.OwnerID, string, []string, time.Time) error {
+	return nil
+}
+func (fakeV2Repo) ListCardStats(kernel.OwnerID, string) ([]domain.CardStats, error) { return nil, nil }
+func (fakeV2Repo) SettingsEnabled(context.Context, kernel.OwnerID) (bool, error)    { return true, nil }
+func (fakeV2Repo) MoveGlobalRows(kernel.OwnerID, string, int64) error               { return nil }
+func (fakeV2Repo) Migrated(kernel.OwnerID, string, string) (bool, error)            { return false, nil }
 func (fakeV2Repo) MarkMigrated(kernel.OwnerID, string, string, time.Time) (bool, error) {
 	return true, nil
 }
@@ -117,6 +108,7 @@ func (fakeV2Repo) UnmarkMigrated(kernel.OwnerID, string, string) error { return 
 var (
 	_ SettingsRepo = fakeSettingsRepo{}
 	_ StateRepo    = fakeStateRepo{}
+	_ V2ReadRepo   = fakeV2Repo{}
 	_ V2Repo       = fakeV2Repo{}
 )
 
@@ -185,23 +177,23 @@ func TestEpochContributorPreRecallAndPathPolicyGates(t *testing.T) {
 		t.Fatalf("maintenance jail rejected writing card inside memory root: %v", err)
 	}
 
-	if pol.BeginRead != nil {
-		t.Fatal("maintenance ResolvePathPolicy must not attach BeginRead")
+	if pol.OnRead != nil {
+		t.Fatal("maintenance ResolvePathPolicy must not attach OnRead")
 	}
 
 	// Foreground run has no path jail, shares DenyWrite rules, and attaches
-	// foreground Commit + BeginRead hooks; hidden non-maintenance runs skip BeginRead.
+	// foreground Commit + OnRead hooks; hidden non-maintenance runs skip OnRead.
 	fgPol, err := svc.ResolvePathPolicy(t.Context(), toolrt.PathPolicyReq{
 		Owner: "o1", Branch: "b1", SourceKind: string(agentdomain.RefBuiltin), SourceID: "builtin:agent",
 	})
-	if err != nil || fgPol == nil || len(fgPol.AllowOnly) != 0 || fgPol.Commit == nil || fgPol.BeginRead == nil || len(fgPol.DenyWrite) == 0 {
-		t.Fatalf("foreground ResolvePathPolicy = (%+v, %v), want DenyWrite + Commit + BeginRead", fgPol, err)
+	if err != nil || fgPol == nil || len(fgPol.AllowOnly) != 0 || fgPol.Commit == nil || fgPol.OnRead == nil || len(fgPol.DenyWrite) == 0 {
+		t.Fatalf("foreground ResolvePathPolicy = (%+v, %v), want DenyWrite + Commit + OnRead", fgPol, err)
 	}
 	hiddenPol, err := svc.ResolvePathPolicy(t.Context(), toolrt.PathPolicyReq{
 		Owner: "o1", Branch: "b-hid", Hidden: true, SourceKind: string(agentdomain.RefBuiltin), SourceID: "builtin:agent",
 	})
-	if err != nil || hiddenPol == nil || hiddenPol.BeginRead != nil {
-		t.Fatalf("hidden ResolvePathPolicy = (%+v, %v), want nil BeginRead", hiddenPol, err)
+	if err != nil || hiddenPol == nil || hiddenPol.OnRead != nil {
+		t.Fatalf("hidden ResolvePathPolicy = (%+v, %v), want nil OnRead", hiddenPol, err)
 	}
 	if err := fgPol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, "notes/secret.txt"); err != nil {
 		t.Fatalf("foreground policy denied non-memory write: %v", err)

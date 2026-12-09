@@ -82,7 +82,7 @@ func TestCloudSpaceBrowseSearchUploadDeleteAndDownloadURL(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.space.Put(t.Context(), "u1", uniPath, []byte("你好"), "text/plain"); err != nil {
+		if _, err := f.space.Put(t.Context(), "u1", uniPath, []byte("你好"), "text/plain", nil); err != nil {
 			t.Fatal(err)
 		}
 
@@ -243,7 +243,7 @@ func TestCloudSpaceFileContentRangesSniffingAndTokenChange(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.blobs.onOpen = func() {
-			if _, perr := f.space.Put(t.Context(), "u1", mdPath, []byte("# replaced content"), "text/markdown"); perr != nil {
+			if _, perr := f.space.Put(t.Context(), "u1", mdPath, []byte("# replaced content"), "text/markdown", nil); perr != nil {
 				t.Errorf("concurrent put failed: %v", perr)
 			}
 		}

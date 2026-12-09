@@ -10,8 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	agentapp "github.com/mochyai/mochy/internal/agent/app"
-	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	"github.com/mochyai/mochy/internal/execenv"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
@@ -35,7 +33,6 @@ type Deps struct {
 	Cloud         Cloud
 	LocalWorld    execenv.World
 	Conv          *convapp.Service
-	Agents        *agentapp.ListAgents
 	Models        *modelapp.Catalog
 	ModelDefaults *modelapp.Defaults
 	Admission     *runapp.Admission
@@ -69,10 +66,11 @@ func New(cfg domain.Config, d Deps) *Service {
 // Config is the deployment's memory configuration.
 func (s *Service) Config() domain.Config { return s.cfg }
 
-// DefaultModel is the effective fallback model for o when memory_settings.model
-// is unset: deployment DefaultMemoryModel(), else the first text-capable user
-// agent preset model, else o's deployment default agent model from
-// modelapp.Defaults. Returns "" when none is configured or text-capable.
+// DefaultModel returns the deployment-level default memory model
+// (DefaultMemoryModel()) when configured and text-capable, or "" otherwise (in
+// which case maintenance follows each conversation branch's last reply model,
+// falling back to the deployment default agent model only when a branch has no
+// usable text model).
 func (s *Service) DefaultModel(ctx context.Context, o kernel.OwnerID) (string, error) {
 	if m := s.cfg.DefaultMemoryModel(); m != "" {
 		ok, err := s.isTextToolModel(ctx, o, m)
@@ -83,25 +81,10 @@ func (s *Service) DefaultModel(ctx context.Context, o kernel.OwnerID) (string, e
 			return m, nil
 		}
 	}
-	if s.d.Agents != nil {
-		agents, err := s.d.Agents.Do(ctx, kernel.Principal{Owner: o})
-		if err != nil {
-			return "", err
-		}
-		for _, ag := range agents {
-			if ag.Ref.Kind != agentdomain.RefUser || ag.Spec.Model == "" {
-				continue
-			}
-			modelName := string(ag.Spec.Model)
-			ok, err := s.isTextToolModel(ctx, o, modelName)
-			if err != nil {
-				return "", err
-			}
-			if ok {
-				return modelName, nil
-			}
-		}
-	}
+	return "", nil
+}
+
+func (s *Service) defaultAgentModel(ctx context.Context, o kernel.OwnerID) (string, error) {
 	if s.d.ModelDefaults == nil {
 		return "", nil
 	}
@@ -279,7 +262,7 @@ func (s *Service) readStateWithReset(ctx context.Context, o kernel.OwnerID, scop
 		if rerr != nil {
 			return rerr
 		}
-		busy, rerr = s.resetBusyAt(ctx, sn, o)
+		busy, rerr = s.resetBusy(ctx, sn, o)
 		return rerr
 	})
 	return st, found, busy, err
@@ -311,33 +294,32 @@ func (s *Service) inActiveScope(ctx context.Context, o kernel.OwnerID, scopeID s
 	})
 }
 
+func (s *Service) localActivePreCheck(o kernel.OwnerID, scopeID string, expectedEpoch int64, extra func(domain.MemoryState) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		st, _, busy, err := s.readStateWithReset(ctx, o, scopeID)
+		if err != nil {
+			return err
+		}
+		if st.ResetEpoch != expectedEpoch {
+			return domain.ErrEpochMismatch
+		}
+		if busy {
+			return ErrBusy
+		}
+		if extra != nil {
+			return extra(st)
+		}
+		return nil
+	}
+}
+
 func (s *Service) writeFenced(ctx context.Context, o kernel.OwnerID, scopeID, relPath string, data []byte, expected string, expectedEpoch int64) error {
 	publish, newTok, err := s.d.Cloud.PrepareWrite(ctx, o, relPath, data, expected)
 	if err != nil {
 		return err
 	}
 	if s.d.Cloud.LocalRoot() != "" {
-		// Verify epoch and !resetBusy under LockScope before acquiring Local.mu,
-		// then re-verify both in a single read-only snapshot inside WriteIf.
-		if err := s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(context.Context, store.Tx, Repos, domain.MemoryState) error {
-			return nil
-		}); err != nil {
-			return err
-		}
-		preCheck := func(ctx context.Context) error {
-			st, _, busy, err := s.readStateWithReset(ctx, o, scopeID)
-			if err != nil {
-				return err
-			}
-			if st.ResetEpoch != expectedEpoch {
-				return domain.ErrEpochMismatch
-			}
-			if busy {
-				return ErrBusy
-			}
-			return nil
-		}
-		werr := s.d.Cloud.WriteIf(ctx, o, relPath, data, expected, preCheck)
+		werr := s.d.Cloud.WriteIf(ctx, o, relPath, data, expected, s.localActivePreCheck(o, scopeID, expectedEpoch, nil))
 		if errors.Is(werr, ErrConflict) {
 			if _, curTok, rerr := s.d.Cloud.Read(ctx, o, relPath); rerr == nil && curTok == newTok {
 				return nil

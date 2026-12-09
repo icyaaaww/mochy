@@ -290,17 +290,8 @@ func (l *Local) WriteIf(ctx context.Context, _ kernel.OwnerID, p string, data []
 
 // Write creates (when expected == "") or replaces (when expected matches the
 // current SHA-256 token) the file at p atomically under strict CAS.
-func (l *Local) Write(ctx context.Context, _ kernel.OwnerID, p string, data []byte, expected string) error {
-	rel, err := localPath(ctx, p)
-	if err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.writeRelLocked(ctx, rel, data, expected)
+func (l *Local) Write(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) error {
+	return l.WriteIf(ctx, o, p, data, expected, nil)
 }
 
 func (l *Local) writeRelLocked(ctx context.Context, rel string, data []byte, expected string) error {

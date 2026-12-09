@@ -100,7 +100,7 @@ func TestDeleteEntry(t *testing.T) {
 			{"already deleted", user, "a", v.Token, domain.ErrNotFound},
 		}
 		for _, tt := range tests {
-			if err := del.Do(f.ctx, tt.a, path(t, tt.p), tt.expected); !errors.Is(err, tt.want) {
+			if err := del.Do(f.ctx, tt.a, path(t, tt.p), tt.expected, nil); !errors.Is(err, tt.want) {
 				t.Errorf("%s: err = %v, want %v", tt.name, err, tt.want)
 			}
 		}

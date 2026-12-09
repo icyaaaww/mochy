@@ -193,7 +193,7 @@ func TestMessagesResolvedAttachmentsShareTheInlineBudget(t *testing.T) {
 			t.Helper()
 			mux := http.NewServeMux()
 			httpapi.Register(mux, a.svc, a.deps, httpapi.Config{
-				Files: a.keys, Registry: a.reg, Clock: a.clock, Log: slog.New(slog.DiscardHandler), MaxInlineBytes: budget,
+				Files: a.keys, Registry: a.reg, Branches: allowAllBranches(), Clock: a.clock, Log: slog.New(slog.DiscardHandler), MaxInlineBytes: budget,
 			})
 			req := httptest.NewRequest(http.MethodGet, "/branches/b-y/messages", nil)
 			req = req.WithContext(withPrincipal(req.Context(), "o1"))

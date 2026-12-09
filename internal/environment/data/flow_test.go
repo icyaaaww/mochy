@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
 	"github.com/mochyai/mochy/internal/environment/app"
 	environmentdata "github.com/mochyai/mochy/internal/environment/data"
 	"github.com/mochyai/mochy/internal/environment/domain"
@@ -77,7 +78,11 @@ func testApprovalMountsOnce(t *testing.T, db store.DB) {
 	must(t, "apply", apply.Do(ctx, s))
 	must(t, "apply again", apply.Do(ctx, s))
 
-	env, err := app.NewGetBranchEnv(environmentdata.New(db)).Do(ctx, kernel.Principal{Owner: owner}, "b-flow")
+	repos := environmentdata.New(db)
+	repos.Access = actapp.NewBranchAccess(db, actapp.NewGetSessions(func(_ store.Snapshot, q actapp.SessionPage) ([]actapp.SessionEntry, error) {
+		return []actapp.SessionEntry{{Tree: q.Tree, Branch: q.Branch}}, nil
+	}))
+	env, err := app.NewGetBranchEnv(repos).Do(ctx, kernel.Principal{Owner: owner}, "b-flow")
 	must(t, "get", err)
 	want := domain.BranchEnvSnapshot{Branch: "b-flow", Owner: owner, Tree: "t-flow",
 		Focus: domain.Focus{Machine: "m-flow"}, Mounts: []domain.Mount{{Machine: "m-flow", AttachedAt: t0}}}

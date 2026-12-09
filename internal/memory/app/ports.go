@@ -36,8 +36,8 @@ type Repos struct {
 // Binder returns the Repos bound to tx; memory/data's Binder is one.
 type Binder func(tx store.Tx) Repos
 
-// ReadBinder binds a read-only V2Repo to a store.Snapshot (from store.DB.Read).
-type ReadBinder func(sn store.Snapshot) V2Repo
+// ReadBinder binds a read-only V2ReadRepo to a store.Snapshot (from store.DB.Read).
+type ReadBinder func(sn store.Snapshot) V2ReadRepo
 
 type txRepos struct {
 	db store.DB
@@ -85,20 +85,21 @@ type StateRepo interface {
 	ListLegacyThreads(o kernel.OwnerID) ([]Thread, error)
 }
 
+// V2ReadRepo is the read-only subset of V2Repo safe to bind to a store.Snapshot.
+type V2ReadRepo interface {
+	GetState(o kernel.OwnerID, scopeID string) (domain.MemoryState, bool, error)
+}
+
 // V2Repo is the transactional Memory v2 lightweight state repository bound to
 // one store.Tx. memory/data.V2Store is its production implementation.
 type V2Repo interface {
+	V2ReadRepo
 	LockScope(o kernel.OwnerID, scopeID string) error
 	GetResetEpoch(o kernel.OwnerID, scopeID string) (int64, error)
-	GetLegacyLastToolModel(o kernel.OwnerID, scopeID string) (string, error)
-	GetState(o kernel.OwnerID, scopeID string) (domain.MemoryState, bool, error)
 	EnsureEnabledAt(o kernel.OwnerID, scopeID string, at time.Time) (time.Time, error)
 	TryAcquireActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, target domain.ActiveTarget, handed map[string]domain.HandedEdit, expectedEpoch int64) (bool, error)
 	ReleaseActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, at time.Time) (bool, error)
-	SaveSummaryBaselines(o kernel.OwnerID, scopeID string, expectedEpoch int64, tokens, summaries map[string]string) error
-	SavePendingPublish(o kernel.OwnerID, scopeID string, expectedEpoch int64, pending map[string]domain.PendingSummaryPublish) error
-	CommitSummaryPublish(o kernel.OwnerID, scopeID string, expectedEpoch int64, tokens, summaries map[string]string, pending map[string]domain.PendingSummaryPublish, handed map[string]domain.HandedEdit) error
-	AdoptHandedEdits(o kernel.OwnerID, scopeID string, expectedEpoch int64, tokens, summaries map[string]string, adopted map[string]domain.HandedEdit) error
+	SaveSummaryState(o kernel.OwnerID, scopeID string, expectedEpoch int64, patch domain.SummaryStatePatch) error
 	RecordRunSuccess(o kernel.OwnerID, scopeID string, at time.Time) error
 	RecordRunFailure(o kernel.OwnerID, scopeID string, backoffUntil, at time.Time) (int64, error)
 	ResetScope(o kernel.OwnerID, scopeID string) (int64, error)
@@ -111,8 +112,7 @@ type V2Repo interface {
 	ListDueCursors(o kernel.OwnerID, scopeID string, asOf time.Time, oldestFirst bool, limit int) ([]domain.Cursor, error)
 	ListOpenCursors(o kernel.OwnerID, scopeID string) ([]kernel.BranchID, error)
 	TouchCardUsed(o kernel.OwnerID, scopeID, relPath string, usedAt, createdAt time.Time) error
-	SeedCardCreatedAt(o kernel.OwnerID, scopeID string, seeds map[string]time.Time) error
-	DeleteCardStatsForPaths(o kernel.OwnerID, scopeID string, paths []string) error
+	DeleteCardStatsForPaths(o kernel.OwnerID, scopeID string, paths []string, olderThan time.Time) error
 	ListCardStats(o kernel.OwnerID, scopeID string) ([]domain.CardStats, error)
 	SettingsEnabled(ctx context.Context, o kernel.OwnerID) (bool, error)
 	// MoveGlobalRows re-keys the scope's card stats, vectors and summary

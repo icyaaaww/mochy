@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
 	"github.com/mochyai/mochy/internal/blob"
 	"github.com/mochyai/mochy/internal/blob/localfs"
 	"github.com/mochyai/mochy/internal/conversation/app"
@@ -31,6 +32,18 @@ import (
 )
 
 var baseTime = time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
+
+type allowAllReadDB struct{ store.DB }
+
+func (allowAllReadDB) Read(ctx context.Context, fn func(context.Context, store.Snapshot) error) error {
+	return fn(ctx, nil)
+}
+
+func allowAllBranches() *actapp.BranchAccess {
+	return actapp.NewBranchAccess(allowAllReadDB{}, actapp.NewGetSessions(func(_ store.Snapshot, q actapp.SessionPage) ([]actapp.SessionEntry, error) {
+		return []actapp.SessionEntry{{Tree: q.Tree, Branch: q.Branch}}, nil
+	}))
+}
 
 type noopReclaims struct{}
 
@@ -152,6 +165,7 @@ func newConvFixture(t *testing.T, db store.DB, publicURLs bool, perMinute int) *
 		Files:    keys,
 		Imports:  imp,
 		Registry: reg,
+		Branches: allowAllBranches(),
 		Clock:    clk,
 		Log:      slog.New(slog.DiscardHandler),
 	})

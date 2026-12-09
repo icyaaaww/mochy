@@ -11,12 +11,21 @@ var secretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i:\bBearer)[ \t]+[A-Za-z0-9._~+/-]{16,}=*`),
 	regexp.MustCompile(`sk-[A-Za-z0-9]{20,}`),
 	regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
-	regexp.MustCompile(`(?i)\b(api[_-]?key|token|secret|password)\b(\s*[:=]\s*)(["']?)[^\s"']{8,}`),
+	regexp.MustCompile(`(?i)\b(api[_-]?key|token|secret|password)\b(["']?\s*[:=]\s*["']?)[^\s"',}\]]{8,}`),
 	regexp.MustCompile(`\bsk-(?:proj|ant|svcacct|admin)-[A-Za-z0-9_-]{16,}`),
 	regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{20,}`),
 	regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}`),
 	regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`),
 	regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`),
+}
+
+var sensitiveKeyPattern = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(api[_-]?keys?|tokens?|secrets?|passwords?)(?:$|[^a-z0-9])`)
+
+// IsSensitiveKey reports whether a structured field/map key names a secret
+// credential (for example api_key, token, secret, password). Matching is
+// intentionally conservative (keys like token_count or secret_name also match).
+func IsSensitiveKey(key string) bool {
+	return sensitiveKeyPattern.MatchString(key)
 }
 
 // truncatedTailPatterns match secret prefixes cut off right at the end of a
@@ -26,7 +35,7 @@ var truncatedTailPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i:\bBearer)[ \t]+[A-Za-z0-9._~+/-]+$`),
 	regexp.MustCompile(`sk-(?:(?:proj|ant|svcacct|admin)-)?[A-Za-z0-9_-]+$`),
 	regexp.MustCompile(`\bAKIA[0-9A-Z]+$`),
-	regexp.MustCompile(`(?i)\b(api[_-]?key|token|secret|password)\b(\s*[:=]\s*)(["']?)[^\s"']+$`),
+	regexp.MustCompile(`(?i)\b(api[_-]?key|token|secret|password)\b(["']?\s*[:=]\s*["']?)[^\s"',}\]]+$`),
 	regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]+$`),
 	regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]+$`),
 	regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]+$`),
@@ -41,7 +50,7 @@ func Secrets(text string) string {
 		case 0:
 			replacement = "Bearer " + replacement
 		case 3:
-			replacement = "${1}${2}${3}" + replacement
+			replacement = "${1}${2}" + replacement
 		}
 		text = pattern.ReplaceAllString(text, replacement)
 	}
@@ -68,7 +77,7 @@ func TruncatedPreview(text string) string {
 		case 0:
 			replacement = "Bearer " + replacement
 		case 3:
-			replacement = "${1}${2}${3}" + replacement
+			replacement = "${1}${2}" + replacement
 		}
 		text = pattern.ReplaceAllString(text, replacement)
 	}
@@ -83,7 +92,7 @@ var potentialSecretTailPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i:\bBearer)[ \t]+[A-Za-z0-9._~+/-]*$`),
 	regexp.MustCompile(`sk-(?:(?:proj|ant|svcacct|admin)-)?[A-Za-z0-9_-]*$`),
 	regexp.MustCompile(`\bAKIA[0-9A-Z]*$`),
-	regexp.MustCompile(`(?i)\b(api[_-]?key|token|secret|password)\b\s*[:=]\s*["']?[^\s"']*$`),
+	regexp.MustCompile(`(?i)\b(api[_-]?key|token|secret|password)\b["']?\s*[:=]\s*["']?[^\s"',}\]]*$`),
 	regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]*$`),
 	regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]*$`),
 	regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]*$`),

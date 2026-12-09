@@ -96,7 +96,7 @@ var errBadRequest = errors.New("bad request")
 
 func (h *handler) requireVisibleBranch(ctx context.Context, o kernel.OwnerID, b kernel.BranchID) error {
 	if h.branches == nil {
-		return nil
+		return domain.ErrBranchNotFound
 	}
 	ok, err := h.branches.Exists(ctx, o, b)
 	if err != nil {
@@ -110,7 +110,7 @@ func (h *handler) requireVisibleBranch(ctx context.Context, o kernel.OwnerID, b 
 
 func (h *handler) requireVisibleTree(ctx context.Context, o kernel.OwnerID, t kernel.TreeID) error {
 	if h.branches == nil {
-		return nil
+		return domain.ErrTreeNotFound
 	}
 	ok, err := h.branches.TreeExists(ctx, o, t)
 	if err != nil {

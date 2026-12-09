@@ -13,17 +13,24 @@ func TestSecretsRedactsCommonCredentials(t *testing.T) {
 		"key=" + "sk-" + "1234567890abcdefghij",
 		"aws=" + "AKIA" + "IOSFODNN7EXAMPLE",
 		`password="supersecretvalue"`,
+		`{"api_key":"jsonsecret123456","token": "jsontoken98765432"}`,
 		"gh=" + "ghp_" + "1234567890abcdefghij",
 		"plain=hello",
 	}, "\n")
 	out := redact.Secrets(in)
-	for _, leak := range []string{"eyJhbGci", "1234567890abcdefghij", "IOSFODNN7EXAMPLE", "supersecretvalue"} {
+	for _, leak := range []string{"eyJhbGci", "1234567890abcdefghij", "IOSFODNN7EXAMPLE", "supersecretvalue", "jsonsecret123456", "jsontoken98765432"} {
 		if strings.Contains(out, leak) {
 			t.Fatalf("leaked %q in %q", leak, out)
 		}
 	}
+	if !strings.Contains(out, `"api_key":"[REDACTED_SECRET]"`) || !strings.Contains(out, `"token": "[REDACTED_SECRET]"`) {
+		t.Fatalf("JSON-quoted keys not redacted cleanly: %q", out)
+	}
 	if !strings.Contains(out, "plain=hello") || !strings.Contains(out, "[REDACTED_SECRET]") {
 		t.Fatalf("unexpected redacted output: %q", out)
+	}
+	if !redact.IsSensitiveKey("api_key") || !redact.IsSensitiveKey("authToken_token") || redact.IsSensitiveKey("session_id") {
+		t.Fatal("IsSensitiveKey classification mismatch")
 	}
 }
 

@@ -94,7 +94,7 @@ func TestSelectActiveCardsLeavesOutSupersededCards(t *testing.T) {
 	old := CardEntry{RelPath: "global/cards/old.md", Card: Card{ID: "c-old", UpdatedAt: now}}
 	fix := CardEntry{RelPath: "global/cards/new.md", Card: Card{ID: "c-new", UpdatedAt: now, Supersedes: []string{"c-old"}}}
 	self := CardEntry{RelPath: "global/cards/self.md", Card: Card{ID: "c-self", UpdatedAt: now, Supersedes: []string{"c-self"}}}
-	stats := map[string]CardStats{old.RelPath: {ReadCount: 100}}
+	stats := map[string]CardStats{old.RelPath: {LastUsedAt: &now, CreatedAt: now}}
 	got := SelectActiveCards([]CardEntry{old, fix, self}, stats, now, 10)
 	var paths []string
 	for _, c := range got {

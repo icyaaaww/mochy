@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,7 +22,6 @@ import (
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	ldomain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/store"
-	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 	"github.com/mochyai/mochy/internal/tool"
 )
 
@@ -383,70 +381,6 @@ func TestHiddenBranchRefusesSendMessageAndDelegateWhileDelegatedChildResumes(t *
 		resumedChild := r.run(t, kernel.RunOf(resumeExec))
 		if resumedChild.Branch != childRun.Branch || resumedChild.Kind != rundomain.KindDelegated {
 			t.Fatalf("resumed child = %+v, want delegated run on branch %s", resumedChild, childRun.Branch)
-		}
-	})
-}
-
-// TestStopByKeyOutageNeverCancelsLegacyHiddenRun verifies that during a DB
-// outage, StopByKey still refuses to cancel a locally running legacy hidden
-// run (whose execution ID matches UserRootExec(owner, key)) because only
-// confirmed-public attempts call StopWatch.MarkPublic.
-func TestStopByKeyOutageNeverCancelsLegacyHiddenRun(t *testing.T) {
-	matrix.Run(t, migrations, func(t *testing.T, db store.DB) {
-		var down atomic.Bool
-		r := newRig(t, newDepsAs(t, downDB{DB: db, down: &down}, nil))
-		key := rundomain.AdmitKey("legacy-hidden-outage")
-		execID := rundomain.UserRootExec(owner, key)
-		runID := kernel.RunOf(execID)
-		cfg := validAgentConfig(t, false)
-		plan := runapp.AdmissionPlan{
-			Owner: owner, Tree: "t-leg-hid", Branch: "b-leg-hid", RootBranch: "b-leg-hid",
-			Key: key, Target: rundomain.NewTree(), Config: cfg,
-			Run: &rundomain.Record{
-				ID: runID, Owner: owner, Tree: "t-leg-hid", Branch: "b-leg-hid",
-				Kind: rundomain.KindMemoryMaintenance, AdmitKey: key,
-				Lineage: rundomain.Lineage{Root: runID, RootBranch: "b-leg-hid"},
-				Config:  cfg, AdmittedAt: r.Clock.Now(),
-			},
-		}
-		if _, err := r.Stores.Admit(ctx, plan); err != nil {
-			t.Fatalf("admit legacy hidden run: %v", err)
-		}
-		lease := r.lease(t, runID)
-		entered := make(chan struct{})
-		releaseDrive := make(chan struct{})
-		stoppedByOutage := make(chan bool, 1)
-		deps := r.attemptDeps()
-		deps.Drive = func(dctx context.Context, _ loop.DriveInput) (loop.DriveResult, error) {
-			close(entered)
-			select {
-			case <-dctx.Done():
-				stoppedByOutage <- true
-				return loop.DriveResult{Kind: loop.Stopped}, nil
-			case <-releaseDrive:
-				stoppedByOutage <- false
-				return ended(ldomain.OutcomeDone), nil
-			}
-		}
-		done := make(chan error, 1)
-		go func() {
-			_, err := runapp.NewAttempts(deps).RunAttempt(ctx, runapp.Attempt{Run: runID, Owner: owner, Lease: lease})
-			done <- err
-		}()
-		<-entered
-
-		down.Store(true)
-		stop := runapp.NewStopByKey(r.Runs, nil, r.Exec)
-		if err := stop.Do(ctx, p1, key); !errors.Is(err, errDown) {
-			t.Fatalf("StopByKey during outage = %v, want %v", err, errDown)
-		}
-		down.Store(false)
-		close(releaseDrive)
-		if <-stoppedByOutage {
-			t.Fatal("StopByKey during DB outage cancelled a locally running legacy hidden run")
-		}
-		if err := <-done; err != nil {
-			t.Fatalf("hidden attempt err = %v", err)
 		}
 	})
 }

@@ -60,7 +60,7 @@ func Binder(db store.DB) app.Binder {
 
 // ReadBinder returns the app.ReadBinder of db for read-only snapshot queries.
 func ReadBinder(db store.DB) app.ReadBinder {
-	return func(sn store.Snapshot) app.V2Repo {
+	return func(sn store.Snapshot) app.V2ReadRepo {
 		return NewV2ReadStore(sn, db.Engine())
 	}
 }

@@ -1,8 +1,6 @@
 package domain
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"path"
 	"strings"
@@ -37,75 +35,14 @@ const (
 	MaxCardBytes = 16 * 1024
 
 	// MaxManualDiffPageBytes is the maximum byte length of a manual summary
-	// edit diff delivered in a single maintenance pass.
+	// edit diff inlined into a maintenance prompt before truncating with a
+	// Read hint.
 	MaxManualDiffPageBytes = 24_000
 
-	// MaxInlineObservedSummaryBytes is the maximum byte length of an observed
-	// manual summary stored inline in memory_state.handed_edits_json. Larger
-	// summaries are stored as immutable content-addressed snapshots referenced
-	// via HandedEdit.ObservedRef so no user edit is ever skipped or truncated.
+	// MaxInlineObservedSummaryBytes caps the baseline text stored inline in
+	// memory_state.handed_edits_json / last_generated_summaries_json.
 	MaxInlineObservedSummaryBytes = 256 * 1024
-
-	// ManualEditSnapshotPrefix holds immutable content-addressed snapshots of
-	// oversized (>256 KiB) manual summary edits until Refresh retires them.
-	// Uses a non-dot prefix so local rootfs path validation and WalkDir treat it
-	// identically to cloud space while remaining outside global/ and sections/.
-	ManualEditSnapshotPrefix = "_internal/manual-edits/"
-
-	// AdoptedRefBaselineMarker is the non-empty fallback marker stored in
-	// last_generated_summaries_json if an oversized (>256 KiB) manual summary
-	// has no inline prefix available. Normal oversized handoffs populate
-	// HandedEdit.ObservedPrefix (up to MaxRollbackBaselinePrefixBytes) so older
-	// binaries still see real user text on rollback.
-	AdoptedRefBaselineMarker = "- [adopted external manual summary baseline]\n"
-
-	// MaxRollbackBaselinePrefixBytes is the UTF-8 prefix length stored in
-	// last_generated_summaries_json when adopting an oversized (>256 KiB)
-	// manual edit via AdoptedRef, preserving readable user text for rollback
-	// while current binaries read the full AdoptedRef snapshot first.
-	MaxRollbackBaselinePrefixBytes = 16 * 1024
 )
-
-// RollbackBaselinePrefix returns up to MaxRollbackBaselinePrefixBytes of
-// content on a valid UTF-8 boundary (falling back to AdoptedRefBaselineMarker
-// only if empty) for rollback-safe storage in last_generated_summaries_json.
-func RollbackBaselinePrefix(content string) string {
-	if content == "" {
-		return AdoptedRefBaselineMarker
-	}
-	if len(content) <= MaxRollbackBaselinePrefixBytes {
-		return content
-	}
-	chunk, _ := SliceUTF8Page(content, 0, MaxRollbackBaselinePrefixBytes)
-	if chunk == "" {
-		return AdoptedRefBaselineMarker
-	}
-	return chunk
-}
-
-// ManualEditSectionSnapshotPrefix returns the per-section snapshot directory
-// prefix under ManualEditSnapshotPrefix. Global uses global/ and named sections
-// use sections/<name>/ so identical bodies across sections never collide even
-// if a section is named "global".
-func ManualEditSectionSnapshotPrefix(section string) string {
-	if section == "" || section == GlobalSectionID {
-		return ManualEditSnapshotPrefix + GlobalDir + "/"
-	}
-	return ManualEditSnapshotPrefix + SectionsPrefix + section + "/"
-}
-
-// ManualEditSnapshotPath returns a unique snapshot relative path under
-// ManualEditSectionSnapshotPrefix(section) for an oversized manual summary
-// body. Passing a non-empty uniqueID ensures a newly prepared snapshot never
-// shares a path with an earlier retired snapshot for identical bytes.
-func ManualEditSnapshotPath(section, content, uniqueID string) string {
-	sum := sha256.Sum256([]byte(content))
-	base := ManualEditSectionSnapshotPrefix(section) + hex.EncodeToString(sum[:])
-	if uniqueID == "" {
-		return base + ".md"
-	}
-	return base + "-" + uniqueID + ".md"
-}
 
 var (
 	// ErrEpochMismatch indicates a fenced state or cursor write whose expected
@@ -185,29 +122,14 @@ type ListedFile struct {
 	ModTime time.Time
 }
 
-// InitCreatedAt chooses a grounded initial created_at timestamp for a card
-// stats row without writing year 0001 on zero ModTime or allowing future file
-// modification times to exceed fallback.
-func InitCreatedAt(fallback, mtime time.Time) time.Time {
-	if !mtime.IsZero() && mtime.Before(fallback) {
-		return mtime
-	}
-	return fallback
-}
-
 // CardStats tracks rebuildable usage timestamps for one card relative to the
-// memory root (zero pseudo-URIs). ReadCount, CitedCount, and FrontpageHidden
-// remain readable during rolling upgrade from the previous release and are no
-// longer written.
+// memory root (zero pseudo-URIs).
 type CardStats struct {
-	Owner           kernel.OwnerID
-	ScopeID         string
-	RelPath         string
-	ReadCount       int64
-	CitedCount      int64
-	FrontpageHidden bool
-	LastUsedAt      *time.Time
-	CreatedAt       time.Time
+	Owner      kernel.OwnerID
+	ScopeID    string
+	RelPath    string
+	LastUsedAt *time.Time
+	CreatedAt  time.Time
 }
 
 // ActiveTarget is what the active librarian run was dispatched to cover: the
@@ -224,67 +146,74 @@ type ActiveTarget struct {
 // self-heals cleanly and Reset fences any stale writer before rename.
 type PendingSummaryPublish struct {
 	ResetEpoch   int64  `json:"reset_epoch,omitempty"`
-	BaseToken    string `json:"base_token,omitempty"`
 	FileExpected string `json:"file_expected,omitempty"`
 	TargetToken  string `json:"target_token"`
 	TargetText   string `json:"target_text"`
 }
 
+// SummaryStatePatch updates any non-nil subset of memory_state's summary
+// baseline, pending-publish, and handed-edit JSON columns under a single
+// reset_epoch CAS. Pass a non-nil empty map to clear a column; leave a field
+// nil to keep its current value.
+type SummaryStatePatch struct {
+	Tokens    map[string]string
+	Summaries map[string]string
+	Pending   map[string]PendingSummaryPublish
+	Handed    map[string]HandedEdit
+}
+
 // HandedEdit records an owner manual summary edit handed to the active
-// librarian run, pinned to the baseline token, observed content, delivery
-// progress, and run ID observed at handoff time so stale or incomplete records
-// are never blindly adopted. After a succeeded run completes full delivery,
-// Adopted/AdoptedToken preserve the adopted baseline marker until Refresh
-// publishes the replacement card-only summary.
+// librarian run, pinned to the baseline token and observed file token/text at
+// handoff time. After a succeeded run adopts the edit, Adopted stays true until
+// Refresh publishes the replacement card-only summary. If a subsequent manual
+// edit starts while BaseToken was adopted, AdoptedToken carries that adopted
+// token so both this release and a rolled-back N-1 binary restore the adopted
+// baseline marker on failure instead of losing it.
+//
+// LegacyObservedRef / LegacyDeliveredBytes / LegacyPendingBytes / LegacyTotalBytes
+// are read-only rolling-upgrade fields kept for one release so an in-flight N-1
+// multi-page or snapshot-backed edit is never prematurely adopted as complete.
 type HandedEdit struct {
-	RunID                 kernel.RunID `json:"run_id,omitempty"`
-	BaseToken             string       `json:"base,omitempty"`
-	ObservedToken         string       `json:"token"`
-	ObservedText          string       `json:"text,omitempty"`
-	ObservedRef           string       `json:"observed_ref,omitempty"`
-	ObservedPrefix        string       `json:"observed_prefix,omitempty"`
-	DeliveredBytes        int          `json:"delivered_bytes,omitempty"`
-	PendingDeliveredBytes int          `json:"pending_delivered_bytes,omitempty"`
-	TotalBytes            int          `json:"total_bytes,omitempty"`
-	Adopted               bool         `json:"adopted,omitempty"`
-	AdoptedToken          string       `json:"adopted_token,omitempty"`
-	AdoptedRef            string       `json:"adopted_ref,omitempty"`
-	HasRevertBase         bool         `json:"has_revert_base,omitempty"`
-	RevertFromText        string       `json:"revert_from_text,omitempty"`
-	RevertFromRef         string       `json:"revert_from_ref,omitempty"`
-	RetiredRefs           []string     `json:"retired_refs,omitempty"`
+	RunID                kernel.RunID `json:"run_id,omitempty"`
+	BaseToken            string       `json:"base,omitempty"`
+	ObservedToken        string       `json:"token"`
+	ObservedText         string       `json:"text,omitempty"`
+	Adopted              bool         `json:"adopted,omitempty"`
+	AdoptedToken         string       `json:"adopted_token,omitempty"`
+	LegacyObservedRef    string       `json:"observed_ref,omitempty"`
+	LegacyDeliveredBytes int          `json:"delivered_bytes,omitempty"`
+	LegacyPendingBytes   int          `json:"pending_delivered_bytes,omitempty"`
+	LegacyTotalBytes     int          `json:"total_bytes,omitempty"`
 }
 
-// Complete reports whether this handed edit proves the entire diff was
-// delivered (TotalBytes > 0 and DeliveredBytes == TotalBytes). Legacy records
-// lacking TotalBytes return false and are never adopted without re-delivery.
-func (h HandedEdit) Complete() bool {
-	return h.TotalBytes > 0 && h.DeliveredBytes == h.TotalBytes
-}
-
-// EffectiveAdoptedToken returns the adopted summary token represented by h,
-// whether stored directly on an idle Adopted marker or carried forward across a
-// subsequent run handoff.
+// EffectiveAdoptedToken returns the adopted baseline token carried by h,
+// honoring AdoptedToken first for N-1 rolling-upgrade/rollback interoperability.
 func (h HandedEdit) EffectiveAdoptedToken() string {
 	if h.AdoptedToken != "" {
 		return h.AdoptedToken
 	}
 	if h.Adopted {
+		if h.RunID != "" {
+			return h.BaseToken
+		}
 		return h.ObservedToken
 	}
 	return ""
 }
 
-// EffectiveAdoptedRef returns the immutable snapshot path of the adopted
-// baseline when the adopted summary exceeded MaxInlineObservedSummaryBytes.
-func (h HandedEdit) EffectiveAdoptedRef() string {
-	if h.AdoptedRef != "" {
-		return h.AdoptedRef
+// IsAdopted reports whether h marks tok as an already-adopted manual summary
+// baseline, either idle after adoption or carried across an in-flight run.
+func (h HandedEdit) IsAdopted(tok string) bool {
+	return tok != "" && h.EffectiveAdoptedToken() == tok
+}
+
+// LegacyIncomplete reports whether h came from an in-flight N-1 multi-page or
+// snapshot-backed handoff that has not finished delivering inline text.
+func (h HandedEdit) LegacyIncomplete() bool {
+	if h.LegacyTotalBytes > 0 && max(h.LegacyDeliveredBytes, h.LegacyPendingBytes) < h.LegacyTotalBytes {
+		return true
 	}
-	if h.Adopted {
-		return h.ObservedRef
-	}
-	return ""
+	return h.LegacyObservedRef != "" && h.ObservedText == ""
 }
 
 // MemoryState is the per-(owner, scope_id) runtime baseline stored in

@@ -140,20 +140,18 @@ func TestSelectActiveCardsMaxPinnedSlotsGuardrail(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	var cards []CardEntry
 	stats := map[string]CardStats{}
-	// 12 pinned cards: first 8 have high heat, last 4 are cold (old).
+	// 12 pinned cards: first 8 are recent, last 4 are cold (old).
 	for i := range 12 {
 		rel := fmt.Sprintf("global/cards/pin-%02d.md", i)
 		upd := now.Add(-time.Duration(i+1) * time.Hour)
-		reads := int64(20 - i)
 		if i >= 8 {
 			upd = now.Add(-120 * 24 * time.Hour)
-			reads = 0
 		}
 		cards = append(cards, CardEntry{
 			RelPath: rel,
 			Card:    Card{ID: fmt.Sprintf("c-pin-%02d", i), Title: rel, Summary: "pinned", Pinned: true, UpdatedAt: upd},
 		})
-		stats[rel] = CardStats{ReadCount: reads, CreatedAt: upd}
+		stats[rel] = CardStats{CreatedAt: upd}
 	}
 	// 20 active hot non-pinned cards.
 	for i := range 20 {
@@ -163,7 +161,7 @@ func TestSelectActiveCardsMaxPinnedSlotsGuardrail(t *testing.T) {
 			RelPath: rel,
 			Card:    Card{ID: fmt.Sprintf("c-hot-%02d", i), Title: rel, Summary: "hot", Pinned: false, UpdatedAt: upd},
 		})
-		stats[rel] = CardStats{ReadCount: 15, CreatedAt: upd}
+		stats[rel] = CardStats{CreatedAt: upd}
 	}
 
 	got := SelectActiveCards(cards, stats, now, 24)

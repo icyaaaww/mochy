@@ -69,35 +69,11 @@ func (s *Space) Stat(ctx context.Context, owner kernel.OwnerID, p domain.Path) (
 	return s.stat.Do(ctx, userOf(owner), p)
 }
 
-func combineChecks(checks []func(context.Context, store.Tx) error) func(context.Context, store.Tx) error {
-	var nonNil []func(context.Context, store.Tx) error
-	for _, fn := range checks {
-		if fn != nil {
-			nonNil = append(nonNil, fn)
-		}
-	}
-	switch len(nonNil) {
-	case 0:
-		return nil
-	case 1:
-		return nonNil[0]
-	default:
-		return func(ctx context.Context, tx store.Tx) error {
-			for _, fn := range nonNil {
-				if err := fn(ctx, tx); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-	}
-}
-
-// Put writes data to p over whatever it holds. Optional check hooks run inside
+// Put writes data to p over whatever it holds. When non-nil, check runs inside
 // the transaction that publishes the entry.
 func (s *Space) Put(ctx context.Context, owner kernel.OwnerID, p domain.Path, data []byte, mediaType string,
-	check ...func(context.Context, store.Tx) error) (domain.EntryView, error) {
-	return s.put.Do(ctx, WriteRequest{Actor: userOf(owner), Path: p, Data: data, MediaType: mediaType, Check: combineChecks(check)})
+	check func(context.Context, store.Tx) error) (domain.EntryView, error) {
+	return s.put.Do(ctx, WriteRequest{Actor: userOf(owner), Path: p, Data: data, MediaType: mediaType, Check: check})
 }
 
 // PutExpected writes data to p only when p currently holds expected token
@@ -109,17 +85,16 @@ func (s *Space) PutExpected(ctx context.Context, owner kernel.OwnerID, p domain.
 }
 
 // Delete removes the entry at p whatever it holds; a missing entry is
-// domain.ErrNotFound. Optional check hooks run inside the transaction that
+// domain.ErrNotFound. When non-nil, check runs inside the transaction that
 // removes the entry.
 func (s *Space) Delete(ctx context.Context, owner kernel.OwnerID, p domain.Path,
-	check ...func(context.Context, store.Tx) error) error {
-	chk := combineChecks(check)
+	check func(context.Context, store.Tx) error) error {
 	for try := 1; ; try++ {
 		cur, err := s.stat.Do(ctx, userOf(owner), p)
 		if err != nil {
 			return err
 		}
-		err = s.del.Do(ctx, userOf(owner), p, cur.Token, chk)
+		err = s.del.Do(ctx, userOf(owner), p, cur.Token, check)
 		if !errors.Is(err, domain.ErrVersionConflict) || try == overwriteTries {
 			return err
 		}

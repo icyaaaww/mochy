@@ -181,7 +181,7 @@ func TestUseMachineAllowedThenUnmounted(t *testing.T) {
 	if _, err := r.do(laptop); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewDetachMount(Repos{Branches: r.branches}).Do(context.Background(), me, root, laptop); err != nil {
+	if err := NewDetachMount(Repos{Branches: r.branches, Access: allowAllAccess()}).Do(context.Background(), me, root, laptop); err != nil {
 		t.Fatal(err)
 	}
 	var unmounted *domain.ErrMachineUnmounted

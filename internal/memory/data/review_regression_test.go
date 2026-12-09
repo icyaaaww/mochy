@@ -16,17 +16,19 @@ import (
 	activitydata "github.com/mochyai/mochy/internal/activity/data"
 	actdomain "github.com/mochyai/mochy/internal/activity/domain"
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
-	agentsql "github.com/mochyai/mochy/internal/agent/data/sql"
-	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/blob/localfs"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdata "github.com/mochyai/mochy/internal/conversation/data"
+	environmentdata "github.com/mochyai/mochy/internal/environment/data"
+	execapp "github.com/mochyai/mochy/internal/execution/app"
+	execdata "github.com/mochyai/mochy/internal/execution/data"
 	filesapp "github.com/mochyai/mochy/internal/files/app"
 	filesdata "github.com/mochyai/mochy/internal/files/data"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	filesworker "github.com/mochyai/mochy/internal/files/worker"
+	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
+	inboxdata "github.com/mochyai/mochy/internal/inbox/data"
 	"github.com/mochyai/mochy/internal/kernel"
-	"github.com/mochyai/mochy/internal/kernel/logicalclock"
 	"github.com/mochyai/mochy/internal/memory/app"
 	memorydata "github.com/mochyai/mochy/internal/memory/data"
 	"github.com/mochyai/mochy/internal/memory/domain"
@@ -37,7 +39,6 @@ import (
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/store"
-	"github.com/mochyai/mochy/internal/store/query"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 	"github.com/mochyai/mochy/internal/toolrt"
 	workapp "github.com/mochyai/mochy/internal/work/app"
@@ -57,153 +58,187 @@ func (r failingModelDefaultsRepo) ModelByKey(context.Context, modeldomain.Scope,
 	return nil, r.err
 }
 
-// DefaultModel resolves user agent presets (first text-capable preset) before
-// deployment defaults so desktop and self-hosted deployments without a deploy
-// default_model still resolve a model, and propagates store errors rather than
-// swallowing them.
-func TestDefaultModelUserPresetFallbackAndErrorPropagation(t *testing.T) {
+// DefaultModel returns "" when deployment memory default is unset (even when
+// deployment agent default is configured, since runtime resolves each branch's
+// LastModel first), and Maintain propagates default-agent store errors rather
+// than swallowing them when falling back to ModelDefaults.
+func TestDefaultModelErrorPropagation(t *testing.T) {
 	t.Parallel()
-	migs := []store.Migrations{
-		agentsql.Migrations(), modelsql.Migrations(),
-		memorydata.Migrations(), workdata.Migrations(),
-	}
-	matrix.Run(t, migs, func(t *testing.T, db store.DB) {
+	runMatrix(t, func(t *testing.T, db store.DB) {
 		ctx := t.Context()
-		clk := logicalclock.New(start)
-		agentStore := agentsql.New(db, clk)
-		dep := modelapp.NewDeployment("", []modelapp.DefaultModel{
-			{ID: "img-only", Name: "Image", ContextWindow: 4096, Caps: modeldomain.Capabilities{Modalities: modeldomain.Modalities{Out: []modeldomain.Modality{modeldomain.ModalityImage}}}},
-			{ID: "text-preset-model", Name: "Text", ContextWindow: 128000, Caps: modeldomain.Capabilities{Modalities: modeldomain.Modalities{Out: []modeldomain.Modality{modeldomain.ModalityText}}}},
-		}, nil, nil)
-		defaults := modelapp.NewDefaults(dep.Defaults, modelsql.NewSettings(db))
-		catalog := modelapp.NewCatalog(modelsql.NewCatalog(db), modelsql.NewChannels(db), modelsql.NewRoutes(db), modelapp.WithDefaults(defaults))
-
-		f := newFxWith(t, db, func(d app.Deps) app.Deps {
-			d.Agents = agentapp.NewListAgents(agentStore)
-			d.Models = catalog
-			return d
-		}, func(c *domain.Config) {
-			c.ConsolidationModel = ""
-			c.ExtractModel = ""
-		})
-
-		// First preset uses non-text model; second preset uses text model.
-		p1, _, err := agentdomain.NewPreset(f.owner, "p-img", agentdomain.Spec{Name: "Image Preset", Mode: agentdomain.ModeAgent, Model: "img-only"})
-		must(t, "new preset 1", err)
-		_, err = agentStore.Create(ctx, p1)
-		must(t, "save preset 1", err)
-		p2, _, err := agentdomain.NewPreset(f.owner, "p-txt", agentdomain.Spec{Name: "Text Preset", Mode: agentdomain.ModeAgent, Model: "text-preset-model"})
-		must(t, "new preset 2", err)
-		_, err = agentStore.Create(ctx, p2)
-		must(t, "save preset 2", err)
-
-		got, err := f.svc.DefaultModel(ctx, f.owner)
-		must(t, "DefaultModel preset fallback", err)
-		if got != "text-preset-model" {
-			t.Fatalf("DefaultModel = %q, want %q", got, "text-preset-model")
-		}
-
-		// Store failure from ModelDefaults must propagate instead of returning ("", nil).
 		boom := errors.New("db unavailable")
-		fErr := newFxWith(t, db, func(d app.Deps) app.Deps {
+		f := newFxWith(t, db, func(d app.Deps) app.Deps {
 			d.ModelDefaults = modelapp.NewDefaults(modelapp.DeploymentDefaults{DefaultModel: "deploy-model"}, failingModelDefaultsRepo{err: boom})
 			return d
 		}, func(c *domain.Config) {
 			c.ConsolidationModel = ""
 			c.ExtractModel = ""
 		})
-		if _, err := fErr.svc.DefaultModel(ctx, fErr.owner); !errors.Is(err, boom) {
-			t.Fatalf("DefaultModel with failing store err = %v, want %v", err, boom)
+		f.enable(true)
+		got, err := f.svc.DefaultModel(ctx, f.owner)
+		must(t, "DefaultModel unconfigured", err)
+		if got != "" {
+			t.Fatalf("DefaultModel unconfigured = %q, want empty", got)
+		}
+
+		// Manual-edit-only pass with no branch models falls back to ModelDefaults
+		// and surfaces the store error as a retryable Maintain failure.
+		must(t, "write manual edit", f.clouds.Write(ctx, f.owner, domain.GlobalSummaryRelPath, []byte("- Owner edit\n"), ""))
+		payload, err := json.Marshal(app.Task{Owner: f.owner, ScopeID: domain.DefaultScopeID, Epoch: 0})
+		must(t, "marshal maintain", err)
+		if out := f.svc.Maintain(ctx, workapp.AttemptInput{Payload: payload}); out.Kind != workdomain.OutcomeFailed {
+			t.Fatalf("Maintain with failing ModelDefaults = %+v, want OutcomeFailed", out)
 		}
 	})
 }
 
-// Upgrading desktop users with no custom presets and no deployment default
-// retain their historical memory_state.last_tool_model via one-shot seeding
-// into memory_settings.model on both epoch == 0 and epoch > 0 without ever
-// overwriting explicit user choices or re-seeding after clearing.
-func TestOneShotLegacyLastToolModelSeed(t *testing.T) {
+// When neither memory_settings.model nor deployment defaults are configured,
+// Maintain resolves the model directly from each branch's activity entry
+// (Marks -> Inherited) for branch maintenance, skips non-text branch models,
+// and resolves the latest text-capable visible branch's model for manual-edit-
+// only passes.
+func TestMaintainResolvesBranchLastModelAndRecentVisibleModel(t *testing.T) {
 	t.Parallel()
-	runMatrix(t, func(t *testing.T, db store.DB) {
+	matrix.Run(t, libAllMigs, func(t *testing.T, db store.DB) {
 		ctx := t.Context()
-		settingsSvc := app.NewSettingsService(db, memorydata.Binder(db))
+		conv := convdata.New(db, wire.NewRegistry())
+		cs := convapp.NewService(conv.Bind, conv)
+		es, err := execdata.New(db, execdata.BatchOptions{})
+		must(t, "execdata.New", err)
+		inb := inboxdata.New(db)
+		inbSvc := inboxapp.NewService(inb.Bind, inb)
+		act := activitydata.New(db)
 
-		for _, afterReset := range []bool{false, true} {
-			f := newFx(t, db, func(c *domain.Config) {
-				c.ConsolidationModel = ""
-				c.ExtractModel = ""
+		dep := modelapp.NewDeployment("", []modelapp.DefaultModel{
+			{ID: "img-only", Name: "Image", ContextWindow: 4096, Caps: modeldomain.Capabilities{Modalities: modeldomain.Modalities{Out: []modeldomain.Modality{modeldomain.ModalityImage}}}},
+			{ID: "branch-text-model", Name: "Branch Text", ContextWindow: 128000, Caps: modeldomain.Capabilities{Modalities: modeldomain.Modalities{Out: []modeldomain.Modality{modeldomain.ModalityText}}}},
+		}, nil, nil)
+		defaults := modelapp.NewDefaults(dep.Defaults, modelsql.NewSettings(db))
+		catalog := modelapp.NewCatalog(modelsql.NewCatalog(db), modelsql.NewChannels(db), modelsql.NewRoutes(db), modelapp.WithDefaults(defaults))
+
+		var (
+			runs     *runapp.Runs
+			sessions *runapp.SessionReads
+		)
+		f := newFxWith(t, db, func(d app.Deps) app.Deps {
+			execSvc, eerr := execapp.New(execapp.Deps{
+				Tx: db, Bind: es.Bind, Leases: db.Leases(), Holds: db.Process(),
+				Batcher: es.Batcher(), Tail: es, Hints: db.Hints(), Work: d.Work,
+				Clock: d.Clock, Runs: es.Runs(),
 			})
-			f.enable(true)
-			var epoch int64
-			if afterReset {
-				must(t, "reset before seed", f.svc.Reset(ctx, f.owner))
-				epoch = 1
+			must(t, "execapp.New", eerr)
+			bctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+			go es.Batcher().Run(bctx)
+			runs = runapp.NewRuns(execSvc)
+			sessions = &runapp.SessionReads{
+				DB: db, Activity: actapp.NewGetSessions(act.SessionEntries),
+				Exec: execSvc, Inbox: inbSvc, Conversation: cs,
 			}
-			// Simulate historical memory_state.last_tool_model left over from prior release.
-			must(t, "seed last_tool_model", db.InTx(ctx, func(_ context.Context, tx store.Tx) error {
-				if err := memorydata.Binder(db)(tx).V2.LockScope(f.owner, domain.DefaultScopeID); err != nil {
-					return err
-				}
-				_, err := query.Of(tx).Exec(
-					`UPDATE memory_state SET last_tool_model = ? WHERE owner = ? AND scope_id = ?`,
-					"legacy-desktop-model", string(f.owner), domain.DefaultScopeID,
-				)
-				return err
-			}))
-
-			payload, err := json.Marshal(app.Task{Owner: f.owner, ScopeID: domain.DefaultScopeID, Epoch: epoch})
-			must(t, "encode maintain", err)
-			if out := f.svc.Maintain(ctx, workapp.AttemptInput{Payload: payload}); out.Kind != workdomain.OutcomeSucceeded {
-				t.Fatalf("Maintain(afterReset=%v) = %+v, want succeeded", afterReset, out)
+			stores := runapp.Stores{
+				Tx: db, Leases: db.Leases(), Process: db.Process(), Hints: db.Hints(),
+				Clock: d.Clock, Conversation: cs, Runs: runs, BindRuns: runs.Bind,
+				Exec: execSvc, Inbox: inbSvc, Work: d.Work, Env: environmentdata.Bind,
+				Activity: act.Bind,
 			}
-			got, err := settingsSvc.Get(ctx, kernel.Principal{Owner: f.owner})
-			must(t, "get seeded settings", err)
-			if got.Model() != "legacy-desktop-model" {
-				t.Fatalf("afterReset=%v seeded model = %q, want %q", afterReset, got.Model(), "legacy-desktop-model")
-			}
-
-			// Clearing model explicitly must NOT re-seed on subsequent Maintain.
-			empty := ""
-			_, err = settingsSvc.Set(ctx, kernel.Principal{Owner: f.owner}, nil, &empty)
-			must(t, "clear model", err)
-			if out := f.svc.Maintain(ctx, workapp.AttemptInput{Payload: payload}); out.Kind != workdomain.OutcomeSucceeded {
-				t.Fatalf("second Maintain(afterReset=%v) = %+v, want succeeded", afterReset, out)
-			}
-			got2, err := settingsSvc.Get(ctx, kernel.Principal{Owner: f.owner})
-			must(t, "get cleared settings", err)
-			if got2.Model() != "" {
-				t.Fatalf("afterReset=%v re-seeded cleared model = %q, want empty", afterReset, got2.Model())
-			}
-		}
-
-		// An explicit user choice must never be overwritten by last_tool_model.
-		fExp := newFx(t, db, func(c *domain.Config) {
+			d.Conv = cs
+			d.Sessions = sessions
+			d.Admission = runapp.NewAdmission(runs, cs, nil, stores, nil, nil)
+			d.Runs = runs
+			d.Models = catalog
+			d.ModelDefaults = defaults
+			return d
+		}, func(c *domain.Config) {
 			c.ConsolidationModel = ""
 			c.ExtractModel = ""
 		})
-		fExp.enable(true)
-		explicit := "user-chosen-model"
-		_, err := settingsSvc.Set(ctx, kernel.Principal{Owner: fExp.owner}, nil, &explicit)
-		must(t, "set explicit model", err)
-		must(t, "seed last_tool_model on explicit", db.InTx(ctx, func(_ context.Context, tx store.Tx) error {
-			if err := memorydata.Binder(db)(tx).V2.LockScope(fExp.owner, domain.DefaultScopeID); err != nil {
+		for _, k := range []workdomain.KindName{runapp.KindAttempt, runapp.KindWake} {
+			must(t, "register "+string(k), f.reg.Register(workapp.KindReg{
+				Name: k,
+				Handler: workapp.HandlerFunc(func(context.Context, workapp.AttemptInput) workdomain.Outcome {
+					return workdomain.Outcome{Kind: workdomain.OutcomeSucceeded}
+				}),
+				MaxConcurrent: 1,
+				Spec: workdomain.KindSpec{
+					MaxAttempts: 3, Timeout: time.Minute, Retention: time.Hour,
+					Backoff: workdomain.BackoffPolicy{Base: time.Second, Cap: time.Minute},
+				},
+			}))
+		}
+		f.enable(true)
+		l := &libFx{fx: f, conv: conv, cs: cs, runs: runs, inbox: inbSvc, act: act, sessions: sessions}
+
+		// 1. Branch maintenance resolves branch-text-model directly from activity Marks,
+		// skipping a newer due branch whose LastModel is image-only.
+		brText, _ := l.seedBranch("text-branch", []wire.Entry{
+			uNode("Remember I prefer Go."),
+			wire.Node{ID: kernel.NodeID("n-" + uniq()), Role: wire.RoleAssistant, Origin: wire.Origin{Mode: "chat", Model: "branch-text-model"}, Parts: wire.Parts{wire.Text{Text: "Noted."}}},
+		})
+		f.advance(time.Second)
+		brImg, _ := l.seedBranch("img-branch", []wire.Entry{
+			uNode("Draw a cat."),
+			wire.Node{ID: kernel.NodeID("n-" + uniq()), Role: wire.RoleAssistant, Origin: wire.Origin{Mode: "chat", Model: "img-only"}, Parts: wire.Parts{wire.Text{Text: "Done."}}},
+		})
+		l.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
+			if _, err := r.V2.ScheduleBranchDue(l.owner, domain.DefaultScopeID, brText, l.clock.Now().Add(-time.Second)); err != nil {
 				return err
 			}
-			_, err := query.Of(tx).Exec(
-				`UPDATE memory_state SET last_tool_model = ? WHERE owner = ? AND scope_id = ?`,
-				"legacy-other", string(fExp.owner), domain.DefaultScopeID,
-			)
+			_, err := r.V2.ScheduleBranchDue(l.owner, domain.DefaultScopeID, brImg, l.clock.Now())
 			return err
-		}))
-		pExp, err := json.Marshal(app.Task{Owner: fExp.owner, ScopeID: domain.DefaultScopeID, Epoch: 0})
-		must(t, "encode explicit maintain", err)
-		if out := fExp.svc.Maintain(ctx, workapp.AttemptInput{Payload: pExp}); out.Kind != workdomain.OutcomeSucceeded {
-			t.Fatalf("Maintain explicit = %+v, want succeeded", out)
+		})
+
+		runMaintain := func() admittedLibReq {
+			t.Helper()
+			f.advance(time.Second)
+			payload, err := json.Marshal(app.Task{Owner: l.owner, ScopeID: domain.DefaultScopeID, Epoch: l.state().ResetEpoch})
+			must(t, "encode maintain", err)
+			out := l.svc.Maintain(ctx, workapp.AttemptInput{Payload: payload})
+			if out.Kind != workdomain.OutcomeSucceeded {
+				t.Fatalf("Maintain outcome = %+v, want succeeded", out)
+			}
+			st := l.state()
+			if st.ActiveRunID == "" {
+				t.Fatalf("expected active librarian run to be admitted")
+			}
+			rec, err := l.runs.Get(ctx, st.ActiveRunID)
+			must(t, "get admitted run", err)
+			rc, err := agentapp.DecodeRunConfig(rec.Config.Body)
+			must(t, "decode run config", err)
+			return admittedLibReq{run: rec, cfg: rc}
 		}
-		gotExp, err := settingsSvc.Get(ctx, kernel.Principal{Owner: fExp.owner})
-		must(t, "get explicit settings", err)
-		if gotExp.Model() != explicit {
-			t.Fatalf("explicit model overwritten: got %q, want %q", gotExp.Model(), explicit)
+
+		assertModelKey := func(got modeldomain.ModelID, wantKey string) {
+			t.Helper()
+			caps, err := catalog.Capabilities(ctx, f.owner, got)
+			must(t, "catalog capabilities", err)
+			if caps.Key != wantKey {
+				t.Fatalf("admitted model %q key = %q, want %q", got, caps.Key, wantKey)
+			}
+		}
+
+		req := runMaintain()
+		assertModelKey(modeldomain.ModelID(req.cfg.Model), "branch-text-model")
+		if st := f.state(); st.Active.Branch != brText {
+			t.Fatalf("active branch = %q, want %q (image-only branch should be skipped)", st.Active.Branch, brText)
+		}
+
+		// Release the active branch slot and close both cursors so only a manual edit remains.
+		l.releaseSlot(req.run.ID)
+		l.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
+			if _, err := r.V2.MarkCursorClosed(l.owner, domain.DefaultScopeID, brText); err != nil {
+				return err
+			}
+			_, err := r.V2.MarkCursorClosed(l.owner, domain.DefaultScopeID, brImg)
+			return err
+		})
+
+		// 2. Manual-edit-only pass (no due branches) skips newer img-branch and
+		// resolves branch-text-model via RecentVisibleModels.
+		must(t, "write owner manual summary edit", f.clouds.Write(ctx, f.owner, domain.GlobalSummaryRelPath, []byte("- Owner edited summary directly.\n"), ""))
+		reqManual := runMaintain()
+		assertModelKey(modeldomain.ModelID(reqManual.cfg.Model), "branch-text-model")
+		if st := f.state(); st.Active.Branch != "" {
+			t.Fatalf("manual-edit active branch = %q, want empty", st.Active.Branch)
 		}
 	})
 }
@@ -345,10 +380,11 @@ func TestDisabledPhysicalParentForkPrivacy(t *testing.T) {
 }
 
 // syncAndLoadCardStats seeds missing created_at (falling back to now on zero
-// ModTime), prunes genuinely stale orphans older than listedAt, NEVER prunes a
-// concurrent card created and touched after Cloud.List began, and joins
-// case-variant stats rows on Desktop in both RefreshSummary and self-heal.
-func TestSyncAndLoadCardStatsSeedingCaseFoldAndConcurrentOrphanSafety(t *testing.T) {
+// loadAndPruneCardStats keeps memory_card_stats read-only for unread cards
+// (using CardEntry.ModTime fallback in SelectActiveCards), prunes orphan rows
+// older than the 1h grace window, preserves recent concurrent touches within 1h,
+// and folds case-variant stats rows on Desktop.
+func TestLoadAndPruneCardStatsGraceWindowAndModTimeFallback(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		ctx := t.Context()
@@ -363,15 +399,22 @@ func TestSyncAndLoadCardStatsSeedingCaseFoldAndConcurrentOrphanSafety(t *testing
 		f.enable(true)
 
 		t0 := f.clock.Now()
-		// Seed a genuinely stale orphan row created BEFORE listedAt.
+		// Seed a genuinely stale orphan row older than the 1h grace window.
 		orphanRel := domain.GlobalCardsPrefix + "gone.md"
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			return r.V2.SeedCardCreatedAt(f.owner, domain.DefaultScopeID, map[string]time.Time{
-				orphanRel: t0.Add(-10 * time.Minute),
-			})
+			return r.V2.TouchCardUsed(f.owner, domain.DefaultScopeID, orphanRel, t0.Add(-2*time.Hour), t0.Add(-2*time.Hour))
 		})
 
-		// Seed a real card whose existing stats row uses different casing (Desktop case-fold).
+		// Seed an unread card (must NOT be inserted into memory_card_stats) and a
+		// card whose existing stats row uses different casing (Desktop case-fold).
+		unreadCard := domain.GlobalCardsPrefix + "unread.md"
+		unreadRaw, err := domain.FormatCard(domain.Card{
+			ID: "c-unread", Title: "Unread", Summary: "Never read.",
+			Origin: domain.OriginBackground, UpdatedAt: t0, Body: "body",
+		})
+		must(t, "format unread", err)
+		must(t, "write unread", local.Write(ctx, f.owner, unreadCard, unreadRaw, ""))
+
 		diskCard := domain.GlobalCardsPrefix + "note.md"
 		caseVariant := domain.GlobalCardsPrefix + "Note.md"
 		raw, err := domain.FormatCard(domain.Card{
@@ -384,23 +427,20 @@ func TestSyncAndLoadCardStatsSeedingCaseFoldAndConcurrentOrphanSafety(t *testing
 			return r.V2.TouchCardUsed(f.owner, domain.DefaultScopeID, caseVariant, t0.Add(time.Minute), t0)
 		})
 
-		// Verify InitCreatedAt zero ModTime fallback directly.
-		if got := domain.InitCreatedAt(t0, time.Time{}); !got.Equal(t0) {
-			t.Fatalf("InitCreatedAt(t0, zero) = %v, want %v", got, t0)
+		// Verify SelectActiveCards uses ModTime fallback (clamped <= now) for zero/future updated_at.
+		sel := domain.SelectActiveCards([]domain.CardEntry{
+			{RelPath: "global/cards/a.md", Card: domain.Card{ID: "c-a", Title: "A", Summary: "a", UpdatedAt: t0.Add(24 * time.Hour)}, ModTime: t0.Add(-2 * time.Hour)},
+			{RelPath: "global/cards/b.md", Card: domain.Card{ID: "c-b", Title: "B", Summary: "b"}, ModTime: t0.Add(-30 * time.Minute)},
+		}, nil, t0, 1)
+		if len(sel) != 1 || sel[0].RelPath != "global/cards/b.md" {
+			t.Fatalf("SelectActiveCards ModTime fallback = %+v, want b.md", sel)
 		}
 
-		// Advance clock before Refresh and inject two concurrent cards AFTER
-		// Cloud.List returns:
-		//  - concurrentCard with timestamp T > list time;
-		//  - lockWaitCard simulating a Read that recorded StartedAt = T0 < list
-		//    time while waiting on a writer's file lock and committed after List.
-		// Neither may be pruned, while stale orphanRel (unchanged since before
-		// Cloud.List) MUST be pruned.
+		// Inject a concurrent card read right after Cloud.List: within the 1h
+		// grace window it must NOT be pruned, while stale orphanRel (> 2h old) MUST be pruned.
 		f.clock.AdvanceTo(t0.Add(2 * time.Minute))
 		concurrentCard := domain.GlobalCardsPrefix + "concurrent.md"
-		lockWaitCard := domain.GlobalCardsPrefix + "lockwait.md"
-		tConcurrent := t0.Add(3 * time.Minute)
-		tBeforeList := t0.Add(-time.Minute)
+		tConcurrent := t0.Add(2 * time.Minute)
 		hook.mu.Lock()
 		hook.onAfterList = func() {
 			cRaw, _ := domain.FormatCard(domain.Card{
@@ -408,16 +448,8 @@ func TestSyncAndLoadCardStatsSeedingCaseFoldAndConcurrentOrphanSafety(t *testing
 				Origin: domain.OriginExplicit, UpdatedAt: tConcurrent, Body: "fresh",
 			})
 			_ = local.Write(ctx, f.owner, concurrentCard, cRaw, "")
-			lwRaw, _ := domain.FormatCard(domain.Card{
-				ID: "c-lw", Title: "LockWait", Summary: "Read started before List.",
-				Origin: domain.OriginExplicit, UpdatedAt: tBeforeList, Body: "lockwait",
-			})
-			_ = local.Write(ctx, f.owner, lockWaitCard, lwRaw, "")
 			f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-				if err := r.V2.TouchCardUsed(f.owner, domain.DefaultScopeID, concurrentCard, tConcurrent, tConcurrent); err != nil {
-					return err
-				}
-				return r.V2.TouchCardUsed(f.owner, domain.DefaultScopeID, lockWaitCard, tBeforeList, tBeforeList)
+				return r.V2.TouchCardUsed(f.owner, domain.DefaultScopeID, concurrentCard, tConcurrent, tConcurrent)
 			})
 		}
 		hook.mu.Unlock()
@@ -431,11 +463,8 @@ func TestSyncAndLoadCardStatsSeedingCaseFoldAndConcurrentOrphanSafety(t *testing
 		if st, ok := stats[concurrentCard]; !ok || st.LastUsedAt == nil || !st.LastUsedAt.Equal(tConcurrent) {
 			t.Fatalf("concurrent card %s stats lost during Refresh: (%+v, ok=%v)", concurrentCard, st, ok)
 		}
-		if st, ok := stats[lockWaitCard]; !ok || st.LastUsedAt == nil || !st.LastUsedAt.Equal(tBeforeList) {
-			t.Fatalf("lock-wait card %s (StartedAt < list time) stats lost during Refresh: (%+v, ok=%v)", lockWaitCard, st, ok)
-		}
-		if _, ok := stats[diskCard]; !ok {
-			t.Fatalf("live card %s was not seeded in stats: %+v", diskCard, stats)
+		if _, exists := stats[unreadCard]; exists {
+			t.Fatalf("unread card %s should not be seeded into stats: %+v", unreadCard, stats[unreadCard])
 		}
 	})
 }
@@ -661,9 +690,7 @@ func TestCloudWriteCommitVsResetDeleteInRace(t *testing.T) {
 					errCh <- err
 					return
 				}
-				check := func(txCtx context.Context, tx store.Tx) error {
-					return pol.CheckCommit(txCtx, tx, toolrt.WriteCommit{Space: toolrt.PathSpaceCloud, Target: rawPath})
-				}
+				check := pol.CheckCommitFunc(toolrt.WriteCommit{Space: toolrt.PathSpaceCloud, Target: rawPath})
 				if _, err := writer.Do(ctx, filesapp.WriteRequest{
 					Actor: filesdomain.Actor{Owner: f.owner}, Path: fp, Data: cardRaw, MediaType: "text/markdown", Check: check,
 				}); err != nil {

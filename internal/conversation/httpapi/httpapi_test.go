@@ -23,7 +23,10 @@ import (
 func serve(f *fake, as kernel.OwnerID, method, target, body string) *httptest.ResponseRecorder {
 	d := f.deps(logicalclock.New(t0))
 	h := http.NewServeMux()
-	Register(h, app.NewService(d.Bind, f), d, Config{})
+	access := actapp.NewBranchAccess(fakeReadDB{}, actapp.NewGetSessions(func(_ store.Snapshot, q actapp.SessionPage) ([]actapp.SessionEntry, error) {
+		return []actapp.SessionEntry{{Tree: q.Tree, Branch: q.Branch}}, nil
+	}))
+	Register(h, app.NewService(d.Bind, f), d, Config{Branches: access})
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
 	if as != "" {
 		req = req.WithContext(identity.WithPrincipal(req.Context(), kernel.Principal{Owner: as}))

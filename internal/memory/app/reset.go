@@ -93,36 +93,8 @@ func (s *Service) Reset(ctx context.Context, o kernel.OwnerID) error {
 	return errors.Join(emptied, voidErr)
 }
 
-func (s *Service) resetBusy(ctx context.Context, tx store.Tx, o kernel.OwnerID) (bool, error) {
-	if s.d.Work == nil {
-		return false, nil
-	}
-	items, err := s.d.Work.LiveTx(ctx, tx, KindReset, string(o))
-	if err != nil {
-		return false, err
-	}
-	for _, it := range items {
-		if it.Key == ownerKey(o) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func (s *Service) resetBusyAt(ctx context.Context, sn store.Snapshot, o kernel.OwnerID) (bool, error) {
-	if s.d.Work == nil {
-		return false, nil
-	}
-	items, err := s.d.Work.LiveAt(ctx, sn, KindReset, string(o))
-	if err != nil {
-		return false, err
-	}
-	for _, it := range items {
-		if it.Key == ownerKey(o) {
-			return true, nil
-		}
-	}
-	return false, nil
+func (s *Service) resetBusy(ctx context.Context, sn store.Snapshot, o kernel.OwnerID) (bool, error) {
+	return s.hasLiveWorkAt(ctx, sn, KindReset, ownerKey(o))
 }
 
 // ResetItem completes a reset whose request process did not finish emptying the root.

@@ -261,7 +261,7 @@ func (s images) PutImage(_ context.Context, _ kernel.OwnerID, _ string, r io.Rea
 
 type space struct{ *sink }
 
-func (s space) Put(_ context.Context, owner kernel.OwnerID, p filesdomain.Path, data []byte, _ string, _ ...func(context.Context, store.Tx) error) (filesdomain.EntryView, error) {
+func (s space) Put(_ context.Context, owner kernel.OwnerID, p filesdomain.Path, data []byte, _ string, _ func(context.Context, store.Tx) error) (filesdomain.EntryView, error) {
 	if len(data) > 64 {
 		return filesdomain.EntryView{}, filesdomain.ErrTooLarge
 	}

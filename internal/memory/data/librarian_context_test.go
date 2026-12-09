@@ -387,18 +387,15 @@ func TestLibrarianTurn1HoistingAndLegacyBaselineGuard(t *testing.T) {
 		if strings.Contains(req.prompt, "HIDDEN_MEMORY_FRAGMENT_1") || strings.Contains(req.prompt, "first user turn") {
 			t.Fatalf("pure-pull prompt unexpectedly inlined transcript or MemoryFragments:\n%s", req.prompt)
 		}
-		pages1 := l.pullRangePages(br1, 2, head1, false)
 		pulled1 := l.pullRangeJSON(br1, 2, head1, false)
-		ctx1, _ := pages1[0]["context"].(map[string]any)
-		instr1, _ := ctx1["instructions"].(string)
-		if !strings.Contains(instr1, "You are Role-One") {
-			t.Fatalf("missing hoisted source instructions in ReadSession context: %+v", ctx1)
+		if !strings.Contains(pulled1, `"type":"context_change"`) || !strings.Contains(pulled1, "You are Role-One") {
+			t.Fatalf("missing source instructions context_change in ReadSession:\n%s", pulled1)
 		}
 		if strings.Contains(pulled1, "Ab3dEf6hIj9k") || !strings.Contains(pulled1, "[REDACTED_SECRET]") {
 			t.Fatalf("secret not redacted in ReadSession pull:\n%s", pulled1)
 		}
 		if strings.Count(pulled1, "LEADING_ENV_RULE_1") != 1 {
-			t.Fatalf("hoisted epoch leading context count = %d, want 1:\n%s", strings.Count(pulled1, "LEADING_ENV_RULE_1"), pulled1)
+			t.Fatalf("epoch leading context count = %d, want 1:\n%s", strings.Count(pulled1, "LEADING_ENV_RULE_1"), pulled1)
 		}
 		if strings.Contains(pulled1, "HIDDEN_MEMORY_FRAGMENT_1") {
 			t.Fatalf("MemoryFragments leaked into ReadSession pull:\n%s", pulled1)
@@ -656,16 +653,17 @@ func TestLibrarianOverlapAnchorCrossBoundaryAskAndEpisodeGuard(t *testing.T) {
 		}
 		l.releaseSlot(req.run.ID)
 
-		// ReadSession anchors baseline context at cursorSeq (Role-B) and enriches
-		// cross-boundary AskUserQuestion reply in [cursorSeq+1..head] with its question.
+		// ReadSession anchors baseline context at cursorSeq (Role-B) as a
+		// baseline context_change item and keeps AskUserQuestion answer visible
+		// even when includeOutputs=false.
 		pages := l.pullRangePages(br, cursorSeq+1, head, false)
 		pulled := l.pullRangeJSON(br, cursorSeq+1, head, false)
-		ctxMap, _ := pages[0]["context"].(map[string]any)
-		if ctxMap["instructions"] != "Role-B-Inside-Overlap" {
-			t.Fatalf("ReadSession baseline context instructions = %v, want Role-B-Inside-Overlap", ctxMap["instructions"])
+		items := pages[0]["items"].([]map[string]any)
+		if len(items) == 0 || items[0]["type"] != "context_change" || items[0]["instructions"] != "Role-B-Inside-Overlap" {
+			t.Fatalf("ReadSession baseline context_change = %+v, want Role-B-Inside-Overlap", items)
 		}
-		if !strings.Contains(pulled, "Which editor do you prefer?") || !strings.Contains(pulled, "Neovim") {
-			t.Fatalf("cross-boundary AskUserQuestion pairing missing in ReadSession:\n%s", pulled)
+		if !strings.Contains(pulled, "Neovim") {
+			t.Fatalf("AskUserQuestion answer missing in ReadSession:\n%s", pulled)
 		}
 		if strings.Contains(req.prompt, "LEGACY_EPISODE_IGNORED") || strings.Contains(req.prompt, "Prior Branch Episode Summary") {
 			t.Fatalf("retired branch_episodes leaked into prompt:\n%s", req.prompt)

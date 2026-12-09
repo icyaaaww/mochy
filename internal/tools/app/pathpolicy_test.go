@@ -248,18 +248,16 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 		t.Fatalf("DenyWrite blocked card write: %+v", o)
 	}
 
-	// 4. BeginRead & WriteCommit hooks: BeginRead invokes finish ONLY on non-empty
-	// delivered reads (excluding empty files, past-EOF, RepeatRead, errors, Glob/Grep),
+	// 4. OnRead & WriteCommit hooks: OnRead fires ONLY on non-empty delivered
+	// reads (excluding empty files, past-EOF, RepeatRead, errors, Glob/Grep),
 	// and WriteCommit fires across Write, Edit, cloud_push, and delete_object.
 	sp.seed(".agents/memories/global/cards/empty.md", "")
 	sp.seed(".agents/memories/global/cards/card.md", "hello card\n")
 	var readHits []string
 	var commitHits []toolrt.WriteCommit
 	obsPol := &toolrt.PathPolicy{
-		BeginRead: func(_ context.Context, ev toolrt.ReadEvent) func(context.Context, time.Time) {
-			return func(_ context.Context, _ time.Time) {
-				readHits = append(readHits, ev.Target)
-			}
+		OnRead: func(_ context.Context, ev toolrt.ReadEvent) {
+			readHits = append(readHits, ev.Target)
 		},
 		Commit: func(_ context.Context, _ store.Tx, ev toolrt.WriteCommit, publish func() error) error {
 			commitHits = append(commitHits, ev)
@@ -278,9 +276,9 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 		t.Fatalf("past-EOF cloud Read failed: %+v", o)
 	}
 	if len(readHits) != 0 {
-		t.Fatalf("empty/past-EOF reads wrongly fired BeginRead finish: %v", readHits)
+		t.Fatalf("empty/past-EOF reads wrongly fired OnRead: %v", readHits)
 	}
-	// Non-empty card read -> finish called once; RepeatRead -> NOT called again.
+	// Non-empty card read -> OnRead called once; RepeatRead -> NOT called again.
 	firstCardRead := call(obsPol, nil, app.ToolReadFile, map[string]any{"file_path": "space:/.agents/memories/global/cards/card.md"})
 	if firstCardRead.IsError {
 		t.Fatalf("card Read failed: %+v", firstCardRead)
@@ -289,12 +287,12 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 	if o := call(obsPol, fcCard, app.ToolReadFile, map[string]any{"file_path": "space:/.agents/memories/global/cards/card.md"}); o.IsError {
 		t.Fatalf("repeat card Read failed: %+v", o)
 	}
-	// Glob/Grep never trigger BeginRead.
+	// Glob/Grep never trigger OnRead.
 	if o := call(obsPol, nil, app.ToolGlob, map[string]any{"path": "space:/.agents/memories", "pattern": "**/*.md"}); o.IsError {
 		t.Fatalf("Glob failed: %+v", o)
 	}
 	if len(readHits) != 1 || readHits[0] != ".agents/memories/global/cards/card.md" {
-		t.Fatalf("BeginRead finish hits = %v, want single card.md hit", readHits)
+		t.Fatalf("OnRead hits = %v, want single card.md hit", readHits)
 	}
 	// cloud_push, delete_object, Write, and Edit all invoke WriteCommit with
 	// exact Space and Target across both Cloud and World.
@@ -349,31 +347,29 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 		}
 	}
 
-	// 5. BeginRead finish MUST run strictly after lockFile is released:
-	// writing to the exact same path inside finish must succeed without deadlock.
+	// 5. OnRead MUST run strictly after lockFile is released:
+	// writing to the exact same path inside OnRead must succeed without deadlock.
 	reentrantDone := make(chan error, 1)
 	reentrantPol := &toolrt.PathPolicy{
-		BeginRead: func(_ context.Context, _ toolrt.ReadEvent) func(context.Context, time.Time) {
-			return func(_ context.Context, _ time.Time) {
-				go func() {
-					o := call(&toolrt.PathPolicy{}, fcWorldAfterEdit, app.ToolWriteFile, map[string]any{
-						"file_path": worldCardPath,
-						"content":   "updated-inside-finish\n",
-					})
-					if o.IsError {
-						reentrantDone <- fmt.Errorf("write inside finish failed: %+v", o)
-						return
-					}
-					reentrantDone <- nil
-				}()
-				select {
-				case err := <-reentrantDone:
-					if err != nil {
-						t.Errorf("reentrant write inside finish: %v", err)
-					}
-				case <-time.After(2 * time.Second):
-					t.Errorf("deadlock: BeginRead finish ran while lockFile was still held")
+		OnRead: func(_ context.Context, _ toolrt.ReadEvent) {
+			go func() {
+				o := call(&toolrt.PathPolicy{}, fcWorldAfterEdit, app.ToolWriteFile, map[string]any{
+					"file_path": worldCardPath,
+					"content":   "updated-inside-onread\n",
+				})
+				if o.IsError {
+					reentrantDone <- fmt.Errorf("write inside OnRead failed: %+v", o)
+					return
 				}
+				reentrantDone <- nil
+			}()
+			select {
+			case err := <-reentrantDone:
+				if err != nil {
+					t.Errorf("reentrant write inside OnRead: %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Errorf("deadlock: OnRead ran while lockFile was still held")
 			}
 		},
 	}

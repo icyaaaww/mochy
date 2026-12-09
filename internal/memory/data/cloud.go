@@ -142,7 +142,7 @@ func (c Cloud) Delete(ctx context.Context, o kernel.OwnerID, p string, expected 
 	if err != nil {
 		return err
 	}
-	return cloudErr(p, c.Deleter.Do(ctx, actor(o), ep, filesdomain.EntryToken(expected)))
+	return cloudErr(p, c.Deleter.Do(ctx, actor(o), ep, filesdomain.EntryToken(expected), nil))
 }
 
 func (c Cloud) DeleteIn(ctx context.Context, tx store.Tx, o kernel.OwnerID, p string, expected string) error {

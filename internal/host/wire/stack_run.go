@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"strings"
 
-	actapp "github.com/mochyai/mochy/internal/activity/app"
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	conversationdata "github.com/mochyai/mochy/internal/conversation/data"
@@ -55,7 +54,7 @@ func (s *stack) buildUseCases(ctx context.Context, tx runapp.Stores, plan hostdo
 		s.Tools, s.AgentCfg.Global, s.AgentCfg.User, s.AgentCfg.opts...)
 	branches := s.Conv
 	cfg := runapp.Configs{Agents: resolve, Runs: s.Runs, FgWindow: opt.FgWindow}
-	access := actapp.NewBranchAccess(s.DB, actapp.NewGetSessions(s.Activity.SessionEntries))
+	access := s.branchAccess()
 	s.Admission = runapp.NewAdmission(s.Runs, branches, cfg, tx, s.Files.Keys, s.Model.Models,
 		runapp.WithFirstAttempt(s.localClaim()), runapp.WithMounts(envapp.NewSessionMachine(s.Env, machines, s.Clock)),
 		runapp.WithRouter(s.Model.Router), runapp.WithCloudSpace(!opt.DisableCloudSpace),

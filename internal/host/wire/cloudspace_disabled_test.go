@@ -249,7 +249,7 @@ func TestReadSpaceReferenceReadsSpacePathsOnly(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Files.Space.Put(t.Context(), "o1", p, []byte("space body\n"), "text/markdown"); err != nil {
+		if _, err := s.Files.Space.Put(t.Context(), "o1", p, []byte("space body\n"), "text/markdown", nil); err != nil {
 			t.Fatal(err)
 		}
 		key, err := s.Files.Keys.PutImage(t.Context(), "o1", "image/png", bytes.NewReader(tinyPNG(t)))

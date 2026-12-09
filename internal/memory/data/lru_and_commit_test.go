@@ -53,91 +53,58 @@ func fgPolicy(t *testing.T, f *fx) *toolrt.PathPolicy {
 	return pol
 }
 
-// BeginRead captures reset_epoch before reading and re-verifies it under
-// LockScope when finish runs. A late old read that started before Reset must
-// leave zero dirty or orphan rows in all three post-Reset states:
-//  1. New card exists and is unread -> 0 stats rows;
-//  2. New card exists and was already read with an earlier timestamp -> post-Reset timestamp preserved;
-//  3. Card has not been recreated yet -> 0 orphan rows.
-func TestBeginReadResetEpochFenceThreeCases(t *testing.T) {
+// OnRead skips touching stats when memory is disabled or a Reset work item is
+// active, and otherwise records a single-Tx monotonic last_used_at touch.
+func TestOnReadRespectsDisabledAndResetBusy(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
-		f.enable(true)
 		pol := fgPolicy(t, f)
+		const cardPath = domain.GlobalCardsPrefix + "alpha.md"
+		target := domain.CloudRoot + "/" + cardPath
 
-		const (
-			pUnread  = domain.GlobalCardsPrefix + "unread.md"
-			pRead    = domain.GlobalCardsPrefix + "already-read.md"
-			pMissing = domain.GlobalCardsPrefix + "not-rebuilt.md"
-		)
-		tStart := f.clock.Now()
-		// Start three reads at epoch 0 (with a later timestamp on pRead to
-		// prove the epoch fence — not just timestamp monotonicity — blocks it).
-		finUnread := pol.BeginRead(f.ctx(), toolrt.ReadEvent{
-			Space: toolrt.PathSpaceCloud, Target: domain.CloudRoot + "/" + pUnread, StartedAt: tStart.Add(10 * time.Minute),
-		})
-		finRead := pol.BeginRead(f.ctx(), toolrt.ReadEvent{
-			Space: toolrt.PathSpaceCloud, Target: domain.CloudRoot + "/" + pRead, StartedAt: tStart.Add(10 * time.Minute),
-		})
-		finMissing := pol.BeginRead(f.ctx(), toolrt.ReadEvent{
-			Space: toolrt.PathSpaceCloud, Target: domain.CloudRoot + "/" + pMissing, StartedAt: tStart.Add(10 * time.Minute),
-		})
-		if finUnread == nil || finRead == nil || finMissing == nil {
-			t.Fatalf("expected non-nil BeginRead finish callbacks: %v %v %v", finUnread != nil, finRead != nil, finMissing != nil)
+		// 1. Disabled -> OnRead is a no-op (0 stats rows).
+		f.enable(false)
+		pol.OnRead(f.ctx(), toolrt.ReadEvent{Space: toolrt.PathSpaceCloud, Target: target})
+		if got := listStatsMap(t, f); len(got) != 0 {
+			t.Fatalf("disabled OnRead wrote stats: %+v", got)
 		}
 
-		// Reset bumps reset_epoch from 0 -> 1 and wipes memory_card_stats.
-		must(t, "reset", f.svc.Reset(f.ctx(), f.owner))
-
-		// Case 1 vs Case 3 distinction: recreate real post-Reset card files for
-		// pUnread (never read after Reset) and pRead (read after Reset), while
-		// leaving pMissing absent from storage.
-		rebuiltRaw, err := domain.FormatCard(domain.Card{
-			ID: "c-rebuilt-unread", Title: "Rebuilt Unread", Summary: "New card after reset.",
-			Origin: domain.OriginExplicit, UpdatedAt: tStart, Body: "fresh body",
+		// 2. Active KindReset work item -> OnRead skips while reset is busy.
+		f.enable(true)
+		payload, err := json.Marshal(app.Task{Owner: f.owner, ScopeID: domain.DefaultScopeID, Epoch: 0})
+		must(t, "marshal reset", err)
+		f.inTx(func(ctx context.Context, tx store.Tx, _ app.Repos) error {
+			_, _, err := f.queue.EnqueueTx(ctx, tx, workapp.EnqueueReq{
+				Kind: app.KindReset, Key: workdomain.DedupeKey(f.owner),
+				Payload: payload, Due: f.clock.Now().Add(time.Minute),
+			})
+			return err
 		})
-		must(t, "format rebuilt unread", err)
-		must(t, "write rebuilt unread", f.clouds.Write(f.ctx(), f.owner, pUnread, rebuiltRaw, ""))
-		rebuiltReadRaw, err := domain.FormatCard(domain.Card{
-			ID: "c-rebuilt-read", Title: "Rebuilt Read", Summary: "New read card after reset.",
-			Origin: domain.OriginExplicit, UpdatedAt: tStart, Body: "fresh read body",
-		})
-		must(t, "format rebuilt read", err)
-		must(t, "write rebuilt read", f.clouds.Write(f.ctx(), f.owner, pRead, rebuiltReadRaw, ""))
-
-		// Case 2: Post-Reset read of pRead at tStart+1m (earlier than stale read's tStart+10m).
-		tNewRead := tStart.Add(time.Minute)
-		finPost := pol.BeginRead(f.ctx(), toolrt.ReadEvent{
-			Space: toolrt.PathSpaceCloud, Target: domain.CloudRoot + "/" + pRead, StartedAt: tNewRead,
-		})
-		if finPost == nil {
-			t.Fatal("expected non-nil post-Reset BeginRead callback")
+		pol.OnRead(f.ctx(), toolrt.ReadEvent{Space: toolrt.PathSpaceCloud, Target: target})
+		if got := listStatsMap(t, f); len(got) != 0 {
+			t.Fatalf("resetBusy OnRead wrote stats: %+v", got)
 		}
-		finPost(f.ctx(), tStart)
 
-		// Now all three stale pre-Reset reads finish.
-		finUnread(f.ctx(), tStart)
-		finRead(f.ctx(), tStart)
-		finMissing(f.ctx(), tStart)
-
+		// 3. After Reset completes, OnRead records monotonic last_used_at.
+		f.advance(time.Minute)
+		if out, ran := f.run(app.KindReset); !ran || out.Kind != workdomain.OutcomeSucceeded {
+			t.Fatalf("drain KindReset = (%+v, ran=%v)", out, ran)
+		}
+		t1 := f.clock.Now().Add(time.Minute)
+		f.clock.AdvanceTo(t1)
+		pol.OnRead(f.ctx(), toolrt.ReadEvent{Space: toolrt.PathSpaceCloud, Target: target})
 		got := listStatsMap(t, f)
-		if _, exists := got[pUnread]; exists {
-			t.Fatalf("Case 1 violated: stale read inserted stats for unread post-Reset card: %+v", got[pUnread])
-		}
-		if st, ok := got[pRead]; !ok || st.LastUsedAt == nil || !st.LastUsedAt.Equal(tNewRead) {
-			t.Fatalf("Case 2 violated: post-Reset pRead stats = (%+v, ok=%v), want LastUsedAt=%v", st, ok, tNewRead)
-		}
-		if _, exists := got[pMissing]; exists {
-			t.Fatalf("Case 3 violated: stale read inserted orphan stats row: %+v", got[pMissing])
+		if st, ok := got[cardPath]; !ok || st.LastUsedAt == nil || !st.LastUsedAt.Equal(t1) {
+			t.Fatalf("post-Reset OnRead stats = (%+v, ok=%v), want LastUsedAt=%v", st, ok, t1)
 		}
 	})
 }
 
 // Non-card reads and Desktop remote machine / container world paths execute
-// zero DB queries in ResolvePathPolicy and BeginRead, write zero card stats,
+// zero DB queries in ResolvePathPolicy and OnRead, write zero card stats,
 // and enqueue zero refreshes.
-func TestBeginReadZeroSQLAndDesktopWorldIsolation(t *testing.T) {
+func TestOnReadZeroSQLAndDesktopWorldIsolation(t *testing.T) {
 	t.Parallel()
 	var m storetest.Meter
 	matrix.Run(t, []store.Migrations{memorydata.Migrations(), workdata.Migrations()}, func(t *testing.T, db store.DB) {
@@ -163,17 +130,15 @@ func TestBeginReadZeroSQLAndDesktopWorldIsolation(t *testing.T) {
 		// 2. Non-card reads (summary, reserved underscore sections, uppercase .MD,
 		// unrelated paths) execute 0 DB queries.
 		for _, ev := range []toolrt.ReadEvent{
-			{Space: toolrt.PathSpaceWorld, WorldKey: localPrefix + "k/1", Target: filepath.Join(root, "global", "summary.md"), StartedAt: f.clock.Now()},
-			{Space: toolrt.PathSpaceWorld, WorldKey: localPrefix + "k/1", Target: filepath.Join(root, "sections", "_private", "cards", "a.md"), StartedAt: f.clock.Now()},
-			{Space: toolrt.PathSpaceWorld, WorldKey: localPrefix + "k/1", Target: filepath.Join(root, "global", "cards", "UPPER.MD"), StartedAt: f.clock.Now()},
-			{Space: toolrt.PathSpaceWorld, WorldKey: localPrefix + "k/1", Target: "/home/u/project/main.go", StartedAt: f.clock.Now()},
-			{Space: toolrt.PathSpaceCloud, Target: "notes/readme.md", StartedAt: f.clock.Now()},
-			{Space: toolrt.PathSpaceCloud, Target: domain.CloudRoot + "/" + domain.GlobalSummaryRelPath, StartedAt: f.clock.Now()},
-			{Space: toolrt.PathSpaceCloud, Target: domain.CloudRoot + "/sections/_private/cards/a.md", StartedAt: f.clock.Now()},
+			{Space: toolrt.PathSpaceWorld, WorldKey: localPrefix + "k/1", Target: filepath.Join(root, "global", "summary.md")},
+			{Space: toolrt.PathSpaceWorld, WorldKey: localPrefix + "k/1", Target: filepath.Join(root, "sections", "_private", "cards", "a.md")},
+			{Space: toolrt.PathSpaceWorld, WorldKey: localPrefix + "k/1", Target: filepath.Join(root, "global", "cards", "UPPER.MD")},
+			{Space: toolrt.PathSpaceWorld, WorldKey: localPrefix + "k/1", Target: "/home/u/project/main.go"},
+			{Space: toolrt.PathSpaceCloud, Target: "notes/readme.md"},
+			{Space: toolrt.PathSpaceCloud, Target: domain.CloudRoot + "/" + domain.GlobalSummaryRelPath},
+			{Space: toolrt.PathSpaceCloud, Target: domain.CloudRoot + "/sections/_private/cards/a.md"},
 		} {
-			if fin := pol.BeginRead(watched, ev); fin != nil {
-				t.Fatalf("non-card read %+v unexpectedly returned finish callback", ev)
-			}
+			pol.OnRead(watched, ev)
 		}
 
 		// 3. Remote machine & container WorldKeys targeting the exact same path
@@ -184,11 +149,9 @@ func TestBeginReadZeroSQLAndDesktopWorldIsolation(t *testing.T) {
 			"docker:container-42",
 			"",
 		} {
-			if fin := pol.BeginRead(watched, toolrt.ReadEvent{
-				Space: toolrt.PathSpaceWorld, WorldKey: remoteKey, Target: cardAbs, StartedAt: f.clock.Now(),
-			}); fin != nil {
-				t.Fatalf("remote WorldKey %q unexpectedly returned BeginRead finish", remoteKey)
-			}
+			pol.OnRead(watched, toolrt.ReadEvent{
+				Space: toolrt.PathSpaceWorld, WorldKey: remoteKey, Target: cardAbs,
+			})
 			must(t, "remote WriteCommit", pol.Commit(watched, nil, toolrt.WriteCommit{
 				Space: toolrt.PathSpaceWorld, WorldKey: remoteKey, Target: cardAbs,
 			}, func() error { return nil }))
@@ -204,16 +167,13 @@ func TestBeginReadZeroSQLAndDesktopWorldIsolation(t *testing.T) {
 
 		// 4. Local machine WorldKey matching localPrefix records last_used_at and enqueues refresh.
 		tUsed := f.clock.Now().Add(time.Minute)
-		finLocal := pol.BeginRead(watched, toolrt.ReadEvent{
-			Space: toolrt.PathSpaceWorld, WorldKey: localPrefix + "k/1", Target: cardAbs, StartedAt: tUsed,
+		f.clock.AdvanceTo(tUsed)
+		pol.OnRead(watched, toolrt.ReadEvent{
+			Space: toolrt.PathSpaceWorld, WorldKey: localPrefix + "k/1", Target: cardAbs,
 		})
-		if finLocal == nil {
-			t.Fatal("local machine WorldKey returned nil BeginRead finish")
-		}
-		finLocal(watched, f.clock.Now())
 		got := listStatsMap(t, f)
 		if st, ok := got[domain.GlobalCardsPrefix+"a.md"]; !ok || st.LastUsedAt == nil || !st.LastUsedAt.Equal(tUsed) {
-			t.Fatalf("local BeginRead stats = (%+v, ok=%v), want LastUsedAt=%v", st, ok, tUsed)
+			t.Fatalf("local OnRead stats = (%+v, ok=%v), want LastUsedAt=%v", st, ok, tUsed)
 		}
 		must(t, "local WriteCommit", pol.Commit(watched, nil, toolrt.WriteCommit{
 			Space: toolrt.PathSpaceWorld, WorldKey: localPrefix + "k/1", Target: cardAbs,
@@ -226,22 +186,22 @@ func TestBeginReadZeroSQLAndDesktopWorldIsolation(t *testing.T) {
 
 // Foreground WriteCommit enqueues KindRefresh for both global/cards/*.md and
 // sections/*/cards/*.md while ignoring non-card paths, and hidden/maintenance
-// runs attach no BeginRead hook and never write memory_card_stats.
+// runs attach no OnRead hook and never write memory_card_stats.
 func TestWriteCommitGlobalAndSectionCardsAndHiddenNoStats(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		f.enable(true)
 
-		// Hidden and maintenance runs never attach BeginRead.
+		// Hidden and maintenance runs never attach OnRead.
 		for _, req := range []toolrt.PathPolicyReq{
 			{Owner: f.owner, Run: "r-hidden", Hidden: true},
 			{Owner: f.owner, Run: "r-maint", Hidden: true, SourceKind: string(agentdomain.RefBuiltin), SourceID: rundomain.MaintenancePresetID},
 		} {
 			pol, err := f.svc.ResolvePathPolicy(f.ctx(), req)
 			must(t, "ResolvePathPolicy hidden", err)
-			if pol.BeginRead != nil {
-				t.Fatalf("hidden/maintenance policy %+v unexpectedly attached BeginRead", req)
+			if pol.OnRead != nil {
+				t.Fatalf("hidden/maintenance policy %+v unexpectedly attached OnRead", req)
 			}
 		}
 
@@ -311,10 +271,9 @@ func TestCardEvictionAndRecallAt30MinWithoutCooldown(t *testing.T) {
 		pol := fgPolicy(t, f)
 		t30 := t0.Add(30 * time.Minute)
 		f.clock.AdvanceTo(t30)
-		fin := pol.BeginRead(f.ctx(), toolrt.ReadEvent{
-			Space: toolrt.PathSpaceCloud, Target: domain.CloudRoot + "/" + coldRel, StartedAt: t30,
+		pol.OnRead(f.ctx(), toolrt.ReadEvent{
+			Space: toolrt.PathSpaceCloud, Target: domain.CloudRoot + "/" + coldRel,
 		})
-		fin(f.ctx(), t0.Add(-24*time.Hour))
 		if st := listStatsMap(t, f)[coldRel]; st.LastUsedAt == nil || !st.LastUsedAt.Equal(t30) {
 			t.Fatalf("cold card stats at t+30m = %+v, want LastUsedAt=%v", st, t30)
 		}
@@ -327,20 +286,20 @@ func TestCardEvictionAndRecallAt30MinWithoutCooldown(t *testing.T) {
 		// Second read 5m later (within retired 1h cooldown) still advances last_used_at.
 		t35 := t0.Add(35 * time.Minute)
 		f.clock.AdvanceTo(t35)
-		fin2 := pol.BeginRead(f.ctx(), toolrt.ReadEvent{
-			Space: toolrt.PathSpaceCloud, Target: domain.CloudRoot + "/" + coldRel, StartedAt: t35,
+		pol.OnRead(f.ctx(), toolrt.ReadEvent{
+			Space: toolrt.PathSpaceCloud, Target: domain.CloudRoot + "/" + coldRel,
 		})
-		fin2(f.ctx(), t0.Add(-24*time.Hour))
 		if st := listStatsMap(t, f)[coldRel]; st.LastUsedAt == nil || !st.LastUsedAt.Equal(t35) {
 			t.Fatalf("cold card stats at t+35m = %+v, want LastUsedAt=%v (no 1h cooldown)", st, t35)
 		}
 	})
 }
 
-// On Desktop (LocalRoot != ""), if a foreground card write lands on disk and
-// crashes before enqueueing KindRefresh, Maintain detects the stale existing
-// summary baseline and enqueues KindRefresh to heal it.
-func TestDesktopSelfHealStaleLocalSummaryInMaintain(t *testing.T) {
+// On Desktop (LocalRoot != ""), foreground card Commit enqueues an idempotent
+// KindRefresh BEFORE publish() lands on disk (so a crash right after publish
+// still has a durable refresh queued) and reschedules after publish() so a
+// worker racing ahead of publish() cannot leave the summary stale.
+func TestDesktopForegroundCommitEnqueuesRefreshBeforePublish(t *testing.T) {
 	t.Parallel()
 	matrix.One(t, []store.Migrations{memorydata.Migrations(), workdata.Migrations()}, func(t *testing.T, db store.DB) {
 		root := filepath.Join(t.TempDir(), "memories")
@@ -361,28 +320,39 @@ func TestDesktopSelfHealStaleLocalSummaryInMaintain(t *testing.T) {
 		must(t, "write A", local.Write(f.ctx(), f.owner, domain.GlobalCardsPrefix+"a.md", cardA, ""))
 		must(t, "refresh initial", f.svc.RefreshSummary(f.ctx(), f.owner, domain.DefaultScopeID, domain.GlobalSectionID, 0))
 
-		// Simulate crash between Local publish and KindRefresh enqueue: write card B
-		// directly on disk without enqueueing any work item.
 		cardB, err := domain.FormatCard(domain.Card{
-			ID: "c-b", Title: "Card B", Summary: "Second card written before crash.", Origin: domain.OriginExplicit, UpdatedAt: f.clock.Now().Add(time.Minute), Body: "B",
+			ID: "c-b", Title: "Card B", Summary: "Second card.", Origin: domain.OriginExplicit, UpdatedAt: f.clock.Now().Add(time.Minute), Body: "B",
 		})
 		must(t, "format B", err)
-		must(t, "write B directly", os.WriteFile(filepath.Join(root, "global", "cards", "b.md"), cardB, 0o600))
-		if len(f.live(app.KindRefresh)) != 0 {
-			t.Fatalf("unexpected pre-existing refresh items")
-		}
+		pol := fgPolicy(t, f)
+		cardBAbs := filepath.Join(root, "global", "cards", "b.md")
 
-		payload, err := json.Marshal(app.Task{Owner: f.owner, ScopeID: domain.DefaultScopeID, Epoch: 0})
-		must(t, "marshal maintain", err)
-		if out := f.svc.Maintain(f.ctx(), workapp.AttemptInput{Payload: payload}); out.Kind != workdomain.OutcomeSucceeded {
-			t.Fatalf("Maintain = %+v", out)
+		// Inside publish(), KindRefresh MUST already be durably enqueued. Also
+		// run that pre-publish KindRefresh before writing B to prove the
+		// post-publish reschedule still heals global/summary.md.
+		sawPrePublishRefresh := false
+		must(t, "desktop card commit", pol.Commit(f.ctx(), nil, toolrt.WriteCommit{
+			Space:  toolrt.PathSpaceWorld,
+			Target: cardBAbs,
+		}, func() error {
+			if len(f.live(app.KindRefresh)) != 1 {
+				t.Fatalf("expected KindRefresh enqueued before publish(), got %d", len(f.live(app.KindRefresh)))
+			}
+			sawPrePublishRefresh = true
+			// Simulate worker racing ahead before card B hits disk.
+			if out, ran := f.run(app.KindRefresh); !ran || out.Kind != workdomain.OutcomeSucceeded {
+				t.Fatalf("pre-publish Refresh = (%+v, ran=%v)", out, ran)
+			}
+			return os.WriteFile(cardBAbs, cardB, 0o600)
+		}))
+		if !sawPrePublishRefresh {
+			t.Fatal("publish callback did not run")
 		}
 		if len(f.live(app.KindRefresh)) != 1 {
-			t.Fatalf("expected Maintain self-heal to enqueue KindRefresh, got %d", len(f.live(app.KindRefresh)))
+			t.Fatalf("expected post-publish KindRefresh enqueued, got %d", len(f.live(app.KindRefresh)))
 		}
-		out, ran := f.run(app.KindRefresh)
-		if !ran || out.Kind != workdomain.OutcomeSucceeded {
-			t.Fatalf("self-heal Refresh = (%+v, ran=%v)", out, ran)
+		if out, ran := f.run(app.KindRefresh); !ran || out.Kind != workdomain.OutcomeSucceeded {
+			t.Fatalf("post-publish Refresh = (%+v, ran=%v)", out, ran)
 		}
 		rawSum, _, err := local.Read(f.ctx(), f.owner, domain.GlobalSummaryRelPath)
 		must(t, "read healed summary", err)
@@ -436,8 +406,8 @@ func TestReadinessIgnoresLegacyCountAfterReset(t *testing.T) {
 }
 
 // Fixed-window debounce keeps the first pending due_at across repeated
-// foreground turns, and DefaultModel resolves deployment memory default ->
-// owner default agent model cleanly.
+// foreground turns, and DefaultModel returns only the deployment memory default
+// (empty when unset so the UI reflects per-branch LastModel resolution).
 func TestFixedWindowDebounceAndModelFallbackChain(t *testing.T) {
 	t.Parallel()
 	migs := []store.Migrations{memorydata.Migrations(), workdata.Migrations(), modelsql.Migrations()}
@@ -453,8 +423,9 @@ func TestFixedWindowDebounceAndModelFallbackChain(t *testing.T) {
 		defaults := modelapp.NewDefaults(dep.Defaults, settingsRepo)
 		models := modelapp.NewCatalog(cat, chans, routes, modelapp.WithDefaults(defaults))
 
-		// 1. Without deployment memory default, DefaultModel falls back to owner's
-		// default agent model ("agent-default").
+		// 1. Without deployment memory default, DefaultModel returns "" even
+		// when a deployment default agent model is configured (runtime resolves
+		// branch LastModel before falling back to agent-default).
 		f1 := newFxWith(t, db, func(d app.Deps) app.Deps {
 			d.Models = models
 			d.ModelDefaults = defaults
@@ -462,9 +433,9 @@ func TestFixedWindowDebounceAndModelFallbackChain(t *testing.T) {
 		})
 		f1.enable(true)
 		gotDefault, err := f1.svc.DefaultModel(f1.ctx(), f1.owner)
-		must(t, "DefaultModel agent fallback", err)
-		if gotDefault != "agent-default" {
-			t.Fatalf("DefaultModel = %q, want %q", gotDefault, "agent-default")
+		must(t, "DefaultModel unconfigured", err)
+		if gotDefault != "" {
+			t.Fatalf("DefaultModel = %q, want empty (branch LastModel takes precedence over agent-default)", gotDefault)
 		}
 
 		// 2. With deployment memory default configured, it wins over agent default.

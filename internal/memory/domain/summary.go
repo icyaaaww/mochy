@@ -26,10 +26,12 @@ const (
 	maxPinnedSlots = 8
 )
 
-// CardEntry pairs a parsed Card with its memory-root relative path.
+// CardEntry pairs a parsed Card with its memory-root relative path and storage
+// modification time (zero when unavailable).
 type CardEntry struct {
 	RelPath string
 	Card    Card
+	ModTime time.Time
 }
 
 // SectionInfo describes one available section for the dynamic Available
@@ -120,10 +122,10 @@ func SelectActiveCards(cards []CardEntry, stats map[string]CardStats, now time.T
 		created := clampNow(st.CreatedAt)
 
 		// Future or zero card timestamps never gain LRU immunity: fall back to
-		// grounded stats timestamps clamped to <= now.
+		// grounded file ModTime / stats timestamps clamped to <= now.
 		effectiveUpdated := c.Card.UpdatedAt
 		if effectiveUpdated.IsZero() || effectiveUpdated.After(now) {
-			effectiveUpdated = laterTime(lastUsed, created)
+			effectiveUpdated = laterTime(lastUsed, laterTime(created, clampNow(c.ModTime)))
 		} else {
 			effectiveUpdated = clampNow(effectiveUpdated)
 		}

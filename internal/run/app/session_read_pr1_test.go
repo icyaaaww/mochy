@@ -133,11 +133,11 @@ func forkRawEntries(t *testing.T, d fx, own kernel.OwnerID, parent kernel.Branch
 // Opaque sessionCursor freezes FrozenHead + options, continues oversized CJK
 // messages losslessly across UTF-8 rune-aligned ByteOffset pages, keeps every
 // marshaled page <= ResultLimit, and rejects tampered/unbound cursors.
-func TestReadSessionOpaqueCursorLosslessPaginationFrozenHeadAndTamperRejection(t *testing.T) {
+func TestReadSessionSeqPaginationFrozenHeadTruncateAndTamperRejection(t *testing.T) {
 	both(t, func(t *testing.T, d fx) {
 		ctx := t.Context()
 		own := p1.Owner
-		br := kernel.BranchID("b-cursor-lossless")
+		br := kernel.BranchID("b-cursor-seq")
 		hugeCJK := "START_CJK_" + strings.Repeat("中", 14000) + "_END_CJK" // ~42KB UTF-8
 		head := seedRawEntries(t, d, own, br, []wire.Entry{
 			wire.Node{ID: "m1", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: hugeCJK}}},
@@ -165,6 +165,9 @@ func TestReadSessionOpaqueCursorLosslessPaginationFrozenHeadAndTamperRejection(t
 		if nextCurPtr == nil || *nextCurPtr == "" {
 			t.Fatalf("expected non-empty nextCursor after oversized CJK item, page=%+v", page1)
 		}
+		if nf := page1["nextFromSeq"].(*int64); nf == nil || *nf != 3 {
+			t.Fatalf("page 1 nextFromSeq = %v, want 3", nf)
+		}
 
 		// Append NEW messages AFTER page 1: FrozenHead must remain frozen so
 		// cursor continuation never drifts onto post-freeze appends!
@@ -172,7 +175,7 @@ func TestReadSessionOpaqueCursorLosslessPaginationFrozenHeadAndTamperRejection(t
 			wire.Node{ID: "m-post-freeze", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "POST_FREEZE_DO_NOT_SEE"}}},
 		})
 
-		var rebuiltCJK strings.Builder
+		var truncatedSeq2 bool
 		var seenTexts []string
 		collect := func(res map[string]any) {
 			for _, m := range res["items"].([]map[string]any) {
@@ -181,7 +184,9 @@ func TestReadSessionOpaqueCursorLosslessPaginationFrozenHeadAndTamperRejection(t
 					t.Fatalf("invalid UTF-8 in paginated chunk")
 				}
 				if m["seq"].(int64) == 2 {
-					rebuiltCJK.WriteString(txt)
+					if m["textTruncated"] == true && strings.HasPrefix(txt, "START_CJK_") {
+						truncatedSeq2 = true
+					}
 				} else {
 					seenTexts = append(seenTexts, txt)
 				}
@@ -219,8 +224,8 @@ func TestReadSessionOpaqueCursorLosslessPaginationFrozenHeadAndTamperRejection(t
 			}
 		}
 
-		if rebuiltCJK.String() != hugeCJK {
-			t.Fatalf("lossless CJK reconstruction mismatch: got %d bytes, want %d bytes", rebuiltCJK.Len(), len(hugeCJK))
+		if !truncatedSeq2 {
+			t.Fatal("oversized CJK seq 2 was not cleanly truncated with textTruncated=true")
 		}
 		if len(seenTexts) != 2 || seenTexts[0] != "reply-2" || seenTexts[1] != "ask-3" {
 			t.Fatalf("seenTexts = %q, want [reply-2 ask-3] (must exclude post-freeze append)", seenTexts)
@@ -246,12 +251,10 @@ func TestReadSessionOpaqueCursorLosslessPaginationFrozenHeadAndTamperRejection(t
 			raw  string
 		}{
 			{"invalid-base64", "!!!not-base64!!!"},
-			{"unknown-field", encodeRaw(map[string]any{"owner": own, "session": br, "extra": 1, "range": map[string]any{"frozen_head": 4, "from_seq": 2, "to_seq": 4, "phase": "items", "seq": 2}})},
-			{"negative-byte-offset", encodeRaw(map[string]any{"owner": own, "session": br, "range": map[string]any{"frozen_head": 4, "from_seq": 2, "to_seq": 4, "phase": "items", "seq": 2, "byte_offset": -5, "char_target": "text"}})},
-			{"unknown-phase", encodeRaw(map[string]any{"owner": own, "session": br, "range": map[string]any{"frozen_head": 4, "from_seq": 2, "to_seq": 4, "phase": "bogus", "seq": 2}})},
-			{"unknown-char-target", encodeRaw(map[string]any{"owner": own, "session": br, "range": map[string]any{"frozen_head": 4, "from_seq": 2, "to_seq": 4, "phase": "items", "seq": 2, "byte_offset": 10, "char_target": "evil"}})},
-			{"to-gt-frozen-head", encodeRaw(map[string]any{"owner": own, "session": br, "range": map[string]any{"frozen_head": 4, "from_seq": 2, "to_seq": 9, "phase": "items", "seq": 2}})},
-			{"offset-without-target", encodeRaw(map[string]any{"owner": own, "session": br, "range": map[string]any{"frozen_head": 4, "from_seq": 2, "to_seq": 4, "phase": "items", "seq": 2, "byte_offset": 10}})},
+			{"unknown-field", encodeRaw(map[string]any{"owner": own, "session": br, "extra": 1, "range": map[string]any{"frozen_head": 4, "from_seq": 2, "to_seq": 4, "seq": 2}})},
+			{"seq-below-from", encodeRaw(map[string]any{"owner": own, "session": br, "range": map[string]any{"frozen_head": 4, "from_seq": 3, "to_seq": 4, "seq": 2}})},
+			{"to-gt-frozen-head", encodeRaw(map[string]any{"owner": own, "session": br, "range": map[string]any{"frozen_head": 4, "from_seq": 2, "to_seq": 9, "seq": 2}})},
+			{"seq-gt-to", encodeRaw(map[string]any{"owner": own, "session": br, "range": map[string]any{"frozen_head": 4, "from_seq": 2, "to_seq": 3, "seq": 4}})},
 		}
 		for _, tc := range tampered {
 			if _, err := reads.Read(ctx, own, runapp.ReadSessionOptions{Session: br, Cursor: tc.raw}); !errors.Is(err, convapp.ErrBadCursor) {
@@ -261,19 +264,19 @@ func TestReadSessionOpaqueCursorLosslessPaginationFrozenHeadAndTamperRejection(t
 	})
 }
 
-// IncludeContext folds ancestor ContextEpoch/ContextDelta via FoldContext,
-// hoists Turn-1 epochs without duplicating them in items (skipping
-// legacy_baseline and suppressing hoisting when a prior model/tool turn
-// precedes a fork), strips MemoryFragments, redacts secrets, and paginates
-// oversized baseline context losslessly.
-func TestReadSessionIncludeContextFoldHoistMemoryStripAndFork(t *testing.T) {
+// IncludeContext folds ancestor ContextEpoch/ContextDelta via FoldContext into
+// a regular baseline context_change item, emits in-range ContextEpoch/Delta as
+// context_change items, strips MemoryFragments, redacts secrets, and caps
+// oversized ancestor instructions cleanly within ResultLimit.
+func TestReadSessionIncludeContextFoldMemoryStripAndFork(t *testing.T) {
 	both(t, func(t *testing.T, d fx) {
 		ctx := t.Context()
 		own := p1.Owner
 		reads := sessionReads(d)
 		apiKey := "sk-" + "Ab3dEf6hIj9k" + "LmNoPqRsTuVwXyZ0123456"
 
-		// 1. Turn-1 hoist + MemoryFragments stripped + secret redaction + inline context_change.
+		// 1. In-range ContextEpoch + ContextDelta emitted as context_change items;
+		// MemoryFragments stripped and secrets redacted.
 		br1 := kernel.BranchID("b-ctx-turn1")
 		updatedInstr := "UPDATED_PROMPT_2"
 		seedRawEntries(t, d, own, br1, []wire.Entry{
@@ -310,66 +313,24 @@ func TestReadSessionIncludeContextFoldHoistMemoryStripAndFork(t *testing.T) {
 		if strings.Contains(body1, apiKey) || strings.Contains(body1, "delta-secret-val") {
 			t.Fatalf("secret leaked in IncludeContext output:\n%s", body1)
 		}
-		ctxMap, ok := res1["context"].(map[string]any)
-		if !ok || !strings.Contains(ctxMap["instructions"].(string), "SYSTEM_PROMPT_1") || ctxMap["leading_context"] != "LEADING_CTX_1" {
-			t.Fatalf("Turn-1 context header = %+v", ctxMap)
-		}
-		// Hoisted seq=3 must NOT appear again in items; seq=5 delta MUST appear as context_change.
-		var changeSeqs []int64
+		var changes []map[string]any
 		for _, m := range res1["items"].([]map[string]any) {
 			if m["type"] == "context_change" {
-				changeSeqs = append(changeSeqs, m["seq"].(int64))
-				if m["instructions"] != updatedInstr || !strings.Contains(m["text"].(string), "[REDACTED_SECRET]") {
-					t.Fatalf("unexpected context_change item: %+v", m)
-				}
+				changes = append(changes, m)
 			}
 		}
-		if len(changeSeqs) != 1 || changeSeqs[0] != 5 {
-			t.Fatalf("context_change seqs = %v, want [5] (seq=3 hoisted)", changeSeqs)
+		if len(changes) != 2 || changes[0]["seq"] != int64(3) || changes[1]["seq"] != int64(5) {
+			t.Fatalf("context_change items = %+v, want seqs [3, 5]", changes)
+		}
+		if !strings.Contains(changes[0]["instructions"].(string), "SYSTEM_PROMPT_1") || changes[0]["text"] != "LEADING_CTX_1" {
+			t.Fatalf("first context_change = %+v", changes[0])
+		}
+		if changes[1]["instructions"] != updatedInstr || !strings.Contains(changes[1]["text"].(string), "[REDACTED_SECRET]") {
+			t.Fatalf("second context_change = %+v", changes[1])
 		}
 
-		// 2. Sub-branch forked after parent's RoleTool MUST NOT hoist child's ContextEpoch.
-		parentBr := kernel.BranchID("b-ctx-tool-parent")
-		toolNode := wire.Node{
-			ID:    "tr-1",
-			Role:  wire.RoleTool,
-			Parts: wire.Parts{wire.ToolResult{CallID: "c-1", Name: "Read", Content: "ok"}},
-		}
-		seedRawEntries(t, d, own, parentBr, []wire.Entry{
-			wire.Node{ID: "pu1", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "read file"}}},
-			wire.Node{ID: "pa1", Role: wire.RoleAssistant, Parts: wire.Parts{wire.ToolCall{CallID: "c-1", Name: "Read", Args: `{}`}}},
-			toolNode,
-		})
-		childBr := kernel.BranchID("b-ctx-tool-child")
-		forkRawEntries(t, d, own, parentBr, toolNode.ID, childBr, []wire.Entry{
-			wire.Node{ID: "cu1", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "child follow-up"}}},
-			wire.ContextEpochEntry{
-				ContextEpoch: wire.ContextEpoch{Instructions: "CHILD_POST_TOOL_PROMPT", Reason: wire.EpochReasonInitial},
-			},
-			wire.Node{ID: "ca1", Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "child reply"}}},
-		})
-		resFork, err := reads.Read(ctx, own, runapp.ReadSessionOptions{
-			Session:        childBr,
-			FromSeq:        &from2,
-			IncludeContext: true,
-		})
-		if err != nil {
-			t.Fatalf("read tool-first fork context: %v", err)
-		}
-		if _, hasCtx := resFork["context"]; hasCtx {
-			t.Fatalf("tool-first fork wrongly hoisted child epoch into baseline context: %+v", resFork["context"])
-		}
-		foundInline := false
-		for _, m := range resFork["items"].([]map[string]any) {
-			if m["type"] == "context_change" && m["instructions"] == "CHILD_POST_TOOL_PROMPT" {
-				foundInline = true
-			}
-		}
-		if !foundInline {
-			t.Fatalf("tool-first fork missing inline context_change: %+v", resFork["items"])
-		}
-
-		// 3. Ancestor FoldContext + oversized 45KB baseline instructions paginated via Phase="context".
+		// 2. Ancestor FoldContext emits folded baseline as a context_change item
+		// (seq = from_seq-1) and cleanly truncates oversized 45KB instructions <= ResultLimit.
 		bigParentBr := kernel.BranchID("b-ctx-big-parent")
 		hugeInstr := "BIG_INSTR_START_" + strings.Repeat("A", 45_000) + "_BIG_INSTR_END"
 		lastParentNode := wire.Node{ID: "bpa1", Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "parent ok"}}}
@@ -383,10 +344,10 @@ func TestReadSessionIncludeContextFoldHoistMemoryStripAndFork(t *testing.T) {
 		forkRawEntries(t, d, own, bigParentBr, lastParentNode.ID, bigChildBr, []wire.Entry{
 			wire.Node{ID: "bcu1", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "child msg"}}},
 		})
-		var rebuiltInstr strings.Builder
+		var sawBaseCtx bool
 		var childItems []string
 		var cur string
-		for pageNum := 1; pageNum <= 8; pageNum++ {
+		for pageNum := 1; pageNum <= 6; pageNum++ {
 			opts := runapp.ReadSessionOptions{Session: bigChildBr}
 			if pageNum == 1 {
 				opts.FromSeq = &from2
@@ -402,12 +363,12 @@ func TestReadSessionIncludeContextFoldHoistMemoryStripAndFork(t *testing.T) {
 			if err != nil || len(raw) > toolsdomain.ResultLimit {
 				t.Fatalf("big context page %d len=%d err=%v", pageNum, len(raw), err)
 			}
-			if cm, ok := res["context"].(map[string]any); ok {
-				if s, ok := cm["instructions"].(string); ok {
-					rebuiltInstr.WriteString(s)
-				}
-			}
 			for _, m := range res["items"].([]map[string]any) {
+				if m["type"] == "context_change" && m["seq"] == int64(1) {
+					if instr, _ := m["instructions"].(string); strings.HasPrefix(instr, "BIG_INSTR_START_") && m["instructionsTruncated"] == true {
+						sawBaseCtx = true
+					}
+				}
 				if s, ok := m["text"].(string); ok {
 					childItems = append(childItems, s)
 				}
@@ -419,46 +380,17 @@ func TestReadSessionIncludeContextFoldHoistMemoryStripAndFork(t *testing.T) {
 				break
 			}
 		}
-		if rebuiltInstr.String() != hugeInstr {
-			t.Fatalf("folded oversized instructions mismatch: got %d bytes, want %d bytes", rebuiltInstr.Len(), len(hugeInstr))
+		if cur != "" {
+			t.Fatal("big context pagination did not finish within 6 pages")
+		}
+		if !sawBaseCtx {
+			t.Fatal("missing truncated baseline context_change item on fork")
 		}
 		if len(childItems) != 1 || childItems[0] != "child msg" {
-			t.Fatalf("child items = %q, want [child msg]", childItems)
+			t.Fatalf("childItems = %q, want [child msg]", childItems)
 		}
 
-		// 4. EpochReasonLegacyBaseline is NEVER hoisted into baseline context.
-		legacyBr := kernel.BranchID("b-ctx-legacy-baseline")
-		seedRawEntries(t, d, own, legacyBr, []wire.Entry{
-			wire.Node{ID: "lu1", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "legacy first"}}},
-			wire.ContextEpochEntry{ContextEpoch: wire.ContextEpoch{
-				Instructions: "LEGACY_BASELINE_PROMPT",
-				Reason:       wire.EpochReasonLegacyBaseline,
-			}},
-			wire.Node{ID: "la1", Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "legacy reply"}}},
-		})
-		resLegacy, err := reads.Read(ctx, own, runapp.ReadSessionOptions{
-			Session:        legacyBr,
-			FromSeq:        &from2,
-			IncludeContext: true,
-		})
-		if err != nil {
-			t.Fatalf("read legacy_baseline branch: %v", err)
-		}
-		if _, hasCtx := resLegacy["context"]; hasCtx {
-			t.Fatalf("legacy_baseline epoch was wrongly hoisted into baseline context: %+v", resLegacy["context"])
-		}
-		foundLegacyInline := false
-		for _, m := range resLegacy["items"].([]map[string]any) {
-			if m["type"] == "context_change" && m["instructions"] == "LEGACY_BASELINE_PROMPT" {
-				foundLegacyInline = true
-			}
-		}
-		if !foundLegacyInline {
-			t.Fatalf("legacy_baseline epoch missing as inline context_change: %+v", resLegacy["items"])
-		}
-
-		// 5. from_seq > head with includeContext: true returns empty items + valid
-		// baseline context rather than ErrBadCursor.
+		// 3. from_seq > head with includeContext: true returns baseline context_change item cleanly.
 		pastHead := int64(20)
 		resPast, err := reads.Read(ctx, own, runapp.ReadSessionOptions{
 			Session:        br1,
@@ -468,11 +400,9 @@ func TestReadSessionIncludeContextFoldHoistMemoryStripAndFork(t *testing.T) {
 		if err != nil {
 			t.Fatalf("from_seq > head with includeContext err = %v, want nil", err)
 		}
-		if items := resPast["items"].([]map[string]any); len(items) != 0 {
-			t.Fatalf("from_seq > head items = %+v, want empty", items)
-		}
-		if cm, ok := resPast["context"].(map[string]any); !ok || cm["instructions"] != updatedInstr {
-			t.Fatalf("from_seq > head context = %+v, want %q", resPast["context"], updatedInstr)
+		pastItems := resPast["items"].([]map[string]any)
+		if len(pastItems) != 1 || pastItems[0]["type"] != "context_change" || pastItems[0]["instructions"] != updatedInstr {
+			t.Fatalf("from_seq > head items = %+v, want baseline context_change with %q", pastItems, updatedInstr)
 		}
 	})
 }
@@ -599,8 +529,8 @@ func TestReadSessionRealCatalogExecuteNoWorldNeverSpills(t *testing.T) {
 			}
 			cur = *parsed.Page.NextCursor
 		}
-		if pages < 4 {
-			t.Fatalf("expected >= 4 pages for 40KB instructions + 42KB CJK, got %d", pages)
+		if pages < 2 {
+			t.Fatalf("expected >= 2 seq-level pages for 40KB instructions + 42KB CJK, got %d", pages)
 		}
 	})
 }
@@ -724,9 +654,6 @@ func TestReadSessionAskQuestionPairingAndDenseHTMLSessionMessage(t *testing.T) {
 		if outStr, _ := items[0]["output"].(string); !strings.Contains(outStr, "us-west-2") || !strings.Contains(outStr, "[REDACTED_SECRET]") {
 			t.Fatalf("AskUserQuestion missing redacted output when includeOutputs=false: %+v", items[0])
 		}
-		if qStr, _ := items[0]["question"].(string); !strings.Contains(qStr, "Choose region") || !strings.Contains(qStr, "[REDACTED_SECRET]") {
-			t.Fatalf("AskUserQuestion missing cross-window redacted question: %+v", items[0])
-		}
 
 		// 2. 40KB session_message + dense <>& characters (6x JSON expansion) through
 		// real Catalog.Execute with World == nil must stay <= 30,000 B and never panic.
@@ -805,8 +732,108 @@ func TestReadSessionAskQuestionPairingAndDenseHTMLSessionMessage(t *testing.T) {
 			}
 			cur = *parsed.Page.NextCursor
 		}
-		if pages < 5 {
-			t.Fatalf("expected >= 5 pages for 40KB+ dense <>& items, got %d", pages)
+		if pages != 2 {
+			t.Fatalf("expected 2 seq-level pages for 2 oversized dense <>& items, got %d", pages)
+		}
+	})
+}
+
+// Verifies turn-mode 30 KB ResultLimit enforcement (both multi-turn dropping
+// with valid nextCursor and single oversized turn truncation) and structured
+// redaction of JSON-quoted tool args, session_message keys, and notice.Error.
+func TestReadSessionTurnMode30KBCapAndStructuredRedaction(t *testing.T) {
+	both(t, func(t *testing.T, d fx) {
+		ctx := t.Context()
+		own := p1.Owner
+		reads := sessionReads(d)
+
+		// 1. Multi-turn mode exceeding 30 KB drops trailing turns and sets valid nextCursor.
+		brMulti := kernel.BranchID("b-turn-30kb-multi")
+		big20K := strings.Repeat("m", 20_000)
+		seedRawEntries(t, d, own, brMulti, []wire.Entry{
+			wire.Node{ID: "u1", Role: wire.RoleUser, Origin: wire.Origin{Run: "r1"}, Parts: wire.Parts{wire.Text{Text: "TURN1_" + big20K}}},
+			wire.Node{ID: "a1", Role: wire.RoleAssistant, Origin: wire.Origin{Run: "r1"}, Parts: wire.Parts{wire.Text{Text: "reply-1"}}},
+			wire.Node{ID: "u2", Role: wire.RoleUser, Origin: wire.Origin{Run: "r2"}, Parts: wire.Parts{wire.Text{Text: "TURN2_" + big20K}}},
+			wire.Node{ID: "a2", Role: wire.RoleAssistant, Origin: wire.Origin{Run: "r2"}, Parts: wire.Parts{wire.Text{Text: "reply-2"}}},
+		})
+		lim2 := 2
+		res1, err := reads.Read(ctx, own, runapp.ReadSessionOptions{Session: brMulti, TurnLimit: &lim2})
+		if err != nil {
+			t.Fatalf("turn multi page 1: %v", err)
+		}
+		raw1, _ := json.Marshal(res1)
+		if len(raw1) > toolsdomain.ResultLimit {
+			t.Fatalf("turn multi page 1 len=%d > ResultLimit", len(raw1))
+		}
+		pg1 := res1["page"].(map[string]any)
+		nextCur := pg1["nextCursor"].(*string)
+		if pg1["hasMore"] != true || nextCur == nil || *nextCur == "" {
+			t.Fatalf("expected dropped turn cursor, page=%+v", pg1)
+		}
+		res2, err := reads.Read(ctx, own, runapp.ReadSessionOptions{Session: brMulti, Cursor: *nextCur, TurnLimit: &lim2})
+		if err != nil {
+			t.Fatalf("turn multi page 2: %v", err)
+		}
+		raw2, _ := json.Marshal(res2)
+		if len(raw2) > toolsdomain.ResultLimit || !strings.Contains(string(raw2), "TURN1_") {
+			t.Fatalf("turn multi page 2 len=%d missing TURN1_", len(raw2))
+		}
+
+		// 2. Single oversized 45 KB turn truncates cleanly <= 30 KB.
+		brSingle := kernel.BranchID("b-turn-30kb-single")
+		seedRawEntries(t, d, own, brSingle, []wire.Entry{
+			wire.Node{ID: "u-big", Role: wire.RoleUser, Origin: wire.Origin{Run: "r-big"}, Parts: wire.Parts{wire.Text{Text: "BIG_" + strings.Repeat("汉", 15_000)}}},
+		})
+		lim1 := 1
+		resSingle, err := reads.Read(ctx, own, runapp.ReadSessionOptions{Session: brSingle, TurnLimit: &lim1})
+		if err != nil {
+			t.Fatalf("single oversized turn: %v", err)
+		}
+		rawSingle, _ := json.Marshal(resSingle)
+		if len(rawSingle) > toolsdomain.ResultLimit {
+			t.Fatalf("single oversized turn len=%d > ResultLimit", len(rawSingle))
+		}
+		if !utf8.Valid(rawSingle) {
+			t.Fatal("single oversized turn split mid-rune")
+		}
+
+		// 3. Structured redaction: JSON-quoted tool arg keys, session_message
+		// sensitive keys & secret key names, and task_notification output_ref.error.
+		brRedact := kernel.BranchID("b-structured-redact")
+		keySecret := "sk-" + "1234567890abcdefghij"
+		seedRawEntries(t, d, own, brRedact, []wire.Entry{
+			wire.Node{ID: "t1", Role: wire.RoleAssistant, Origin: wire.Origin{Run: "r-red"}, Parts: wire.Parts{
+				wire.ToolCall{CallID: "c1", Name: "WebFetch", Args: `{"api_key":"json-api-secret-999","url":"https://example.com"}`},
+			}},
+			wire.Node{ID: "tr1", Role: wire.RoleTool, Origin: wire.Origin{Run: "r-red"}, Parts: wire.Parts{
+				wire.ToolResult{CallID: "c1", Name: "WebFetch", Content: "ok", Status: "ok"},
+			}},
+			wire.Node{
+				ID:      "n-ref",
+				Role:    wire.RoleUser,
+				Origin:  wire.Origin{Run: "r-red"},
+				Display: json.RawMessage(`{"system_reminder":{"type":"background_task","task_id":"t1","status":"failed","output_ref":{"path":"/tmp/x","error":"boom password=\"ref-err-secret\""}}}`),
+				Parts:   wire.Parts{wire.Text{Text: "notice"}},
+			},
+			wire.Node{
+				ID:      "n-peer",
+				Role:    wire.RoleUser,
+				Origin:  wire.Origin{Run: "r-red"},
+				Display: json.RawMessage(`{"session_message":{"from_session_id":"b-peer","token":"short-tok-val","` + keySecret + `":"kval","message":"hello"}}`),
+				Parts:   wire.Parts{wire.Text{Text: "hello"}},
+			},
+		})
+		from2 := int64(2)
+		resRed, err := reads.Read(ctx, own, runapp.ReadSessionOptions{Session: brRedact, FromSeq: &from2, IncludeOutputs: true})
+		if err != nil {
+			t.Fatalf("structured redact read: %v", err)
+		}
+		rawRed, _ := json.Marshal(resRed)
+		bodyRed := string(rawRed)
+		for _, leak := range []string{"json-api-secret-999", "ref-err-secret", "short-tok-val", keySecret} {
+			if strings.Contains(bodyRed, leak) {
+				t.Fatalf("structured redaction leaked %q in:\n%s", leak, bodyRed)
+			}
 		}
 	})
 }
@@ -887,16 +914,140 @@ func TestReadSessionRangeCursorHardening(t *testing.T) {
 			}
 		}
 		tamper("frozen_head > head", func(r map[string]any) { r["frozen_head"] = 999 })
-		tamper("items phase with leading_context target", func(r map[string]any) { r["char_target"] = "leading_context" })
-		tamper("context phase without include_context", func(r map[string]any) {
-			r["phase"] = "context"
-			r["include_context"] = false
-			r["seq"] = 0
-			r["item_index"] = 0
-			r["byte_offset"] = 0
-			r["char_target"] = ""
+		tamper("seq out of range", func(r map[string]any) { r["seq"] = 999 })
+		tamper("from_seq < 2", func(r map[string]any) { r["from_seq"] = 1 })
+		tamper("max_chars negative", func(r map[string]any) { r["max_chars"] = -1 })
+		tamper("unknown field", func(r map[string]any) { r["phase"] = "items" })
+	})
+}
+
+// Verifies ReadSession resilience on extreme edge cases:
+//   - Single seq with 300 parallel tool calls degrades cleanly with
+//     {"type":"omitted"} within 30,000 B in BOTH range and turn modes.
+//   - includeContext page where only baseline fits sets nextFromSeq=nil while
+//     nextCursor advances cleanly without repeating baseline.
+//   - Resumed page clearing instructions via ContextEpoch{Instructions:""}
+//     emits a context_change item with empty instructions.
+//   - Tool args JSON with spaces/commas/escaped quotes and non-string sensitive
+//     values (numbers, arrays) are redacted cleanly.
+func TestReadSessionOmittedFallbackContextResumeAndStructuredArgsRedaction(t *testing.T) {
+	both(t, func(t *testing.T, d fx) {
+		ctx := t.Context()
+		own := p1.Owner
+		reads := sessionReads(d)
+
+		// 1. 300 parallel tool_calls in one assistant node + matching tool results.
+		br300 := kernel.BranchID("b-300-tools")
+		var callParts wire.Parts
+		entries300 := []wire.Entry{
+			wire.Node{ID: "u300", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "read all"}}},
+		}
+		for i := range 300 {
+			cid := fmt.Sprintf("call-%03d", i)
+			callParts = append(callParts, wire.ToolCall{
+				CallID: cid, Name: "Read", Args: fmt.Sprintf(`{"file_path":"/workspace/file_%03d.go","token":"my secret, \"quoted\" token"}`, i),
+			})
+		}
+		entries300 = append(entries300, wire.Node{ID: "a300", Role: wire.RoleAssistant, Parts: callParts})
+		for i := range 300 {
+			cid := fmt.Sprintf("call-%03d", i)
+			entries300 = append(entries300, wire.Node{
+				ID:    kernel.NodeID(fmt.Sprintf("t300-%03d", i)),
+				Role:  wire.RoleTool,
+				Parts: wire.Parts{wire.ToolResult{CallID: cid, Name: "Read", Content: "ok", Status: "ok"}},
+			})
+		}
+		seedRawEntries(t, d, own, br300, entries300)
+		from3 := int64(3)
+		to3 := int64(3)
+		r300, err := reads.Read(ctx, own, runapp.ReadSessionOptions{Session: br300, FromSeq: &from3, ToSeq: &to3})
+		if err != nil {
+			t.Fatalf("range 300 tool calls err = %v", err)
+		}
+		rawR300, _ := json.Marshal(r300)
+		if len(rawR300) > toolsdomain.ResultLimit {
+			t.Fatalf("range 300 tool calls len = %d > %d", len(rawR300), toolsdomain.ResultLimit)
+		}
+		if !strings.Contains(string(rawR300), `"type":"omitted"`) {
+			t.Fatalf("range 300 tool calls missing omitted marker")
+		}
+		if strings.Contains(string(rawR300), "my secret") {
+			t.Fatalf("range 300 tool calls leaked JSON-quoted secret with spaces/commas")
+		}
+		t300, err := reads.Read(ctx, own, runapp.ReadSessionOptions{Session: br300})
+		if err != nil {
+			t.Fatalf("turn 300 tool calls err = %v", err)
+		}
+		rawT300, _ := json.Marshal(t300)
+		if len(rawT300) > toolsdomain.ResultLimit {
+			t.Fatalf("turn 300 tool calls len = %d > %d", len(rawT300), toolsdomain.ResultLimit)
+		}
+		if !strings.Contains(string(rawT300), `"type":"omitted"`) {
+			t.Fatalf("turn 300 tool calls missing omitted marker")
+		}
+
+		// 2. includeContext baseline-only first page sets nextFromSeq=nil and
+		// advances via nextCursor, and a resumed page clearing instructions
+		// emits context_change with instructions="".
+		brCtx := kernel.BranchID("b-ctx-resume")
+		seedRawEntries(t, d, own, brCtx, []wire.Entry{
+			wire.ContextEpochEntry{ContextEpoch: wire.ContextEpoch{Instructions: strings.Repeat("I", 19_000)}},
+			wire.Node{ID: "u-big", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: strings.Repeat("M", 15_000)}}},
+			wire.ContextEpochEntry{ContextEpoch: wire.ContextEpoch{Instructions: ""}},
+			wire.Node{ID: "u-after", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "after clear"}}},
 		})
-		tamper("item_index out of range", func(r map[string]any) { r["item_index"] = 9; r["byte_offset"] = 0; r["char_target"] = "" })
-		tamper("byte_offset out of range", func(r map[string]any) { r["byte_offset"] = 999_999 })
+		from3Ctx := int64(3)
+		p1Res, err := reads.Read(ctx, own, runapp.ReadSessionOptions{Session: brCtx, FromSeq: &from3Ctx, IncludeContext: true})
+		if err != nil {
+			t.Fatalf("ctx page 1: %v", err)
+		}
+		pg1 := p1Res["page"].(map[string]any)
+		if pg1["nextFromSeq"].(*int64) != nil {
+			t.Fatalf("baseline-only page must set nextFromSeq=nil to avoid infinite loop, got %v", *pg1["nextFromSeq"].(*int64))
+		}
+		cur1 := pg1["nextCursor"].(*string)
+		if cur1 == nil || *cur1 == "" {
+			t.Fatalf("baseline-only page missing nextCursor")
+		}
+		p2Res, err := reads.Read(ctx, own, runapp.ReadSessionOptions{Session: brCtx, Cursor: *cur1})
+		if err != nil {
+			t.Fatalf("ctx page 2: %v", err)
+		}
+		foundClear := false
+		for _, it := range p2Res["items"].([]map[string]any) {
+			if it["type"] == "context_change" {
+				if instr, ok := it["instructions"].(string); ok && instr == "" {
+					foundClear = true
+				}
+			}
+		}
+		if !foundClear {
+			t.Fatalf("resumed page missed clearing context_change (instructions=\"\"): %+v", p2Res["items"])
+		}
+
+		// 3. Non-string sensitive keys (numbers, arrays) in session_message are redacted.
+		brSec := kernel.BranchID("b-sec-nonstr")
+		disp, _ := json.Marshal(map[string]any{
+			"session_message": map[string]any{
+				"from_session_id": "peer",
+				"password":        987654321,
+				"api_tokens":      []string{"secret-a", "secret-b"},
+				"message":         "hello",
+			},
+		})
+		seedRawEntries(t, d, own, brSec, []wire.Entry{
+			wire.Node{ID: "s1", Role: wire.RoleUser, Display: disp, Parts: wire.Parts{wire.Text{Text: "hello"}}},
+		})
+		from2Sec := int64(2)
+		secRes, err := reads.Read(ctx, own, runapp.ReadSessionOptions{Session: brSec, FromSeq: &from2Sec, IncludeOutputs: true})
+		if err != nil {
+			t.Fatalf("sec read: %v", err)
+		}
+		rawSec, _ := json.Marshal(secRes)
+		for _, leak := range []string{"987654321", "secret-a", "secret-b"} {
+			if strings.Contains(string(rawSec), leak) {
+				t.Fatalf("non-string sensitive key leaked %q in:\n%s", leak, rawSec)
+			}
+		}
 	})
 }

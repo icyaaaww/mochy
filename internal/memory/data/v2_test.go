@@ -276,14 +276,7 @@ func TestV2CardStatsDedupAndFrontpageHidden(t *testing.T) {
 			if err := v2.TouchCardUsed(o, scope, "memory:/global/cards/go-rules.md", t1, t1); !errors.Is(err, domain.ErrInvalidRelPath) {
 				t.Fatalf("pseudo-URI err = %v, want ErrInvalidRelPath", err)
 			}
-			if err := v2.SeedCardCreatedAt(o, scope, map[string]time.Time{card: t1}); err != nil {
-				return err
-			}
-			// SeedCardCreatedAt is DO NOTHING on existing rows.
-			if err := v2.SeedCardCreatedAt(o, scope, map[string]time.Time{card: t2}); err != nil {
-				return err
-			}
-			if err := v2.TouchCardUsed(o, scope, card, t2, t2); err != nil {
+			if err := v2.TouchCardUsed(o, scope, card, t2, t1); err != nil {
 				return err
 			}
 			// Out-of-order older touch never regresses last_used_at.
@@ -300,10 +293,19 @@ func TestV2CardStatsDedupAndFrontpageHidden(t *testing.T) {
 				t.Fatalf("ListCardStats = %+v, %v", list, err)
 			}
 			got := list[0]
-			if got.ReadCount != 0 || got.CitedCount != 0 || !got.CreatedAt.Equal(t1) || got.LastUsedAt == nil || !got.LastUsedAt.Equal(t3) {
+			if !got.CreatedAt.Equal(t1) || got.LastUsedAt == nil || !got.LastUsedAt.Equal(t3) {
 				t.Fatalf("unexpected stats: %+v", got)
 			}
-			if err := v2.DeleteCardStatsForPaths(o, scope, []string{card}); err != nil {
+			// Atomic cutoff guard: a cutoff <= t3 must NOT delete the freshly touched row.
+			if err := v2.DeleteCardStatsForPaths(o, scope, []string{card}, t3); err != nil {
+				return err
+			}
+			list, err = v2.ListCardStats(o, scope)
+			if err != nil || len(list) != 1 {
+				t.Fatalf("cutoff <= last_used_at wrongly deleted fresh row: %+v, %v", list, err)
+			}
+			// Cutoff > max(created_at, last_used_at) deletes the stale row.
+			if err := v2.DeleteCardStatsForPaths(o, scope, []string{card}, t3.Add(time.Second)); err != nil {
 				return err
 			}
 			list, err = v2.ListCardStats(o, scope)
@@ -357,16 +359,15 @@ func TestV2MemoryStateBaselinesAndResetIsolation(t *testing.T) {
 				t.Fatalf("active after release = %q %+v, %v; want cleared", st.ActiveRunID, st.Active, err)
 			}
 
-			if err := v2.SaveSummaryBaselines(o, "s1", 0,
-				map[string]string{domain.GlobalSummaryRelPath: "tok-1"},
-				map[string]string{domain.GlobalSummaryRelPath: "# Global\n"},
-			); err != nil {
+			if err := v2.SaveSummaryState(o, "s1", 0, domain.SummaryStatePatch{
+				Tokens:    map[string]string{domain.GlobalSummaryRelPath: "tok-1"},
+				Summaries: map[string]string{domain.GlobalSummaryRelPath: "# Global\n"},
+			}); err != nil {
 				return err
 			}
-			if err := v2.SaveSummaryBaselines(o, "s1", 0,
-				map[string]string{"space:/.agents/memories/global/summary.md": "bad"},
-				nil,
-			); !errors.Is(err, domain.ErrInvalidRelPath) {
+			if err := v2.SaveSummaryState(o, "s1", 0, domain.SummaryStatePatch{
+				Tokens: map[string]string{"space:/.agents/memories/global/summary.md": "bad"},
+			}); !errors.Is(err, domain.ErrInvalidRelPath) {
 				t.Fatalf("pseudo-URI baseline err = %v, want ErrInvalidRelPath", err)
 			}
 
@@ -402,8 +403,11 @@ func TestV2MemoryStateBaselinesAndResetIsolation(t *testing.T) {
 			if err != nil || epoch != 1 {
 				t.Fatalf("ResetScope = %d, %v", epoch, err)
 			}
-			if err := v2.SaveSummaryBaselines(o, "s1", 0, nil, nil); !errors.Is(err, domain.ErrEpochMismatch) {
-				t.Fatalf("stale SaveSummaryBaselines err = %v, want ErrEpochMismatch", err)
+			if err := v2.SaveSummaryState(o, "s1", 0, domain.SummaryStatePatch{
+				Tokens:    map[string]string{},
+				Summaries: map[string]string{},
+			}); !errors.Is(err, domain.ErrEpochMismatch) {
+				t.Fatalf("stale SaveSummaryState err = %v, want ErrEpochMismatch", err)
 			}
 			if _, found, err := v2.GetCursor(o, "s1", "b1"); err != nil || found {
 				t.Fatalf("s1 cursor should be cleared, found=%v err=%v", found, err)

@@ -127,18 +127,6 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 	} else if err != nil {
 		return s.failed(ctx, err)
 	}
-	if chosen == "" {
-		if err := s.tx.do(ctx, func(r Repos) error {
-			set, _, err := r.Settings.Get(ctx, t.Owner)
-			if err != nil {
-				return err
-			}
-			chosen = set.Model()
-			return nil
-		}); err != nil {
-			return s.failed(ctx, err)
-		}
-	}
 	if err := s.runPendingBackfill(ctx, t.Owner, t.ScopeID, st.ResetEpoch, now); errors.Is(err, domain.ErrEpochMismatch) {
 		return succeededOutcome
 	} else if err != nil {
@@ -148,7 +136,6 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 	if err != nil {
 		return s.failed(ctx, err)
 	}
-	s.selfHealStaleLocalSummaries(ctx, t.Owner, t.ScopeID, st, listed, now)
 	explicitDiffs, handed, err := s.absorbManualEditsWithListed(ctx, t.Owner, t.ScopeID, st.ResetEpoch, listed)
 	if errors.Is(err, domain.ErrEpochMismatch) {
 		return succeededOutcome
@@ -165,12 +152,29 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 	}); err != nil {
 		return s.failed(ctx, err)
 	}
-	model, err := s.maintenanceModel(ctx, t.Owner, chosen)
+	fixedModel, err := s.fixedMaintenanceModel(ctx, t.Owner, chosen)
 	if err != nil {
 		return s.failed(ctx, err)
 	}
 	var (
+		fallbackLoaded bool
+		fallbackModel  string
+	)
+	loadFallback := func() (string, error) {
+		if fallbackLoaded {
+			return fallbackModel, nil
+		}
+		var ferr error
+		fallbackModel, ferr = s.defaultAgentModel(ctx, t.Owner)
+		if ferr != nil {
+			return "", ferr
+		}
+		fallbackLoaded = true
+		return fallbackModel, nil
+	}
+	var (
 		plan    *pullPlan
+		model   string
 		waiting bool
 	)
 	for _, c := range due {
@@ -187,21 +191,21 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 			}
 			continue
 		}
-		if p.to <= c.BranchUpToSeq || !p.hasItems {
+		if p.ToSeq <= c.BranchUpToSeq || !p.HasItems {
 			// Nothing new past the cursor or nothing in it to read: settle it
 			// without extraction. Inside the commit transaction, re-check the
 			// live branch head via lock-free ReadView so a concurrent message
 			// appended after the read snapshot keeps the branch due without
 			// inverting the conv_branches -> memory_state lock order on
 			// PostgreSQL.
-			settleTo := p.to
+			settleTo := p.ToSeq
 			if err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
 				r := s.d.Bind(tx)
 				if err := r.V2.LockScope(t.Owner, t.ScopeID); err != nil {
 					return err
 				}
 				var nextDue *time.Time
-				if settleTo < p.head {
+				if settleTo < p.Head {
 					nextDue = &now
 				} else if s.d.Conv != nil {
 					v, err := s.d.Conv.Bind(tx, nil).Branches().ReadView(ctx, c.BranchID)
@@ -219,14 +223,29 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 			}
 			continue
 		}
-		if model == "" {
-			// No text model is configured yet: this branch waits, due, until
-			// the owner picks a memory model or configures a default model.
+		m, err := s.resolveModelForBranch(ctx, t.Owner, fixedModel, p.LastModel, loadFallback)
+		if err != nil {
+			return s.failed(ctx, err)
+		}
+		if m == "" {
+			// No text model available for this branch yet: keep it due.
 			waiting = true
 			continue
 		}
 		plan = &p
+		model = m
 		break
+	}
+	if plan == nil && len(explicitDiffs) > 0 {
+		m, err := s.resolveModelForManualEdit(ctx, t.Owner, fixedModel, loadFallback)
+		if err != nil {
+			return s.failed(ctx, err)
+		}
+		if m == "" {
+			waiting = true
+		} else {
+			model = m
+		}
 	}
 	if (plan == nil && len(explicitDiffs) == 0) || model == "" {
 		return s.rescheduleRest(ctx, t, st.ResetEpoch, waiting)
@@ -239,57 +258,6 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 		return s.failed(ctx, err)
 	}
 	return succeededOutcome
-}
-
-// selfHealStaleLocalSummaries heals the Desktop crash window where a
-// foreground Write/Edit published a card to local disk and crashed before
-// enqueueing memory.refresh: if no KindRefresh is already live and any
-// existing summary's current card-only render differs from its stored
-// last_generated_summaries baseline, schedule an idempotent KindRefresh.
-func (s *Service) selfHealStaleLocalSummaries(ctx context.Context, o kernel.OwnerID, scopeID string, st domain.MemoryState, listed map[string]domain.ListedFile, now time.Time) {
-	if s.d.Cloud == nil || s.d.Cloud.LocalRoot() == "" || s.d.Work == nil || len(st.LastGeneratedSummaries) == 0 {
-		return
-	}
-	if live, err := s.hasLiveWork(ctx, KindRefresh, refreshKey(o, scopeID, st.ResetEpoch)); err != nil {
-		s.d.Log.WarnContext(ctx, "memory: check live refresh for local self-heal", "owner", o, "err", err)
-		return
-	} else if live {
-		return
-	}
-	cardsBySection, err := s.loadAllSectionCards(ctx, o, listed)
-	if err != nil {
-		s.d.Log.WarnContext(ctx, "memory: load local cards for self-heal", "owner", o, "err", err)
-		return
-	}
-	statsMap, err := s.loadStatsMap(ctx, o, scopeID, st.ResetEpoch)
-	if err != nil {
-		if !errors.Is(err, domain.ErrEpochMismatch) {
-			s.d.Log.WarnContext(ctx, "memory: load stats for local self-heal", "owner", o, "err", err)
-		}
-		return
-	}
-	stale := false
-	for sumPath, baseline := range st.LastGeneratedSummaries {
-		sec := domain.SectionOfRelPath(sumPath)
-		if sec == "" || sumPath != domain.SummaryRelPathOfSection(sec) {
-			continue
-		}
-		joined := normalizeStatsForCards(statsMap, cardsBySection[sec], true)
-		active := domain.SelectActiveCards(cardsBySection[sec], joined, now, defaultActiveCardCap)
-		rendered := domain.RenderSummary(active, domain.SummaryMaxTokens, domain.SummaryMaxLines)
-		if domain.CanonicalText(rendered) != domain.CanonicalText(domain.CardOnlySummary(baseline)) {
-			stale = true
-			break
-		}
-	}
-	if !stale {
-		return
-	}
-	if err := s.inEpoch(ctx, o, scopeID, st.ResetEpoch, func(txCtx context.Context, tx store.Tx, _ Repos) error {
-		return s.scheduleRefreshTx(txCtx, tx, o, scopeID, st.ResetEpoch, now)
-	}); err != nil {
-		s.d.Log.WarnContext(ctx, "memory: schedule refresh for stale local summary", "owner", o, "err", err)
-	}
 }
 
 // retryAt sets the owner's maintain item to at.
@@ -322,11 +290,9 @@ func (s *Service) rescheduleRest(ctx context.Context, t Task, epoch int64, waiti
 	return succeededOutcome
 }
 
-// maintenanceModel is the memory model in force: the one the owner chose, else
-// the deployment's memory default, else the owner's first text-capable user
-// agent preset model, else the deployment default agent model
-// (modelapp.Defaults), whichever first writes text.
-func (s *Service) maintenanceModel(ctx context.Context, o kernel.OwnerID, owners string) (string, error) {
+// fixedMaintenanceModel returns the explicit model chosen by the owner or
+// configured as the deployment memory default, if text-capable.
+func (s *Service) fixedMaintenanceModel(ctx context.Context, o kernel.OwnerID, owners string) (string, error) {
 	if owners != "" {
 		ok, err := s.isTextToolModel(ctx, o, owners)
 		if err != nil || ok {
@@ -334,6 +300,50 @@ func (s *Service) maintenanceModel(ctx context.Context, o kernel.OwnerID, owners
 		}
 	}
 	return s.DefaultModel(ctx, o)
+}
+
+// resolveModelForBranch resolves the model for a branch maintenance pass:
+// fixed model (owner choice / deployment memory default) -> branch's own
+// LastModel -> deployment default agent model.
+func (s *Service) resolveModelForBranch(ctx context.Context, o kernel.OwnerID, fixedModel, branchLastModel string, loadFallback func() (string, error)) (string, error) {
+	if fixedModel != "" {
+		return fixedModel, nil
+	}
+	if branchLastModel != "" {
+		ok, err := s.isTextToolModel(ctx, o, branchLastModel)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			return branchLastModel, nil
+		}
+	}
+	return loadFallback()
+}
+
+// resolveModelForManualEdit resolves the model for a manual-edit-only pass
+// (no branch attached): fixed model -> latest active visible branch's text
+// model -> deployment default agent model.
+func (s *Service) resolveModelForManualEdit(ctx context.Context, o kernel.OwnerID, fixedModel string, loadFallback func() (string, error)) (string, error) {
+	if fixedModel != "" {
+		return fixedModel, nil
+	}
+	if s.d.Sessions != nil {
+		models, err := s.d.Sessions.RecentVisibleModels(ctx, o, 16)
+		if err != nil {
+			return "", err
+		}
+		for _, m := range models {
+			ok, err := s.isTextToolModel(ctx, o, m)
+			if err != nil {
+				return "", err
+			}
+			if ok {
+				return m, nil
+			}
+		}
+	}
+	return loadFallback()
 }
 
 // runAlive reports whether st.ActiveRunID has not ended. Any store error other
@@ -388,12 +398,8 @@ func isGone(err error) bool {
 }
 
 type pullPlan struct {
-	tree     kernel.TreeID
-	branch   kernel.BranchID
-	from     kernel.Seq
-	to       kernel.Seq
-	head     kernel.Seq
-	hasItems bool
+	branch kernel.BranchID
+	runapp.RangeProbe
 }
 
 // planPullRange inspects the next unprocessed physical sequence window of c
@@ -412,14 +418,7 @@ func (s *Service) planPullRange(ctx context.Context, o kernel.OwnerID, c domain.
 	if err != nil {
 		return pullPlan{}, false, err
 	}
-	return pullPlan{
-		tree:     probe.Tree,
-		branch:   c.BranchID,
-		from:     probe.FromSeq,
-		to:       probe.ToSeq,
-		head:     probe.Head,
-		hasItems: probe.HasItems,
-	}, true, nil
+	return pullPlan{branch: c.BranchID, RangeProbe: probe}, true, nil
 }
 
 func buildMaintenancePrompt(p *pullPlan, explicitDiffs []string) string {
@@ -438,7 +437,7 @@ func buildMaintenancePrompt(p *pullPlan, explicitDiffs []string) string {
 	}
 	fmt.Fprintf(&b, "## New Conversation Range\nsource: {tree_id: %s, session_id: %s, from_seq: %d, to_seq: %d}\n\n"+
 		"Use ReadSession(session_id: %q, from_seq: %d, to_seq: %d, includeContext: true) to pull this range (follow nextCursor while hasMore is true; pass includeOutputs: true when full tool outputs matter), and use Glob/Read on the memory root to inspect existing cards before editing.\n",
-		p.tree, p.branch, p.from, p.to, p.branch, p.from, p.to)
+		p.Tree, p.branch, p.FromSeq, p.ToSeq, p.branch, p.FromSeq, p.ToSeq)
 	b.WriteString("\nWhen finished, reply with one concise line saying what changed.\n")
 	return b.String()
 }
@@ -457,7 +456,7 @@ func (s *Service) dispatchLibrarian(ctx context.Context, lease kernel.LeaseRef, 
 	key := rundomain.AdmitKey(fmt.Sprintf("memory-maintain-%s-%d-%d", scopeID, epoch, now.UnixNano()))
 	var target domain.ActiveTarget
 	if p != nil {
-		target = domain.ActiveTarget{Branch: p.branch, ToSeq: p.to}
+		target = domain.ActiveTarget{Branch: p.branch, ToSeq: p.ToSeq}
 	}
 	modelID, err := s.resolveModelID(ctx, o, model)
 	if err != nil {
@@ -524,7 +523,7 @@ func (s *Service) dispatchLibrarian(ctx context.Context, lease kernel.LeaseRef, 
 			if err != nil {
 				return err
 			}
-			if !ok || cur.Closed || cur.BranchUpToSeq >= p.to {
+			if !ok || cur.Closed || cur.BranchUpToSeq >= p.ToSeq {
 				return errSlotContended
 			}
 		}

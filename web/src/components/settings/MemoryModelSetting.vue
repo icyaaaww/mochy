@@ -85,10 +85,10 @@ const shown = computed(() =>
 const description = computed(() =>
   defaultName.value
     ? `不选时用默认模型（${defaultName.value}）。`
-    : '不选时无可用默认模型，记忆整理将暂停。'
+    : '不选时跟随各对话最后使用的模型。'
 )
 const emptyLabel = computed(() =>
-  defaultName.value ? `默认（${defaultName.value}）` : '默认（未配置）'
+  defaultName.value ? `默认（${defaultName.value}）` : '默认（跟随对话模型）'
 )
 const retryClock = computed(() => {
   if (veiled.value || !memoryRetryAt.value) return ''

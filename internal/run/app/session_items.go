@@ -44,7 +44,7 @@ func nodeItems(node wire.Node, outputs bool, n int) []map[string]any {
 				m["execution_id"] = loop.ExecOf(node.Origin.Run, loop.CallKey{Node: node.ID, Ordinal: ordinal})
 			}
 			ordinal++
-			previewField(m, "arguments", redact.Secrets(v.Args), n)
+			previewField(m, "arguments", redactToolArgs(v.Args), n)
 		case wire.ToolResult:
 			m["type"], m["call_id"], m["name"], m["status"] = "tool_result", v.CallID, v.Name, v.Status
 			if len(node.Annotations.Sources) > 0 {
@@ -145,10 +145,11 @@ func appendProgress(items []map[string]any, cs []execdomain.Chunk, outputs bool,
 		if v, ok := items[i]["text"].(string); ok {
 			items[i]["text"] = redact.Secrets(v)
 		}
-		for _, k := range []string{"arguments", "output"} {
-			if v, ok := items[i][k].(string); ok {
-				previewField(items[i], k, redact.Secrets(v), n)
-			}
+		if v, ok := items[i]["arguments"].(string); ok {
+			previewField(items[i], "arguments", redactToolArgs(v), n)
+		}
+		if v, ok := items[i]["output"].(string); ok {
+			previewField(items[i], "output", redact.Secrets(v), n)
 		}
 	}
 	return items, nil
@@ -238,8 +239,10 @@ func noticeItem(node wire.Node, outputs bool, n int) map[string]any {
 	if outputs {
 		previewField(out, "output", redact.Secrets(notice.Output), n)
 		if notice.Ref != nil {
-			notice.Ref.Preview = ""
-			out["output_ref"] = notice.Ref
+			ref := *notice.Ref
+			ref.Preview = ""
+			ref.Error = redact.Secrets(ref.Error)
+			out["output_ref"] = &ref
 		}
 	}
 	return out
@@ -284,6 +287,19 @@ func sessionMessageItem(node wire.Node, raw json.RawMessage, outputs bool, n int
 	return out
 }
 
+func redactToolArgs(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
+		var decoded any
+		if json.Unmarshal([]byte(trimmed), &decoded) == nil {
+			if b, err := json.Marshal(redactJSONValue(decoded)); err == nil {
+				return string(b)
+			}
+		}
+	}
+	return redact.Secrets(raw)
+}
+
 func redactJSONValue(v any) any {
 	switch x := v.(type) {
 	case string:
@@ -297,7 +313,14 @@ func redactJSONValue(v any) any {
 	case map[string]any:
 		cp := make(map[string]any, len(x))
 		for k, val := range x {
-			cp[k] = redactJSONValue(val)
+			rk := redact.Secrets(k)
+			if redact.IsSensitiveKey(k) {
+				if val != nil && val != "" {
+					cp[rk] = "[REDACTED_SECRET]"
+					continue
+				}
+			}
+			cp[rk] = redactJSONValue(val)
 		}
 		return cp
 	default:

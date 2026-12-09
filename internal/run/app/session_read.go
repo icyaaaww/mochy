@@ -7,13 +7,16 @@ import (
 	"slices"
 	"time"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
+	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/redact"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/store"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
 type ReadSessionOptions struct {
@@ -38,6 +41,7 @@ type sessionTurn struct {
 	nodes       []wire.Node
 	run         kernel.RunID
 	branch      kernel.BranchID
+	firstRef    wire.NodeRef
 }
 
 func (s SessionReads) Read(ctx context.Context, o kernel.OwnerID, a ReadSessionOptions) (map[string]any, error) {
@@ -88,23 +92,9 @@ func (s SessionReads) Read(ctx context.Context, o kernel.OwnerID, a ReadSessionO
 	}
 	var result map[string]any
 	err = s.DB.Read(ctx, func(ctx context.Context, sn store.Snapshot) error {
-		entry, err := s.Activity.Branch(sn, o, a.Session)
+		entry, work, _, _, err := s.openSession(ctx, sn, o, a.Session, true, false)
 		if err != nil {
 			return err
-		}
-		if entry == nil {
-			return convdomain.ErrBranchNotFound
-		}
-		work, branches, err := s.Exec.SessionBranchAt(sn, a.Session)
-		if err != nil {
-			return err
-		}
-		if !work.Background {
-			wakes, err := s.pendingSessionWork(sn, o, branches)
-			if err != nil {
-				return err
-			}
-			work.Background = len(wakes) > 0
 		}
 		h := s.Conversation.HistoryAt(sn)
 		turns, next, err := sessionHistory(ctx, h, o, a.Session, c.Ref, limit, work.Run)
@@ -144,26 +134,120 @@ func (s SessionReads) Read(ctx context.Context, o kernel.OwnerID, a ReadSessionO
 				attachTools(t.Items, tools, a.IncludeOutputs)
 			}
 		}
-		var token *string
-		if next != nil {
-			v := sessionCursor{Owner: o, Session: a.Session, Ref: *next}.encode()
-			token = &v
+		sessSummary := capSessionSummary(summary(*entry, work))
+		buildPage := func(ts []sessionTurn, nextRef *wire.NodeRef) map[string]any {
+			var token *string
+			if nextRef != nil {
+				v := sessionCursor{Owner: o, Session: a.Session, Ref: *nextRef}.encode()
+				token = &v
+			}
+			return map[string]any{
+				"schemaVersion": 1,
+				"session":       sessSummary,
+				"page":          map[string]any{"order": "newest_first", "limit": limit, "nextCursor": token, "hasMore": nextRef != nil},
+				"turns":         ts,
+			}
 		}
-		result = map[string]any{"schemaVersion": 1, "session": summary(*entry, work), "page": map[string]any{"order": "newest_first", "limit": limit, "nextCursor": token, "hasMore": next != nil}, "turns": turns}
-		return nil
+		result = buildPage(turns, next)
+		for len(turns) > 1 && jsonByteLen(result) > toolsdomain.ResultLimit {
+			dropped := turns[len(turns)-1]
+			turns = turns[:len(turns)-1]
+			if dropped.firstRef.Branch != "" {
+				ref := dropped.firstRef
+				next = &ref
+			}
+			result = buildPage(turns, next)
+		}
+		if len(turns) == 1 && jsonByteLen(result) > toolsdomain.ResultLimit {
+			if len(turns[0].Error) > 1024 {
+				turns[0].Error = truncateRunesEllipsis(turns[0].Error, 1024)
+			}
+			emptyTurn := turns[0]
+			emptyTurn.Items = []map[string]any{}
+			envBytes := jsonByteLen(buildPage([]sessionTurn{emptyTurn}, next))
+			turns[0].Items = fitItemsToBudget(turns[0].Items, max(maxSeqReadBytes-envBytes, 0), 0)
+			result = buildPage(turns, next)
+		}
+		return enforceResultLimit(result)
 	})
 	return result, err
+}
+
+// openSession validates visibility via Activity, optionally loads active
+// execution & background-wake state, and optionally opens an authorized WriteView.
+func (s SessionReads) openSession(ctx context.Context, sn store.Snapshot, o kernel.OwnerID, b kernel.BranchID, needWork, needView bool) (
+	*actapp.SessionEntry, execapp.SessionWork, convapp.BranchRepo, convdomain.WriteView, error) {
+	entry, err := s.Activity.Branch(sn, o, b)
+	if err != nil {
+		return nil, execapp.SessionWork{}, nil, convdomain.WriteView{}, err
+	}
+	if entry == nil {
+		return nil, execapp.SessionWork{}, nil, convdomain.WriteView{}, convdomain.ErrBranchNotFound
+	}
+	var work execapp.SessionWork
+	if needWork && s.Exec != nil {
+		var branches []kernel.BranchID
+		work, branches, err = s.Exec.SessionBranchAt(sn, b)
+		if err != nil {
+			return nil, execapp.SessionWork{}, nil, convdomain.WriteView{}, err
+		}
+		if !work.Background && s.Inbox != nil {
+			wakes, err := s.pendingSessionWork(sn, o, branches)
+			if err != nil {
+				return nil, execapp.SessionWork{}, nil, convdomain.WriteView{}, err
+			}
+			work.Background = len(wakes) > 0
+		}
+	}
+	if !needView {
+		return entry, work, nil, convdomain.WriteView{}, nil
+	}
+	br := s.Conversation.ReadBind(sn).Branches()
+	v, err := br.WriteView(ctx, b)
+	if err != nil {
+		return nil, execapp.SessionWork{}, nil, convdomain.WriteView{}, err
+	}
+	if v.Authorize(o) != nil {
+		return nil, execapp.SessionWork{}, nil, convdomain.WriteView{}, convdomain.ErrBranchNotFound
+	}
+	return entry, work, br, v, nil
+}
+
+// eachPhysical iterates physical entries in [from..to] on branch b in bounded
+// pages until exhausted or fn returns stop=true.
+func eachPhysical(ctx context.Context, br convapp.BranchRepo, o kernel.OwnerID, b kernel.BranchID, from, to kernel.Seq, fn func(convdomain.PhysicalEntry) (bool, error)) error {
+	for cur := from; cur <= to; {
+		sl, err := br.ReadPhysicalRange(ctx, o, b, cur, min(cur+seqReadPageSize-1, to))
+		if err != nil {
+			return err
+		}
+		if len(sl.Entries) == 0 {
+			return nil
+		}
+		for _, e := range sl.Entries {
+			stop, err := fn(e)
+			if err != nil || stop {
+				return err
+			}
+		}
+		if sl.ToSeq >= to || sl.ToSeq >= sl.Head {
+			return nil
+		}
+		cur = sl.ToSeq + 1
+	}
+	return nil
 }
 
 // RangeProbe is the strongly-typed result of probing a branch's physical
 // sequence window through the same visibility and item-projection rules used
 // by ReadSession.
 type RangeProbe struct {
-	Tree     kernel.TreeID
-	Head     kernel.Seq
-	FromSeq  kernel.Seq
-	ToSeq    kernel.Seq
-	HasItems bool
+	Tree      kernel.TreeID
+	Head      kernel.Seq
+	FromSeq   kernel.Seq
+	ToSeq     kernel.Seq
+	HasItems  bool
+	LastModel string
 }
 
 // ProbeRange inspects [from..to] (clamped to [2..head]) on branch b for owner o
@@ -174,20 +258,9 @@ func (s SessionReads) ProbeRange(ctx context.Context, o kernel.OwnerID, b kernel
 	var out RangeProbe
 	err := s.DB.Read(ctx, func(ctx context.Context, sn store.Snapshot) error {
 		out = RangeProbe{}
-		entry, err := s.Activity.Branch(sn, o, b)
+		entry, _, br, v, err := s.openSession(ctx, sn, o, b, false, true)
 		if err != nil {
 			return err
-		}
-		if entry == nil {
-			return convdomain.ErrBranchNotFound
-		}
-		br := s.Conversation.ReadBind(sn).Branches()
-		v, err := br.WriteView(ctx, b)
-		if err != nil {
-			return err
-		}
-		if v.Authorize(o) != nil {
-			return convdomain.ErrBranchNotFound
 		}
 		start := max(from, 2)
 		end := v.Head
@@ -195,32 +268,22 @@ func (s SessionReads) ProbeRange(ctx context.Context, o kernel.OwnerID, b kernel
 			end = to
 		}
 		hasItems := false
-		for cur := start; cur <= end && !hasItems; {
-			chunkEnd := min(cur+seqReadPageSize-1, end)
-			sl, err := br.ReadPhysicalRange(ctx, o, b, cur, chunkEnd)
-			if err != nil {
-				return err
+		if err := eachPhysical(ctx, br, o, b, start, end, func(e convdomain.PhysicalEntry) (bool, error) {
+			if len(seqEntryItems(e, false, 0)) > 0 {
+				hasItems = true
+				return true, nil
 			}
-			if len(sl.Entries) == 0 {
-				break
-			}
-			for _, e := range sl.Entries {
-				if len(seqEntryItems(e, false, 0)) > 0 {
-					hasItems = true
-					break
-				}
-			}
-			if sl.ToSeq >= end || sl.ToSeq >= sl.Head {
-				break
-			}
-			cur = sl.ToSeq + 1
+			return false, nil
+		}); err != nil {
+			return err
 		}
 		out = RangeProbe{
-			Tree:     entry.Tree,
-			Head:     v.Head,
-			FromSeq:  start,
-			ToSeq:    end,
-			HasItems: hasItems,
+			Tree:      entry.Tree,
+			Head:      v.Head,
+			FromSeq:   start,
+			ToSeq:     end,
+			HasItems:  hasItems,
+			LastModel: entry.LastModel,
 		}
 		return nil
 	})
@@ -229,11 +292,11 @@ func (s SessionReads) ProbeRange(ctx context.Context, o kernel.OwnerID, b kernel
 
 func sessionHistory(ctx context.Context, h convapp.ReadHistory, o kernel.OwnerID, b kernel.BranchID, before wire.NodeRef, limit int, active kernel.RunID) ([]sessionTurn, *wire.NodeRef, error) {
 	turns := []sessionTurn{}
-	add := func(id kernel.RunID, branch kernel.BranchID) {
-		turns = append(turns, sessionTurn{ID: string(id), run: id, branch: branch, Status: "unknown", Items: []map[string]any{}})
+	add := func(id kernel.RunID, branch kernel.BranchID, firstRef wire.NodeRef) {
+		turns = append(turns, sessionTurn{ID: string(id), run: id, branch: branch, firstRef: firstRef, Status: "unknown", Items: []map[string]any{}})
 	}
 	if before.Branch == "" && active != "" {
-		add(active, b)
+		add(active, b, wire.NodeRef{})
 	}
 	cursor, err := h.From(ctx, o, b, before)
 	if err != nil {
@@ -264,7 +327,7 @@ func sessionHistory(ctx context.Context, h convapp.ReadHistory, o kernel.OwnerID
 				if len(turns) == limit {
 					return turns, &e.Ref, nil
 				}
-				add(id, e.Ref.Branch)
+				add(id, e.Ref.Branch, e.Ref)
 				importedClosed = false
 			}
 			t := &turns[len(turns)-1]

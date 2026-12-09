@@ -84,9 +84,9 @@ func TestSummarySelectionMarkerlessDiffAndBudgets(t *testing.T) {
 		{RelPath: "global/cards/cold.md", Card: Card{ID: "c-4", Title: "Cold", Summary: "old and unused", UpdatedAt: old}},
 	}
 	stats := map[string]CardStats{
-		"global/cards/hot.md":       {ReadCount: 20, CitedCount: 5, LastUsedAt: &now, CreatedAt: old},
-		"global/cards/brand-new.md": {ReadCount: 0, CreatedAt: recent},
-		"global/cards/cold.md":      {ReadCount: 1, LastUsedAt: &old, CreatedAt: old},
+		"global/cards/hot.md":       {LastUsedAt: &now, CreatedAt: old},
+		"global/cards/brand-new.md": {CreatedAt: recent},
+		"global/cards/cold.md":      {LastUsedAt: &old, CreatedAt: old},
 	}
 
 	selected := SelectActiveCards(cards, stats, now, 3)
@@ -153,43 +153,28 @@ func TestSchedulingCoarseningAndPreRecallHelpers(t *testing.T) {
 	}
 }
 
-func TestSliceUTF8PageSingleLineAndCJK(t *testing.T) {
-	// Single-line >24KB mixed ASCII + 3-byte CJK + 4-byte emoji must split
-	// losslessly on UTF-8 rune boundaries with strict forward progress.
+func TestTruncateUTF8LinesSingleLineAndCJK(t *testing.T) {
+	// Single-line >24KB mixed ASCII + 3-byte CJK + 4-byte emoji must truncate
+	// cleanly on a UTF-8 rune boundary within MaxManualDiffPageBytes.
 	unit := "你好世界🚀alpha-"
 	singleLine := strings.Repeat(unit, 2600)
 	if len(singleLine) <= MaxManualDiffPageBytes {
 		t.Fatalf("fixture too small: %d", len(singleLine))
 	}
-	var rebuilt strings.Builder
-	off := 0
-	pages := 0
-	for off < len(singleLine) {
-		chunk, next := SliceUTF8Page(singleLine, off, MaxManualDiffPageBytes)
-		if next <= off || len(chunk) == 0 || len(chunk) > MaxManualDiffPageBytes {
-			t.Fatalf("page %d invalid bounds: off=%d next=%d len=%d", pages, off, next, len(chunk))
-		}
-		if strings.ToValidUTF8(chunk, "") != chunk {
-			t.Fatalf("page %d split mid-rune", pages)
-		}
-		rebuilt.WriteString(chunk)
-		off = next
-		pages++
+	chunk := TruncateUTF8Lines(singleLine, MaxManualDiffPageBytes)
+	if len(chunk) == 0 || len(chunk) > MaxManualDiffPageBytes || !strings.HasPrefix(singleLine, chunk) {
+		t.Fatalf("single-line truncate invalid bounds: len=%d", len(chunk))
 	}
-	if pages < 2 || rebuilt.String() != singleLine {
-		t.Fatalf("single-line reassembly mismatch: pages=%d equal=%v", pages, rebuilt.String() == singleLine)
+	if strings.ToValidUTF8(chunk, "") != chunk {
+		t.Fatalf("single-line truncate split mid-rune")
 	}
 
-	// Multi-line text prefers breaking after a newline near the end of the page.
+	// Multi-line text prefers breaking cleanly after a newline.
 	line := strings.Repeat("x", 199) + "\n"
 	multi := strings.Repeat(line, 200) // 40,000 B
-	chunk1, next1 := SliceUTF8Page(multi, 0, MaxManualDiffPageBytes)
-	if !strings.HasSuffix(chunk1, "\n") || next1 != len(chunk1) {
-		t.Fatalf("multi-line page 1 did not break on newline: end=%q next=%d", chunk1[len(chunk1)-5:], next1)
-	}
-	chunk2, next2 := SliceUTF8Page(multi, next1, MaxManualDiffPageBytes)
-	if next2 != len(multi) || chunk1+chunk2 != multi {
-		t.Fatalf("multi-line reassembly mismatch: next2=%d len=%d", next2, len(multi))
+	chunk1 := TruncateUTF8Lines(multi, MaxManualDiffPageBytes)
+	if !strings.HasSuffix(chunk1, "\n") || len(chunk1) > MaxManualDiffPageBytes || len(chunk1) < MaxManualDiffPageBytes/2 {
+		t.Fatalf("multi-line truncate did not break cleanly on newline: len=%d", len(chunk1))
 	}
 }
 

@@ -70,6 +70,28 @@ VALUES (?, ?, ?, 0, 0, ?, NULL, ?)`, string(o), scope, relPath, true, start)
 	return err
 }
 
+func moveHiddenFlags(t *testing.T, db store.DB, o kernel.OwnerID, scope string) map[string]bool {
+	t.Helper()
+	out := map[string]bool{}
+	must(t, "query hidden flags", db.Read(t.Context(), func(_ context.Context, sn store.Snapshot) error {
+		rows, err := query.Of(sn).Query(`SELECT rel_path, frontpage_hidden FROM memory_card_stats WHERE owner = ? AND scope_id = ?`, string(o), scope)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var p string
+			var hidden bool
+			if err := rows.Scan(&p, &hidden); err != nil {
+				return err
+			}
+			out[p] = hidden
+		}
+		return rows.Err()
+	}))
+	return out
+}
+
 func moveStats(f *fx, scope string) map[string]domain.CardStats {
 	f.t.Helper()
 	out := map[string]domain.CardStats{}
@@ -114,9 +136,10 @@ func TestMoveGlobalRowsRekeysOneScope(t *testing.T) {
 			if err := seedMoveHiddenStat(t, tx, f.owner, scope, "xglobal/cards/c.md"); err != nil {
 				return err
 			}
-			return r.V2.SaveSummaryBaselines(f.owner, scope, 0,
-				map[string]string{moveOld + "summary.md": "tok-old", moveNew + "summary.md": "tok-new", "sections/work/summary.md": "tok-w"},
-				map[string]string{moveOld + "summary.md": "old text\n- [A](" + moveOld + "cards/a.md)", "sections/work/summary.md": "w text, see [A](" + moveOld + "cards/a.md)"})
+			return r.V2.SaveSummaryState(f.owner, scope, 0, domain.SummaryStatePatch{
+				Tokens:    map[string]string{moveOld + "summary.md": "tok-old", moveNew + "summary.md": "tok-new", "sections/work/summary.md": "tok-w"},
+				Summaries: map[string]string{moveOld + "summary.md": "old text\n- [A](" + moveOld + "cards/a.md)", "sections/work/summary.md": "w text, see [A](" + moveOld + "cards/a.md)"},
+			})
 		})
 		seedMoveVector(t, db, f.owner, scope, moveOld+"cards/a.md", "", domain.GlobalSectionID)
 		seedMoveVector(t, db, f.owner, scope, moveOld+"cards/b.md", "", domain.GlobalSectionID)
@@ -146,7 +169,7 @@ func TestMoveGlobalRowsRekeysOneScope(t *testing.T) {
 		if got := slices.Sorted(maps.Keys(stats)); !slices.Equal(got, []string{moveNew + "cards/a.md", moveNew + "cards/b.md", "xglobal/cards/c.md"}) {
 			t.Fatalf("stats paths = %v", got)
 		}
-		if !stats[moveNew+"cards/a.md"].FrontpageHidden {
+		if !moveHiddenFlags(t, db, f.owner, scope)[moveNew+"cards/a.md"] {
 			t.Fatal("the hidden flag did not move with its card")
 		}
 		if b := stats[moveNew+"cards/b.md"]; b.LastUsedAt == nil || !b.LastUsedAt.Equal(at.Add(time.Hour)) {
@@ -155,13 +178,9 @@ func TestMoveGlobalRowsRekeysOneScope(t *testing.T) {
 		if _, ok := moveStats(f, "other-scope")[moveOld+"cards/a.md"]; !ok {
 			t.Fatal("another scope's stats moved")
 		}
-		var otherStats []domain.CardStats
-		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) (err error) {
-			otherStats, err = r.V2.ListCardStats(other, scope)
-			return err
-		})
-		if len(otherStats) != 1 || otherStats[0].RelPath != moveOld+"cards/a.md" || !otherStats[0].FrontpageHidden {
-			t.Fatalf("another owner's stats moved: %+v", otherStats)
+		otherHidden := moveHiddenFlags(t, db, other, scope)
+		if len(otherHidden) != 1 || !otherHidden[moveOld+"cards/a.md"] {
+			t.Fatalf("another owner's stats moved: %+v", otherHidden)
 		}
 
 		vecs := moveVectors(t, db, f.owner, scope)
@@ -241,8 +260,10 @@ func newMoveFx(t *testing.T, db store.DB, edit ...func(*domain.Config)) *moveFx 
 		if err := r.V2.TouchCardUsed(f.owner, domain.DefaultScopeID, moveOld+"cards/a.md", start, start); err != nil {
 			return err
 		}
-		return r.V2.SaveSummaryBaselines(f.owner, domain.DefaultScopeID, 0,
-			map[string]string{moveOld + "summary.md": tok}, map[string]string{moveOld + "summary.md": summary})
+		return r.V2.SaveSummaryState(f.owner, domain.DefaultScopeID, 0, domain.SummaryStatePatch{
+			Tokens:    map[string]string{moveOld + "summary.md": tok},
+			Summaries: map[string]string{moveOld + "summary.md": summary},
+		})
 	})
 	seedMoveVector(t, db, f.owner, domain.DefaultScopeID, moveOld+"cards/a.md", "", domain.GlobalSectionID)
 	return m
@@ -313,8 +334,9 @@ func (m *moveFx) wantMoved() {
 	}
 
 	stats := moveStats(m.fx, domain.DefaultScopeID)
-	if !stats[moveNew+"cards/hidden.md"].FrontpageHidden || stats[moveNew+"cards/a.md"].LastUsedAt == nil || !stats[moveNew+"cards/a.md"].LastUsedAt.Equal(start) {
-		t.Fatalf("stats did not move with their cards: %+v", stats)
+	hiddenFlags := moveHiddenFlags(m.t, m.db, m.owner, domain.DefaultScopeID)
+	if !hiddenFlags[moveNew+"cards/hidden.md"] || stats[moveNew+"cards/a.md"].LastUsedAt == nil || !stats[moveNew+"cards/a.md"].LastUsedAt.Equal(start) {
+		t.Fatalf("stats did not move with their cards: stats=%+v hidden=%+v", stats, hiddenFlags)
 	}
 	for p := range stats {
 		if strings.HasPrefix(p, moveOld) {
@@ -423,8 +445,10 @@ func TestGlobalMoveOnLocalDiskRemovesTheOldDirectory(t *testing.T) {
 		_, tok, err := local.Read(f.ctx(), f.owner, moveOld+"summary.md")
 		must(t, "read summary", err)
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			return r.V2.SaveSummaryBaselines(f.owner, domain.DefaultScopeID, 0,
-				map[string]string{moveOld + "summary.md": tok}, map[string]string{moveOld + "summary.md": summary})
+			return r.V2.SaveSummaryState(f.owner, domain.DefaultScopeID, 0, domain.SummaryStatePatch{
+				Tokens:    map[string]string{moveOld + "summary.md": tok},
+				Summaries: map[string]string{moveOld + "summary.md": summary},
+			})
 		})
 
 		m := &moveFx{fx: f}
@@ -474,7 +498,7 @@ func TestGlobalMoveKeepsPendingSummaryEdits(t *testing.T) {
 			!strings.Contains(diffs[0], "black tea") || !strings.Contains(diffs[0], moveNew+"cards/b.md") || strings.Contains(diffs[0], domain.LegacyGlobalDir) {
 			t.Fatalf("explicit diffs = %q, want unified diff of the owner's change to the global summary", diffs)
 		}
-		if moveStats(m.fx, domain.DefaultScopeID)[moveNew+"cards/b.md"].FrontpageHidden {
+		if moveHiddenFlags(m.t, m.db, m.owner, domain.DefaultScopeID)[moveNew+"cards/b.md"] {
 			t.Fatal("absorb must not prematurely hide a card before the librarian runs")
 		}
 		sum := editSummary(m.fx, domain.GlobalSummaryRelPath)
@@ -525,7 +549,10 @@ func TestGlobalMoveAgainAfterARollback(t *testing.T) {
 		tokens, sums := maps.Clone(st.LastTokens), maps.Clone(st.LastGeneratedSummaries)
 		tokens[moveOld+"summary.md"], sums[moveOld+"summary.md"] = tok, "The legacy summary.\n"
 		m.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			return r.V2.SaveSummaryBaselines(m.owner, domain.DefaultScopeID, st.ResetEpoch, tokens, sums)
+			return r.V2.SaveSummaryState(m.owner, domain.DefaultScopeID, st.ResetEpoch, domain.SummaryStatePatch{
+				Tokens:    tokens,
+				Summaries: sums,
+			})
 		})
 
 		if out := m.maintain(); out.Kind != workdomain.OutcomeSucceeded {

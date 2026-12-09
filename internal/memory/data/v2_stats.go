@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -37,42 +36,12 @@ ON CONFLICT (owner, scope_id, rel_path) DO UPDATE SET
 
 const statsBatchChunk = 100
 
-// SeedCardCreatedAt batch-inserts missing memory_card_stats rows with grounded
-// created_at timestamps and NULL last_used_at without touching existing rows.
-func (s *V2Store) SeedCardCreatedAt(o kernel.OwnerID, scopeID string, seeds map[string]time.Time) error {
-	if len(seeds) == 0 {
-		return nil
-	}
-	sc := domain.NormalizeScopeID(scopeID)
-	paths := slices.Sorted(maps.Keys(seeds))
-	for _, relPath := range paths {
-		if err := domain.ValidateRelPath(relPath); err != nil {
-			return fmt.Errorf("memory: seed card created_at %q: %w", relPath, err)
-		}
-	}
-	for i := 0; i < len(paths); i += statsBatchChunk {
-		chunk := paths[i:min(i+statsBatchChunk, len(paths))]
-		var b strings.Builder
-		b.WriteString(`INSERT INTO memory_card_stats (owner, scope_id, rel_path, last_used_at, created_at) VALUES `)
-		args := make([]any, 0, len(chunk)*4)
-		for j, relPath := range chunk {
-			if j > 0 {
-				b.WriteString(", ")
-			}
-			b.WriteString("(?, ?, ?, NULL, ?)")
-			args = append(args, string(o), sc, relPath, seeds[relPath])
-		}
-		b.WriteString(` ON CONFLICT (owner, scope_id, rel_path) DO NOTHING`)
-		if _, err := s.q().Exec(b.String(), args...); err != nil {
-			return wrap("seed card created_at", err)
-		}
-	}
-	return nil
-}
-
-// DeleteCardStatsForPaths deletes memory_card_stats rows only for the
-// specified rel_paths within (owner, scope_id).
-func (s *V2Store) DeleteCardStatsForPaths(o kernel.OwnerID, scopeID string, paths []string) error {
+// DeleteCardStatsForPaths deletes memory_card_stats rows for the specified
+// rel_paths within (owner, scope_id). When olderThan is non-zero, the SQL
+// predicate atomically requires created_at < olderThan AND (last_used_at IS
+// NULL OR last_used_at < olderThan) so concurrent READ COMMITTED OnRead
+// touches on PostgreSQL are never deleted by orphan pruning.
+func (s *V2Store) DeleteCardStatsForPaths(o kernel.OwnerID, scopeID string, paths []string, olderThan time.Time) error {
 	if len(paths) == 0 {
 		return nil
 	}
@@ -82,12 +51,17 @@ func (s *V2Store) DeleteCardStatsForPaths(o kernel.OwnerID, scopeID string, path
 	sorted = slices.Compact(sorted)
 	for i := 0; i < len(sorted); i += statsBatchChunk {
 		chunk := sorted[i:min(i+statsBatchChunk, len(sorted))]
-		args := make([]any, 0, len(chunk)+2)
+		args := make([]any, 0, len(chunk)+4)
 		args = append(args, string(o), sc)
+		where := `owner = ? AND scope_id = ?`
+		if !olderThan.IsZero() {
+			where += ` AND created_at < ? AND (last_used_at IS NULL OR last_used_at < ?)`
+			args = append(args, olderThan, olderThan)
+		}
 		for _, p := range chunk {
 			args = append(args, p)
 		}
-		stmt := `DELETE FROM memory_card_stats WHERE owner = ? AND scope_id = ? AND rel_path IN (` +
+		stmt := `DELETE FROM memory_card_stats WHERE ` + where + ` AND rel_path IN (` +
 			strings.Repeat("?,", len(chunk)-1) + `?)`
 		if _, err := s.q().Exec(stmt, args...); err != nil {
 			return wrap("delete card stats path", err)
@@ -99,7 +73,7 @@ func (s *V2Store) DeleteCardStatsForPaths(o kernel.OwnerID, scopeID string, path
 // ListCardStats returns all card stats rows for (owner, scope_id) ordered by rel_path.
 func (s *V2Store) ListCardStats(o kernel.OwnerID, scopeID string) ([]domain.CardStats, error) {
 	sc := domain.NormalizeScopeID(scopeID)
-	rows, err := s.q().Query(`SELECT rel_path, read_count, cited_count, frontpage_hidden, last_used_at, created_at
+	rows, err := s.q().Query(`SELECT rel_path, last_used_at, created_at
 FROM memory_card_stats WHERE owner = ? AND scope_id = ? ORDER BY rel_path ASC`,
 		string(o), sc)
 	if err != nil {
@@ -109,7 +83,7 @@ FROM memory_card_stats WHERE owner = ? AND scope_id = ? ORDER BY rel_path ASC`,
 	var out []domain.CardStats
 	for rows.Next() {
 		st := domain.CardStats{Owner: o, ScopeID: sc}
-		if err := rows.Scan(&st.RelPath, &st.ReadCount, &st.CitedCount, &st.FrontpageHidden, &st.LastUsedAt, &st.CreatedAt); err != nil {
+		if err := rows.Scan(&st.RelPath, &st.LastUsedAt, &st.CreatedAt); err != nil {
 			return nil, wrap("scan card stats", err)
 		}
 		out = append(out, st)

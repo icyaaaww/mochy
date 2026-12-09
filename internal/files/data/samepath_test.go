@@ -107,7 +107,7 @@ func TestSamePathConcurrentWrites(t *testing.T) {
 							err = domain.ErrNotFound // nothing to delete yet
 						}
 						if err == nil {
-							err = del.Do(t.Context(), actor, p, tok)
+							err = del.Do(t.Context(), actor, p, tok, nil)
 						}
 						settle(who+" DeleteEntry", err)
 					}

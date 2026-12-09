@@ -124,7 +124,7 @@ func (u *Restore) Do(ctx context.Context, s RestoredState) error {
 			return err
 		}
 		if len(writtenCards) > 0 {
-			if err := r.V2.DeleteCardStatsForPaths(s.Owner, scope, writtenCards); err != nil {
+			if err := r.V2.DeleteCardStatsForPaths(s.Owner, scope, writtenCards, time.Time{}); err != nil {
 				return err
 			}
 		}

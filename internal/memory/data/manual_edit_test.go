@@ -9,6 +9,7 @@ import (
 	"github.com/mochyai/mochy/internal/memory/app"
 	"github.com/mochyai/mochy/internal/memory/domain"
 	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/query"
 )
 
 // Manual edits to a markerless summary.md persist: the service tells a user's
@@ -110,8 +111,18 @@ func editDropLink(f *fx, summary, rel string) string {
 
 func editHidden(f *fx, rel string) bool {
 	f.t.Helper()
-	st, found := cardStatsOf(f, rel)
-	return found && st.FrontpageHidden
+	var hidden bool
+	f.inTx(func(_ context.Context, tx store.Tx, _ app.Repos) error {
+		err := query.Of(tx).QueryRow(
+			`SELECT frontpage_hidden FROM memory_card_stats WHERE owner = ? AND scope_id = ? AND rel_path = ?`,
+			string(f.owner), domain.DefaultScopeID, rel,
+		).Scan(&hidden)
+		if err == store.ErrNotFound {
+			return nil
+		}
+		return err
+	})
+	return hidden
 }
 
 // editAssertBaseline requires memory_state's baseline for p to equal the file

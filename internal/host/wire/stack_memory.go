@@ -3,15 +3,12 @@ package wire
 import (
 	"fmt"
 
-	actapp "github.com/mochyai/mochy/internal/activity/app"
-	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	"github.com/mochyai/mochy/internal/execenv"
 	hostdomain "github.com/mochyai/mochy/internal/host/domain"
 	memoryapp "github.com/mochyai/mochy/internal/memory/app"
 	memorydata "github.com/mochyai/mochy/internal/memory/data"
 	memorydomain "github.com/mochyai/mochy/internal/memory/domain"
 	memoryworker "github.com/mochyai/mochy/internal/memory/worker"
-	runapp "github.com/mochyai/mochy/internal/run/app"
 	workapp "github.com/mochyai/mochy/internal/work/app"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
@@ -45,13 +42,7 @@ func (s *stack) buildMemory(plan hostdomain.DeploymentPlan, cfg memorydomain.Con
 	} else {
 		memRoot = s.memoryCloud()
 	}
-	sessionReads := runapp.SessionReads{
-		DB:           s.DB,
-		Exec:         s.Exec,
-		Inbox:        s.InboxSvc,
-		Activity:     actapp.NewGetSessions(s.Activity.SessionEntries),
-		Conversation: s.Conv,
-	}
+	sessionReads := s.sessionReads()
 	s.Memory = memoryapp.New(cfg, memoryapp.Deps{
 		DB:            s.DB,
 		Bind:          memorydata.Binder(s.DB),
@@ -60,7 +51,6 @@ func (s *stack) buildMemory(plan hostdomain.DeploymentPlan, cfg memorydomain.Con
 		Cloud:         memRoot,
 		LocalWorld:    localWorld,
 		Conv:          s.Conv,
-		Agents:        agentapp.NewListAgents(s.Agents),
 		Models:        s.Model.Models,
 		ModelDefaults: s.Model.Defaults,
 		Runs:          s.Runs,

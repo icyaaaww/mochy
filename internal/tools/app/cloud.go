@@ -27,9 +27,9 @@ type Space interface {
 	Read(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path, offset, length int64) (filesdomain.EntryView, io.ReadCloser, error)
 	Stat(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path) (filesdomain.EntryView, error)
 	Put(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path, data []byte, mediaType string,
-		check ...func(context.Context, store.Tx) error) (filesdomain.EntryView, error)
+		check func(context.Context, store.Tx) error) (filesdomain.EntryView, error)
 	Delete(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path,
-		check ...func(context.Context, store.Tx) error) error
+		check func(context.Context, store.Tx) error) error
 	URL(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path) (filesapp.Signed, filesdomain.EntryView, error)
 }
 

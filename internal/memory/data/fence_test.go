@@ -339,7 +339,7 @@ func TestFenceCommitCheckFollowsTheRunsSlot(t *testing.T) {
 				t.Fatalf("host commit of %s = %v (published %v), want %v", run, err, published, want)
 			}
 			must(t, "tx", f.db.InTx(f.ctx(), func(ctx context.Context, tx store.Tx) error {
-				if err := pol.CheckCommit(ctx, tx, ev); !errors.Is(err, want) {
+				if err := pol.CheckCommitFunc(ev)(ctx, tx); !errors.Is(err, want) {
 					t.Fatalf("in-Tx commit check of %s = %v, want %v", run, err, want)
 				}
 				return nil

@@ -57,25 +57,14 @@ func summary(e actapp.SessionEntry, w execapp.SessionWork) SessionSummary {
 	return s
 }
 
-type seqCursorPhase string
-
-const (
-	seqPhaseContext seqCursorPhase = "context"
-	seqPhaseItems   seqCursorPhase = "items"
-)
-
 type seqRangeCursor struct {
-	FrozenHead     kernel.Seq     `json:"frozen_head"`
-	FromSeq        kernel.Seq     `json:"from_seq"`
-	ToSeq          kernel.Seq     `json:"to_seq"`
-	MaxChars       int            `json:"max_chars"`
-	IncludeOutputs bool           `json:"include_outputs,omitempty"`
-	IncludeContext bool           `json:"include_context,omitempty"`
-	Phase          seqCursorPhase `json:"phase"`
-	Seq            kernel.Seq     `json:"seq"`
-	ItemIndex      int            `json:"item_index"`
-	ByteOffset     int            `json:"byte_offset"`
-	CharTarget     string         `json:"char_target,omitempty"`
+	FrozenHead     kernel.Seq `json:"frozen_head"`
+	FromSeq        kernel.Seq `json:"from_seq"`
+	ToSeq          kernel.Seq `json:"to_seq"`
+	MaxChars       int        `json:"max_chars"`
+	IncludeOutputs bool       `json:"include_outputs,omitempty"`
+	IncludeContext bool       `json:"include_context,omitempty"`
+	Seq            kernel.Seq `json:"seq"`
 }
 
 type sessionCursor struct {
@@ -132,34 +121,13 @@ func decodeCursor(raw string, owner kernel.OwnerID, b kernel.BranchID) (sessionC
 }
 
 func validSeqRangeCursor(r seqRangeCursor) bool {
-	if r.FrozenHead < 1 || r.FromSeq < 2 || r.ToSeq > r.FrozenHead {
+	if r.FrozenHead < 1 || r.FromSeq < 2 || r.ToSeq > r.FrozenHead || r.ToSeq < r.FromSeq {
 		return false
 	}
 	if r.MaxChars < 0 || r.MaxChars > 20000 {
 		return false
 	}
-	if r.ItemIndex < 0 || r.ByteOffset < 0 {
-		return false
-	}
-	if r.ByteOffset > 0 && r.CharTarget == "" {
-		return false
-	}
-	switch r.Phase {
-	case seqPhaseContext:
-		if r.CharTarget != "" && r.CharTarget != "instructions" && r.CharTarget != "leading_context" {
-			return false
-		}
-		return r.IncludeContext && r.Seq == 0 && r.ItemIndex == 0 && (r.ToSeq >= r.FromSeq || r.FromSeq > r.FrozenHead)
-	case seqPhaseItems:
-		switch r.CharTarget {
-		case "", "text", "output", "arguments", "instructions", "question":
-		default:
-			return false
-		}
-		return r.ToSeq >= r.FromSeq && r.Seq >= r.FromSeq && r.Seq <= r.ToSeq
-	default:
-		return false
-	}
+	return r.Seq >= r.FromSeq && r.Seq <= r.ToSeq
 }
 
 type ListSessionOptions struct {
@@ -231,31 +199,33 @@ func (s SessionReads) RecentVisibleBranches(ctx context.Context, o kernel.OwnerI
 	}
 	var out []kernel.BranchID
 	err := s.DB.Read(ctx, func(_ context.Context, sn store.Snapshot) error {
+		var err error
+		out, err = s.Activity.RecentVisibleBranchIDs(sn, o, from, limit)
+		return err
+	})
+	return out, err
+}
+
+// RecentVisibleModels returns distinct non-empty LastModel values from up to
+// limit most-recently-active visible non-delegated branches of o, ordered
+// most-recent first.
+func (s SessionReads) RecentVisibleModels(ctx context.Context, o kernel.OwnerID, limit int) ([]string, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	var out []string
+	err := s.DB.Read(ctx, func(_ context.Context, sn store.Snapshot) error {
 		out = nil
-		var (
-			curTime time.Time
-			curID   kernel.BranchID
-		)
-		for len(out) < limit {
-			batch := min(limit-len(out), 100)
-			rows, err := s.Activity.NonDelegatedHistory(sn, o, curTime, curID, batch)
-			if err != nil {
-				return err
+		rows, err := s.Activity.NonDelegatedHistory(sn, o, time.Time{}, "", min(limit, 100))
+		if err != nil {
+			return err
+		}
+		seen := make(map[string]bool, len(rows))
+		for _, e := range rows {
+			if e.LastModel != "" && !seen[e.LastModel] {
+				seen[e.LastModel] = true
+				out = append(out, e.LastModel)
 			}
-			if len(rows) == 0 {
-				return nil
-			}
-			for _, e := range rows {
-				if !from.IsZero() && e.LastActivityAt.Before(from) {
-					return nil
-				}
-				out = append(out, e.Branch)
-			}
-			if len(rows) < batch {
-				return nil
-			}
-			last := rows[len(rows)-1]
-			curTime, curID = last.LastActivityAt, last.Branch
 		}
 		return nil
 	})

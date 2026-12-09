@@ -134,22 +134,14 @@ func TestHiddenRunVisibilityLegacyAndStorageError(t *testing.T) {
 		t.Fatal("isHiddenRun wrongly hid normal visible run")
 	}
 
-	// Storage error in Runs().Get MUST propagate (not treat nil row as visible)
-	// AND must NOT trigger local StopWatch for PublicOnly cancel!
+	// Storage error in Runs().Get MUST propagate (not treat nil row as visible).
 	dbErr := errors.New("storage down")
 	runs.getErr = dbErr
 	if _, err := h.GetStatus(ctx, p, "legacy-hidden"); !errors.Is(err, dbErr) {
 		t.Fatalf("GetStatus on storage err = %v, want %v", err, dbErr)
 	}
-	watch, release := h.StopWatch().Watch(ctx, "legacy-hidden", "o1")
-	defer release()
 	if _, err := h.Cancel(ctx, CancelCmd{Owner: "o1", ID: "legacy-hidden", Reason: domain.UserStop, PublicOnly: true}); !errors.Is(err, dbErr) {
 		t.Fatalf("Cancel(PublicOnly=true) on storage err = %v, want %v", err, dbErr)
-	}
-	select {
-	case <-watch.Done():
-		t.Fatal("PublicOnly Cancel triggered local StopWatch despite failing before authorization")
-	default:
 	}
 
 	// Internal Cancel (PublicOnly=false) still succeeds on hidden runs.

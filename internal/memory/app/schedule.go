@@ -36,7 +36,6 @@ type Task struct {
 	Epoch       int64           `json:"epoch"`
 	Branch      kernel.BranchID `json:"branch,omitempty"`
 	Run         kernel.RunID    `json:"run,omitempty"`
-	Model       string          `json:"model,omitempty"`
 	Succeeded   bool            `json:"succeeded,omitempty"`
 	FirstEnable bool            `json:"first_enable,omitempty"`
 }
@@ -117,11 +116,11 @@ func (s *Service) enqueueMaintainTx(ctx context.Context, tx store.Tx, o kernel.O
 	return s.enqueue(ctx, tx, KindMaintain, maintainKey(o, sc), Task{Owner: o, ScopeID: sc, Epoch: epoch}, due)
 }
 
-func (s *Service) hasLiveWorkTx(ctx context.Context, tx store.Tx, kind workdomain.KindName, key workdomain.DedupeKey) (bool, error) {
+func (s *Service) hasLiveWorkAt(ctx context.Context, sn store.Snapshot, kind workdomain.KindName, key workdomain.DedupeKey) (bool, error) {
 	if s.d.Work == nil {
 		return false, nil
 	}
-	items, err := s.d.Work.LiveTx(ctx, tx, kind, string(key))
+	items, err := s.d.Work.LiveAt(ctx, sn, kind, string(key))
 	if err != nil {
 		return false, err
 	}
@@ -131,28 +130,6 @@ func (s *Service) hasLiveWorkTx(ctx context.Context, tx store.Tx, kind workdomai
 		}
 	}
 	return false, nil
-}
-
-func (s *Service) hasLiveWork(ctx context.Context, kind workdomain.KindName, key workdomain.DedupeKey) (bool, error) {
-	if s.d.Work == nil || s.d.BindRead == nil {
-		return false, nil
-	}
-	var live bool
-	err := s.d.DB.Read(ctx, func(rctx context.Context, sn store.Snapshot) error {
-		live = false
-		items, err := s.d.Work.LiveAt(rctx, sn, kind, string(key))
-		if err != nil {
-			return err
-		}
-		for _, it := range items {
-			if it.Key == key {
-				live = true
-				return nil
-			}
-		}
-		return nil
-	})
-	return live, err
 }
 
 // scheduleRefreshTx enqueues or reschedules the single per-(owner, scope_id,

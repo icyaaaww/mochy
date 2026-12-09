@@ -113,9 +113,6 @@ func (u *Attempts) runAttempt(ctx context.Context, a Attempt) (AttemptResult, er
 	if err != nil {
 		return AttemptResult{}, err
 	}
-	if !RecordProps(ctx, nil, r).Hidden {
-		u.stops.MarkPublic(kernel.ExecOf(a.Run))
-	}
 	switch domain.PlanAttempt(r) {
 	case domain.AttemptDone:
 		return AttemptResult{Kind: ResultDone}, nil

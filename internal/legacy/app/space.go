@@ -17,7 +17,7 @@ import (
 // files' Space.
 type Space interface {
 	Put(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path, data []byte, mediaType string,
-		check ...func(context.Context, store.Tx) error) (filesdomain.EntryView, error)
+		check func(context.Context, store.Tx) error) (filesdomain.EntryView, error)
 	MakeFolder(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path) error
 }
 
@@ -81,7 +81,7 @@ func (u *Import) spaceKey(ctx context.Context, rep *Report, owner kernel.OwnerID
 	if err != nil {
 		return err
 	}
-	_, err = u.d.Space.Put(ctx, owner, p, data, http.DetectContentType(data))
+	_, err = u.d.Space.Put(ctx, owner, p, data, http.DetectContentType(data), nil)
 	switch {
 	case errors.Is(err, filesdomain.ErrTooLarge), errors.Is(err, filesdomain.ErrInvalidPath), errors.Is(err, filesdomain.ErrProtectedPrefix):
 		rep.problem(user, "cloud file "+key, err.Error())

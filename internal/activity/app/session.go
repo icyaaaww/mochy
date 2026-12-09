@@ -17,9 +17,11 @@ type SessionPage struct {
 	OnlyLive         bool
 	Live             []kernel.BranchID
 	Before           time.Time
+	Since            time.Time
 	AfterID          kernel.BranchID
 	Limit            int
 	ExcludeDelegated bool
+	IDsOnly          bool
 }
 
 // SessionEntry is the activity summary of one addressable branch.
@@ -29,6 +31,7 @@ type SessionEntry struct {
 	Title, Preview  string
 	LastActivityAt  time.Time
 	LatestRun       kernel.RunID
+	LastModel       string
 	Pending         int
 	Waiting, Pinned bool
 }
@@ -58,6 +61,21 @@ func (u GetSessions) History(sn store.Snapshot, owner kernel.OwnerID, before tim
 // branches before applying Limit.
 func (u GetSessions) NonDelegatedHistory(sn store.Snapshot, owner kernel.OwnerID, before time.Time, id kernel.BranchID, limit int) ([]SessionEntry, error) {
 	return u.page(sn, SessionPage{Owner: owner, Before: before, AfterID: id, Limit: limit, ExcludeDelegated: true})
+}
+
+// RecentVisibleBranchIDs returns up to limit visible non-delegated branch IDs
+// of owner with last activity at or after from (when non-zero), ordered
+// most-recent first, in a single narrow query projecting only branch IDs.
+func (u GetSessions) RecentVisibleBranchIDs(sn store.Snapshot, owner kernel.OwnerID, from time.Time, limit int) ([]kernel.BranchID, error) {
+	rows, err := u.page(sn, SessionPage{Owner: owner, Since: from, Limit: limit, ExcludeDelegated: true, IDsOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]kernel.BranchID, len(rows))
+	for i, e := range rows {
+		out[i] = e.Branch
+	}
+	return out, nil
 }
 
 // Recent returns all pinned branches and a page of unpinned ones. Only the latter consume the limit.

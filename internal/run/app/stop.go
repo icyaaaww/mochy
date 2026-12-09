@@ -66,7 +66,8 @@ func (u *StopByKey) Do(ctx context.Context, p kernel.Principal, key domain.Admit
 // stopExec cancels exec as a public user stop; a root an admission claimed
 // only to queue its message is ErrTurnQueued. PublicOnly guarantees hidden runs
 // (including legacy ones whose execution ID was derived from an admit key) are
-// rejected on DB hit and never stopped locally on DB outage.
+// rejected on DB hit; on DB outage, cancellation falls back to the owner's
+// local stop path.
 func (u *StopByKey) stopExec(ctx context.Context, owner kernel.OwnerID, exec kernel.ExecID) error {
 	_, err := u.exec.Cancel(ctx, execapp.CancelCmd{Owner: owner, ID: exec, Reason: execdomain.UserStop, PublicOnly: true})
 	if errors.Is(err, execapp.ErrStartClaimed) {

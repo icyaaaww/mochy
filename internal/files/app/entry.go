@@ -115,24 +115,20 @@ func NewDeleteEntry(t Transactor, bind Binder, c Clock, cfg Config) *DeleteEntry
 	return &DeleteEntry{tx: txRepos{t, bind}, clock: c, cfg: cfg}
 }
 
-func (u *DeleteEntry) Do(ctx context.Context, a domain.Actor, p domain.Path, expected domain.EntryToken, check ...func(context.Context, store.Tx) error) error {
+func (u *DeleteEntry) Do(ctx context.Context, a domain.Actor, p domain.Path, expected domain.EntryToken, check func(context.Context, store.Tx) error) error {
 	return u.tx.t.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-		return u.DeleteIn(ctx, tx, a, p, expected, check...)
+		if check != nil {
+			if err := check(ctx, tx); err != nil {
+				return err
+			}
+		}
+		return u.DeleteIn(ctx, tx, a, p, expected)
 	})
 }
 
 // DeleteIn removes an entry and releases its object inside the caller's
-// transaction. Optional check hooks run inside tx before the entry is read or
-// removed so higher-context locks (such as memory_state) precede files rows.
-func (u *DeleteEntry) DeleteIn(ctx context.Context, tx store.Tx, a domain.Actor, p domain.Path, expected domain.EntryToken, check ...func(context.Context, store.Tx) error) error {
-	for _, fn := range check {
-		if fn == nil {
-			continue
-		}
-		if err := fn(ctx, tx); err != nil {
-			return err
-		}
-	}
+// transaction.
+func (u *DeleteEntry) DeleteIn(ctx context.Context, tx store.Tx, a domain.Actor, p domain.Path, expected domain.EntryToken) error {
 	s := u.tx.b.Bind(ctx, tx)
 	cur, err := readSlot(s, a.Owner, p)
 	if err != nil {

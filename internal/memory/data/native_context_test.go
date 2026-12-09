@@ -123,8 +123,8 @@ func TestMemoryV2WithNativeAndLegacyContextEntries(t *testing.T) {
 				if !strings.Contains(got, `"instructions":"sys-prompt-role"`) {
 					t.Errorf("ReadSession missing source system prompt:\n%s", got)
 				}
-				if !strings.Contains(got, `"leading_context"`) || !strings.Contains(got, "EPOCH_DIR_SECRET_"+tc.name) {
-					t.Errorf("ReadSession missing hoisted epoch leading context:\n%s", got)
+				if !strings.Contains(got, `"type":"context_change"`) || !strings.Contains(got, "EPOCH_DIR_SECRET_"+tc.name) {
+					t.Errorf("ReadSession missing epoch leading context:\n%s", got)
 				}
 				if strings.Count(got, "EPOCH_DIR_SECRET_"+tc.name) != 1 {
 					t.Errorf("hoisted epoch prose duplicated in ReadSession:\n%s", got)

@@ -147,10 +147,10 @@ func TestCallWorldKeepsItsEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The branch is left nowhere to run: no focus and nothing mounted.
-	if err := NewSetFocus(Repos{Branches: h.branches}).Do(ctx, me, root, domain.Focus{}); err != nil {
+	if err := NewSetFocus(h.repos()).Do(ctx, me, root, domain.Focus{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewDetachMount(Repos{Branches: h.branches}).Do(ctx, me, root, laptop); err != nil {
+	if err := NewDetachMount(h.repos()).Do(ctx, me, root, laptop); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := call.FS().Write(ctx, tg, []byte("hi"), execenv.Any()); err != nil {
@@ -184,7 +184,7 @@ func TestUnmountedFocusFailsEachOperation(t *testing.T) {
 	if _, err := running.FS().Resolve(ctx, "a.txt"); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewDetachMount(Repos{Branches: h.branches}).Do(ctx, me, root, laptop); err != nil {
+	if err := NewDetachMount(h.repos()).Do(ctx, me, root, laptop); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := running.FS().Resolve(ctx, "b.txt"); err != nil {

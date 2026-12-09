@@ -24,55 +24,53 @@ func ownBranch(ctx context.Context, r BranchEnvRepo, p kernel.Principal, b kerne
 	return e, v, nil
 }
 
-// ownVisibleBranch is ownBranch plus public branch visibility when access is
-// wired, hiding non-visible (hidden) branches including legacy rows.
+// ownVisibleBranch is ownBranch plus required public branch visibility via
+// access, hiding non-visible (hidden) branches including legacy rows.
 func ownVisibleBranch(ctx context.Context, r BranchEnvRepo, access *actapp.BranchAccess, p kernel.Principal, b kernel.BranchID) (*domain.BranchEnv, int64, error) {
 	e, v, err := ownBranch(ctx, r, p, b)
 	if err != nil {
 		return nil, 0, err
 	}
-	if access != nil {
-		ok, err := access.Exists(ctx, p.Owner, b)
-		if err != nil {
-			return nil, 0, err
-		}
-		if !ok {
-			return nil, 0, domain.ErrForeignOwner
-		}
+	if access == nil {
+		return nil, 0, domain.ErrForeignOwner
+	}
+	ok, err := access.Exists(ctx, p.Owner, b)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !ok {
+		return nil, 0, domain.ErrForeignOwner
 	}
 	return e, v, nil
+}
+
+func changeBranchWith(ctx context.Context, r BranchEnvRepo, load func() (*domain.BranchEnv, int64, error), fn func(e *domain.BranchEnv) (bool, error)) error {
+	return retryCAS(func() error {
+		e, v, err := load()
+		if err != nil {
+			return err
+		}
+		changed, err := fn(e)
+		if err != nil || !changed {
+			return err
+		}
+		_, err = r.Save(ctx, e, v)
+		return err
+	})
 }
 
 // changeBranch applies fn to p's branch b and saves it when fn reports a
 // change, redoing both on a version conflict.
 func changeBranch(ctx context.Context, r BranchEnvRepo, p kernel.Principal, b kernel.BranchID, fn func(e *domain.BranchEnv) (bool, error)) error {
-	return retryCAS(func() error {
-		e, v, err := ownBranch(ctx, r, p, b)
-		if err != nil {
-			return err
-		}
-		changed, err := fn(e)
-		if err != nil || !changed {
-			return err
-		}
-		_, err = r.Save(ctx, e, v)
-		return err
-	})
+	return changeBranchWith(ctx, r, func() (*domain.BranchEnv, int64, error) {
+		return ownBranch(ctx, r, p, b)
+	}, fn)
 }
 
 func changeVisibleBranch(ctx context.Context, r BranchEnvRepo, access *actapp.BranchAccess, p kernel.Principal, b kernel.BranchID, fn func(e *domain.BranchEnv) (bool, error)) error {
-	return retryCAS(func() error {
-		e, v, err := ownVisibleBranch(ctx, r, access, p, b)
-		if err != nil {
-			return err
-		}
-		changed, err := fn(e)
-		if err != nil || !changed {
-			return err
-		}
-		_, err = r.Save(ctx, e, v)
-		return err
-	})
+	return changeBranchWith(ctx, r, func() (*domain.BranchEnv, int64, error) {
+		return ownVisibleBranch(ctx, r, access, p, b)
+	}, fn)
 }
 
 // GetBranchEnv returns p's view of branch b. When given Machines it filters

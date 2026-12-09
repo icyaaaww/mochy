@@ -123,12 +123,13 @@ func TestDesktopPendingPublishRecoveryAndInFlightProtection(t *testing.T) {
 		// 1. In-flight pending_publish (disk still at baseTok == FileExpected):
 		// AbsorbManualEdits MUST NOT clear pending_publish.
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			return r.V2.SavePendingPublish(f.owner, domain.DefaultScopeID, 0, map[string]domain.PendingSummaryPublish{
-				domain.GlobalSummaryRelPath: {
-					BaseToken:    baseTok,
-					FileExpected: baseTok,
-					TargetToken:  targetTok,
-					TargetText:   targetText,
+			return r.V2.SaveSummaryState(f.owner, domain.DefaultScopeID, 0, domain.SummaryStatePatch{
+				Pending: map[string]domain.PendingSummaryPublish{
+					domain.GlobalSummaryRelPath: {
+						FileExpected: baseTok,
+						TargetToken:  targetTok,
+						TargetText:   targetText,
+					},
 				},
 			})
 		})
@@ -153,12 +154,13 @@ func TestDesktopPendingPublishRecoveryAndInFlightProtection(t *testing.T) {
 		_, nextTargetTok, err := local.PrepareWrite(f.ctx(), f.owner, domain.GlobalSummaryRelPath, []byte(nextTargetText), targetTok)
 		must(t, "prepare next target tok", err)
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			return r.V2.SavePendingPublish(f.owner, domain.DefaultScopeID, 0, map[string]domain.PendingSummaryPublish{
-				domain.GlobalSummaryRelPath: {
-					BaseToken:    targetTok,
-					FileExpected: targetTok,
-					TargetToken:  nextTargetTok,
-					TargetText:   nextTargetText,
+			return r.V2.SaveSummaryState(f.owner, domain.DefaultScopeID, 0, domain.SummaryStatePatch{
+				Pending: map[string]domain.PendingSummaryPublish{
+					domain.GlobalSummaryRelPath: {
+						FileExpected: targetTok,
+						TargetToken:  nextTargetTok,
+						TargetText:   nextTargetText,
+					},
 				},
 			})
 		})
@@ -467,7 +469,7 @@ func TestRefreshComputesSupersedesPerSectionIndependently(t *testing.T) {
 //   - Oversized > 24KB diffs are preserved intact and deferred (never truncated-and-adopted).
 //   - Multi-page records preserve DeliveredBytes/TotalBytes/ObservedRef across
 //     ReleaseActiveRun (which clears ONLY RunID) and partial-delivery runs.
-func TestCrossRunManualEditDualReadAndOversizeDeferral(t *testing.T) {
+func TestCrossRunManualEditOversizeTruncateAndRollbackCompat(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f, _ := fenceFx(t, db)
@@ -476,19 +478,67 @@ func TestCrossRunManualEditDualReadAndOversizeDeferral(t *testing.T) {
 		base := editSummary(f, domain.GlobalSummaryRelPath)
 		baseTok := f.state().LastTokens[domain.GlobalSummaryRelPath]
 
-		// 1. Legacy PR 0 record (no total_bytes) cannot prove full delivery:
-		// succeeded run MUST NOT adopt it; next Absorb re-delivers from byte 0.
+		// 1a. Incomplete N-1 multi-page handoff (pending < total) and ref-only
+		// handoff (observed_ref set with empty inline text) MUST NOT be adopted
+		// on success so Refresh never overwrites undelivered pages.
 		edited := "- Legacy edit\n\n" + base
 		f.putFile(domain.GlobalSummaryRelPath, []byte(edited))
 		_, curTok, err := f.clouds.Read(f.ctx(), f.owner, domain.GlobalSummaryRelPath)
 		must(t, "read edited", err)
-		legacyRun := fenceRun("legacy-pr0")
+		for _, tc := range []struct {
+			name string
+			rec  map[string]any
+		}{
+			{
+				name: "incomplete-multipage",
+				rec: map[string]any{
+					"base": baseTok, "token": curTok, "text": edited,
+					"delivered_bytes": 100, "pending_delivered_bytes": 100, "total_bytes": 200,
+				},
+			},
+			{
+				name: "ref-only-empty-text",
+				rec: map[string]any{
+					"base": baseTok, "token": curTok, "text": "",
+					"observed_ref": "_internal/manual-edits/global/ref-1.md",
+					"total_bytes":  300000, "pending_delivered_bytes": 300000,
+				},
+			},
+		} {
+			incRun := fenceRun("legacy-" + tc.name)
+			tc.rec["run_id"] = incRun
+			rawJSON, err := json.Marshal(map[string]any{domain.GlobalSummaryRelPath: tc.rec})
+			must(t, "marshal "+tc.name, err)
+			f.inTx(func(_ context.Context, tx store.Tx, _ app.Repos) error {
+				_, err := query.Of(tx).Exec(
+					`UPDATE memory_state SET active_run_id = ?, handed_edits_json = ? WHERE owner = ? AND scope_id = ?`,
+					string(incRun), string(rawJSON), string(f.owner), domain.DefaultScopeID,
+				)
+				return err
+			})
+			must(t, tc.name+" run end", fenceEnd(f, fenceLibrarian(f, incRun, true)))
+			if st := f.state(); st.LastTokens[domain.GlobalSummaryRelPath] != baseTok {
+				t.Fatalf("%s wrongly advanced baseline token from %q to %q", tc.name, baseTok, st.LastTokens[domain.GlobalSummaryRelPath])
+			}
+			// Refresh must leave the owner edit intact so next Maintain re-hands it.
+			editRefresh(f, domain.GlobalSectionID)
+			if got := editSummary(f, domain.GlobalSummaryRelPath); got != edited {
+				t.Fatalf("%s: Refresh overwrote un-adopted owner edit:\n%s", tc.name, got)
+			}
+		}
+
+		// 1b. Completed N-1 record (pending == total with inline text) adopts cleanly.
+		legacyRun := fenceRun("legacy-n1-complete")
 		legacyJSON, err := json.Marshal(map[string]any{
 			domain.GlobalSummaryRelPath: map[string]any{
-				"base":   baseTok,
-				"token":  curTok,
-				"text":   edited,
-				"run_id": legacyRun,
+				"base":                    baseTok,
+				"token":                   curTok,
+				"text":                    edited,
+				"run_id":                  legacyRun,
+				"observed_ref":            "_internal/manual-edits/global/ref-1.md",
+				"delivered_bytes":         100,
+				"pending_delivered_bytes": 200,
+				"total_bytes":             200,
 			},
 		})
 		must(t, "marshal legacy handed", err)
@@ -500,29 +550,41 @@ func TestCrossRunManualEditDualReadAndOversizeDeferral(t *testing.T) {
 			return err
 		})
 		must(t, "legacy run end", fenceEnd(f, fenceLibrarian(f, legacyRun, true)))
-		if st := f.state(); st.LastTokens[domain.GlobalSummaryRelPath] != baseTok {
-			t.Fatalf("legacy unproved record was blindly adopted: %+v", st)
-		}
-		diffs, handed := editAbsorbWithHanded(f)
-		if len(diffs) != 1 || !handed[domain.GlobalSummaryRelPath].Complete() {
-			t.Fatalf("re-delivery after legacy unproved = (%d diffs, %+v)", len(diffs), handed)
-		}
-		okRun := fenceRun("pr1-complete")
-		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, okRun, domain.ActiveTarget{}, handed, 0)
-			return err
-		})
-		must(t, "complete PR 1 run end", fenceEnd(f, fenceLibrarian(f, okRun, true)))
-		if st := f.state(); st.LastTokens[domain.GlobalSummaryRelPath] != curTok || !st.HandedEdits[domain.GlobalSummaryRelPath].Adopted {
-			t.Fatalf("complete PR 1 pass did not adopt: %+v", st)
+		stAfterLegacy := f.state()
+		hAdopted := stAfterLegacy.HandedEdits[domain.GlobalSummaryRelPath]
+		if stAfterLegacy.LastTokens[domain.GlobalSummaryRelPath] != curTok || !hAdopted.IsAdopted(curTok) || hAdopted.ObservedToken != curTok {
+			t.Fatalf("legacy record did not adopt cleanly: %+v", stAfterLegacy)
 		}
 
-		// 2. Oversized > 24,000 B manual edit: paginates losslessly across runs
-		// (never truncated & adopted prematurely; Refresh preserves the file
-		// intact while pages remain).
+		// 1c. N-1 in-flight B1 record (adopted=false, adopted_token=curTok) on
+		// failure restores the adopted marker for curTok, and new in-flight
+		// follow-up records set adopted=false + adopted_token=curTok for N-1 rollback.
+		n1FailRun := fenceRun("legacy-b1-fail")
+		n1B1JSON, err := json.Marshal(map[string]any{
+			domain.GlobalSummaryRelPath: map[string]any{
+				"base": baseTok, "token": "empty-tok", "run_id": n1FailRun,
+				"adopted": false, "adopted_token": curTok,
+			},
+		})
+		must(t, "marshal n1 b1", err)
+		f.inTx(func(_ context.Context, tx store.Tx, _ app.Repos) error {
+			_, err := query.Of(tx).Exec(
+				`UPDATE memory_state SET active_run_id = ?, handed_edits_json = ? WHERE owner = ? AND scope_id = ?`,
+				string(n1FailRun), string(n1B1JSON), string(f.owner), domain.DefaultScopeID,
+			)
+			return err
+		})
+		must(t, "n1 b1 fail end", fenceEnd(f, fenceLibrarian(f, n1FailRun, false)))
+		if st := f.state(); !st.HandedEdits[domain.GlobalSummaryRelPath].IsAdopted(curTok) {
+			t.Fatalf("N-1 adopted_token not restored on failure: %+v", st.HandedEdits)
+		}
+
+		// 2. Oversized > 24,000 B manual edit: truncated cleanly on a UTF-8/line
+		// boundary with a Read hint, adopted in one succeeded pass, and replaced
+		// on subsequent Refresh.
 		editRefresh(f, domain.GlobalSectionID)
 		base2 := editSummary(f, domain.GlobalSummaryRelPath)
-		oversized := strings.Repeat("oversized manual summary edit line with user notes. ", 520) + "\n\n" + base2
+		oversized := strings.Repeat("oversized manual summary edit line with user notes.\n", 600) + "\n" + base2
 		if len(oversized) <= domain.MaxManualDiffPageBytes {
 			t.Fatalf("test fixture not > 24KB: %d", len(oversized))
 		}
@@ -530,99 +592,25 @@ func TestCrossRunManualEditDualReadAndOversizeDeferral(t *testing.T) {
 		_, overTok, err := f.clouds.Read(f.ctx(), f.owner, domain.GlobalSummaryRelPath)
 		must(t, "read oversized", err)
 
-		// Page 1: delivers <= 24,000 B with DeliveredBytes=0, PendingDeliveredBytes < TotalBytes.
-		p1Diffs, p1Handed := editAbsorbWithHanded(f)
-		p1H := p1Handed[domain.GlobalSummaryRelPath]
-		if len(p1Diffs) != 1 || p1H.DeliveredBytes != 0 || p1H.PendingDeliveredBytes <= 0 || p1H.PendingDeliveredBytes >= p1H.TotalBytes || p1H.Complete() {
-			t.Fatalf("page 1 handoff = (%d diffs, %+v)", len(p1Diffs), p1H)
+		diffs, handed := editAbsorbWithHanded(f)
+		if len(diffs) != 1 || !strings.Contains(diffs[0], "use Read on "+domain.GlobalSummaryRelPath) {
+			t.Fatalf("oversized diff missing Read hint: %d diffs", len(diffs))
 		}
-		p1Run := fenceRun("over-p1")
+		if strings.ToValidUTF8(diffs[0], "") != diffs[0] {
+			t.Fatal("oversized diff split mid-rune")
+		}
+		overRun := fenceRun("over-1")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, p1Run, domain.ActiveTarget{}, p1Handed, 0)
+			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, overRun, domain.ActiveTarget{}, handed, 0)
 			return err
 		})
-		must(t, "page 1 end", fenceEnd(f, fenceLibrarian(f, p1Run, true)))
-		stAfterP1 := f.state()
-		if stAfterP1.LastTokens[domain.GlobalSummaryRelPath] == overTok {
-			t.Fatalf("incomplete page 1 prematurely adopted oversized edit: %+v", stAfterP1)
-		}
-		if gotH := stAfterP1.HandedEdits[domain.GlobalSummaryRelPath]; gotH.DeliveredBytes != p1H.PendingDeliveredBytes || gotH.PendingDeliveredBytes != 0 || gotH.RunID != "" || gotH.Adopted {
-			t.Fatalf("after page 1 handed state = %+v", gotH)
+		must(t, "oversized run end", fenceEnd(f, fenceLibrarian(f, overRun, true)))
+		if st := f.state(); st.LastTokens[domain.GlobalSummaryRelPath] != overTok || !st.HandedEdits[domain.GlobalSummaryRelPath].IsAdopted(overTok) {
+			t.Fatalf("oversized edit did not adopt: %+v", st)
 		}
 		editRefresh(f, domain.GlobalSectionID)
-		if got := editSummary(f, domain.GlobalSummaryRelPath); got != oversized {
-			t.Fatalf("Refresh overwrote in-progress multi-page user edit")
-		}
-
-		// Page 2+: finishes remaining bytes and adopts ObservedToken cleanly.
-		for page := 2; page <= 5; page++ {
-			pDiffs, pHanded := editAbsorbWithHanded(f)
-			if len(pDiffs) == 0 {
-				break
-			}
-			rID := fenceRun("over-p")
-			f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-				_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rID, domain.ActiveTarget{}, pHanded, 0)
-				return err
-			})
-			must(t, "page end", fenceEnd(f, fenceLibrarian(f, rID, true)))
-		}
-		if st := f.state(); st.LastTokens[domain.GlobalSummaryRelPath] != overTok || !st.HandedEdits[domain.GlobalSummaryRelPath].Adopted {
-			t.Fatalf("multi-page oversized edit did not adopt after final page: %+v", st)
-		}
-
-		// 3. Multi-page record (DeliveredBytes < TotalBytes) and ObservedRef:
-		// ReleaseActiveRun clears ONLY RunID and PendingDeliveredBytes while
-		// preserving confirmed DeliveredBytes/TotalBytes/ObservedRef; completed
-		// ObservedRef record adopts cleanly with empty inline summary + AdoptedRef.
-		var decoded domain.HandedEdit
-		rawMulti := []byte(`{"run_id":"r-multi","base":"b1","token":"t2","text":"full","observed_ref":"_internal/manual-edits/sections/notes/ref-1.md","delivered_bytes":24000,"pending_delivered_bytes":48000,"total_bytes":60000}`)
-		must(t, "unmarshal HandedEdit", json.Unmarshal(rawMulti, &decoded))
-		if decoded.BaseToken != "b1" || decoded.ObservedToken != "t2" || decoded.ObservedText != "full" ||
-			decoded.ObservedRef != "_internal/manual-edits/sections/notes/ref-1.md" || decoded.DeliveredBytes != 24000 || decoded.PendingDeliveredBytes != 48000 || decoded.TotalBytes != 60000 || decoded.Complete() {
-			t.Fatalf("decoded multi-page HandedEdit = %+v", decoded)
-		}
-		multiRun := fenceRun("multi")
-		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, multiRun, domain.ActiveTarget{}, map[string]domain.HandedEdit{
-				domain.SummaryRelPathOfSection("notes"): decoded,
-			}, 0)
-			return err
-		})
-		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			released, err := r.V2.ReleaseActiveRun(f.owner, domain.DefaultScopeID, multiRun, f.clock.Now().Add(time.Second))
-			if err == nil && !released {
-				return errors.New("expected release=true")
-			}
-			return err
-		})
-		got := f.state().HandedEdits[domain.SummaryRelPathOfSection("notes")]
-		if got.RunID != "" || got.DeliveredBytes != 24000 || got.PendingDeliveredBytes != 0 || got.TotalBytes != 60000 || got.ObservedRef != "_internal/manual-edits/sections/notes/ref-1.md" || got.Adopted {
-			t.Fatalf("ReleaseActiveRun corrupted multi-page progress: %+v", got)
-		}
-
-		// Completed ObservedRef record adopts in-Tx without file I/O, storing
-		// AdoptedRefBaselineMarker for rollback safety and recording AdoptedRef.
-		refRun := fenceRun("obs-ref")
-		notesPath := domain.SummaryRelPathOfSection("notes")
-		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, refRun, domain.ActiveTarget{}, map[string]domain.HandedEdit{
-				notesPath: {
-					BaseToken:      "",
-					ObservedToken:  "tok-ref",
-					ObservedText:   "",
-					ObservedRef:    "_internal/manual-edits/sections/notes/ref-1.md",
-					DeliveredBytes: 100,
-					TotalBytes:     100,
-				},
-			}, 0)
-			return err
-		})
-		must(t, "obs-ref run end", fenceEnd(f, fenceLibrarian(f, refRun, true)))
-		stRef := f.state()
-		if stRef.LastTokens[notesPath] != "tok-ref" || stRef.LastGeneratedSummaries[notesPath] != domain.AdoptedRefBaselineMarker ||
-			!stRef.HandedEdits[notesPath].Adopted || stRef.HandedEdits[notesPath].EffectiveAdoptedRef() != "_internal/manual-edits/sections/notes/ref-1.md" {
-			t.Fatalf("completed ObservedRef entry did not adopt with AdoptedRef: %+v", stRef)
+		if got := editSummary(f, domain.GlobalSummaryRelPath); !strings.Contains(got, "c-alpha") || strings.Contains(got, "oversized manual summary edit") {
+			t.Fatalf("Refresh did not replace adopted oversized summary:\n%s", got)
 		}
 	})
 }
@@ -653,8 +641,8 @@ func TestTitlelessAdoptedSummaryClearedAndRunFailsPreservesClear(t *testing.T) {
 		must(t, "adopt A run end", fenceEnd(f, fenceLibrarian(f, run1, true)))
 		st1 := f.state()
 		tokA := st1.LastTokens[domain.GlobalSummaryRelPath]
-		if !st1.HandedEdits[domain.GlobalSummaryRelPath].Adopted || st1.HandedEdits[domain.GlobalSummaryRelPath].AdoptedToken != tokA {
-			t.Fatalf("expected Adopted + AdoptedToken=%q, got %+v", tokA, st1.HandedEdits)
+		if !st1.HandedEdits[domain.GlobalSummaryRelPath].IsAdopted(tokA) {
+			t.Fatalf("expected Adopted for %q, got %+v", tokA, st1.HandedEdits)
 		}
 
 		// 2. User clears global/summary.md to empty string ""; Absorb hands A -> "".
@@ -663,15 +651,19 @@ func TestTitlelessAdoptedSummaryClearedAndRunFailsPreservesClear(t *testing.T) {
 		if len(diffs2) != 1 || !strings.Contains(diffs2[0], "-raw personal notes") {
 			t.Fatalf("absorb clear diff = %q, want removal of titleless A", diffs2)
 		}
-		// Run starts (preserving AdoptedToken=tokA) and FAILS.
+		// Run starts (carrying AdoptedToken=tokA with Adopted=false for N-1
+		// rollback safety) and FAILS.
 		run2 := fenceRun("clear-fail")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
 			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run2, domain.ActiveTarget{}, handed2, 0)
 			return err
 		})
+		if h := f.state().HandedEdits[domain.GlobalSummaryRelPath]; h.Adopted || h.AdoptedToken != tokA {
+			t.Fatalf("in-flight follow-up over adopted base = %+v, want Adopted=false AdoptedToken=%q", h, tokA)
+		}
 		must(t, "failed clear run end", fenceEnd(f, fenceLibrarian(f, run2, false)))
-		if st := f.state(); st.HandedEdits[domain.GlobalSummaryRelPath].AdoptedToken != tokA {
-			t.Fatalf("failed run lost AdoptedToken: %+v", st.HandedEdits)
+		if st := f.state(); !st.HandedEdits[domain.GlobalSummaryRelPath].IsAdopted(tokA) {
+			t.Fatalf("failed run lost Adopted marker for %q: %+v", tokA, st.HandedEdits)
 		}
 
 		// 3. Refresh MUST NOT overwrite the user's cleared empty file!
@@ -727,13 +719,14 @@ func TestStaleResetEpochPendingPublishIgnoredAfterReset(t *testing.T) {
 
 		// Inject a PendingSummaryPublish stamped with old ResetEpoch=0 while DB is at epoch 1.
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			return r.V2.SavePendingPublish(f.owner, domain.DefaultScopeID, 1, map[string]domain.PendingSummaryPublish{
-				domain.GlobalSummaryRelPath: {
-					ResetEpoch:   0,
-					BaseToken:    "",
-					FileExpected: "",
-					TargetToken:  staleTok,
-					TargetText:   staleText,
+			return r.V2.SaveSummaryState(f.owner, domain.DefaultScopeID, 1, domain.SummaryStatePatch{
+				Pending: map[string]domain.PendingSummaryPublish{
+					domain.GlobalSummaryRelPath: {
+						ResetEpoch:   0,
+						FileExpected: "",
+						TargetToken:  staleTok,
+						TargetText:   staleText,
+					},
 				},
 			})
 		})
@@ -807,13 +800,14 @@ func TestHealedPendingPublishNeverOverwrittenByStaleCards(t *testing.T) {
 			_, tokY, err := local.PrepareWrite(f.ctx(), f.owner, domain.GlobalSummaryRelPath, []byte(yText), tokA)
 			must(t, "prepare tokY", err)
 			f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-				return r.V2.SavePendingPublish(f.owner, domain.DefaultScopeID, 0, map[string]domain.PendingSummaryPublish{
-					domain.GlobalSummaryRelPath: {
-						ResetEpoch:   0,
-						BaseToken:    tokA,
-						FileExpected: tokA,
-						TargetToken:  tokY,
-						TargetText:   yText,
+				return r.V2.SaveSummaryState(f.owner, domain.DefaultScopeID, 0, domain.SummaryStatePatch{
+					Pending: map[string]domain.PendingSummaryPublish{
+						domain.GlobalSummaryRelPath: {
+							ResetEpoch:   0,
+							FileExpected: tokA,
+							TargetToken:  tokY,
+							TargetText:   yText,
+						},
 					},
 				})
 			})

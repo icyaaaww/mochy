@@ -214,40 +214,34 @@ func TestReadSessionMonitorNotice(t *testing.T) {
 	}
 }
 
-// fitStringField must never panic on len(rem) == room-1 (where a naive hi =
-// len(rem) binary search indexes rem[len(rem)]) and must always advance on
-// valid UTF-8 boundaries across dense HTML-escaped and multi-byte inputs.
-func TestFitStringFieldBoundaryNoPanic(t *testing.T) {
+// capItemToFit must never panic and must keep marshaled item bytes <= budget
+// on valid UTF-8 boundaries across dense HTML-escaped and multi-byte inputs.
+func TestCapItemToFitBoundaryNoPanic(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name   string
 		text   string
 		budget int
 	}{
-		{"ascii exact boundary", strings.Repeat("a", 63), 120},
-		{"ascii one over", strings.Repeat("a", 64), 120},
-		{"escaped quote exact boundary", strings.Repeat("a", 60) + `"`, 120},
-		{"html escaped <>& exact boundary", strings.Repeat("a", 58) + "<", 120},
-		{"cjk boundary", strings.Repeat("中", 25), 120},
+		{"ascii over", strings.Repeat("a", 500), 200},
+		{"escaped quote over", strings.Repeat(`a"`, 200), 200},
+		{"html escaped <>& over", strings.Repeat("<>&", 200), 200},
+		{"cjk over", strings.Repeat("中", 200), 200},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var rebuilt strings.Builder
-			off := 0
-			for step := range 20 {
-				obj := map[string]any{"type": "user_message"}
-				chunk, nextOff, more := fitStringField(obj, "text", tc.text, off, tc.budget)
-				if nextOff <= off && off < len(tc.text) {
-					t.Fatalf("step %d made no progress: off=%d nextOff=%d", step, off, nextOff)
-				}
-				rebuilt.WriteString(chunk)
-				off = nextOff
-				if !more {
-					break
-				}
+			obj := map[string]any{"type": "user_message", "text": tc.text}
+			capItemToFit(obj, tc.budget)
+			got := jsonByteLen(obj)
+			if got > tc.budget {
+				t.Fatalf("capped item bytes = %d > budget %d", got, tc.budget)
 			}
-			if rebuilt.String() != tc.text {
-				t.Fatalf("rebuilt %q != original %q", rebuilt.String(), tc.text)
+			txt, _ := obj["text"].(string)
+			if strings.ToValidUTF8(txt, "") != txt {
+				t.Fatalf("capped text split mid-rune")
+			}
+			if obj["textTruncated"] != true {
+				t.Fatalf("expected textTruncated=true, got %+v", obj)
 			}
 		})
 	}

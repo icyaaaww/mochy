@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -246,15 +245,10 @@ func TestPathPolicyAllowsSpace(t *testing.T) {
 	}
 }
 
-func TestPathPolicyBeginReadAndWriteCommitHelpers(t *testing.T) {
+func TestPathPolicyOnReadAndWriteCommitHelpers(t *testing.T) {
 	ctx := t.Context()
 	var nilPolicy *toolrt.PathPolicy
-	if fn := nilPolicy.BeginReadCall(ctx, toolrt.ReadEvent{Space: toolrt.PathSpaceCloud, Target: "a.md"}); fn != nil {
-		t.Fatal("nil policy BeginReadCall returned non-nil finish callback")
-	}
-	if err := nilPolicy.CheckCommit(ctx, nil, toolrt.WriteCommit{Space: toolrt.PathSpaceCloud, Target: "a.md"}); err != nil {
-		t.Fatalf("nil policy CheckCommit = %v", err)
-	}
+	nilPolicy.NotifyRead(ctx, toolrt.ReadEvent{Space: toolrt.PathSpaceCloud, Target: "a.md"})
 	if fn := nilPolicy.CheckCommitFunc(toolrt.WriteCommit{Space: toolrt.PathSpaceCloud, Target: "a.md"}); fn != nil {
 		t.Fatal("nil policy CheckCommitFunc returned non-nil")
 	}
@@ -264,13 +258,10 @@ func TestPathPolicyBeginReadAndWriteCommitHelpers(t *testing.T) {
 	}
 
 	var gotRead toolrt.ReadEvent
-	var gotMtime time.Time
 	var gotCommit toolrt.WriteCommit
-	wantMtime := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	pol := &toolrt.PathPolicy{
-		BeginRead: func(_ context.Context, ev toolrt.ReadEvent) func(context.Context, time.Time) {
+		OnRead: func(_ context.Context, ev toolrt.ReadEvent) {
 			gotRead = ev
-			return func(_ context.Context, mt time.Time) { gotMtime = mt }
 		},
 		Commit: func(_ context.Context, _ store.Tx, ev toolrt.WriteCommit, publish func() error) error {
 			gotCommit = ev
@@ -280,14 +271,10 @@ func TestPathPolicyBeginReadAndWriteCommitHelpers(t *testing.T) {
 			return nil
 		},
 	}
-	ev := toolrt.ReadEvent{Space: toolrt.PathSpaceWorld, WorldKey: "machine:o1/m1/", Target: "/mem/global/cards/a.md", StartedAt: wantMtime}
-	finish := pol.BeginReadCall(ctx, ev)
-	if finish == nil || gotRead != ev {
-		t.Fatalf("BeginReadCall got (%v, %+v), want %+v", finish != nil, gotRead, ev)
-	}
-	finish(ctx, wantMtime)
-	if !gotMtime.Equal(wantMtime) {
-		t.Fatalf("finish mtime = %v, want %v", gotMtime, wantMtime)
+	ev := toolrt.ReadEvent{Space: toolrt.PathSpaceWorld, WorldKey: "machine:o1/m1/", Target: "/mem/global/cards/a.md"}
+	pol.NotifyRead(ctx, ev)
+	if gotRead != ev {
+		t.Fatalf("NotifyRead got %+v, want %+v", gotRead, ev)
 	}
 	wev := toolrt.WriteCommit{Space: toolrt.PathSpaceCloud, Target: ".agents/memories/global/cards/a.md"}
 	if err := pol.CheckCommitFunc(wev)(ctx, nil); err != nil || gotCommit != wev {

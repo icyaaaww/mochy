@@ -245,7 +245,7 @@ func TestSpacePresignWithoutSizeOrHash(t *testing.T) {
 			t.Fatalf("space = %+v, %v", v, err)
 		}
 		// Once committed, using the attachment again must not overwrite later edits.
-		_, err = sp.Put(f.ctx, user.Owner, path(t, "images/uploaded/dot.png"), []byte("edited"), "text/plain")
+		_, err = sp.Put(f.ctx, user.Owner, path(t, "images/uploaded/dot.png"), []byte("edited"), "text/plain", nil)
 		must(t, err)
 		_, _, err = k.Read(f.ctx, user.Owner, pre.Key)
 		must(t, err)

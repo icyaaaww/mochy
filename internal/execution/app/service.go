@@ -45,7 +45,7 @@ type Service struct {
 	reg         registry
 	holds       execHolds
 	stops       *StopWatch
-	hiddenKinds map[string]bool
+	hiddenKinds []string
 }
 
 // ErrInvalidDeps: a required port or setting is missing.
@@ -60,13 +60,10 @@ func New(d Deps) (*Service, error) {
 	if d.ReadBatch <= 0 {
 		d.ReadBatch = 256
 	}
-	var hiddenKinds map[string]bool
-	if len(d.HiddenRunKinds) > 0 {
-		hiddenKinds = make(map[string]bool, len(d.HiddenRunKinds))
-		for _, k := range d.HiddenRunKinds {
-			if k != "" {
-				hiddenKinds[k] = true
-			}
+	var hiddenKinds []string
+	for _, k := range d.HiddenRunKinds {
+		if k != "" && !slices.Contains(hiddenKinds, k) {
+			hiddenKinds = append(hiddenKinds, k)
 		}
 	}
 	s := &Service{d: d, hub: NewLiveHub(0), holds: execHolds{h: d.Holds}, hiddenKinds: hiddenKinds}
@@ -173,7 +170,7 @@ func isHiddenConfig(body []byte) bool {
 }
 
 func (s *Service) isHiddenRun(kind string, body []byte) bool {
-	return isHiddenConfig(body) || (kind != "" && s.hiddenKinds[kind])
+	return isHiddenConfig(body) || (kind != "" && slices.Contains(s.hiddenKinds, kind))
 }
 
 func (s *Service) isHiddenRoot(ctx context.Context, u Unit, root kernel.ExecID) (bool, error) {

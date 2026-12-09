@@ -114,7 +114,7 @@ func TestDeleteTreeSurvivesEntriesRemovedMeanwhile(t *testing.T) {
 		hook := func(tx store.Tx, _ domain.Path, cursor string, page []domain.EntryView) error {
 			v := page[len(page)/2] // the file named like dir sorts first, so never this one
 			pages[cursor] = true
-			return app.NewDeleteEntry(openTx{tx}, bind, f.clock, f.cfg).Do(t.Context(), u1, v.Path, v.Token)
+			return app.NewDeleteEntry(openTx{tx}, bind, f.clock, f.cfg).Do(t.Context(), u1, v.Path, v.Token, nil)
 		}
 		hooked := app.Binder{Rows: func(tx store.Tx) app.Store { return afterList{filesdata.Bind(tx), tx, hook} }, Work: txWork{}}
 		dir, err := domain.ParsePath("proj")
@@ -176,7 +176,7 @@ func TestDeleteTreeRacesDeleteEntry(t *testing.T) {
 						delErrs <- perr
 						continue
 					}
-					delErrs <- del.Do(t.Context(), u1, dpath, tokens[p])
+					delErrs <- del.Do(t.Context(), u1, dpath, tokens[p], nil)
 				}
 			})
 			close(start)

@@ -35,7 +35,7 @@ func (a Avatars) Put(ctx context.Context, owner kernel.OwnerID, contentType stri
 	if err != nil {
 		return "", err
 	}
-	if _, err := a.Space.Put(ctx, owner, p, data, contentType); err != nil {
+	if _, err := a.Space.Put(ctx, owner, p, data, contentType, nil); err != nil {
 		return "", fmt.Errorf("identity/data: put avatar: %w", err)
 	}
 	return key, nil
@@ -64,7 +64,7 @@ func (a Avatars) Delete(ctx context.Context, owner kernel.OwnerID, key domain.Fi
 	if err != nil {
 		return nil
 	}
-	if err := a.Space.Delete(ctx, owner, p); err != nil && !errors.Is(err, filesdomain.ErrNotFound) {
+	if err := a.Space.Delete(ctx, owner, p, nil); err != nil && !errors.Is(err, filesdomain.ErrNotFound) {
 		return fmt.Errorf("identity/data: delete avatar: %w", err)
 	}
 	return nil

@@ -36,18 +36,12 @@ type CancelResult struct {
 // failure never keeps the owner's run going here. A stop the store answers
 // (refused) stops nothing.
 func (s *Service) Cancel(ctx context.Context, c CancelCmd) (res CancelResult, err error) {
-	authorized := !c.PublicOnly
 	err = s.do(ctx, func(u Unit) error {
-		res, err = s.cancelIn(ctx, u, c, &authorized)
+		res, err = s.CancelIn(ctx, u, c)
 		return err
 	})
 	if err != nil && !refused(err) {
-		switch {
-		case authorized:
-			s.stops.stoppedFor(c.ID, c.Owner, c.Reason)
-		case c.PublicOnly:
-			s.stops.stoppedPublicFor(c.ID, c.Owner, c.Reason)
-		}
+		s.stops.stoppedFor(c.ID, c.Owner, c.Reason)
 	}
 	return res, err
 }
@@ -64,10 +58,6 @@ func refused(err error) bool {
 // EarlyStop under the caller's owner; one that started meanwhile is a
 // conflict, so the retry cancels the row. Ended or already cancelling is a no-op.
 func (s *Service) CancelIn(ctx context.Context, u Unit, c CancelCmd) (CancelResult, error) {
-	return s.cancelIn(ctx, u, c, nil)
-}
-
-func (s *Service) cancelIn(ctx context.Context, u Unit, c CancelCmd, authorized *bool) (CancelResult, error) {
 	if err := u.Executions().LockRoots(ctx, []kernel.ExecID{c.ID}); err != nil {
 		return CancelResult{}, err
 	}
@@ -96,9 +86,6 @@ func (s *Service) cancelIn(ctx context.Context, u Unit, c CancelCmd, authorized 
 		if hidden {
 			return CancelResult{}, ErrNotFound
 		}
-	}
-	if authorized != nil {
-		*authorized = true
 	}
 	if err := s.cancelOne(ctx, u, e, v, c.Reason); err != nil {
 		return CancelResult{}, err

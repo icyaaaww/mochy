@@ -445,12 +445,10 @@ func (s *memSpace) Stat(_ context.Context, _ kernel.OwnerID, p filesdomain.Path)
 	return s.view(p.String()), nil
 }
 
-func (s *memSpace) Put(ctx context.Context, _ kernel.OwnerID, p filesdomain.Path, data []byte, _ string, check ...func(context.Context, store.Tx) error) (filesdomain.EntryView, error) {
-	for _, fn := range check {
-		if fn != nil {
-			if err := fn(ctx, nil); err != nil {
-				return filesdomain.EntryView{}, err
-			}
+func (s *memSpace) Put(ctx context.Context, _ kernel.OwnerID, p filesdomain.Path, data []byte, _ string, check func(context.Context, store.Tx) error) (filesdomain.EntryView, error) {
+	if check != nil {
+		if err := check(ctx, nil); err != nil {
+			return filesdomain.EntryView{}, err
 		}
 	}
 	s.puts.Add(1)
@@ -499,12 +497,10 @@ func (s *memSpace) PutExpected(ctx context.Context, _ kernel.OwnerID, p filesdom
 	return s.view(p.String()), nil
 }
 
-func (s *memSpace) Delete(ctx context.Context, _ kernel.OwnerID, p filesdomain.Path, check ...func(context.Context, store.Tx) error) error {
-	for _, fn := range check {
-		if fn != nil {
-			if err := fn(ctx, nil); err != nil {
-				return err
-			}
+func (s *memSpace) Delete(ctx context.Context, _ kernel.OwnerID, p filesdomain.Path, check func(context.Context, store.Tx) error) error {
+	if check != nil {
+		if err := check(ctx, nil); err != nil {
+			return err
 		}
 	}
 	s.mu.Lock()

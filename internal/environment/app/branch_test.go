@@ -35,7 +35,7 @@ func TestInheritFocus(t *testing.T) {
 	}
 
 	// Admission again on an existing child keeps its own state.
-	if err := NewSetFocus(Repos{Branches: h.branches}).Do(ctx, me, "b2", domain.Focus{}); err != nil {
+	if err := NewSetFocus(h.repos()).Do(ctx, me, "b2", domain.Focus{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := InheritFocus(ctx, h.branches, owner, tree, root, "b2"); err != nil {
@@ -56,7 +56,7 @@ func TestInheritFocus(t *testing.T) {
 func TestMountMachineByOwner(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
-	mount := NewMountMachine(Repos{Branches: h.branches}, h.machines, h.clock)
+	mount := NewMountMachine(h.repos(), h.machines, h.clock)
 	if err := mount.Do(ctx, me, root, laptop); err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestMountMachineByOwner(t *testing.T) {
 	if len(s.Mounts) != 1 || !s.Focus.None() {
 		t.Fatalf("branch = %+v, want m1 mounted and focus unchanged", s)
 	}
-	if err := NewSetFocus(Repos{Branches: h.branches}).Do(ctx, me, root, domain.Focus{Machine: laptop}); err != nil {
+	if err := NewSetFocus(h.repos()).Do(ctx, me, root, domain.Focus{Machine: laptop}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.resolve.Do(ctx, root); err != nil {
@@ -79,7 +79,7 @@ func TestBranchCommandsRejectOthers(t *testing.T) {
 	ctx := context.Background()
 	stranger := kernel.Principal{Owner: "o2"}
 	h := newHarness(t)
-	r := Repos{Branches: h.branches}
+	r := h.repos()
 	h.machines["m2"] = domain.MachineInfo{Machine: "m2", Owner: "o2"}
 	h.machines["m3"] = domain.MachineInfo{Machine: "m3", Owner: owner, Revoked: true}
 	mount := NewMountMachine(r, h.machines, h.clock)
@@ -119,10 +119,10 @@ func TestDetachFocusedMount(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.branches.conflicts = 1
-	if err := NewDetachMount(Repos{Branches: h.branches}).Do(ctx, me, root, laptop); err != nil {
+	if err := NewDetachMount(h.repos()).Do(ctx, me, root, laptop); err != nil {
 		t.Fatal(err)
 	}
-	got, err := NewGetBranchEnv(Repos{Branches: h.branches}).Do(ctx, me, root)
+	got, err := NewGetBranchEnv(h.repos()).Do(ctx, me, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestSetFocusUnchangedDoesNotWrite(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
 	saves := h.branches.saves
-	if err := NewSetFocus(Repos{Branches: h.branches}).Do(ctx, me, root, domain.Focus{}); err != nil {
+	if err := NewSetFocus(h.repos()).Do(ctx, me, root, domain.Focus{}); err != nil {
 		t.Fatal(err)
 	}
 	if h.branches.saves != saves {
@@ -156,7 +156,7 @@ func TestSessionMachine(t *testing.T) {
 	h.machines["m2"] = domain.MachineInfo{Machine: "m2", Owner: owner}
 	h.machines["mx"] = domain.MachineInfo{Machine: "mx", Owner: "o2"}
 	h.machines["mr"] = domain.MachineInfo{Machine: "mr", Owner: owner, Revoked: true}
-	u := NewSessionMachine(Repos{Branches: h.branches}, h.machines, h.clock)
+	u := NewSessionMachine(h.repos(), h.machines, h.clock)
 	if err := h.apply.Do(ctx, h.settle(root, laptop)); err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestGetBranchEnvFiltersRevokedReassignedAndMissingMounts(t *testing.T) {
 	if err := h.apply.Do(ctx, h.settle(root, laptop)); err != nil {
 		t.Fatal(err)
 	}
-	get := NewGetBranchEnv(Repos{Branches: h.branches}, h.machines)
+	get := NewGetBranchEnv(h.repos(), h.machines)
 	got, err := get.Do(ctx, me, root)
 	if err != nil || len(got.Mounts) != 1 || got.Mounts[0].Machine != laptop {
 		t.Fatalf("active mount = %+v, %v", got, err)
@@ -242,7 +242,7 @@ func TestDetachMountClearIsIdempotent(t *testing.T) {
 	if err := h.apply.Do(ctx, h.settle(root, laptop)); err != nil {
 		t.Fatal(err)
 	}
-	detach := NewDetachMount(Repos{Branches: h.branches})
+	detach := NewDetachMount(h.repos())
 	if err := detach.Clear(ctx, me, root); err != nil {
 		t.Fatal(err)
 	}
@@ -259,6 +259,12 @@ func TestDetachMountClearIsIdempotent(t *testing.T) {
 	if err := detach.Clear(ctx, me, "missing"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("missing branch clear = %v, want ErrNotFound", err)
 	}
+}
+
+func allowAllAccess() *actapp.BranchAccess {
+	return actapp.NewBranchAccess(fakeEnvReadDB{}, actapp.NewGetSessions(func(_ store.Snapshot, q actapp.SessionPage) ([]actapp.SessionEntry, error) {
+		return []actapp.SessionEntry{{Tree: q.Tree, Branch: q.Branch}}, nil
+	}))
 }
 
 type fakeEnvReadDB struct{ store.DB }
