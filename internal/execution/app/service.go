@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -27,6 +28,9 @@ type Deps struct {
 	Clock   kernel.Clock
 	// Runs serves the committed run reads (RunOf, ActiveRun, ...).
 	Runs RunReader
+	// HiddenRunKinds optionally lists persisted execution_runs.kind values that
+	// mark legacy rows as hidden when ConfigBody lacks a "hidden" field.
+	HiddenRunKinds []string
 
 	ReadBatch int
 }
@@ -36,11 +40,12 @@ type Deps struct {
 // attempts this process holds open, its StopWatch the attempts a stop
 // reaches.
 type Service struct {
-	d     Deps
-	hub   *LiveHub
-	reg   registry
-	holds execHolds
-	stops *StopWatch
+	d           Deps
+	hub         *LiveHub
+	reg         registry
+	holds       execHolds
+	stops       *StopWatch
+	hiddenKinds map[string]bool
 }
 
 // ErrInvalidDeps: a required port or setting is missing.
@@ -55,7 +60,16 @@ func New(d Deps) (*Service, error) {
 	if d.ReadBatch <= 0 {
 		d.ReadBatch = 256
 	}
-	s := &Service{d: d, hub: NewLiveHub(0), holds: execHolds{h: d.Holds}}
+	var hiddenKinds map[string]bool
+	if len(d.HiddenRunKinds) > 0 {
+		hiddenKinds = make(map[string]bool, len(d.HiddenRunKinds))
+		for _, k := range d.HiddenRunKinds {
+			if k != "" {
+				hiddenKinds[k] = true
+			}
+		}
+	}
+	s := &Service{d: d, hub: NewLiveHub(0), holds: execHolds{h: d.Holds}, hiddenKinds: hiddenKinds}
 	s.stops = newStopWatch(s)
 	return s, nil
 }
@@ -147,13 +161,53 @@ func statusOf(e *domain.Execution) StatusView {
 	}
 }
 
-// getVisible reads id and hides it unless owner may see it.
-func getVisible(ctx context.Context, u Unit, owner kernel.OwnerID, id kernel.ExecID) (*domain.Execution, Version, error) {
+// isHiddenConfig reports whether a run's opaque JSON config marks it hidden.
+func isHiddenConfig(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	var c struct {
+		Hidden bool `json:"hidden"`
+	}
+	return json.Unmarshal(body, &c) == nil && c.Hidden
+}
+
+func (s *Service) isHiddenRun(kind string, body []byte) bool {
+	return isHiddenConfig(body) || (kind != "" && s.hiddenKinds[kind])
+}
+
+func (s *Service) isHiddenRoot(ctx context.Context, u Unit, root kernel.ExecID) (bool, error) {
+	if u.Runs() == nil || root == "" {
+		return false, nil
+	}
+	r, err := u.Runs().Get(ctx, root)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if r == nil {
+		return false, nil
+	}
+	return s.isHiddenRun(r.Kind, r.ConfigBody), nil
+}
+
+// getVisible reads id and hides it unless owner may see it and its root run is
+// not hidden. Deleted visible branches keep their historical executions readable.
+func (s *Service) getVisible(ctx context.Context, u Unit, owner kernel.OwnerID, id kernel.ExecID) (*domain.Execution, Version, error) {
 	e, v, err := u.Executions().Get(ctx, id)
 	if err != nil {
 		return nil, 0, err
 	}
 	if !domain.CanAccess(e, owner) {
+		return nil, 0, ErrNotFound
+	}
+	hidden, err := s.isHiddenRoot(ctx, u, e.Root())
+	if err != nil {
+		return nil, 0, err
+	}
+	if hidden {
 		return nil, 0, ErrNotFound
 	}
 	return e, v, nil

@@ -282,7 +282,7 @@ func (a *attempt) traits(name string) domain.ToolTraits {
 	return domain.ToolTraits{}
 }
 
-func (a *attempt) selectTools() ([]wire.ToolSnapshot, map[string]tool.Traits) {
+func (a *attempt) selectTools(policy *toolrt.PathPolicy) ([]wire.ToolSnapshot, map[string]tool.Traits) {
 	if !a.spec.Config.Caps.ToolsSupported() || a.d.p.Tools == nil {
 		return nil, map[string]tool.Traits{}
 	}
@@ -290,17 +290,21 @@ func (a *attempt) selectTools() ([]wire.ToolSnapshot, map[string]tool.Traits) {
 	if traits == nil {
 		traits = map[string]tool.Traits{}
 	}
-	if !a.spec.Maintenance {
+	dropEveryRun := a.spec.Hidden
+	dropWorld := (a.spec.Hidden && policy == nil) || (policy != nil && (!policy.AllowsSpace(toolrt.PathSpaceWorld) || (policy.World != nil && !policy.World.Capabilities().Process)))
+	if !dropEveryRun && !dropWorld {
 		return snaps, traits
 	}
-	// A hidden maintenance run has no user to ask, no background tasks to
-	// steer and no process to run: it gets only what its selection names,
-	// without EveryRun tools or tools that need a world.
 	kept, keptTraits := make([]wire.ToolSnapshot, 0, len(snaps)), make(map[string]tool.Traits, len(traits))
 	for _, snap := range snaps {
-		if tr := traits[snap.Name]; !tr.EveryRun && !tr.Needs.World {
-			kept, keptTraits[snap.Name] = append(kept, snap), tr
+		tr := traits[snap.Name]
+		if dropEveryRun && tr.EveryRun {
+			continue
 		}
+		if dropWorld && tr.Needs.World {
+			continue
+		}
+		kept, keptTraits[snap.Name] = append(kept, snap), tr
 	}
 	return kept, keptTraits
 }

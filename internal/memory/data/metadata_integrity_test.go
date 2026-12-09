@@ -13,7 +13,6 @@ import (
 	memorydata "github.com/mochyai/mochy/internal/memory/data"
 	"github.com/mochyai/mochy/internal/memory/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
-	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -51,107 +50,75 @@ func TestSelectActiveCardsClampsFutureTimestamps(t *testing.T) {
 	}
 }
 
-// Write-time card validation rejects malformed YAML, cards exceeding
-// MaxCardBytes (16 KiB), and non-numeric source seqs across both maintenance
-// and foreground runs, and across both Cloud and Desktop (Local) deployment
-// forms, with zero S3/disk scans (so migrating a card across sections works).
-func TestMaintenanceWriteTimeCardValidation(t *testing.T) {
+// Declarative DenyWrite blocks agent writes to global/summary.md,
+// _global/summary.md, sections/*/summary.md (including newly invented sections
+// and case variants) across both maintenance and foreground runs and across
+// both Cloud and Desktop (Local) deployment forms, while keeping reads and
+// card writes open and ParseCard lenient on historical non-numeric source seqs.
+func TestSummaryDenyWriteAndLenientCardRead(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		// 1. Cloud deployment form (maintenance & foreground).
 		f := newFx(t, db)
-		pol, err := f.svc.ResolvePathPolicy(f.ctx(), toolrt.PathPolicyReq{
-			Owner: f.owner, Run: "r-maint", RunKind: string(rundomain.KindMemoryMaintenance),
-		})
+		pol, err := f.svc.ResolvePathPolicy(f.ctx(), maintPolicyReq(f.owner, "", "r-maint"))
 		must(t, "resolve policy", err)
 		fgPol, err := f.svc.ResolvePathPolicy(f.ctx(), toolrt.PathPolicyReq{
-			Owner: f.owner, Run: "r-fg", RunKind: string(rundomain.KindUser),
+			Owner: f.owner, Run: "r-fg",
 		})
 		must(t, "resolve fg policy", err)
 
+		deniedCloud := []string{
+			".agents/memories/global/summary.md",
+			".agents/memories/Global/Summary.md",
+			".agents/memories/_global/summary.md",
+			".agents/memories/sections/work/summary.md",
+			".agents/memories/sections/new/summary.md",
+			".agents/memories/sections/global/summary.md",
+			".agents/memories/sections/Work/Summary.MD",
+		}
 		for _, p := range []*toolrt.PathPolicy{pol, fgPol} {
-			// Malformed YAML rejected.
-			if err := p.CheckWrite(f.ctx(), toolrt.PathSpaceCloud, ".agents/memories/global/cards/bad.md", []byte("no frontmatter")); !errors.Is(err, toolrt.ErrPathDenied) {
-				t.Fatalf("malformed card write err = %v, want ErrPathDenied", err)
-			}
-
-			// Oversize (> 16 KiB) rejected.
-			oversize := append([]byte("---\nid: \"c-big\"\ntitle: \"Big\"\nsummary: \"big\"\n---\n\n"), []byte(strings.Repeat("x", domain.MaxCardBytes+100))...)
-			if err := p.CheckWrite(f.ctx(), toolrt.PathSpaceCloud, ".agents/memories/global/cards/big.md", oversize); !errors.Is(err, toolrt.ErrPathDenied) {
-				t.Fatalf("oversize card write err = %v, want ErrPathDenied", err)
-			}
-
-			// Non-numeric source from_seq / to_seq rejected strictly.
-			badSeq := []byte("---\nid: \"c-seq\"\ntitle: \"Seq\"\nsummary: \"seq\"\nsources:\n  - {tree_id: \"t1\", branch_id: \"b1\", from_seq: \"abc\", to_seq: 10}\n---\n\nbody\n")
-			if err := p.CheckWrite(f.ctx(), toolrt.PathSpaceCloud, ".agents/memories/global/cards/bad-seq.md", badSeq); !errors.Is(err, toolrt.ErrPathDenied) {
-				t.Fatalf("non-numeric from_seq write err = %v, want ErrPathDenied", err)
-			}
-			badToSeq := []byte("---\nid: \"c-seq2\"\ntitle: \"Seq2\"\nsummary: \"seq2\"\nsources:\n  - tree_id: \"t1\"\n    branch_id: \"b1\"\n    from_seq: 2\n    to_seq: \"NaN\"\n---\n\nbody\n")
-			if err := p.CheckWrite(f.ctx(), toolrt.PathSpaceCloud, ".agents/memories/global/cards/bad-toseq.md", badToSeq); !errors.Is(err, toolrt.ErrPathDenied) {
-				t.Fatalf("non-numeric to_seq write err = %v, want ErrPathDenied", err)
-			}
-			negCoord := []byte("---\nid: \"c-neg\"\ntitle: \"Neg\"\nsummary: \"neg\"\nsources:\n  - {tree_id: \"t1\", branch_id: \"b1\", from_seq: 1, to_seq: -5, idx: -1}\n---\n\nbody\n")
-			if err := p.CheckWrite(f.ctx(), toolrt.PathSpaceCloud, ".agents/memories/global/cards/neg.md", negCoord); !errors.Is(err, toolrt.ErrPathDenied) {
-				t.Fatalf("negative source coords write err = %v, want ErrPathDenied", err)
-			}
-			unclosed := []byte("---\nid: \"c-unclosed\"\ntitle: \"U\"\nsummary: \"u\"\nsources: [{branch_id: \"b1\"\n---\n\nbody\n")
-			if err := p.CheckWrite(f.ctx(), toolrt.PathSpaceCloud, ".agents/memories/global/cards/unclosed.md", unclosed); !errors.Is(err, toolrt.ErrPathDenied) {
-				t.Fatalf("unclosed inline source write err = %v, want ErrPathDenied", err)
-			}
-
-			// Both foreground and maintenance runs deny writing summary.md.
-			for _, sumPath := range []string{".agents/memories/global/summary.md", ".agents/memories/sections/work/summary.md"} {
-				if err := p.CheckWrite(f.ctx(), toolrt.PathSpaceCloud, sumPath, []byte("agent rewrite")); !errors.Is(err, toolrt.ErrPathDenied) {
+			for _, sumPath := range deniedCloud {
+				if err := p.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, sumPath); !errors.Is(err, toolrt.ErrPathDenied) {
 					t.Fatalf("summary write %s err = %v, want ErrPathDenied", sumPath, err)
 				}
+				if err := p.Check(toolrt.PathSpaceCloud, toolrt.PathRead, sumPath); err != nil {
+					t.Fatalf("summary read %s err = %v, want nil", sumPath, err)
+				}
 			}
-
-			// Case-insensitive path check prevents macOS/Windows case-variant bypasses.
-			if err := p.CheckWrite(f.ctx(), toolrt.PathSpaceCloud, ".agents/memories/Global/Cards/BadCase.md", []byte("no frontmatter")); !errors.Is(err, toolrt.ErrPathDenied) {
-				t.Fatalf("case-variant card write err = %v, want ErrPathDenied", err)
+			if err := p.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/sections/work/cards/valid.md"); err != nil {
+				t.Fatalf("card write failed: %v", err)
 			}
 		}
 
 		// Legacy read path (ParseCard) remains lenient on non-numeric source seqs
-		// so historical cards stay visible in summaries, vectors, and recall,
-		// while ValidateCardStrict rejects them on new writes.
+		// so historical cards stay visible, while malformed cards fail ParseCard.
 		legacyNullSeq := []byte("---\nid: \"c-legacy\"\ntitle: \"Legacy\"\nsummary: \"legacy\"\nsources:\n  - tree_id: \"t1\"\n    branch_id: \"b1\"\n    from_seq: \"?\"\n    to_seq: null\n---\n\nbody\n")
 		if card, err := domain.ParseCard(legacyNullSeq); err != nil || card.ID != "c-legacy" {
 			t.Fatalf("ParseCard on legacy non-numeric source seqs = (%+v, %v), want lenient success", card, err)
 		}
-		if err := domain.ValidateCardStrict(legacyNullSeq); !errors.Is(err, domain.ErrInvalidCard) {
-			t.Fatalf("ValidateCardStrict on legacy non-numeric source seqs = %v, want ErrInvalidCard", err)
+		if _, err := domain.ParseCard([]byte("no frontmatter")); !errors.Is(err, domain.ErrInvalidCard) {
+			t.Fatalf("ParseCard on malformed card = %v, want ErrInvalidCard", err)
 		}
 
-		// Foreground non-card writes (including outside memory root) pass untouched.
-		if err := fgPol.CheckWrite(f.ctx(), toolrt.PathSpaceCloud, "notes/raw.md", []byte("plain text without frontmatter")); err != nil {
+		// Foreground non-memory writes pass untouched.
+		if err := fgPol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, "notes/raw.md"); err != nil {
 			t.Fatalf("foreground non-memory write rejected: %v", err)
 		}
 
-		// Valid card (including migrating same ID to a section) succeeds with zero I/O.
-		validRaw, err := domain.FormatCard(domain.Card{
-			ID: "c-valid-1", Title: "Valid", Summary: "valid", Origin: domain.OriginBackground,
-			Sources: []domain.CardSource{{TreeID: "t1", BranchID: "b1", FromSeq: 2, ToSeq: 8}}, Body: "body",
-		})
-		must(t, "format valid", err)
-		if err := pol.CheckWrite(f.ctx(), toolrt.PathSpaceCloud, ".agents/memories/sections/work/cards/valid.md", validRaw); err != nil {
-			t.Fatalf("valid card write failed: %v", err)
-		}
-
-		// 2. Desktop (Local) deployment form enforces the exact same rules.
+		// 2. Desktop (Local) deployment form enforces the exact same DenyWrite rules.
 		root := filepath.Join(t.TempDir(), "memories")
 		local, err := memorydata.NewLocal(root)
 		must(t, "NewLocal", err)
 		fl := newFxWith(t, db, func(d app.Deps) app.Deps { d.Cloud = local; return d })
-		polWorld, err := fl.svc.ResolvePathPolicy(fl.ctx(), toolrt.PathPolicyReq{
-			Owner: fl.owner, Run: "r-local", RunKind: string(rundomain.KindMemoryMaintenance),
-		})
+		polWorld, err := fl.svc.ResolvePathPolicy(fl.ctx(), maintPolicyReq(fl.owner, "", "r-local"))
 		must(t, "world policy", err)
-		if err := polWorld.CheckWrite(fl.ctx(), toolrt.PathSpaceWorld, filepath.Join(root, "global/cards/bad.md"), []byte("bad")); !errors.Is(err, toolrt.ErrPathDenied) {
-			t.Fatalf("world invalid card err = %v, want ErrPathDenied", err)
+		for _, rel := range []string{"global/summary.md", "Global/Summary.md", "sections/new/summary.md"} {
+			if err := polWorld.Check(toolrt.PathSpaceWorld, toolrt.PathWrite, filepath.Join(root, rel)); !errors.Is(err, toolrt.ErrPathDenied) {
+				t.Fatalf("world summary write %s err = %v, want ErrPathDenied", rel, err)
+			}
 		}
-		if err := polWorld.CheckWrite(fl.ctx(), toolrt.PathSpaceWorld, filepath.Join(root, "global/cards/valid.md"), validRaw); err != nil {
-			t.Fatalf("world valid card err = %v", err)
+		if err := polWorld.Check(toolrt.PathSpaceWorld, toolrt.PathWrite, filepath.Join(root, "global/cards/valid.md")); err != nil {
+			t.Fatalf("world valid card write err = %v, want nil", err)
 		}
 	})
 }
@@ -218,9 +185,9 @@ func TestPostRunMarkdownLinkCitationUpsertAndDedup(t *testing.T) {
 	})
 }
 
-// Evidence entries carry per-entry UTC timestamps (at=...), while neither
-// LibrarianSystemPrompt nor the maintenance user prompt injects a dynamic
-// "Current UTC time:" header.
+// Neither LibrarianSystemPrompt nor the pure-pull maintenance user prompt
+// injects a dynamic "Current UTC time:" header (preserving prompt cache prefix),
+// while pulled ReadSession items carry grounded UTC createdAt timestamps.
 func TestMaintenancePromptInjectsGroundedTimestamps(t *testing.T) {
 	t.Parallel()
 	matrix.Run(t, libAllMigs, func(t *testing.T, db store.DB) {
@@ -233,7 +200,7 @@ func TestMaintenancePromptInjectsGroundedTimestamps(t *testing.T) {
 			t.Fatalf("LibrarianSystemPrompt must not include dynamic Current UTC time:\n%s", sysPrompt)
 		}
 
-		br, _ := l.seedBranch("ts", []wire.Entry{
+		br, head := l.seedBranch("ts", []wire.Entry{
 			uNode("I moved to Kyoto yesterday."),
 			aNode("Noted!"),
 		})
@@ -244,8 +211,12 @@ func TestMaintenancePromptInjectsGroundedTimestamps(t *testing.T) {
 		if strings.Contains(req.prompt, "Current UTC time:") {
 			t.Fatalf("maintenance prompt must not inject Current UTC time header:\n%s", req.prompt)
 		}
-		if !strings.Contains(req.prompt, ", at=20") {
-			t.Fatalf("maintenance prompt missing per-entry UTC timestamp:\n%s", req.prompt)
+		if !strings.Contains(req.prompt, "ReadSession(") || !strings.Contains(req.prompt, string(br)) {
+			t.Fatalf("maintenance prompt missing ReadSession pull coordinates:\n%s", req.prompt)
+		}
+		pulled := l.pullRangeJSON(br, 2, head, false)
+		if !strings.Contains(pulled, `"at":"20`) || !strings.Contains(pulled, "I moved to Kyoto yesterday.") {
+			t.Fatalf("pulled ReadSession items missing grounded UTC at timestamp:\n%s", pulled)
 		}
 	})
 }

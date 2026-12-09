@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/run/domain"
@@ -24,6 +25,7 @@ type Attempts struct {
 	branchesIn func(store.Tx) BranchReader
 	stops      RootStops
 	clock      kernel.Clock
+	access     *actapp.BranchAccess
 }
 
 type AttemptsDeps struct {
@@ -44,11 +46,12 @@ type AttemptsDeps struct {
 	BranchesIn func(store.Tx) BranchReader
 	Stops      RootStops
 	Clock      kernel.Clock
+	Access     *actapp.BranchAccess
 }
 
 func NewAttempts(d AttemptsDeps) *Attempts {
 	return &Attempts{runs: d.Runs, branches: d.Branches, config: d.Config, models: d.Models, drive: d.Drive, drain: d.Drain,
-		stores: d.Stores, branchesIn: d.BranchesIn, stops: d.Stops, clock: d.Clock}
+		stores: d.Stores, branchesIn: d.BranchesIn, stops: d.Stops, clock: d.Clock, access: d.Access}
 }
 
 // Attempt is one claim of a run.attempt item. Lease is the claimed
@@ -109,6 +112,9 @@ func (u *Attempts) runAttempt(ctx context.Context, a Attempt) (AttemptResult, er
 	r, err := u.runs.Get(ctx, a.Run)
 	if err != nil {
 		return AttemptResult{}, err
+	}
+	if !RecordProps(ctx, nil, r).Hidden {
+		u.stops.MarkPublic(kernel.ExecOf(a.Run))
 	}
 	switch domain.PlanAttempt(r) {
 	case domain.AttemptDone:

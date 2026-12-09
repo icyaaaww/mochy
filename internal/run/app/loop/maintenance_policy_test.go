@@ -3,54 +3,56 @@ package loop_test
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cloudwego/eino/schema"
 
+	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/inject"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
+	rundomain "github.com/mochyai/mochy/internal/run/domain"
+	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
+	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 )
 
 type testPolicyResolver struct {
-	prefix     string
-	err        error
-	calls      int
-	jailAtCall int
+	prefix  string
+	world   execenv.World
+	err     error
+	calls   atomic.Int32
+	enabled atomic.Bool
 }
 
 func (r *testPolicyResolver) ResolvePathPolicy(_ context.Context, req toolrt.PathPolicyReq) (*toolrt.PathPolicy, error) {
-	r.calls++
+	r.calls.Add(1)
 	if r.err != nil {
 		return nil, r.err
 	}
-	if req.RunKind == "memory_maintenance" || (r.jailAtCall > 0 && r.calls >= r.jailAtCall) {
-		return toolrt.AllowOnlyPaths(toolrt.PathRule{Space: toolrt.PathSpaceCloud, Prefix: r.prefix}), nil
+	if (req.SourceKind == string(agentdomain.RefBuiltin) && req.SourceID == rundomain.MaintenancePresetID) || r.enabled.Load() {
+		p := toolrt.AllowOnlyPaths(toolrt.PathRule{Space: toolrt.PathSpaceCloud, Prefix: r.prefix})
+		p.World = r.world
+		return p, nil
 	}
 	return nil, nil
 }
 
-type countingEpochContrib struct {
+type sourceAwareEpochContrib struct {
+	seen  []inject.EpochReq
 	calls int
 }
 
-func (c *countingEpochContrib) ContributeEpoch(context.Context, inject.EpochReq) ([]string, error) {
+func (c *sourceAwareEpochContrib) ContributeEpoch(_ context.Context, req inject.EpochReq) ([]string, error) {
+	c.seen = append(c.seen, req)
+	if req.SourceKind == string(agentdomain.RefBuiltin) && req.SourceID == rundomain.MaintenancePresetID {
+		return nil, nil
+	}
 	c.calls++
 	return []string{"foreground memory summary"}, nil
-}
-
-type countingBoundaryContrib struct {
-	calls int
-}
-
-func (c *countingBoundaryContrib) Contribute(context.Context, inject.Req) ([]wire.Node, error) {
-	c.calls++
-	return []wire.Node{{
-		Role:  wire.RoleInjection,
-		Parts: wire.Parts{wire.Text{Text: "foreground boundary note"}},
-	}}, nil
 }
 
 func TestLoopWiresPathPolicyFromResolverPerRound(t *testing.T) {
@@ -62,12 +64,14 @@ func TestLoopWiresPathPolicyFromResolverPerRound(t *testing.T) {
 		turn{calls: []schema.ToolCall{call("c2", "write_mem", "{}")}, stop: "tool_calls"},
 		turn{text: "done", stop: "stop"},
 	)
-	resolver := &testPolicyResolver{prefix: ".agents/memories", jailAtCall: 2}
+	resolver := &testPolicyResolver{prefix: ".agents/memories"}
 	h.pathPolicy = resolver
 
 	var policies []*toolrt.PathPolicy
 	h.tool("fetch", idem, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 		policies = append(policies, inv.PathPolicy)
+		// Enable jail before round 2 so dynamic re-resolution picks it up.
+		resolver.enabled.Store(true)
 		return toolrt.Outcome{
 			Result:  &schema.ToolResult{Parts: []schema.ToolOutputPart{{Type: schema.ToolPartTypeText, Text: "external"}}},
 			Sources: []wire.SourceID{"web:https://example.com"},
@@ -90,8 +94,8 @@ func TestLoopWiresPathPolicyFromResolverPerRound(t *testing.T) {
 	if err != nil || res.Kind != app.Ended {
 		t.Fatalf("drive = (%+v, %v), want Ended", res, err)
 	}
-	if len(policies) != 2 || resolver.calls != 2 {
-		t.Fatalf("observed %d tool calls / %d resolver calls, want 2/2", len(policies), resolver.calls)
+	if len(policies) != 2 {
+		t.Fatalf("observed %d tool calls, want 2", len(policies))
 	}
 	if policies[0] != nil {
 		t.Fatalf("round 1 policy = %+v, want nil", policies[0])
@@ -124,7 +128,7 @@ func TestLoopPathPolicyResolverFailsClosed(t *testing.T) {
 	}
 }
 
-func TestLoopMaintenanceRunUsesMaintenanceWorldAndSkipsEpochContributors(t *testing.T) {
+func TestLoopHiddenRunUsesPolicyWorldAndFiltersEveryRunAndWorldTools(t *testing.T) {
 	t.Parallel()
 	h := newMemHarness(t,
 		turn{calls: []schema.ToolCall{call("c1", "read_mem", "{}")}, stop: "tool_calls"},
@@ -135,15 +139,13 @@ func TestLoopMaintenanceRunUsesMaintenanceWorldAndSkipsEpochContributors(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	ec := &countingEpochContrib{}
-	bc := &countingBoundaryContrib{}
+	ec := &sourceAwareEpochContrib{}
 	h.epochContrib = []inject.EpochContributor{ec}
-	h.contrib = []inject.Contributor{bc}
-	h.maintenanceWorld = rw
-	h.pathPolicy = &testPolicyResolver{prefix: ".agents/memories"}
+	h.pathPolicy = &testPolicyResolver{prefix: ".agents/memories", world: rw}
 	h.spec = func(sp *app.AttemptSpec) {
-		sp.Kind = "memory_maintenance"
-		sp.Maintenance = true
+		sp.Hidden = true
+		sp.SourceKind = string(agentdomain.RefBuiltin)
+		sp.SourceID = rundomain.MaintenancePresetID
 	}
 
 	var gotWorld execenv.World
@@ -155,43 +157,53 @@ func TestLoopMaintenanceRunUsesMaintenanceWorldAndSkipsEpochContributors(t *test
 			Result: &schema.ToolResult{Parts: []schema.ToolOutputPart{{Type: schema.ToolPartTypeText, Text: "ok"}}},
 		}, nil
 	})
+	h.tool("ask_user", tool.Traits{Idempotent: tool.No, Yieldable: tool.No, ConcurrentSafe: tool.No, EveryRun: true}, func(context.Context, toolrt.Invocation) (toolrt.Outcome, error) {
+		return toolrt.Outcome{}, nil
+	})
+	h.tool("run_shell", tool.Traits{Idempotent: tool.No, Yieldable: tool.No, ConcurrentSafe: tool.No, Needs: tool.Needs{World: true}}, func(context.Context, toolrt.Invocation) (toolrt.Outcome, error) {
+		return toolrt.Outcome{}, nil
+	})
 
 	res, err := h.drive(t.Context(), false)
 	if err != nil || res.Kind != app.Ended {
 		t.Fatalf("drive = (%+v, %v), want Ended", res, err)
 	}
-	if ec.calls != 0 {
-		t.Fatalf("EpochContributor called %d times on maintenance run, want 0", ec.calls)
-	}
-	if bc.calls != 0 {
-		t.Fatalf("Contributor called %d times on maintenance run, want 0", bc.calls)
+	if len(ec.seen) == 0 || ec.seen[0].SourceID != rundomain.MaintenancePresetID || ec.calls != 0 {
+		t.Fatalf("EpochContributor seen=%+v calls=%d, want source propagated and self-skipped", ec.seen, ec.calls)
 	}
 	if h.worldResolves() != 0 {
-		t.Fatalf("Ports.Worlds.Do called %d times on maintenance run, want 0", h.worldResolves())
+		t.Fatalf("Ports.Worlds.Do called %d times on policy-world run, want 0", h.worldResolves())
 	}
-	if gotWorld == nil {
-		t.Fatal("maintenance tool received nil World, want MaintenanceWorld")
+	if gotWorld != rw {
+		t.Fatalf("tool World = %v, want Policy.World", gotWorld)
 	}
 	if gotPolicy == nil {
-		t.Fatal("maintenance tool received nil PathPolicy")
+		t.Fatal("tool received nil PathPolicy")
 	}
 	if err := gotPolicy.Check(toolrt.PathSpaceCloud, toolrt.PathRead, "outside/file.md"); !errors.Is(err, toolrt.ErrPathDenied) {
-		t.Fatalf("maintenance jail check outside = %v, want ErrPathDenied", err)
+		t.Fatalf("jail check outside = %v, want ErrPathDenied", err)
+	}
+	// Verify EveryRun and Needs.World tools were filtered out of the declared
+	// tool list sent to the model (RootWorld has Process=false).
+	for _, info := range h.model.toolsAt(0) {
+		if info.Name == "ask_user" || info.Name == "run_shell" {
+			t.Fatalf("hidden/non-process run exposed forbidden tool %q in model declarations", info.Name)
+		}
 	}
 }
 
-func TestLoopMaintenanceRunWithoutMaintenanceWorldNeverResolvesBranchWorld(t *testing.T) {
+func TestLoopCloudOnlyPolicyNeverResolvesBranchWorld(t *testing.T) {
 	t.Parallel()
 	h := newMemHarness(t,
 		turn{calls: []schema.ToolCall{call("c1", "read_mem", "{}")}, stop: "tool_calls"},
 		turn{text: "updated", stop: "stop"},
 	)
-	bc := &countingBoundaryContrib{}
-	h.contrib = []inject.Contributor{bc}
 	h.worldErr = errors.New("branch world resolver must not be called")
+	h.pathPolicy = &testPolicyResolver{prefix: ".agents/memories"}
 	h.spec = func(sp *app.AttemptSpec) {
-		sp.Kind = "memory_maintenance"
-		sp.Maintenance = true
+		sp.Hidden = true
+		sp.SourceKind = string(agentdomain.RefBuiltin)
+		sp.SourceID = rundomain.MaintenancePresetID
 	}
 
 	var gotWorld execenv.World
@@ -206,13 +218,51 @@ func TestLoopMaintenanceRunWithoutMaintenanceWorldNeverResolvesBranchWorld(t *te
 	if err != nil || res.Kind != app.Ended {
 		t.Fatalf("drive = (%+v, %v), want Ended", res, err)
 	}
-	if bc.calls != 0 {
-		t.Fatalf("Contributor called %d times on maintenance run, want 0", bc.calls)
-	}
 	if h.worldResolves() != 0 {
-		t.Fatalf("Ports.Worlds.Do called %d times on cloud maintenance run, want 0", h.worldResolves())
+		t.Fatalf("Ports.Worlds.Do called %d times on cloud-only policy run, want 0", h.worldResolves())
 	}
 	if gotWorld != nil {
-		t.Fatalf("cloud maintenance tool received non-nil World %T, want nil", gotWorld)
+		t.Fatalf("cloud-only policy tool received non-nil World %T, want nil", gotWorld)
+	}
+}
+
+// A built-in hidden run whose PathPolicy resolves to nil (for example when the
+// subsystem that owns its policy is disabled across a server restart) MUST fail
+// closed before making any model call or resolving any branch world.
+func TestLoopHiddenRunFailsClosedWhenPathPolicyNil(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		resolver toolrt.PathPolicyResolver
+	}{
+		{"nil resolver", nil},
+		{"resolver returns nil policy", &testPolicyResolver{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newMemHarness(t, turn{text: "must not run", stop: "stop"})
+			h.worldErr = errors.New("branch world resolver must not be called")
+			h.pathPolicy = tc.resolver
+			h.tool("run_shell", tool.Traits{Idempotent: tool.No, Yieldable: tool.No, ConcurrentSafe: tool.No, Needs: tool.Needs{World: true}}, reply("boom"))
+			h.spec = func(sp *app.AttemptSpec) {
+				sp.Hidden = true
+				sp.SourceKind = string(agentdomain.RefBuiltin)
+				sp.SourceID = "builtin:unknown_disabled"
+			}
+
+			res, err := h.drive(t.Context(), false)
+			if err != nil {
+				t.Fatalf("drive returned err = %v, want terminal OutcomeFailed", err)
+			}
+			if res.Kind != app.Ended || res.Outcome.Kind != domain.OutcomeFailed || res.Outcome.Failure != runevent.FailureUnavailable {
+				t.Fatalf("drive = %+v, want Ended/OutcomeFailed/FailureUnavailable", res)
+			}
+			if h.model.calls() != 0 {
+				t.Fatalf("model calls = %d, want 0 on fail-closed hidden run", h.model.calls())
+			}
+			if h.worldResolves() != 0 {
+				t.Fatalf("world resolves = %d, want 0 on fail-closed hidden run", h.worldResolves())
+			}
+		})
 	}
 }

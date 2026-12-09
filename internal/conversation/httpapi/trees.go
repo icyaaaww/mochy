@@ -58,6 +58,10 @@ func (h *handler) treeMap(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
+	if err := h.requireVisibleTree(r.Context(), o, tree); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
 	out := treeMapJSON{Tree: m.Tree, Root: m.Root, Branches: []branchJSON{}, Leaves: m.Leaves()}
 	for _, row := range m.Rows {
 		b := branchJSON{ID: row.Branch, Parent: row.Parent, Kind: row.Kind, Head: row.Head,

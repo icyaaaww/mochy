@@ -5,12 +5,13 @@ package app
 import (
 	"context"
 	"errors"
-	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
 	"time"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
 	"github.com/mochyai/mochy/internal/environment/domain"
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
+	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
 	"github.com/mochyai/mochy/internal/store"
 )
 
@@ -44,6 +45,10 @@ type Repos struct {
 	Branches BranchEnvRepo
 	Trees    CrossSessionRepo
 	Defaults DefaultsRepo
+	// Access, when wired by the composition root, hides non-visible (hidden)
+	// branches from public branch-environment reads and mutations, including
+	// pre-existing rows created by earlier releases.
+	Access *actapp.BranchAccess
 }
 
 // DefaultsRepo keeps each owner's default machine: where a branch whose

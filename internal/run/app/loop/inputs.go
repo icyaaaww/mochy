@@ -159,6 +159,8 @@ func (a *attempt) epochFragments(ctx context.Context, hasCloudSpace bool, tools 
 		Tree:           a.spec.Tree,
 		Branch:         a.spec.Branch,
 		Run:            a.spec.Run,
+		SourceKind:     a.spec.SourceKind,
+		SourceID:       a.spec.SourceID,
 		HasCloudSpace:  hasCloudSpace,
 		Tools:          tools,
 		MemorySections: env.MemorySections,

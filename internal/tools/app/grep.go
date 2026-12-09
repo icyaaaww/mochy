@@ -104,6 +104,9 @@ func searchDir(ctx context.Context, sc toolrt.Scope, p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if !sc.PathPolicy.AllowsSpace(toolrt.PathSpaceWorld) {
+		return "", fmt.Errorf("%w: world paths are outside run policy", toolrt.ErrPathDenied)
+	}
 	if sc.World == nil {
 		return "", domain.ErrNeedsWorld
 	}

@@ -8,11 +8,13 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
 	"github.com/mochyai/mochy/internal/conversation/app"
 	"github.com/mochyai/mochy/internal/conversation/domain"
 	filesapp "github.com/mochyai/mochy/internal/files/app"
@@ -28,6 +30,7 @@ type Config struct {
 	Files          *filesapp.Keys
 	Imports        *app.Import
 	Registry       *wire.Registry
+	Branches       *actapp.BranchAccess
 	Clock          kernel.Clock
 	Log            *slog.Logger
 	MaxInlineBytes int64
@@ -40,6 +43,7 @@ type handler struct {
 	files          *filesapp.Keys
 	imports        *app.Import
 	registry       *wire.Registry
+	branches       *actapp.BranchAccess
 	clock          kernel.Clock
 	log            *slog.Logger
 	maxInlineBytes int64
@@ -71,6 +75,7 @@ func Register(mux *http.ServeMux, reads *app.Service, d app.Deps, cfg Config) {
 		files:          cfg.Files,
 		imports:        cfg.Imports,
 		registry:       reg,
+		branches:       cfg.Branches,
 		clock:          d.Clock,
 		log:            log,
 		maxInlineBytes: maxInline,
@@ -88,6 +93,34 @@ func Register(mux *http.ServeMux, reads *app.Service, d app.Deps, cfg Config) {
 
 // errBadRequest marks a request that does not parse.
 var errBadRequest = errors.New("bad request")
+
+func (h *handler) requireVisibleBranch(ctx context.Context, o kernel.OwnerID, b kernel.BranchID) error {
+	if h.branches == nil {
+		return nil
+	}
+	ok, err := h.branches.Exists(ctx, o, b)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return domain.ErrBranchNotFound
+	}
+	return nil
+}
+
+func (h *handler) requireVisibleTree(ctx context.Context, o kernel.OwnerID, t kernel.TreeID) error {
+	if h.branches == nil {
+		return nil
+	}
+	ok, err := h.branches.TreeExists(ctx, o, t)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return domain.ErrTreeNotFound
+	}
+	return nil
+}
 
 // status maps a use-case error to its HTTP status. A missing or deleted tree
 // or branch is 404, a foreign message read is 403, and a race that outlived

@@ -50,6 +50,8 @@ type EpochReq struct {
 	Tree          kernel.TreeID
 	Branch        kernel.BranchID
 	Run           kernel.RunID
+	SourceKind    string
+	SourceID      string
 	HasCloudSpace bool
 	// Tools are the names of the tools the Epoch opens with.
 	Tools []string

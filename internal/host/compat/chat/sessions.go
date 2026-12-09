@@ -14,6 +14,7 @@ import (
 	"github.com/mochyai/mochy/internal/host/compat/kit"
 	"github.com/mochyai/mochy/internal/host/compat/stream"
 	"github.com/mochyai/mochy/internal/kernel"
+	runapp "github.com/mochyai/mochy/internal/run/app"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 )
 
@@ -38,7 +39,7 @@ func cursor(r *http.Request) (n int64, round bool, ok bool) {
 }
 
 // runOf is the branch's active run, else its last one, when the caller
-// owns it.
+// owns it and it is not hidden.
 func (d *deps) runOf(ctx context.Context, p kernel.Principal, b kernel.BranchID) (*rundomain.Record, error) {
 	run, err := d.runs.Active(ctx, b)
 	if err == nil && run == nil {
@@ -47,7 +48,7 @@ func (d *deps) runOf(ctx context.Context, p kernel.Principal, b kernel.BranchID)
 	if err != nil {
 		return nil, err
 	}
-	if run == nil || run.Owner != p.Owner {
+	if run == nil || run.Owner != p.Owner || runapp.RecordProps(ctx, d.log, *run).Hidden {
 		return nil, errNoRun
 	}
 	return run, nil
@@ -175,24 +176,26 @@ type activeRun struct {
 }
 
 // active lists the caller's running root runs by start time; a
-// delegated run streams inside its parent's.
+// delegated run streams inside its parent's, and hidden runs are excluded.
 func (d *deps) active(w http.ResponseWriter, r *http.Request) {
 	p, ok := principal(w, r)
 	if !ok {
 		return
 	}
-	runs, err := d.runs.ListActive(r.Context(), p.Owner)
+	views, err := d.queries.ListActiveRuns(r.Context(), p, nil)
 	if err != nil {
 		kit.Error(w, d.log, kit.CodeInternal, err)
 		return
 	}
 	models := d.catalog(r.Context(), p.Owner)
-	out := make([]activeRun, 0, len(runs))
-	for _, run := range runs {
-		if run.Lineage.Parent != nil {
+	out := make([]activeRun, 0, len(views))
+	for _, rv := range views {
+		if rv.Lineage.Parent != nil {
 			continue
 		}
-		s := d.started(r.Context(), models, run, string(run.AdmitKey))
+		rec := rundomain.Record{ID: rv.ID, Owner: p.Owner, Tree: rv.Tree, Branch: rv.Branch, Kind: rv.Kind,
+			Config: rv.Config, Lineage: rv.Lineage, AdmittedAt: rv.StartedAt, AdmitKey: rv.AdmitKey}
+		s := d.started(r.Context(), models, rec, string(rv.AdmitKey))
 		out = append(out, activeRun{ThreadID: s.Thread, SessionID: s.Session, RunID: s.Run, AgentID: s.Agent,
 			Mode: s.Mode, AgentName: s.AgentName, StartedAt: s.StartedAt})
 	}

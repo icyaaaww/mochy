@@ -58,7 +58,14 @@ func (d *Driver) Drive(ctx context.Context, in DriveInput) (DriveResult, error) 
 	if err := a.announceAdmitted(ctx); err != nil {
 		return DriveResult{}, err
 	}
-	_, a.activeTraits = a.selectTools()
+	policy, err := a.resolvePathPolicy(ctx)
+	if err != nil {
+		return DriveResult{}, fmt.Errorf("resolve path policy: %w", err)
+	}
+	if a.spec.Hidden && a.spec.SourceKind != "" && policy == nil {
+		return a.finish(domain.AttemptOutcome{Kind: domain.OutcomeFailed, Failure: runevent.FailureUnavailable, Reason: "hidden run refused: required path policy unavailable"}), nil
+	}
+	_, a.activeTraits = a.selectTools(policy)
 	if in.Spec.Canceled {
 		return a.stop(ctx)
 	}

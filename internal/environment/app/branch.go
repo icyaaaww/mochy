@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
 	"github.com/mochyai/mochy/internal/environment/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/store"
@@ -19,6 +20,25 @@ func ownBranch(ctx context.Context, r BranchEnvRepo, p kernel.Principal, b kerne
 	}
 	if e.Owner() != p.Owner {
 		return nil, 0, domain.ErrForeignOwner
+	}
+	return e, v, nil
+}
+
+// ownVisibleBranch is ownBranch plus public branch visibility when access is
+// wired, hiding non-visible (hidden) branches including legacy rows.
+func ownVisibleBranch(ctx context.Context, r BranchEnvRepo, access *actapp.BranchAccess, p kernel.Principal, b kernel.BranchID) (*domain.BranchEnv, int64, error) {
+	e, v, err := ownBranch(ctx, r, p, b)
+	if err != nil {
+		return nil, 0, err
+	}
+	if access != nil {
+		ok, err := access.Exists(ctx, p.Owner, b)
+		if err != nil {
+			return nil, 0, err
+		}
+		if !ok {
+			return nil, 0, domain.ErrForeignOwner
+		}
 	}
 	return e, v, nil
 }
@@ -40,11 +60,27 @@ func changeBranch(ctx context.Context, r BranchEnvRepo, p kernel.Principal, b ke
 	})
 }
 
+func changeVisibleBranch(ctx context.Context, r BranchEnvRepo, access *actapp.BranchAccess, p kernel.Principal, b kernel.BranchID, fn func(e *domain.BranchEnv) (bool, error)) error {
+	return retryCAS(func() error {
+		e, v, err := ownVisibleBranch(ctx, r, access, p, b)
+		if err != nil {
+			return err
+		}
+		changed, err := fn(e)
+		if err != nil || !changed {
+			return err
+		}
+		_, err = r.Save(ctx, e, v)
+		return err
+	})
+}
+
 // GetBranchEnv returns p's view of branch b. When given Machines it filters
 // revoked, reassigned, or unknown machines out of Mounts so callers see only
 // mounts p may still use.
 type GetBranchEnv struct {
 	branches BranchEnvRepo
+	access   *actapp.BranchAccess
 	machines Machines
 }
 
@@ -53,11 +89,11 @@ func NewGetBranchEnv(r Repos, ms ...Machines) *GetBranchEnv {
 	if len(ms) > 0 {
 		m = ms[0]
 	}
-	return &GetBranchEnv{branches: r.Branches, machines: m}
+	return &GetBranchEnv{branches: r.Branches, access: r.Access, machines: m}
 }
 
 func (u *GetBranchEnv) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID) (domain.BranchEnvSnapshot, error) {
-	e, _, err := ownBranch(ctx, u.branches, p, b)
+	e, _, err := ownVisibleBranch(ctx, u.branches, u.access, p, b)
 	if err != nil {
 		return domain.BranchEnvSnapshot{}, err
 	}
@@ -79,12 +115,15 @@ func (u *GetBranchEnv) Do(ctx context.Context, p kernel.Principal, b kernel.Bran
 }
 
 // SetFocus sets branch b's focus: a mounted machine, or None.
-type SetFocus struct{ branches BranchEnvRepo }
+type SetFocus struct {
+	branches BranchEnvRepo
+	access   *actapp.BranchAccess
+}
 
-func NewSetFocus(r Repos) *SetFocus { return &SetFocus{branches: r.Branches} }
+func NewSetFocus(r Repos) *SetFocus { return &SetFocus{branches: r.Branches, access: r.Access} }
 
 func (u *SetFocus) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID, f domain.Focus) error {
-	return changeBranch(ctx, u.branches, p, b, func(e *domain.BranchEnv) (bool, error) {
+	return changeVisibleBranch(ctx, u.branches, u.access, p, b, func(e *domain.BranchEnv) (bool, error) {
 		if e.Focus() == f {
 			return false, nil
 		}
@@ -100,34 +139,40 @@ func (u *SetFocus) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID
 // itself, so no approval is asked. It leaves the focus unchanged.
 type MountMachine struct {
 	branches BranchEnvRepo
+	access   *actapp.BranchAccess
 	machines Machines
 	clock    kernel.Clock
 }
 
 func NewMountMachine(r Repos, m Machines, c kernel.Clock) *MountMachine {
-	return &MountMachine{branches: r.Branches, machines: m, clock: c}
+	return &MountMachine{branches: r.Branches, access: r.Access, machines: m, clock: c}
 }
 
 func (u *MountMachine) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID, m kernel.MachineID) error {
-	if _, _, err := ownBranch(ctx, u.branches, p, b); err != nil {
+	if _, _, err := ownVisibleBranch(ctx, u.branches, u.access, p, b); err != nil {
 		return err
 	}
 	info, err := machineInfo(ctx, u.machines, m)
 	if err != nil {
 		return err
 	}
-	return changeBranch(ctx, u.branches, p, b, func(e *domain.BranchEnv) (bool, error) {
+	return changeVisibleBranch(ctx, u.branches, u.access, p, b, func(e *domain.BranchEnv) (bool, error) {
 		return e.AttachApproved(info, u.clock.Now())
 	})
 }
 
 // DetachMount unmounts a machine from branch b; a focus on it is kept.
-type DetachMount struct{ branches BranchEnvRepo }
+type DetachMount struct {
+	branches BranchEnvRepo
+	access   *actapp.BranchAccess
+}
 
-func NewDetachMount(r Repos) *DetachMount { return &DetachMount{branches: r.Branches} }
+func NewDetachMount(r Repos) *DetachMount {
+	return &DetachMount{branches: r.Branches, access: r.Access}
+}
 
 func (u *DetachMount) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID, m kernel.MachineID) error {
-	return changeBranch(ctx, u.branches, p, b, func(e *domain.BranchEnv) (bool, error) {
+	return changeVisibleBranch(ctx, u.branches, u.access, p, b, func(e *domain.BranchEnv) (bool, error) {
 		return true, e.Detach(m)
 	})
 }
@@ -135,7 +180,7 @@ func (u *DetachMount) Do(ctx context.Context, p kernel.Principal, b kernel.Branc
 // Clear unmounts whichever machine branch b currently mounts; when none is
 // mounted it is a no-op with no store write. Any focus is kept.
 func (u *DetachMount) Clear(ctx context.Context, p kernel.Principal, b kernel.BranchID) error {
-	return changeBranch(ctx, u.branches, p, b, func(e *domain.BranchEnv) (bool, error) {
+	return changeVisibleBranch(ctx, u.branches, u.access, p, b, func(e *domain.BranchEnv) (bool, error) {
 		ms := e.Mounts()
 		if len(ms) == 0 {
 			return false, nil
@@ -156,18 +201,19 @@ func (u *DetachMount) Clear(ctx context.Context, p kernel.Principal, b kernel.Br
 // or revoked machine included, is ErrForeignOwner.
 type SessionMachine struct {
 	branches BranchEnvRepo
+	access   *actapp.BranchAccess
 	machines Machines
 	clock    kernel.Clock
 }
 
 func NewSessionMachine(r Repos, m Machines, c kernel.Clock) *SessionMachine {
-	return &SessionMachine{branches: r.Branches, machines: m, clock: c}
+	return &SessionMachine{branches: r.Branches, access: r.Access, machines: m, clock: c}
 }
 
 // Get is the machine b mounts, "" when none or when it was revoked or
 // changed owner since.
 func (u *SessionMachine) Get(ctx context.Context, p kernel.Principal, b kernel.BranchID) (kernel.MachineID, error) {
-	e, _, err := ownBranch(ctx, u.branches, p, b)
+	e, _, err := ownVisibleBranch(ctx, u.branches, u.access, p, b)
 	if errors.Is(err, store.ErrNotFound) {
 		return "", domain.ErrForeignOwner
 	}
@@ -195,7 +241,7 @@ func (u *SessionMachine) Set(ctx context.Context, p kernel.Principal, b kernel.B
 			return err
 		}
 	}
-	err := changeBranch(ctx, u.branches, p, b, func(e *domain.BranchEnv) (bool, error) {
+	err := changeVisibleBranch(ctx, u.branches, u.access, p, b, func(e *domain.BranchEnv) (bool, error) {
 		if m != "" {
 			return e.AttachApproved(info, u.clock.Now())
 		}

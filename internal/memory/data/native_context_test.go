@@ -75,7 +75,7 @@ func TestMemoryV2WithNativeAndLegacyContextEntries(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				rUser := kernel.RunID("r-u-" + uniq())
-				bUser, _ := l.seedBranch(tc.name+"-user", []wire.Entry{
+				bUser, bUserHead := l.seedBranch(tc.name+"-user", []wire.Entry{
 					wire.Node{
 						ID:       kernel.NodeID("u-" + uniq()),
 						Role:     wire.RoleUser,
@@ -103,39 +103,42 @@ func TestMemoryV2WithNativeAndLegacyContextEntries(t *testing.T) {
 				if !ok {
 					t.Fatalf("failed to dispatch librarian for %s", tc.name)
 				}
-				got := req.prompt
+				if !strings.Contains(req.prompt, "ReadSession(") || !strings.Contains(req.prompt, string(bUser)) {
+					t.Errorf("pull prompt missing ReadSession coordinates:\n%s", req.prompt)
+				}
+				if strings.Contains(req.prompt, "SECRET_MEMORY_FRAGMENT") || strings.Contains(req.prompt, "user-fact-"+tc.name) {
+					t.Errorf("pull prompt leaked inline transcript or MemoryFragments:\n%s", req.prompt)
+				}
 				l.releaseSlot(req.run.ID)
 				l.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
 					_, err := r.V2.MarkCursorClosed(l.owner, domain.DefaultScopeID, bUser)
 					return err
 				})
 
+				got := l.pullRangeJSON(bUser, 2, bUserHead, false)
 				if !strings.Contains(got, "user-fact-"+tc.name) || !strings.Contains(got, "assistant-reply-"+tc.name) {
-					t.Errorf("prompt missing conversation content:\n%s", got)
+					t.Errorf("ReadSession missing conversation content:\n%s", got)
 				}
-				if !strings.Contains(got, "<source-system-prompt>") || !strings.Contains(got, "sys-prompt-role") {
-					t.Errorf("prompt missing source system prompt:\n%s", got)
+				if !strings.Contains(got, `"instructions":"sys-prompt-role"`) {
+					t.Errorf("ReadSession missing source system prompt:\n%s", got)
 				}
-				if !strings.Contains(got, "<source-leading-context>") || !strings.Contains(got, "EPOCH_DIR_SECRET_"+tc.name) {
-					t.Errorf("prompt missing hoisted epoch leading context:\n%s", got)
+				if !strings.Contains(got, `"leading_context"`) || !strings.Contains(got, "EPOCH_DIR_SECRET_"+tc.name) {
+					t.Errorf("ReadSession missing hoisted epoch leading context:\n%s", got)
 				}
 				if strings.Count(got, "EPOCH_DIR_SECRET_"+tc.name) != 1 {
-					t.Errorf("hoisted epoch prose duplicated in prompt:\n%s", got)
+					t.Errorf("hoisted epoch prose duplicated in ReadSession:\n%s", got)
 				}
 				if !strings.Contains(got, "DELTA_DIR_SECRET_"+tc.name) {
-					t.Errorf("prompt missing in-range delta context:\n%s", got)
+					t.Errorf("ReadSession missing in-range delta context:\n%s", got)
 				}
 				if strings.Contains(got, "SECRET_MEMORY_FRAGMENT") {
-					t.Errorf("MemoryFragments leaked into librarian prompt:\n%s", got)
-				}
-				if !strings.Contains(got, "[harness context]") || !strings.Contains(got, "KEEP_TODO_"+tc.name) {
-					t.Errorf("todo reminder missing from librarian prompt as [harness context]:\n%s", got)
+					t.Errorf("MemoryFragments leaked into ReadSession:\n%s", got)
 				}
 
 				// External source branch with context entries stays extractable (not blocked) after PostRun,
-				// and its folded tool line carries tool name + sources metadata into the librarian prompt.
+				// and ReadSession carries tool name + sources metadata.
 				rExt := kernel.RunID("r-ext-" + uniq())
-				bExt, _ := l.seedBranch(tc.name+"-ext", []wire.Entry{
+				bExt, bExtHead := l.seedBranch(tc.name+"-ext", []wire.Entry{
 					wire.Node{
 						ID:     kernel.NodeID("ue-" + uniq()),
 						Role:   wire.RoleUser,
@@ -189,8 +192,9 @@ func TestMemoryV2WithNativeAndLegacyContextEntries(t *testing.T) {
 					_, err := r.V2.MarkCursorClosed(l.owner, domain.DefaultScopeID, bExt)
 					return err
 				})
-				if !strings.Contains(extReq.prompt, "WebSearch") || !strings.Contains(extReq.prompt, "sources=web:1") {
-					t.Errorf("bExt prompt missing tool name or sources marker:\n%s", extReq.prompt)
+				extPulled := l.pullRangeJSON(bExt, 2, bExtHead, false)
+				if !strings.Contains(extPulled, "WebSearch") || !strings.Contains(extPulled, `"sources":["web:1"]`) {
+					t.Errorf("bExt ReadSession missing tool name or sources marker:\n%s", extPulled)
 				}
 			})
 		}

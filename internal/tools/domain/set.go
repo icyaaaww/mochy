@@ -18,8 +18,8 @@ const GroupSkills = "skills"
 const GroupImage = "image"
 
 // GroupSessions is the read-only cross-session inspection group (ListSessions,
-// ReadSession), included in the "agent" alias for foreground runs and granted
-// directly to background maintenance runs without delegation/messaging tools.
+// ReadSession), included in the "agent" alias for foreground runs and selectable
+// independently without delegation/messaging tools.
 const GroupSessions = "sessions"
 
 // ToolActivateSkill is the skill activation tool's model-facing name.

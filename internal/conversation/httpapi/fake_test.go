@@ -86,6 +86,10 @@ func (r branches) WriteView(_ context.Context, b kernel.BranchID) (domain.WriteV
 	return v, nil
 }
 
+func (r branches) ReadView(ctx context.Context, b kernel.BranchID) (domain.WriteView, error) {
+	return r.WriteView(ctx, b)
+}
+
 func (r branches) Map(_ context.Context, t kernel.TreeID) (domain.TreeMap, map[kernel.BranchID]int64, error) {
 	return domain.NewTreeMap(t, r.f.rows), map[kernel.BranchID]int64{}, nil
 }
@@ -100,6 +104,26 @@ func (r branches) ReadRange(_ context.Context, b kernel.BranchID, from, to kerne
 	r.f.readRows += n
 	r.f.maxBatch = max(r.f.maxBatch, n)
 	return es[from-1 : to], nil
+}
+
+func (r branches) ReadLog(_ context.Context, b kernel.BranchID, from, to kernel.Seq) ([]domain.LogEntry, error) {
+	es := r.f.logs[b]
+	if from < 1 || int(to) > len(es) || to < from {
+		return nil, nil
+	}
+	out := make([]domain.LogEntry, 0, int(to-from+1))
+	for s := from; s <= to; s++ {
+		out = append(out, domain.LogEntry{Seq: s, Raw: es[s-1]})
+	}
+	return out, nil
+}
+
+func (r branches) NodeIndex(context.Context, kernel.TreeID) ([]domain.IndexNode, error) {
+	return nil, nil
+}
+
+func (r branches) Point(context.Context, kernel.NodeID) (app.NodePoint, error) {
+	return app.NodePoint{}, nil
 }
 
 type metas struct {

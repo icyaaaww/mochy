@@ -51,7 +51,7 @@ func (t ToolExecs) listedIn(ctx context.Context, sc ToolScope) (func(Task) bool,
 	if err != nil {
 		return nil, err
 	}
-	return func(task Task) bool { return task.listed(sc.Owner, tree) }, nil
+	return func(task Task) bool { return t.s.taskListed(task, sc.Owner, tree) }, nil
 }
 
 // Session looks up a task of the scope's tree; ErrTaskNotFound for

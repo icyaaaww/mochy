@@ -67,6 +67,10 @@ func (s *stack) nativeMuxes() (rest, stream *http.ServeMux) {
 	return rest, stream
 }
 
+func (s *stack) branchAccess() *actapp.BranchAccess {
+	return actapp.NewBranchAccess(s.DB, actapp.NewGetSessions(s.Activity.SessionEntries))
+}
+
 func (s *stack) registerInbox(mux *http.ServeMux) {
 	inboxhttp.Register(mux, inboxhttp.UseCases{
 		Withdraw:  inboxapp.NewWithdrawItem(s.inboxTx),
@@ -74,7 +78,7 @@ func (s *stack) registerInbox(mux *http.ServeMux) {
 		Questions: s.Questions,
 		Files:     s.Files.Keys,
 		Clock:     s.Clock,
-		Branches:  actapp.NewBranchAccess(s.DB, actapp.NewGetSessions(s.Activity.SessionEntries)),
+		Branches:  s.branchAccess(),
 	})
 }
 
@@ -93,6 +97,7 @@ func (s *stack) registerRun(mux *http.ServeMux) {
 		Turns:        inboxapp.NewListTurns(s.Inbox),
 		Exec:         s.Exec,
 		Conversation: s.Conv,
+		Branches:     s.branchAccess(),
 		Log:          slog.Default(),
 	})
 }
@@ -113,6 +118,7 @@ func (s *stack) registerConversation(mux *http.ServeMux) {
 		Files:    s.Files.Keys,
 		Imports:  s.Imports,
 		Registry: s.Registry,
+		Branches: s.branchAccess(),
 		Clock:    s.Clock,
 		Log:      slog.Default(),
 	})

@@ -59,6 +59,9 @@ func globFiles(cloud CloudSpace) toolrt.Tool {
 					return "", err
 				}
 			}
+			if !sc.PathPolicy.AllowsSpace(toolrt.PathSpaceWorld) {
+				return "", fmt.Errorf("%w: world paths are outside run policy", toolrt.ErrPathDenied)
+			}
 			fsys, err := worldFS(sc)
 			if err != nil {
 				return "", err

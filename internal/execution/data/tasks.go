@@ -11,7 +11,7 @@ import (
 
 // taskSelect uses the current caller for delegated tasks and the original
 // parent tree for independently resumed sub-agents.
-var taskSelect = `SELECT ` + prefixed("x.", readCols) + `, COALESCE(r.tree, pr.tree) FROM execution_executions x
+var taskSelect = `SELECT ` + prefixed("x.", readCols) + `, COALESCE(r.tree, pr.tree), COALESCE(r.run_kind, pr.run_kind, ''), COALESCE(r.config_body, pr.config_body) FROM execution_executions x
  LEFT JOIN execution_runs r ON r.id = x.parent
  LEFT JOIN execution_executions d ON x.parent IS NULL AND x.kind = 'run'
  AND d.id = (` + firstDelegation("x.branch") + `)
@@ -56,10 +56,11 @@ func (r runRepo) Task(_ context.Context, id kernel.ExecID) (app.Task, error) {
 }
 
 func scanTask(s scanner) (app.Task, error) {
-	var tree string
-	e, err := scanExec(s, &tree)
+	var tree, kind string
+	var cfg []byte
+	e, err := scanExec(s, &tree, &kind, &cfg)
 	if err != nil {
 		return app.Task{}, err
 	}
-	return app.Task{Exec: e, Tree: kernel.TreeID(tree)}, nil
+	return app.Task{Exec: e, Tree: kernel.TreeID(tree), ParentKind: kind, ParentConfig: cfg}, nil
 }

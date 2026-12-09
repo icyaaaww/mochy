@@ -33,3 +33,10 @@ func RunProps(kind RunKind, cfg agentdomain.RunConfig) RunProperties {
 	}
 	return props
 }
+
+// LegacyHiddenRunKinds returns the persisted execution_runs.kind values that
+// mark pre-Hidden-field runs as hidden, so lower layers can filter them via
+// data-only configuration without referencing memory-specific symbols.
+func LegacyHiddenRunKinds() []string {
+	return []string{string(KindMemoryMaintenance)}
+}

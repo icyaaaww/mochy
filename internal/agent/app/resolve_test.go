@@ -196,3 +196,16 @@ func TestResolveRunConfigDraft(t *testing.T) {
 		t.Fatalf("draft without any model = %v", err)
 	}
 }
+
+// The internal builtin:memory_maintenance preset ID must never appear in the
+// public built-in catalog and must be refused by external ResolveRunConfig.
+func TestBuiltinReservedMaintenancePresetNotPublicAndRejected(t *testing.T) {
+	const reserved = domain.PresetID(domain.BuiltinPrefix + "memory_maintenance")
+	if _, ok := domain.FindBuiltin(reserved); ok {
+		t.Fatalf("FindBuiltin(%q) = true, want false", reserved)
+	}
+	e := newEnv()
+	if _, err := e.resolver().Do(ctx, "alice", domain.AgentChoice{PresetID: reserved}, domain.RunOverrides{}); !errors.Is(err, domain.ErrPresetNotFound) {
+		t.Fatalf("ResolveRunConfig(%q) err = %v, want ErrPresetNotFound", reserved, err)
+	}
+}

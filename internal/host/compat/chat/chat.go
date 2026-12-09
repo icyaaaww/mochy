@@ -61,6 +61,7 @@ type deps struct {
 	routes   routes
 	branches kit.Branches
 	runs     kit.Runs
+	queries  *runapp.Queries
 	streams  kit.Streams
 	agents   kit.Agents
 	images   imageStore
@@ -71,7 +72,7 @@ type deps struct {
 // Register mounts the old chat routes on mux over s.
 func Register(mux *http.ServeMux, s kit.Services) {
 	d := &deps{admit: s.Admission, exec: s.Exec, stop: s.StopByKey, queue: s.Inbox.Queue, models: s.Models,
-		routes: s.Router, branches: s.Branches, runs: s.Runs, streams: s.Streams, agents: s.Agents, images: s.Files, draining: s.Draining,
+		routes: s.Router, branches: s.Branches, runs: s.Runs, queries: s.Queries, streams: s.Streams, agents: s.Agents, images: s.Files, draining: s.Draining,
 		log: s.Log()}
 	d.register(mux)
 }

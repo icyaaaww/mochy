@@ -29,8 +29,8 @@ func (b Binder) Begin(tx store.Tx) *Listing { return &Listing{tx: tx, bind: b} }
 func (l *Listing) Tx() store.Tx { return l.tx }
 
 // TagBranchOrigin overrides the Origin of any BranchForked fact added for b
-// in this Tx (for example, marking an internal maintenance root branch so the
-// projector writes zero rows for it).
+// in this Tx (for example, marking a hidden root branch so the projector
+// writes zero rows for it).
 func (l *Listing) TagBranchOrigin(b kernel.BranchID, origin domain.Origin) {
 	if l.origins == nil {
 		l.origins = map[kernel.BranchID]domain.Origin{}
@@ -53,6 +53,20 @@ func (l *Listing) Add(changes ...domain.Fact) {
 		}
 		l.changes = append(l.changes, f)
 	}
+}
+
+// BranchVisible reports whether branch b has an activity entry owned by owner
+// in this Tx (a hidden branch has none). When l has no binder (bare tests),
+// every branch is treated as visible.
+func (l *Listing) BranchVisible(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID) (bool, error) {
+	if l == nil || l.bind == nil {
+		return true, nil
+	}
+	e, found, err := l.bind(l.tx).Entries.Get(ctx, b)
+	if err != nil || !found {
+		return false, err
+	}
+	return e.Owner == owner, nil
 }
 
 // Flush folds the changes added so far; a Tx that changed nothing in the

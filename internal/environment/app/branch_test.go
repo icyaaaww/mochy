@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"testing"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
 	"github.com/mochyai/mochy/internal/environment/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/store"
@@ -257,5 +258,63 @@ func TestDetachMountClearIsIdempotent(t *testing.T) {
 	}
 	if err := detach.Clear(ctx, me, "missing"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("missing branch clear = %v, want ErrNotFound", err)
+	}
+}
+
+type fakeEnvReadDB struct{ store.DB }
+
+func (fakeEnvReadDB) Read(ctx context.Context, fn func(context.Context, store.Snapshot) error) error {
+	return fn(ctx, nil)
+}
+
+// TestBranchEnvHidesNonVisibleBranch verifies that when Repos.Access is wired,
+// every public branch-environment use case refuses a non-visible (hidden)
+// branch — even when a legacy environment_branches row already exists for it —
+// while visible branches remain accessible.
+func TestBranchEnvHidesNonVisibleBranch(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	hidden := kernel.BranchID("b-legacy-hidden")
+	if err := InheritFocus(ctx, h.branches, owner, tree, root, hidden); err != nil {
+		t.Fatalf("seed legacy hidden env row: %v", err)
+	}
+	access := actapp.NewBranchAccess(fakeEnvReadDB{}, actapp.NewGetSessions(func(_ store.Snapshot, q actapp.SessionPage) ([]actapp.SessionEntry, error) {
+		if q.Owner == owner && q.Branch == root {
+			return []actapp.SessionEntry{{Tree: tree, Branch: root}}, nil
+		}
+		return nil, nil
+	}))
+	repos := Repos{Branches: h.branches, Access: access}
+
+	// Visible branch works across all public use cases.
+	if _, err := NewGetBranchEnv(repos, h.machines).Do(ctx, me, root); err != nil {
+		t.Fatalf("GetBranchEnv(visible) = %v", err)
+	}
+	if err := NewMountMachine(repos, h.machines, h.clock).Do(ctx, me, root, laptop); err != nil {
+		t.Fatalf("MountMachine(visible) = %v", err)
+	}
+	if _, err := NewSessionMachine(repos, h.machines, h.clock).Get(ctx, me, root); err != nil {
+		t.Fatalf("SessionMachine.Get(visible) = %v", err)
+	}
+
+	// Legacy hidden branch row is refused with ErrForeignOwner on every public op.
+	if _, err := NewGetBranchEnv(repos, h.machines).Do(ctx, me, hidden); !errors.Is(err, domain.ErrForeignOwner) {
+		t.Fatalf("GetBranchEnv(hidden) = %v, want ErrForeignOwner", err)
+	}
+	if err := NewSetFocus(repos).Do(ctx, me, hidden, domain.Focus{}); !errors.Is(err, domain.ErrForeignOwner) {
+		t.Fatalf("SetFocus(hidden) = %v, want ErrForeignOwner", err)
+	}
+	if err := NewMountMachine(repos, h.machines, h.clock).Do(ctx, me, hidden, laptop); !errors.Is(err, domain.ErrForeignOwner) {
+		t.Fatalf("MountMachine(hidden) = %v, want ErrForeignOwner", err)
+	}
+	if err := NewDetachMount(repos).Clear(ctx, me, hidden); !errors.Is(err, domain.ErrForeignOwner) {
+		t.Fatalf("DetachMount.Clear(hidden) = %v, want ErrForeignOwner", err)
+	}
+	sm := NewSessionMachine(repos, h.machines, h.clock)
+	if _, err := sm.Get(ctx, me, hidden); !errors.Is(err, domain.ErrForeignOwner) {
+		t.Fatalf("SessionMachine.Get(hidden) = %v, want ErrForeignOwner", err)
+	}
+	if err := sm.Set(ctx, me, hidden, laptop); !errors.Is(err, domain.ErrForeignOwner) {
+		t.Fatalf("SessionMachine.Set(hidden) = %v, want ErrForeignOwner", err)
 	}
 }

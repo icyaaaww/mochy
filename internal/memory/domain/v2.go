@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"path"
 	"strings"
@@ -37,7 +39,73 @@ const (
 	// MaxManualDiffPageBytes is the maximum byte length of a manual summary
 	// edit diff delivered in a single maintenance pass.
 	MaxManualDiffPageBytes = 24_000
+
+	// MaxInlineObservedSummaryBytes is the maximum byte length of an observed
+	// manual summary stored inline in memory_state.handed_edits_json. Larger
+	// summaries are stored as immutable content-addressed snapshots referenced
+	// via HandedEdit.ObservedRef so no user edit is ever skipped or truncated.
+	MaxInlineObservedSummaryBytes = 256 * 1024
+
+	// ManualEditSnapshotPrefix holds immutable content-addressed snapshots of
+	// oversized (>256 KiB) manual summary edits until Refresh retires them.
+	// Uses a non-dot prefix so local rootfs path validation and WalkDir treat it
+	// identically to cloud space while remaining outside global/ and sections/.
+	ManualEditSnapshotPrefix = "_internal/manual-edits/"
+
+	// AdoptedRefBaselineMarker is the non-empty fallback marker stored in
+	// last_generated_summaries_json if an oversized (>256 KiB) manual summary
+	// has no inline prefix available. Normal oversized handoffs populate
+	// HandedEdit.ObservedPrefix (up to MaxRollbackBaselinePrefixBytes) so older
+	// binaries still see real user text on rollback.
+	AdoptedRefBaselineMarker = "- [adopted external manual summary baseline]\n"
+
+	// MaxRollbackBaselinePrefixBytes is the UTF-8 prefix length stored in
+	// last_generated_summaries_json when adopting an oversized (>256 KiB)
+	// manual edit via AdoptedRef, preserving readable user text for rollback
+	// while current binaries read the full AdoptedRef snapshot first.
+	MaxRollbackBaselinePrefixBytes = 16 * 1024
 )
+
+// RollbackBaselinePrefix returns up to MaxRollbackBaselinePrefixBytes of
+// content on a valid UTF-8 boundary (falling back to AdoptedRefBaselineMarker
+// only if empty) for rollback-safe storage in last_generated_summaries_json.
+func RollbackBaselinePrefix(content string) string {
+	if content == "" {
+		return AdoptedRefBaselineMarker
+	}
+	if len(content) <= MaxRollbackBaselinePrefixBytes {
+		return content
+	}
+	chunk, _ := SliceUTF8Page(content, 0, MaxRollbackBaselinePrefixBytes)
+	if chunk == "" {
+		return AdoptedRefBaselineMarker
+	}
+	return chunk
+}
+
+// ManualEditSectionSnapshotPrefix returns the per-section snapshot directory
+// prefix under ManualEditSnapshotPrefix. Global uses global/ and named sections
+// use sections/<name>/ so identical bodies across sections never collide even
+// if a section is named "global".
+func ManualEditSectionSnapshotPrefix(section string) string {
+	if section == "" || section == GlobalSectionID {
+		return ManualEditSnapshotPrefix + GlobalDir + "/"
+	}
+	return ManualEditSnapshotPrefix + SectionsPrefix + section + "/"
+}
+
+// ManualEditSnapshotPath returns a unique snapshot relative path under
+// ManualEditSectionSnapshotPrefix(section) for an oversized manual summary
+// body. Passing a non-empty uniqueID ensures a newly prepared snapshot never
+// shares a path with an earlier retired snapshot for identical bytes.
+func ManualEditSnapshotPath(section, content, uniqueID string) string {
+	sum := sha256.Sum256([]byte(content))
+	base := ManualEditSectionSnapshotPrefix(section) + hex.EncodeToString(sum[:])
+	if uniqueID == "" {
+		return base + ".md"
+	}
+	return base + "-" + uniqueID + ".md"
+}
 
 var (
 	// ErrEpochMismatch indicates a fenced state or cursor write whose expected
@@ -151,15 +219,22 @@ type PendingSummaryPublish struct {
 // Adopted/AdoptedToken preserve the adopted baseline marker until Refresh
 // publishes the replacement card-only summary.
 type HandedEdit struct {
-	RunID          kernel.RunID `json:"run_id,omitempty"`
-	BaseToken      string       `json:"base,omitempty"`
-	ObservedToken  string       `json:"token"`
-	ObservedText   string       `json:"text,omitempty"`
-	ObservedRef    string       `json:"observed_ref,omitempty"`
-	DeliveredBytes int          `json:"delivered_bytes,omitempty"`
-	TotalBytes     int          `json:"total_bytes,omitempty"`
-	Adopted        bool         `json:"adopted,omitempty"`
-	AdoptedToken   string       `json:"adopted_token,omitempty"`
+	RunID                 kernel.RunID `json:"run_id,omitempty"`
+	BaseToken             string       `json:"base,omitempty"`
+	ObservedToken         string       `json:"token"`
+	ObservedText          string       `json:"text,omitempty"`
+	ObservedRef           string       `json:"observed_ref,omitempty"`
+	ObservedPrefix        string       `json:"observed_prefix,omitempty"`
+	DeliveredBytes        int          `json:"delivered_bytes,omitempty"`
+	PendingDeliveredBytes int          `json:"pending_delivered_bytes,omitempty"`
+	TotalBytes            int          `json:"total_bytes,omitempty"`
+	Adopted               bool         `json:"adopted,omitempty"`
+	AdoptedToken          string       `json:"adopted_token,omitempty"`
+	AdoptedRef            string       `json:"adopted_ref,omitempty"`
+	HasRevertBase         bool         `json:"has_revert_base,omitempty"`
+	RevertFromText        string       `json:"revert_from_text,omitempty"`
+	RevertFromRef         string       `json:"revert_from_ref,omitempty"`
+	RetiredRefs           []string     `json:"retired_refs,omitempty"`
 }
 
 // Complete reports whether this handed edit proves the entire diff was
@@ -178,6 +253,18 @@ func (h HandedEdit) EffectiveAdoptedToken() string {
 	}
 	if h.Adopted {
 		return h.ObservedToken
+	}
+	return ""
+}
+
+// EffectiveAdoptedRef returns the immutable snapshot path of the adopted
+// baseline when the adopted summary exceeded MaxInlineObservedSummaryBytes.
+func (h HandedEdit) EffectiveAdoptedRef() string {
+	if h.AdoptedRef != "" {
+		return h.AdoptedRef
+	}
+	if h.Adopted {
+		return h.ObservedRef
 	}
 	return ""
 }

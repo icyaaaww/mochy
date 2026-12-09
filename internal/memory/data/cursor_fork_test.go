@@ -11,6 +11,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdata "github.com/mochyai/mochy/internal/conversation/data"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -154,7 +155,13 @@ func (l forkLocalRoot) LocalRoot() string { return l.root }
 
 func forkPolicy(f *fx, kind rundomain.RunKind, b kernel.BranchID) *toolrt.PathPolicy {
 	f.t.Helper()
-	p, err := f.svc.ResolvePathPolicy(f.ctx(), toolrt.PathPolicyReq{Owner: f.owner, Branch: b, Run: "r-" + kernel.RunID(b), RunKind: string(kind)})
+	req := toolrt.PathPolicyReq{Owner: f.owner, Branch: b, Run: "r-" + kernel.RunID(b)}
+	if kind == rundomain.KindMemoryMaintenance {
+		req.SourceKind = string(agentdomain.RefBuiltin)
+		req.SourceID = rundomain.MaintenancePresetID
+		req.Hidden = true
+	}
+	p, err := f.svc.ResolvePathPolicy(f.ctx(), req)
 	must(f.t, "resolve path policy", err)
 	return p
 }
@@ -212,8 +219,8 @@ func TestPathPolicyCloudRoot(t *testing.T) {
 			{"legacy disabled", rundomain.KindUser, "b-disabled"},
 			{"continue foreground", rundomain.KindContinue, "b-cont"},
 		} {
-			if p := forkPolicy(f, tc.kind, tc.b); p == nil || len(p.AllowOnly) != 0 || p.Commit != nil || p.WriteCheck == nil {
-				t.Fatalf("%s policy = %+v, want WriteCheck-only policy with no path restriction", tc.name, p)
+			if p := forkPolicy(f, tc.kind, tc.b); p == nil || len(p.AllowOnly) != 0 || p.Commit != nil || len(p.DenyWrite) == 0 {
+				t.Fatalf("%s policy = %+v, want DenyWrite-only policy with no path restriction", tc.name, p)
 			} else {
 				forkCheck(t, p, cloud, toolrt.PathWrite, "notes/free.md", true)
 				forkCheck(t, p, cloud, toolrt.PathWrite, ".agents/memories/global/summary.md", false)
@@ -246,8 +253,8 @@ func TestPathPolicyLocalRoot(t *testing.T) {
 			forkCheck(t, jail, world, toolrt.PathRead, outside, false)
 		}
 
-		if p := forkPolicy(f, rundomain.KindUser, "b-clean"); p == nil || len(p.AllowOnly) != 0 || p.Commit != nil || p.WriteCheck == nil {
-			t.Fatalf("foreground policy = %+v, want WriteCheck-only policy with no path restriction", p)
+		if p := forkPolicy(f, rundomain.KindUser, "b-clean"); p == nil || len(p.AllowOnly) != 0 || p.Commit != nil || len(p.DenyWrite) == 0 {
+			t.Fatalf("foreground policy = %+v, want DenyWrite-only policy with no path restriction", p)
 		} else {
 			forkCheck(t, p, world, toolrt.PathWrite, other, true)
 		}

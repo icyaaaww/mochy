@@ -40,10 +40,13 @@ type TaskView struct {
 // TaskRunning is the status of a task that has not ended.
 const TaskRunning = "running"
 
-// Task is a task view row: the execution and the tree of its run.
+// Task is a task view row: the execution, the tree of its run, and the parent
+// run's kind and opaque config snapshot for visibility filtering.
 type Task struct {
-	Exec *domain.Execution
-	Tree kernel.TreeID
+	Exec         *domain.Execution
+	Tree         kernel.TreeID
+	ParentKind   string
+	ParentConfig []byte
 }
 
 // View is t as the client sees it. A task's row is created and started in
@@ -72,6 +75,9 @@ func (s *Service) Tasks(ctx context.Context, p kernel.Principal, tree kernel.Tre
 	err = s.d.Runs.ReadTasks(ctx, p.Owner, tree, func(ts []Task, log StreamReads) error {
 		out = out[:0]
 		for _, t := range ts {
+			if s.isHiddenRun(t.ParentKind, t.ParentConfig) {
+				continue
+			}
 			v, err := s.viewOf(ctx, log, t)
 			if err != nil {
 				return err
@@ -86,12 +92,12 @@ func (s *Service) Tasks(ctx context.Context, p kernel.Principal, tree kernel.Tre
 // Task is one task of tree for p; anything else, a foreground execution
 // included, is ErrTaskNotFound.
 func (s *Service) Task(ctx context.Context, p kernel.Principal, tree kernel.TreeID, id kernel.ExecID) (TaskView, error) {
-	_, v, err := s.taskView(ctx, id, func(t Task) bool { return t.listed(p.Owner, tree) })
+	_, v, err := s.taskView(ctx, id, func(t Task) bool { return s.taskListed(t, p.Owner, tree) })
 	return v, err
 }
 
-func (t Task) listed(o kernel.OwnerID, tree kernel.TreeID) bool {
-	return t.Exec.Placement().Owner == o && t.Tree == tree && t.Exec.Delivery() == domain.Background
+func (s *Service) taskListed(t Task, o kernel.OwnerID, tree kernel.TreeID) bool {
+	return t.Exec.Placement().Owner == o && t.Tree == tree && t.Exec.Delivery() == domain.Background && !s.isHiddenRun(t.ParentKind, t.ParentConfig)
 }
 
 // taskStopWait bounds how long a task stop waits for the task to end.
@@ -102,7 +108,7 @@ const taskStopWait = 5 * time.Second
 // then: still running when it has not ended. A repeated stop returns the
 // state it finds. The stop is recorded even when the wait runs out.
 func (s *Service) StopTask(ctx context.Context, p kernel.Principal, tree kernel.TreeID, id kernel.ExecID) (TaskView, error) {
-	_, v, err := s.stopTask(ctx, p.Owner, id, domain.UserStop, func(t Task) bool { return t.listed(p.Owner, tree) })
+	_, v, err := s.stopTask(ctx, p.Owner, id, domain.UserStop, func(t Task) bool { return s.taskListed(t, p.Owner, tree) })
 	return v, err
 }
 

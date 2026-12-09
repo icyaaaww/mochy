@@ -9,6 +9,7 @@ import (
 	actdomain "github.com/mochyai/mochy/internal/activity/domain"
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
+	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	envapp "github.com/mochyai/mochy/internal/environment/app"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
@@ -56,6 +57,22 @@ func (s Stores) admitIn(ctx context.Context, l *actapp.Listing, p AdmissionPlan)
 	if !fresh {
 		if out, done, err := s.replay(ctx, l, conv, p); err != nil || done {
 			return out, err
+		}
+	}
+	if p.Target.Kind == domain.TargetExisting && (p.Run == nil || !RecordProps(ctx, nil, *p.Run).Hidden) {
+		v, err := conv.Branches().WriteView(ctx, p.Branch)
+		if err != nil {
+			return AdmitCommitted{}, err
+		}
+		if v.Deleted {
+			return AdmitCommitted{}, convdomain.ErrBranchDeleted
+		}
+		visible, err := l.BranchVisible(ctx, p.Owner, p.Branch)
+		if err != nil {
+			return AdmitCommitted{}, err
+		}
+		if !visible {
+			return AdmitCommitted{}, convdomain.ErrBranchNotFound
 		}
 	}
 	if p.Run == nil {
@@ -123,27 +140,30 @@ func (s Stores) replay(ctx context.Context, l *actapp.Listing, conv convapp.Repo
 // before any node is written.
 func (s Stores) startRun(ctx context.Context, l *actapp.Listing, conv convapp.Repos, p AdmissionPlan) error {
 	tx, r := l.Tx(), *p.Run
-	if RecordProps(ctx, nil, r).Hidden {
+	hidden := RecordProps(ctx, nil, r).Hidden
+	if hidden {
 		l.TagBranchOrigin(p.Branch, actdomain.OriginHidden)
 	}
-	parentBranch, err := s.genesis(ctx, conv, p)
+	parentBranch, err := s.genesis(ctx, l, conv, p)
 	if err != nil {
 		return err
 	}
-	// A sub-agent's branch starts with an environment of its own, empty:
-	// it never takes over the parent's focus or mounted machine.
-	if p.Delegate != nil {
-		parentBranch = ""
-	}
-	if parentBranch, err = s.withEnv(ctx, tx, parentBranch); err != nil {
-		return err
-	}
-	if err := envapp.InheritFocus(ctx, s.Env(tx).Branches, r.Owner, p.Tree, parentBranch, p.Branch); err != nil {
-		return err
-	}
-	if p.Mount != nil {
-		if err := envapp.ApplySendMount(ctx, s.Env(tx).Branches, p.Branch, *p.Mount, s.Clock.Now()); err != nil {
+	if !hidden {
+		// A sub-agent's branch starts with an environment of its own, empty:
+		// it never takes over the parent's focus or mounted machine.
+		if p.Delegate != nil {
+			parentBranch = ""
+		}
+		if parentBranch, err = s.withEnv(ctx, tx, parentBranch); err != nil {
 			return err
+		}
+		if err := envapp.InheritFocus(ctx, s.Env(tx).Branches, r.Owner, p.Tree, parentBranch, p.Branch); err != nil {
+			return err
+		}
+		if p.Mount != nil {
+			if err := envapp.ApplySendMount(ctx, s.Env(tx).Branches, p.Branch, *p.Mount, s.Clock.Now()); err != nil {
+				return err
+			}
 		}
 	}
 	s.recordStarted(ctx, l, r)

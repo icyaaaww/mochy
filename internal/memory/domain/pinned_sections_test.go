@@ -139,7 +139,7 @@ func TestEpochLinkedBudgetSmallFirst(t *testing.T) {
 // The first of equal summaries gets a third of what the global summary left,
 // too little for a line of 700 tokens; it leaves its share to the other two.
 func TestEpochLinkedSectionWithoutRoomStaysListed(t *testing.T) {
-	global := strings.Repeat("- "+strings.Repeat("g", 98)+"\n", 400)
+	global := strings.Repeat("- "+strings.Repeat("g", 126)+"\n", 400)
 	line := "- " + strings.Repeat("x", 2800)
 	body := line + "\n" + line
 	linked := []SectionInfo{{Name: "s1", Summary: body}, {Name: "s2", Summary: body}, {Name: "s3", Summary: body}}

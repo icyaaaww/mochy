@@ -11,9 +11,12 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
+	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/inject"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
+	rundomain "github.com/mochyai/mochy/internal/run/domain"
+	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/tool"
 )
 
@@ -251,32 +254,57 @@ func TestResumedAttemptAsksOnlyForNewUserTurns(t *testing.T) {
 	})
 }
 
-// A maintenance run asks no contributor, even when a user turn is queued
-// while it runs tool rounds.
+// A hidden run excludes EveryRun tools, so a boundary contributor gated on an
+// EveryRun tool (such as TodoReminder) emits no injection nodes even when a
+// user turn is queued mid-run.
 func TestMaintenanceRunAsksNoContributorMidRun(t *testing.T) {
 	t.Parallel()
+	everyRun := tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, EveryRun: true}
 	h := newMemHarness(t)
 	h.tool("read", idem, reply("file"))
+	h.tool("todo_write", everyRun, reply("ok"))
+	h.pathPolicy = &testPolicyResolver{prefix: ".agents/memories"}
 	h.model.turns = []turn{
 		toolRound("c1", func() { h.mem.AddInput("late", 5) }),
 		toolRound("c2", nil),
 		{text: "done", stop: "stop"},
 	}
-	c := &turnContrib{}
-	h.contrib = []inject.Contributor{c}
+	var asks int
+	h.contrib = []inject.Contributor{contribFunc(func(_ context.Context, r inject.Req) ([]wire.Node, error) {
+		asks++
+		if !slices.Contains(r.Tools, "todo_write") {
+			return nil, nil
+		}
+		return []wire.Node{{Role: wire.RoleInjection, Parts: wire.Parts{wire.Text{Text: "todo reminder"}}}}, nil
+	})}
 	h.spec = func(sp *app.AttemptSpec) {
-		sp.Kind = "memory_maintenance"
-		sp.Maintenance = true
+		sp.Hidden = true
+		sp.SourceKind = string(agentdomain.RefBuiltin)
+		sp.SourceID = rundomain.MaintenancePresetID
 	}
-	h.mustDrive(app.Ended)
-	if got := c.asks(); len(got) != 0 {
-		t.Fatalf("contributor asks on a maintenance run = %v, want none", got)
+	res := h.mustDrive(app.Ended)
+	if res.Outcome.Kind != domain.OutcomeDone {
+		t.Fatalf("outcome = %+v, want OutcomeDone", res.Outcome)
+	}
+	if asks == 0 {
+		t.Fatal("expected boundary contributor to be consulted on active tools")
+	}
+	for _, role := range h.roles() {
+		if role == string(wire.RoleInjection) {
+			t.Fatalf("hidden run with excluded EveryRun tool emitted unexpected injection node")
+		}
 	}
 }
 
-// A maintenance run's tool set leaves out every EveryRun tool and every tool
-// that needs a world, and keeps the rest of its selection; an ordinary run
-// keeps them all.
+type contribFunc func(context.Context, inject.Req) ([]wire.Node, error)
+
+func (f contribFunc) Contribute(ctx context.Context, r inject.Req) ([]wire.Node, error) {
+	return f(ctx, r)
+}
+
+// A hidden run with a cloud-only path policy leaves out every EveryRun tool
+// and every tool that needs a world, and keeps the rest of its selection; an
+// ordinary run keeps them all.
 func TestMaintenanceRunToolSetExcludesEveryRunAndWorldTools(t *testing.T) {
 	t.Parallel()
 	everyRun := tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, EveryRun: true}
@@ -287,7 +315,7 @@ func TestMaintenanceRunToolSetExcludesEveryRunAndWorldTools(t *testing.T) {
 		want        []string
 		absent      []string
 	}{
-		{"maintenance run", true, []string{"read_mem", "write_mem"}, []string{"ask_user", "task_stdin", "grep_world"}},
+		{"hidden cloud-only run", true, []string{"read_mem", "write_mem"}, []string{"ask_user", "task_stdin", "grep_world"}},
 		{"ordinary run", false, []string{"read_mem", "write_mem", "ask_user", "task_stdin", "grep_world"}, nil},
 	}
 	for _, tt := range tests {
@@ -300,9 +328,11 @@ func TestMaintenanceRunToolSetExcludesEveryRunAndWorldTools(t *testing.T) {
 			h.tool("task_stdin", everyRun, reply("ok"))
 			h.tool("grep_world", needsWorld, reply("ok"))
 			if tt.maintenance {
+				h.pathPolicy = &testPolicyResolver{prefix: ".agents/memories"}
 				h.spec = func(sp *app.AttemptSpec) {
-					sp.Kind = "memory_maintenance"
-					sp.Maintenance = true
+					sp.Hidden = true
+					sp.SourceKind = string(agentdomain.RefBuiltin)
+					sp.SourceID = rundomain.MaintenancePresetID
 				}
 			}
 			h.mustDrive(app.Ended)

@@ -57,20 +57,20 @@ type Queries struct{ runs RunStore }
 
 func NewQueries(runs RunStore) *Queries { return &Queries{runs: runs} }
 
-// GetRun returns domain.ErrRunNotFound for another owner's run.
+// GetRun returns domain.ErrRunNotFound for another owner's or hidden run.
 func (q *Queries) GetRun(ctx context.Context, p kernel.Principal, id kernel.RunID) (RunView, error) {
 	r, err := q.runs.Get(ctx, id)
 	if err != nil {
 		return RunView{}, err
 	}
-	if r.Owner != p.Owner {
+	if r.Owner != p.Owner || RecordProps(ctx, nil, r).Hidden {
 		return RunView{}, domain.ErrRunNotFound
 	}
 	return view(r), nil
 }
 
 // BranchRun returns the branch's active run, else its latest run, owned by p.
-// Missing or another owner's run returns domain.ErrRunNotFound.
+// Missing, hidden, or another owner's run returns domain.ErrRunNotFound.
 func (q *Queries) BranchRun(ctx context.Context, p kernel.Principal, b kernel.BranchID) (RunView, error) {
 	r, err := q.runs.Active(ctx, b)
 	if err == nil && r == nil {
@@ -79,20 +79,21 @@ func (q *Queries) BranchRun(ctx context.Context, p kernel.Principal, b kernel.Br
 	if err != nil {
 		return RunView{}, err
 	}
-	if r == nil || r.Owner != p.Owner {
+	if r == nil || r.Owner != p.Owner || RecordProps(ctx, nil, *r).Hidden {
 		return RunView{}, domain.ErrRunNotFound
 	}
 	return view(*r), nil
 }
 
 // ActiveOnBranch returns the branch's active run owned by p, nil when the
-// branch is idle, or domain.ErrRunNotFound when held by another owner.
+// branch is idle, or domain.ErrRunNotFound when held by another owner or a
+// hidden run.
 func (q *Queries) ActiveOnBranch(ctx context.Context, p kernel.Principal, b kernel.BranchID) (*RunView, error) {
 	r, err := q.runs.Active(ctx, b)
 	if err != nil || r == nil {
 		return nil, err
 	}
-	if r.Owner != p.Owner {
+	if r.Owner != p.Owner || RecordProps(ctx, nil, *r).Hidden {
 		return nil, domain.ErrRunNotFound
 	}
 	v := view(*r)

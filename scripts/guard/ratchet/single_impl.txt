@@ -20,7 +20,7 @@ internal/host/compat/prefs/prefs.go 2
 internal/host/compat/questions/questions.go 1
 internal/host/compat/sessions/images.go 2
 internal/host/compat/sessions/machine.go 1
-internal/host/compat/sessions/sessions.go 4
+internal/host/compat/sessions/sessions.go 3
 internal/host/compat/stream/progress.go 1
 internal/host/compat/tasks/tasks.go 1
 internal/run/app/config.go 1

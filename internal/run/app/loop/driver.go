@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/inject"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
@@ -52,19 +51,20 @@ type AttemptSpec struct {
 	Owner  kernel.OwnerID
 	Tree   kernel.TreeID
 	Branch kernel.BranchID
-	// Kind is the run's kind (e.g. user, wake, memory_maintenance); Maintenance
-	// marks internal maintenance runs that skip foreground epoch memory
-	// contributors and use Options.MaintenanceWorld when configured.
-	Kind        string
-	Maintenance bool
+	// Kind is the run's kind (e.g. user, wake). Hidden marks internal runs
+	// excluded from public activity/session views and EveryRun interactive
+	// tools; SourceKind and SourceID carry the run's preset identity so L0
+	// contributors and path policy resolvers can act on it without special-
+	// casing run kinds.
+	Kind       string
+	Hidden     bool
+	SourceKind string
+	SourceID   string
 	// CompactOnly marks a manual compaction run that summarizes history up to
 	// PrevCut and finishes without claiming inbox inputs or calling the model.
 	CompactOnly bool
-	// PathPolicy optionally pins a per-run PathPolicy directly on every tool
-	// Scope built by this attempt, overriding Options.PathPolicy when non-nil.
-	PathPolicy *toolrt.PathPolicy
-	RootRun    kernel.RunID
-	ParentRun  kernel.RunID
+	RootRun     kernel.RunID
+	ParentRun   kernel.RunID
 	// RootBranch is the lineage root's branch; AdmitKey names the run's own
 	// first message in the inbox.
 	RootBranch kernel.BranchID
@@ -169,14 +169,10 @@ type Options struct {
 	// OnPrefixDrift is called when Layer-1 prefix verification flags an
 	// unexpected drift; nil logs a warning.
 	OnPrefixDrift func(PrefixDrift)
-	// PathPolicy resolves the per-run PathPolicy wired onto toolrt.Scope for
-	// each tool call (e.g. root jail for maintenance runs). Nil leaves
-	// Scope.PathPolicy unset unless AttemptSpec.PathPolicy is set.
+	// PathPolicy resolves the per-run PathPolicy wired onto toolrt.Scope and
+	// used for tool filtering and world selection. Nil leaves Scope.PathPolicy
+	// unset.
 	PathPolicy toolrt.PathPolicyResolver
-	// MaintenanceWorld, when set, is bound to Maintenance runs instead of
-	// resolving a branch environment focus (for example, a restricted host root
-	// FS on an unsynced desktop deployment).
-	MaintenanceWorld execenv.World
 	// HostScope identifies an unsynced host-local storage scope (such as a
 	// local desktop memories directory) so scope switches trigger an Epoch
 	// re-bake via RebakePolicy.
@@ -185,28 +181,27 @@ type Options struct {
 
 // Driver runs attempts. Exec is the tool executor.
 type Driver struct {
-	p                Ports
-	w                *Writes
-	contrib          []inject.Contributor
-	exec             toolrt.Exec
-	newNode          func() kernel.NodeID
-	registry         *wire.Registry
-	log              *slog.Logger
-	clock            kernel.Clock
-	batches          *Batches
-	epochContrib     []inject.EpochContributor
-	rebake           domain.RebakePolicy
-	onPrefixDrift    func(PrefixDrift)
-	pathPolicy       toolrt.PathPolicyResolver
-	maintenanceWorld execenv.World
-	hostScope        string
+	p             Ports
+	w             *Writes
+	contrib       []inject.Contributor
+	exec          toolrt.Exec
+	newNode       func() kernel.NodeID
+	registry      *wire.Registry
+	log           *slog.Logger
+	clock         kernel.Clock
+	batches       *Batches
+	epochContrib  []inject.EpochContributor
+	rebake        domain.RebakePolicy
+	onPrefixDrift func(PrefixDrift)
+	pathPolicy    toolrt.PathPolicyResolver
+	hostScope     string
 }
 
 func NewDriver(p Ports, s Stores, contrib []inject.Contributor, exec toolrt.Exec, opt Options) *Driver {
 	d := &Driver{p: p, w: NewWrites(s), contrib: contrib, exec: exec, newNode: opt.NewNodeID,
 		registry: opt.Registry, log: opt.Log, clock: opt.Clock, batches: opt.Batches,
 		epochContrib: opt.EpochContributors, rebake: opt.RebakePolicy, onPrefixDrift: opt.OnPrefixDrift,
-		pathPolicy: opt.PathPolicy, maintenanceWorld: opt.MaintenanceWorld, hostScope: opt.HostScope}
+		pathPolicy: opt.PathPolicy, hostScope: opt.HostScope}
 	if d.newNode == nil {
 		d.newNode = randomNodeID
 	}

@@ -29,9 +29,12 @@ type StopWatch struct {
 }
 
 // watch is one attempt; owner is the owner it runs for, which an
-// unrecorded stop checks (Cancel).
+// unrecorded stop checks (Cancel). public is set only after the attempt has
+// verified the run record is not hidden so PublicOnly unrecorded stops never
+// interrupt a hidden run during a store outage.
 type watch struct {
 	owner  kernel.OwnerID
+	public bool
 	cancel context.CancelCauseFunc
 }
 
@@ -61,6 +64,16 @@ func (w *StopWatch) Watch(ctx context.Context, exec kernel.ExecID, owner kernel.
 		w.mu.Unlock()
 		cancel(context.Canceled)
 	}
+}
+
+// MarkPublic records that exec's local attempt has loaded its run record and
+// confirmed it is visible to public stop endpoints.
+func (w *StopWatch) MarkPublic(exec kernel.ExecID) {
+	w.mu.Lock()
+	for e := range w.watches[exec] {
+		e.public = true
+	}
+	w.mu.Unlock()
 }
 
 // Start subscribes to StopTopic before it returns, then serves it until
@@ -153,6 +166,12 @@ func (w *StopWatch) stoppedFor(id kernel.ExecID, owner kernel.OwnerID, r domain.
 	w.stop(id, r, func(e *watch) bool { return e.owner == owner })
 }
 
+// stoppedPublicFor cancels only locally watched attempts for owner that were
+// already confirmed public when their attempt loaded the run record.
+func (w *StopWatch) stoppedPublicFor(id kernel.ExecID, owner kernel.OwnerID, r domain.CancelReason) {
+	w.stop(id, r, func(e *watch) bool { return e.owner == owner && e.public })
+}
+
 func (w *StopWatch) stop(id kernel.ExecID, r domain.CancelReason, match func(*watch) bool) {
 	w.mu.Lock()
 	es := make([]*watch, 0, len(w.watches[id]))
@@ -170,6 +189,11 @@ func (w *StopWatch) stop(id kernel.ExecID, r domain.CancelReason, match func(*wa
 // Watch is StopWatch().Watch.
 func (s *Service) Watch(ctx context.Context, exec kernel.ExecID, owner kernel.OwnerID) (context.Context, func()) {
 	return s.stops.Watch(ctx, exec, owner)
+}
+
+// MarkPublic is StopWatch().MarkPublic.
+func (s *Service) MarkPublic(exec kernel.ExecID) {
+	s.stops.MarkPublic(exec)
 }
 
 // Stopping reads exec's row once: its stop cause, domain.Stopped of its

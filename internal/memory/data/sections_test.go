@@ -12,7 +12,6 @@ import (
 	"github.com/mochyai/mochy/internal/memory/app"
 	memorydata "github.com/mochyai/mochy/internal/memory/data"
 	"github.com/mochyai/mochy/internal/memory/domain"
-	"github.com/mochyai/mochy/internal/msg/wire"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
@@ -164,7 +163,7 @@ func TestColdStartEpochCarriesTheGuide(t *testing.T) {
 	})
 }
 
-// countingVectors counts the searches a pre-recall makes.
+// countingVectors counts any vector searches performed during epoch or run settlement.
 type countingVectors struct {
 	domain.NoopVectorIndex
 	searches int
@@ -175,32 +174,28 @@ func (v *countingVectors) Search(context.Context, domain.VectorQuery) ([]domain.
 	return nil, nil
 }
 
-// A chat run gets no pre-recall, and is learned from as an agent run is.
+// A chat run performs no vector pre-recall and is learned from as an agent run is.
 func TestChatRunHasNoPreRecallAndIsLearned(t *testing.T) {
 	t.Parallel()
 	matrix.Run(t, []store.Migrations{memorydata.Migrations(), workdata.Migrations()}, func(t *testing.T, db store.DB) {
-		vec := &countingVectors{}
+		v := &countingVectors{}
 		f := newFxWith(t, db, func(d app.Deps) app.Deps {
-			d.Vectors = vec
+			d.Vectors = v
 			return d
-		}, func(cfg *domain.Config) { cfg.VectorPreRecall = true })
+		})
 		f.enable(true)
-		entries := []wire.PathEntry{{Entry: wire.Node{ID: "u1", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "what do I prefer"}}}}}
-		req := inject.Req{Owner: f.owner, Mode: wire.ModeChat, Entries: entries}
-		nodes, err := f.svc.Contribute(f.ctx(), req)
-		if err != nil || nodes != nil || vec.searches != 0 {
-			t.Fatalf("chat pre-recall = %v, %v after %d searches", nodes, err, vec.searches)
-		}
-		req.Mode = wire.ModeAgent
-		if _, err := f.svc.Contribute(f.ctx(), req); err != nil || vec.searches != 1 {
-			t.Fatalf("agent pre-recall = %v after %d searches", err, vec.searches)
-		}
 
+		if _, err := f.svc.ContributeEpoch(f.ctx(), inject.EpochReq{Owner: f.owner, MemoryReadOnly: true}); err != nil {
+			t.Fatalf("ContributeEpoch: %v", err)
+		}
 		b := kernel.BranchID("b-chat-" + uniq())
 		must(t, "end", f.db.InTx(f.ctx(), func(ctx context.Context, tx store.Tx) error {
 			return f.svc.OnRunEnded(ctx, tx, rundomain.RunEnded{Run: kernel.RunID("r-" + uniq()), Owner: f.owner, Branch: b,
 				Kind: rundomain.KindUser, Model: "m", Succeeded: true})
 		}))
+		if v.searches != 0 {
+			t.Fatalf("vector searches = %d, want 0", v.searches)
+		}
 		if len(f.live(app.KindMaintain)) != 1 {
 			t.Fatalf("chat run not queued for learning")
 		}

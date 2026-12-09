@@ -191,28 +191,59 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 		t.Fatalf("a refused world write landed: %v", err)
 	}
 
-	// 3. A WriteCheck hook that rejects invalid bytes before commit:
-	// nothing lands on either Cloud or World, and ErrPathDenied is returned.
-	validated := toolrt.AllowOnlyPaths(
+	// 3. Declarative DenyWrite (single-segment wildcard + FoldCase) rejects
+	// summary writes across Write, Edit, and cloud_push on both Cloud and World,
+	// while keeping summary reads and card writes open.
+	denyPol := toolrt.AllowOnlyPaths(
 		toolrt.PathRule{Space: toolrt.PathSpaceCloud, Prefix: ".agents/memories"},
 		toolrt.PathRule{Space: toolrt.PathSpaceWorld, Prefix: worldDir + "/mem"},
 	)
-	validated.WriteCheck = func(_ context.Context, _ toolrt.PathSpace, _ string, data []byte) error {
-		if data != nil && string(data) == "invalid" {
-			return fmt.Errorf("%w: invalid card body", toolrt.ErrPathDenied)
+	denyPol.DenyWrite = []toolrt.PathRule{
+		{Space: toolrt.PathSpaceCloud, Prefix: ".agents/memories/global/summary.md", FoldCase: true},
+		{Space: toolrt.PathSpaceCloud, Prefix: ".agents/memories/sections/*/summary.md", FoldCase: true},
+		{Space: toolrt.PathSpaceWorld, Prefix: worldDir + "/mem/global/summary.md", FoldCase: true},
+		{Space: toolrt.PathSpaceWorld, Prefix: worldDir + "/mem/sections/*/summary.md", FoldCase: true},
+	}
+	for _, p := range []string{
+		"space:/.agents/memories/global/summary.md",
+		"space:/.agents/memories/Global/Summary.md",
+		"space:/.agents/memories/sections/new/summary.md",
+		"space:/.agents/memories/sections/global/summary.md",
+	} {
+		if o := call(denyPol, nil, app.ToolWriteFile, map[string]any{"file_path": p, "content": "x"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+			t.Fatalf("DenyWrite cloud Write %s = %+v, want ErrPathDenied", p, o)
 		}
-		return nil
+		if o := call(denyPol, nil, app.ToolEditFile, map[string]any{"file_path": p, "old_string": "a", "new_string": "b"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+			t.Fatalf("DenyWrite cloud Edit %s = %+v, want ErrPathDenied", p, o)
+		}
 	}
-	if o := call(validated, nil, app.ToolWriteFile, map[string]any{"file_path": "space:/.agents/memories/global/cards/bad.md", "content": "invalid"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
-		t.Fatalf("validated cloud Write = %+v, want ErrPathDenied", o)
+	for _, p := range []string{
+		worldDir + "/mem/global/summary.md",
+		worldDir + "/mem/Global/Summary.md",
+		worldDir + "/mem/sections/new/summary.md",
+	} {
+		if o := call(denyPol, nil, app.ToolWriteFile, map[string]any{"file_path": p, "content": "x"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+			t.Fatalf("DenyWrite world Write %s = %+v, want ErrPathDenied", p, o)
+		}
 	}
-	if _, ok := sp.contentOf(".agents/memories/global/cards/bad.md"); ok {
-		t.Fatal("an invalid cloud write landed")
+	// cloud_push targeting a denied summary path is also blocked.
+	if err := os.WriteFile(worldDir+"/mem/src.md", []byte("push"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if o := call(validated, nil, app.ToolWriteFile, map[string]any{"file_path": worldDir + "/mem/bad.md", "content": "invalid"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
-		t.Fatalf("validated world Write = %+v, want ErrPathDenied", o)
+	for _, dest := range []string{
+		".agents/memories/global/summary.md",
+		".agents/memories/Global/Summary.md",
+		".agents/memories/sections/new/summary.md",
+	} {
+		if o := call(denyPol, nil, string(domain.ToolCloudPush), map[string]any{"path": worldDir + "/mem/src.md", "dest": dest}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+			t.Fatalf("DenyWrite cloud_push -> %s = %+v, want ErrPathDenied", dest, o)
+		}
 	}
-	if _, err := os.Stat(worldDir + "/mem/bad.md"); !os.IsNotExist(err) {
-		t.Fatalf("an invalid world write landed: %v", err)
+	// Reading denied summary and writing a card remain permitted.
+	if o := call(denyPol, nil, app.ToolReadFile, map[string]any{"file_path": "space:/.agents/memories/global/summary.md"}); o.IsError {
+		t.Fatalf("DenyWrite blocked summary read: %+v", o)
+	}
+	if o := call(denyPol, nil, app.ToolWriteFile, map[string]any{"file_path": "space:/.agents/memories/sections/new/cards/ok.md", "content": "ok"}); o.IsError {
+		t.Fatalf("DenyWrite blocked card write: %+v", o)
 	}
 }

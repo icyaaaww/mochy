@@ -21,18 +21,24 @@ func Register(mux *http.ServeMux, u *app.Service) {
 	mux.HandleFunc("GET /executions/{id}", func(w http.ResponseWriter, r *http.Request) {
 		serve(w, r, func(p kernel.Principal, id kernel.ExecID) (any, error) {
 			v, err := u.GetStatus(r.Context(), p, id)
-			return statusBody(v), err
+			if err != nil {
+				return nil, err
+			}
+			return statusBody(v), nil
 		})
 	})
 	mux.HandleFunc("GET /executions/{id}/lineage", func(w http.ResponseWriter, r *http.Request) {
 		serve(w, r, func(p kernel.Principal, id kernel.ExecID) (any, error) {
 			rows, err := u.Lineage(r.Context(), p, id)
-			return lineageBody(rows), err
+			if err != nil {
+				return nil, err
+			}
+			return lineageBody(rows), nil
 		})
 	})
 	mux.HandleFunc("POST /executions/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		serve(w, r, func(p kernel.Principal, id kernel.ExecID) (any, error) {
-			res, err := u.Cancel(r.Context(), app.CancelCmd{Owner: p.Owner, ID: id, Reason: domain.UserStop})
+			res, err := u.Cancel(r.Context(), app.CancelCmd{Owner: p.Owner, ID: id, Reason: domain.UserStop, PublicOnly: true})
 			return cancelBody(res), err
 		})
 	})

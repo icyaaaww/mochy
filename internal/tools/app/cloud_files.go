@@ -149,9 +149,6 @@ func cloudPutRefused(err error) bool {
 // absent). An ambiguous failure returns a NotConfirmedError with an Invalid
 // FileState so every earlier baseline of the file is voided.
 func (f cloudFile) putExpected(ctx context.Context, data []byte, expected filesdomain.EntryToken, create bool) (*tool.FileState, error) {
-	if err := f.policy.CheckWrite(ctx, toolrt.PathSpaceCloud, f.path.String(), data); err != nil {
-		return nil, err
-	}
 	mt := domain.UploadMediaType(f.path.Base(), data)
 	v, err := f.space.PutExpected(ctx, f.owner, f.path, data, mt, expected, f.policy.CheckCommit)
 	switch {

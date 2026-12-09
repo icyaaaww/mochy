@@ -44,9 +44,6 @@ func conflict(err error) bool {
 // have landed but was not confirmed returns a NotConfirmedError with an
 // Invalid state, which voids every earlier baseline of the file.
 func (f worldFile) put(ctx context.Context, data []byte, g execenv.Guard, create bool) (*tool.FileState, error) {
-	if err := f.policy.CheckWrite(ctx, toolrt.PathSpaceWorld, f.t.Path, data); err != nil {
-		return nil, err
-	}
 	v, err := f.fs.Write(execenv.WithCommitCheck(ctx, f.commit), f.t, data, g)
 	switch {
 	case err == nil:

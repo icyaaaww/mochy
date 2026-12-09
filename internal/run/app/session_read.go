@@ -155,6 +155,78 @@ func (s SessionReads) Read(ctx context.Context, o kernel.OwnerID, a ReadSessionO
 	return result, err
 }
 
+// RangeProbe is the strongly-typed result of probing a branch's physical
+// sequence window through the same visibility and item-projection rules used
+// by ReadSession.
+type RangeProbe struct {
+	Tree     kernel.TreeID
+	Head     kernel.Seq
+	FromSeq  kernel.Seq
+	ToSeq    kernel.Seq
+	HasItems bool
+}
+
+// ProbeRange inspects [from..to] (clamped to [2..head]) on branch b for owner o
+// in one read-only snapshot using the exact same activity visibility check and
+// seqEntryItems projection as ReadSession, returning whether the range contains
+// any readable conversation items without serializing page payloads.
+func (s SessionReads) ProbeRange(ctx context.Context, o kernel.OwnerID, b kernel.BranchID, from, to kernel.Seq) (RangeProbe, error) {
+	var out RangeProbe
+	err := s.DB.Read(ctx, func(ctx context.Context, sn store.Snapshot) error {
+		out = RangeProbe{}
+		entry, err := s.Activity.Branch(sn, o, b)
+		if err != nil {
+			return err
+		}
+		if entry == nil {
+			return convdomain.ErrBranchNotFound
+		}
+		br := s.Conversation.ReadBind(sn).Branches()
+		v, err := br.WriteView(ctx, b)
+		if err != nil {
+			return err
+		}
+		if v.Authorize(o) != nil {
+			return convdomain.ErrBranchNotFound
+		}
+		start := max(from, 2)
+		end := v.Head
+		if to > 0 && to < end {
+			end = to
+		}
+		hasItems := false
+		for cur := start; cur <= end && !hasItems; {
+			chunkEnd := min(cur+seqReadPageSize-1, end)
+			sl, err := br.ReadPhysicalRange(ctx, o, b, cur, chunkEnd)
+			if err != nil {
+				return err
+			}
+			if len(sl.Entries) == 0 {
+				break
+			}
+			for _, e := range sl.Entries {
+				if len(seqEntryItems(e, false, 0)) > 0 {
+					hasItems = true
+					break
+				}
+			}
+			if sl.ToSeq >= end || sl.ToSeq >= sl.Head {
+				break
+			}
+			cur = sl.ToSeq + 1
+		}
+		out = RangeProbe{
+			Tree:     entry.Tree,
+			Head:     v.Head,
+			FromSeq:  start,
+			ToSeq:    end,
+			HasItems: hasItems,
+		}
+		return nil
+	})
+	return out, err
+}
+
 func sessionHistory(ctx context.Context, h convapp.ReadHistory, o kernel.OwnerID, b kernel.BranchID, before wire.NodeRef, limit int, active kernel.RunID) ([]sessionTurn, *wire.NodeRef, error) {
 	turns := []sessionTurn{}
 	add := func(id kernel.RunID, branch kernel.BranchID) {

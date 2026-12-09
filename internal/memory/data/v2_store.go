@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -170,6 +171,18 @@ func (s *V2Store) TryAcquireActiveRun(o kernel.OwnerID, scopeID string, runID ke
 		if prev, ok := merged[p]; ok {
 			if tok := prev.EffectiveAdoptedToken(); tok != "" {
 				h.AdoptedToken = tok
+				if ref := prev.EffectiveAdoptedRef(); ref != "" {
+					h.AdoptedRef = ref
+				}
+			}
+			for _, ref := range prev.RetiredRefs {
+				h.RetiredRefs = appendUniqueRef(h.RetiredRefs, ref)
+			}
+			if prev.ObservedRef != "" && prev.ObservedRef != h.ObservedRef && prev.ObservedRef != h.AdoptedRef && prev.ObservedRef != h.RevertFromRef {
+				h.RetiredRefs = appendUniqueRef(h.RetiredRefs, prev.ObservedRef)
+			}
+			if prev.RevertFromRef != "" && prev.RevertFromRef != h.ObservedRef && prev.RevertFromRef != h.AdoptedRef && prev.RevertFromRef != h.RevertFromRef {
+				h.RetiredRefs = appendUniqueRef(h.RetiredRefs, prev.RevertFromRef)
 			}
 		}
 		h.RunID = runID
@@ -188,6 +201,13 @@ func (s *V2Store) TryAcquireActiveRun(o kernel.OwnerID, scopeID string, runID ke
 SET active_run_id = ?, active_branch = ?, active_to_seq = ?, handed_edits_json = ?, dispatch_deadline = ?
 WHERE owner = ? AND scope_id = ? AND active_run_id = '' AND reset_epoch = ?`,
 		string(runID), string(target.Branch), int64(target.ToSeq), handedJSON, dispatchDeadline, string(o), sc, expectedEpoch)
+}
+
+func appendUniqueRef(dst []string, ref string) []string {
+	if ref == "" || slices.Contains(dst, ref) {
+		return dst
+	}
+	return append(dst, ref)
 }
 
 func (s *V2Store) affected(what, stmt string, args ...any) (bool, error) {
@@ -226,7 +246,36 @@ func (s *V2Store) ReleaseActiveRun(o kernel.OwnerID, scopeID string, runID kerne
 		for p, h := range existing {
 			if h.RunID == runID {
 				h.RunID = ""
-				existing[p] = h
+				if !h.Adopted && h.PendingDeliveredBytes == 0 && h.Complete() {
+					// Single-page delivery whose run failed or timed out: reset
+					// DeliveredBytes so it is not mistaken for completed progress.
+					h.DeliveredBytes = 0
+				}
+				h.PendingDeliveredBytes = 0
+				hasRevert := h.HasRevertBase || h.RevertFromText != "" || h.RevertFromRef != ""
+				if !h.Adopted && h.DeliveredBytes == 0 && !hasRevert {
+					tok := h.EffectiveAdoptedToken()
+					adoptedRef := h.EffectiveAdoptedRef()
+					retired := append([]string(nil), h.RetiredRefs...)
+					if h.ObservedRef != "" && h.ObservedRef != adoptedRef {
+						retired = appendUniqueRef(retired, h.ObservedRef)
+					}
+					if tok != "" {
+						existing[p] = domain.HandedEdit{
+							ObservedToken: tok,
+							Adopted:       true,
+							AdoptedToken:  tok,
+							AdoptedRef:    adoptedRef,
+							RetiredRefs:   retired,
+						}
+					} else if len(retired) > 0 {
+						existing[p] = domain.HandedEdit{RetiredRefs: retired}
+					} else {
+						delete(existing, p)
+					}
+				} else {
+					existing[p] = h
+				}
 			}
 		}
 		if len(existing) > 0 {

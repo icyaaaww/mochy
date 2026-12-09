@@ -199,8 +199,10 @@ type RunEndPlan struct {
 // RootStops is execution's stop path as an attempt sees it (D-r4-2,
 // D-r4-16); execution's Service has it. Watch derives the attempt ctx, run
 // for owner, cancelled with execdomain.ErrStopped's cause once exec is stopping.
+// MarkPublic records that the loaded run is visible to public stop callers.
 type RootStops interface {
 	Watch(ctx context.Context, exec kernel.ExecID, owner kernel.OwnerID) (context.Context, func())
+	MarkPublic(exec kernel.ExecID)
 }
 
 // DelegationCall is a deferred delegation tool call with its call ID.

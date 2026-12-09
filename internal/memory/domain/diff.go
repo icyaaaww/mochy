@@ -3,6 +3,7 @@ package domain
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -209,4 +210,47 @@ func writeUnifiedHunks(out *strings.Builder, edits []diffLine) bool {
 		}
 	}
 	return true
+}
+
+// SliceUTF8Page returns the next UTF-8 rune-aligned slice of s starting at byte
+// offset within maxBytes. For multi-line diffs it prefers breaking right after
+// a newline near the end of the page, while single lines exceeding maxBytes
+// split cleanly on a UTF-8 rune boundary so every diff makes forward progress
+// without loss or invalid UTF-8.
+func SliceUTF8Page(s string, offset, maxBytes int) (chunk string, nextOffset int) {
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= len(s) {
+		return "", len(s)
+	}
+	// Align start offset forward to a valid rune boundary if needed.
+	for offset < len(s) && !utf8.RuneStart(s[offset]) {
+		offset++
+	}
+	if offset >= len(s) {
+		return "", len(s)
+	}
+	if maxBytes <= 0 || offset+maxBytes >= len(s) {
+		return s[offset:], len(s)
+	}
+	end := offset + maxBytes
+	for end > offset && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	if end == offset {
+		_, size := utf8.DecodeRuneInString(s[offset:])
+		if size <= 0 {
+			size = 1
+		}
+		end = min(offset+size, len(s))
+		return s[offset:end], end
+	}
+	// Prefer breaking right after a newline in the last 10% of the page when
+	// one exists, keeping line-based hunks readable without wasting page budget.
+	minBreak := offset + (end-offset)*9/10
+	if nl := strings.LastIndexByte(s[minBreak:end], '\n'); nl >= 0 {
+		end = minBreak + nl + 1
+	}
+	return s[offset:end], end
 }

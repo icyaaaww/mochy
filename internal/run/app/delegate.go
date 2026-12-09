@@ -272,9 +272,21 @@ func (u *Attempts) childPlan(ctx context.Context, parent domain.Record, call Del
 	switch {
 	case in.Session != "":
 		at.Branch, target, sub = in.Session, domain.ExistingBranch(in.Session), &SubagentPlan{Call: in.Call, Background: in.Background}
-		st, err := u.branches.Status(ctx, in.Session)
+		st, err := branchStatus(ctx, u.branches, parent.Owner, in.Session)
 		if err != nil {
 			return AdmissionPlan{}, err
+		}
+		if st.Deleted {
+			return AdmissionPlan{}, convdomain.ErrBranchDeleted
+		}
+		if u.access != nil {
+			ok, err := u.access.Exists(ctx, parent.Owner, in.Session)
+			if err != nil {
+				return AdmissionPlan{}, err
+			}
+			if !ok {
+				return AdmissionPlan{}, convdomain.ErrBranchNotFound
+			}
 		}
 		at.Tree = st.Tree
 	case in.Fork:

@@ -12,6 +12,7 @@ import (
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/toolrt"
 )
 
 // loop is the attempt's only eino handler (D-int-65). eino orchestrates;
@@ -87,6 +88,12 @@ func (l *loop) AfterModelRewriteState(ctx context.Context, st *adk.ChatModelAgen
 		return ctx, st, err
 	}
 	st.Messages[len(st.Messages)-1] = out
+	var policy *toolrt.PathPolicy
+	if len(out.ToolCalls) > 0 {
+		if policy, err = a.resolvePathPolicy(ctx); err != nil {
+			return ctx, st, fmt.Errorf("resolve path policy: %w", err)
+		}
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if len(out.ToolCalls) > 0 {
@@ -98,7 +105,7 @@ func (l *loop) AfterModelRewriteState(ctx context.Context, st *adk.ChatModelAgen
 	for i := range out.ToolCalls {
 		keys[i] = domain.CallKey{Node: a.view.LastNode, Ordinal: i}
 	}
-	return ctx, st, a.prepare(ctx, keys, l.declared)
+	return ctx, st, a.prepare(ctx, keys, l.declared, policy)
 }
 
 func (l *loop) WrapModel(_ context.Context, m einomodel.BaseChatModel, _ *adk.ModelContext) (einomodel.BaseChatModel, error) {

@@ -37,9 +37,11 @@ func TestMemoryMaintenanceRunHiddenAndNoParentDelivery(t *testing.T) {
 		}}
 
 		body, err := agentapp.EncodeRunConfig(agentdomain.RunConfig{
+			Source:       agentdomain.PresetRef{Kind: agentdomain.RefBuiltin, ID: rundomain.MaintenancePresetID},
 			Model:        "mem-model",
 			Mode:         agentdomain.ModeAgent,
 			Instructions: "maintain memory",
+			Hidden:       true,
 		}, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -47,16 +49,25 @@ func TestMemoryMaintenanceRunHiddenAndNoParentDelivery(t *testing.T) {
 		snap := rundomain.ConfigSnapshot{Body: body, Mode: agentdomain.ModeAgent}
 
 		adm := runapp.NewAdmission(d.Runs, d.Stores.Conversation, nil, d.Stores, nil, nil)
-		out, err := adm.AdmitMaintenance(ctx, kernel.Principal{Owner: owner}, runapp.AdmitMaintenanceInput{
+		plan, err := adm.PlanHidden(ctx, kernel.Principal{Owner: owner}, runapp.AdmitHiddenInput{
 			Key:     "mem-maint-1",
+			Kind:    rundomain.KindMemoryMaintenance,
 			Message: text("extract recent turns"),
 			Config:  snap,
 		})
 		if err != nil {
-			t.Fatalf("AdmitMaintenance: %v", err)
+			t.Fatalf("PlanHidden: %v", err)
+		}
+		var out runapp.AdmitOutput
+		if err := d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			var err error
+			out, err = adm.AdmitIn(ctx, tx, kernel.Principal{Owner: owner}, plan)
+			return err
+		}); err != nil {
+			t.Fatalf("AdmitIn: %v", err)
 		}
 		if out.Run == "" || out.Tree == "" || out.Branch == "" {
-			t.Fatalf("AdmitMaintenance returned incomplete output: %+v", out)
+			t.Fatalf("AdmitIn returned incomplete output: %+v", out)
 		}
 
 		// Root run with KindMemoryMaintenance and no parent lineage.
@@ -120,6 +131,8 @@ func TestMemoryMaintenanceRunHiddenAndNoParentDelivery(t *testing.T) {
 			Kind:      rundomain.KindMemoryMaintenance,
 			Model:     "mem-model",
 			Succeeded: true,
+			Hidden:    true,
+			Source:    agentdomain.PresetRef{Kind: agentdomain.RefBuiltin, ID: rundomain.MaintenancePresetID},
 		}
 		if ended[0] != want {
 			t.Fatalf("RunEnded = %+v, want %+v", ended[0], want)

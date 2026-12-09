@@ -108,7 +108,6 @@ func (s *stack) buildDriver(tx runapp.Stores, world *envapp.ResolveWorld) *loopa
 		Clock:             s.Clock,
 		Batches:           s.Batches,
 		EpochContributors: s.epochContributors(),
-		MaintenanceWorld:  s.maintenanceWorld,
 		HostScope:         s.memoryDir,
 	}
 	if s.Memory != nil {
@@ -118,13 +117,9 @@ func (s *stack) buildDriver(tx runapp.Stores, world *envapp.ResolveWorld) *loopa
 	return loopapp.NewDriver(p, tx.Loop(), s.contributors(), toolrt.Exec(s.Tools.Execute), opts)
 }
 
-// contributors are the todo reminder and (when memory is on) optional vector pre-recall.
+// contributors are the boundary injectors (todo reminder).
 func (s *stack) contributors() []inject.Contributor {
-	out := []inject.Contributor{toolsapp.NewTodoReminder()}
-	if s.Memory != nil {
-		out = append(out, s.Memory)
-	}
-	return out
+	return []inject.Contributor{toolsapp.NewTodoReminder()}
 }
 
 // epochContributors are memory's static epoch fragments where memory is on.

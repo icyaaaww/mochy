@@ -8,10 +8,11 @@ package tasks
 import (
 	"context"
 	"errors"
-	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	"log/slog"
 	"net/http"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
+	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/host/compat/kit"
 	"github.com/mochyai/mochy/internal/host/compat/stream"
@@ -33,9 +34,10 @@ type (
 )
 
 type deps struct {
-	tasks  taskUses
-	trees  treeOf
-	owners kit.BranchOwners
+	tasks    taskUses
+	trees    treeOf
+	branches *actapp.BranchAccess
+	owners   kit.BranchOwners
 	// runs names a task's run by the client's runId.
 	runs kit.Runs
 	// streams reads a sub-agent task's stream for its rounds.
@@ -115,7 +117,7 @@ var (
 
 // Register mounts the old task routes on mux over s.
 func Register(mux *http.ServeMux, s kit.Services) {
-	d := &deps{trees: s.Branches, owners: kit.Owners{Branches: s.Branches}, runs: s.Runs, log: s.Log()}
+	d := &deps{trees: s.Branches, branches: s.BranchAccess, owners: kit.Owners{Branches: s.Branches}, runs: s.Runs, log: s.Log()}
 	// Unwired use cases stay a nil interface, so the routes answer 503.
 	if s.Exec != nil {
 		d.tasks, d.streams = s.Exec, s.Exec
@@ -203,6 +205,17 @@ func (d *deps) session(w http.ResponseWriter, r *http.Request) (kernel.Principal
 	case st.Deleted:
 		d.fail(w, kit.ErrNoBranch)
 		return p, "", false
+	}
+	if d.branches != nil {
+		visible, verr := d.branches.Exists(r.Context(), p.Owner, b)
+		if verr != nil {
+			d.fail(w, verr)
+			return p, "", false
+		}
+		if !visible {
+			d.fail(w, kit.ErrNoBranch)
+			return p, "", false
+		}
 	}
 	return p, st.Tree, true
 }

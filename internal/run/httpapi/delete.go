@@ -19,7 +19,7 @@ func (h *handler) deleteBranch(w http.ResponseWriter, r *http.Request) {
 	}
 	b, err := pathID[kernel.BranchID](r)
 	if err == nil {
-		_, err = h.del.Do(r.Context(), p.Owner, b)
+		_, err = h.del.DoVisible(r.Context(), p.Owner, b)
 	}
 	if err == nil || errors.Is(err, convdomain.ErrBranchNotFound) {
 		w.WriteHeader(http.StatusNoContent)

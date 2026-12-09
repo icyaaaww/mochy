@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
+	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/run/domain"
@@ -132,6 +133,9 @@ func (u *SendNow) active(ctx context.Context, p kernel.Principal, b kernel.Branc
 	}
 	if err := domain.CheckOwner(p.Owner, r.Owner); err != nil {
 		return nil, fmt.Errorf("%w: branch %s", err, b)
+	}
+	if RecordProps(ctx, nil, *r).Hidden {
+		return nil, convdomain.ErrBranchNotFound
 	}
 	return r, nil
 }

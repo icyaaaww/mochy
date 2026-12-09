@@ -99,7 +99,8 @@ const (
 )
 
 // Annotations are facts about a node that rules read without reading its
-// content. Sources records external provenance carried into memory evidence.
+// content. Sources records external provenance carried on tool results and
+// session reads.
 type Annotations struct {
 	Sources []SourceID `json:"sources,omitempty"`
 }

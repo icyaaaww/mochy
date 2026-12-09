@@ -105,6 +105,10 @@ func (h *handler) resolveAttachments(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
+	if err := h.requireVisibleBranch(r.Context(), o, b); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
 	out := resolveResponseJSON{Resolved: h.resolvedByRef(r.Context(), o, found, nil)}
 	if out.Resolved == nil {
 		out.Resolved = map[string]resolvedAttachmentJSON{}

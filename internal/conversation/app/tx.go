@@ -41,13 +41,18 @@ func (d Deps) restoring(stamp time.Time, s *actdomain.Spawn) Deps {
 
 // inTx runs fn in one new Tx; it never retries.
 func (d Deps) inTx(ctx context.Context, fn func(Repos) error) error {
+	return d.inTxListing(ctx, func(r Repos, _ *actapp.Listing) error { return fn(r) })
+}
+
+// inTxListing runs fn in one new Tx with the Tx's activity Listing.
+func (d Deps) inTxListing(ctx context.Context, fn func(Repos, *actapp.Listing) error) error {
 	return d.Tx.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
 		l := d.Activity.Begin(tx)
 		listed := Listed{List: l, Clock: d.Clock, Stamp: d.stamp}
 		if d.spawn != nil {
 			listed.Spawn = func(context.Context) (*actdomain.Spawn, error) { return d.spawn, nil }
 		}
-		if err := fn(d.Bind(tx, listed)); err != nil {
+		if err := fn(d.Bind(tx, listed), l); err != nil {
 			return err
 		}
 		return l.Flush(ctx)

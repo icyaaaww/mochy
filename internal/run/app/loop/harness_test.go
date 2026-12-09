@@ -55,17 +55,16 @@ type harness struct {
 	ports      func(*app.Ports)
 	// db wraps the store the loop writes through, to fail or observe its
 	// Txs.
-	db               func(app.Transactor) app.Transactor
-	contrib          []inject.Contributor
-	epochContrib     []inject.EpochContributor
-	rebake           domain.RebakePolicy
-	onPrefixDrift    func(app.PrefixDrift)
-	pathPolicy       toolrt.PathPolicyResolver
-	maintenanceWorld execenv.World
-	catalog          app.LiveCatalog
-	cloudSpace       app.CloudSpace
-	system           string
-	clock            kernel.Clock
+	db            func(app.Transactor) app.Transactor
+	contrib       []inject.Contributor
+	epochContrib  []inject.EpochContributor
+	rebake        domain.RebakePolicy
+	onPrefixDrift func(app.PrefixDrift)
+	pathPolicy    toolrt.PathPolicyResolver
+	catalog       app.LiveCatalog
+	cloudSpace    app.CloudSpace
+	system        string
+	clock         kernel.Clock
 	// log, when set, receives the driver's log; the default logger otherwise.
 	log *slog.Logger
 	// spec, when set, adjusts each attempt's spec.
@@ -283,7 +282,7 @@ func (h *harness) driver() *app.Driver {
 	next := func() kernel.NodeID { return kernel.NodeID(fmt.Sprintf("n%d", h.ids.Add(1))) }
 	return app.NewDriver(p, h.stores(), h.contrib, h.exec, app.Options{NewNodeID: next, Clock: h.clock, Registry: h.mem.d.Registry,
 		Batches: h.batches, EpochContributors: h.epochContrib, RebakePolicy: h.rebake, OnPrefixDrift: onDrift, Log: h.log,
-		PathPolicy: h.pathPolicy, MaintenanceWorld: h.maintenanceWorld})
+		PathPolicy: h.pathPolicy})
 }
 
 // drive runs one attempt under a new gen of the branch lease.

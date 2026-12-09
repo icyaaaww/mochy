@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
@@ -53,6 +54,7 @@ type UseCases struct {
 	Turns        *inboxapp.ListTurns
 	Exec         *execapp.Service
 	Conversation *convapp.Service
+	Branches     *actapp.BranchAccess
 	Log          *slog.Logger
 }
 
@@ -70,6 +72,7 @@ type handler struct {
 	turns       *inboxapp.ListTurns
 	exec        *execapp.Service
 	conv        *convapp.Service
+	branches    *actapp.BranchAccess
 	log         *slog.Logger
 }
 
@@ -94,6 +97,7 @@ func Register(mux *http.ServeMux, u UseCases) {
 		turns:       u.Turns,
 		exec:        u.Exec,
 		conv:        u.Conversation,
+		branches:    u.Branches,
 		log:         log,
 	}
 	mux.HandleFunc("POST /branches/{id}/messages", h.send)

@@ -194,3 +194,16 @@ func TestApplySkipsMemoryMaintenanceBranch(t *testing.T) {
 		t.Fatalf("tagged maintenance branch wrote state: entries=%v trees=%v hints=%v", s.entries, s.trees, s.hints)
 	}
 }
+
+// RunStarted / RunEnded facts targeting an unregistered (hidden) branch are
+// always no-ops and never materialize rows or tree versions.
+func TestUnregisteredBranchRunFactsAreNoop(t *testing.T) {
+	s := newFakeStore()
+	mustProject(t, s,
+		domain.RunStarted{Branch: "unregistered-hidden", Run: "r1", At: t0},
+		domain.RunEnded{Branch: "unregistered-hidden", Run: "r1", Outcome: domain.OutcomeCompleted},
+	)
+	if len(s.entries) != 0 || len(s.trees) != 0 || len(s.hints) != 0 {
+		t.Fatalf("unregistered branch run facts wrote state: entries=%v trees=%v hints=%v", s.entries, s.trees, s.hints)
+	}
+}

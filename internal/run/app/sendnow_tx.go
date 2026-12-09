@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
+	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
@@ -28,6 +29,9 @@ func (s Stores) release(ctx context.Context, p ReleasePlan) error {
 }
 
 func (s Stores) releaseIn(ctx context.Context, l *actapp.Listing, p ReleasePlan) error {
+	if RecordProps(ctx, nil, p.Run).Hidden {
+		return convdomain.ErrBranchNotFound
+	}
 	tx := l.Tx()
 	es := s.Exec.Unit(tx)
 	root, err := s.lockRun(ctx, es, p.Run)

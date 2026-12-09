@@ -10,9 +10,10 @@ import (
 
 // CancelCmd stops an execution on behalf of Owner.
 type CancelCmd struct {
-	Owner  kernel.OwnerID
-	ID     kernel.ExecID
-	Reason domain.CancelReason
+	Owner      kernel.OwnerID
+	ID         kernel.ExecID
+	Reason     domain.CancelReason
+	PublicOnly bool
 }
 
 // CancelResult is the state Cancel left: Early when the stop was recorded
@@ -35,12 +36,18 @@ type CancelResult struct {
 // failure never keeps the owner's run going here. A stop the store answers
 // (refused) stops nothing.
 func (s *Service) Cancel(ctx context.Context, c CancelCmd) (res CancelResult, err error) {
+	authorized := !c.PublicOnly
 	err = s.do(ctx, func(u Unit) error {
-		res, err = s.CancelIn(ctx, u, c)
+		res, err = s.cancelIn(ctx, u, c, &authorized)
 		return err
 	})
 	if err != nil && !refused(err) {
-		s.stops.stoppedFor(c.ID, c.Owner, c.Reason)
+		switch {
+		case authorized:
+			s.stops.stoppedFor(c.ID, c.Owner, c.Reason)
+		case c.PublicOnly:
+			s.stops.stoppedPublicFor(c.ID, c.Owner, c.Reason)
+		}
 	}
 	return res, err
 }
@@ -57,6 +64,10 @@ func refused(err error) bool {
 // EarlyStop under the caller's owner; one that started meanwhile is a
 // conflict, so the retry cancels the row. Ended or already cancelling is a no-op.
 func (s *Service) CancelIn(ctx context.Context, u Unit, c CancelCmd) (CancelResult, error) {
+	return s.cancelIn(ctx, u, c, nil)
+}
+
+func (s *Service) cancelIn(ctx context.Context, u Unit, c CancelCmd, authorized *bool) (CancelResult, error) {
 	if err := u.Executions().LockRoots(ctx, []kernel.ExecID{c.ID}); err != nil {
 		return CancelResult{}, err
 	}
@@ -76,6 +87,18 @@ func (s *Service) CancelIn(ctx context.Context, u Unit, c CancelCmd) (CancelResu
 	}
 	if !domain.CanAccess(e, c.Owner) {
 		return CancelResult{}, ErrNotFound
+	}
+	if c.PublicOnly {
+		hidden, err := s.isHiddenRoot(ctx, u, e.Root())
+		if err != nil {
+			return CancelResult{}, err
+		}
+		if hidden {
+			return CancelResult{}, ErrNotFound
+		}
+	}
+	if authorized != nil {
+		*authorized = true
 	}
 	if err := s.cancelOne(ctx, u, e, v, c.Reason); err != nil {
 		return CancelResult{}, err

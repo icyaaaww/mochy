@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"path"
 
@@ -46,12 +47,11 @@ func worldFS(sc toolrt.Scope) (execenv.FS, error) {
 
 // worldFile is a resolved path of the call's World and the world's key.
 type worldFile struct {
-	fs     execenv.FS
-	t      execenv.Target
-	world  string
-	run    kernel.RunID
-	op     *fileOp
-	policy *toolrt.PathPolicy
+	fs    execenv.FS
+	t     execenv.Target
+	world string
+	run   kernel.RunID
+	op    *fileOp
 	// commit publishes this file's writes under the run's commit check.
 	commit func(ctx context.Context, publish func() error) error
 }
@@ -60,6 +60,9 @@ type worldFile struct {
 // its operation lock; the caller calls unlock. The key is read after Resolve,
 // which opens a lazy world.
 func openWorldFile(ctx context.Context, sc toolrt.Scope, path string, opKind toolrt.PathOp) (worldFile, func(), error) {
+	if !sc.PathPolicy.AllowsSpace(toolrt.PathSpaceWorld) {
+		return worldFile{}, nil, fmt.Errorf("%w: world paths are outside run policy", toolrt.ErrPathDenied)
+	}
 	fsys, err := worldFS(sc)
 	if err != nil {
 		return worldFile{}, nil, err
@@ -72,7 +75,7 @@ func openWorldFile(ctx context.Context, sc toolrt.Scope, path string, opKind too
 		return worldFile{}, nil, err
 	}
 	f := worldFile{fs: fsys, t: t, world: worldKey(sc.World), run: sc.Run,
-		policy: sc.PathPolicy, commit: sc.PathPolicy.CommitAround}
+		commit: sc.PathPolicy.CommitAround}
 	op, unlock := lockFile(f.world, t.Path)
 	f.op = op
 	return f, unlock, nil

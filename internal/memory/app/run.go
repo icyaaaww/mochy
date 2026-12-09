@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/inject"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -23,19 +25,24 @@ import (
 
 var (
 	_ inject.EpochContributor   = (*Service)(nil)
-	_ inject.Contributor        = (*Service)(nil)
 	_ toolrt.PathPolicyResolver = (*Service)(nil)
 )
+
+func isMaintenanceSource(kind, id string) bool {
+	return kind == string(agentdomain.RefBuiltin) && id == rundomain.MaintenancePresetID
+}
 
 // ContributeEpoch returns the L0 static memory fragment pinned into a newly
 // opened ContextEpoch: global/summary.md + the summaries of the sections the
 // run's agent loads + dynamically scanned Available Sections under
-// Token-first budgets (<= 4,000 tokens and <= 200 lines) plus
-// form-appropriate access guidance. A chat run gets it too, with the guide
-// the epoch it continues holds: the loop leaves memory out of a chat run's
-// requests, and the same epoch shows it again once the branch runs as an
-// agent.
+// Token-first budgets plus form-appropriate access guidance. Maintenance runs
+// skip foreground memory injection. A chat run gets it too, with the guide the
+// epoch it continues holds: the loop leaves memory out of a chat run's
+// requests, and the same epoch shows it again once the branch runs as an agent.
 func (s *Service) ContributeEpoch(ctx context.Context, req inject.EpochReq) ([]string, error) {
+	if isMaintenanceSource(req.SourceKind, req.SourceID) {
+		return nil, nil
+	}
 	var on bool
 	if err := s.tx.do(ctx, func(r Repos) error {
 		st, _, err := r.Settings.Get(ctx, req.Owner)
@@ -122,173 +129,41 @@ func (s *Service) Sections(ctx context.Context, o kernel.OwnerID) ([]domain.Sect
 	return out, nil
 }
 
-// Contribute provides optional L1 VectorIndex pre-recall as a persisted
-// RoleInjection Delta node, deduplicated per Epoch and capped at <= 400 tokens.
-// Returns nil when VectorPreRecall is disabled, the owner's memory is off or
-// the run is a chat, which reads no memory.
-func (s *Service) Contribute(ctx context.Context, req inject.Req) ([]wire.Node, error) {
-	if !s.cfg.VectorPreRecall || !s.cfg.UseMemories || req.Mode == wire.ModeChat {
-		return nil, nil
-	}
-	var on bool
-	if err := s.tx.do(ctx, func(r Repos) error {
-		on = false
-		st, _, err := r.Settings.Get(ctx, req.Owner)
-		if err != nil {
-			return err
-		}
-		on = st.Enabled()
-		return nil
-	}); err != nil || !on {
-		return nil, err
-	}
-	queryText := latestUserText(req.Entries)
-	if queryText == "" {
-		return nil, nil
-	}
-	hits, err := s.d.Vectors.Search(ctx, domain.VectorQuery{
-		Owner:     req.Owner,
-		ScopeID:   domain.DefaultScopeID,
-		QueryText: queryText,
-		TopK:      domain.PreRecallMaxHits * 2,
-		MinScore:  0.15,
-	})
-	if err != nil || len(hits) == 0 {
-		return nil, err
-	}
-	already := recalledInCurrentEpoch(req.Entries)
-	var chosen []domain.CardEntry
-	for _, h := range hits {
-		// An index built before a path stopped being a card, as under a
-		// reserved section name, may still hold it.
-		if already[h.RelPath] || !domain.IsCardRelPath(h.RelPath) {
-			continue
-		}
-		raw, _, err := s.d.Cloud.Read(ctx, req.Owner, h.RelPath)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		card, err := domain.ParseCard(raw)
-		if err != nil {
-			s.d.Log.WarnContext(ctx, "memory: skip invalid recalled card", "owner", req.Owner, "path", h.RelPath, "err", err)
-			continue
-		}
-		chosen = append(chosen, domain.CardEntry{RelPath: h.RelPath, Card: card})
-		if len(chosen) >= domain.PreRecallMaxHits {
-			break
-		}
-	}
-	text := domain.FormatPreRecall(chosen, domain.PreRecallMaxTokens)
-	if text == "" {
-		return nil, nil
-	}
-	return []wire.Node{{
-		Role:  wire.RoleInjection,
-		Parts: wire.Parts{wire.Text{Text: text}},
-	}}, nil
-}
-
-func latestUserText(entries []wire.PathEntry) string {
-	for i := len(entries) - 1; i >= 0; i-- {
-		n, ok := entries[i].Entry.(wire.Node)
-		if !ok || n.Superseded || n.Role != wire.RoleUser || wire.IsNotice(n.Display) {
-			continue
-		}
-		var parts []string
-		for _, p := range n.Parts {
-			if t, ok := p.(wire.Text); ok && strings.TrimSpace(t.Text) != "" {
-				parts = append(parts, t.Text)
-			}
-		}
-		if len(parts) > 0 {
-			return strings.Join(parts, "\n")
-		}
-	}
-	return ""
-}
-
-func recalledInCurrentEpoch(entries []wire.PathEntry) map[string]bool {
-	seen := map[string]bool{}
-	for i := len(entries) - 1; i >= 0; i-- {
-		e := entries[i].Entry
-		n, isNode := e.(wire.Node)
-		if isNode && n.Superseded {
-			continue
-		}
-		if _, ok := wire.ContextEpochOf(e); ok {
-			break
-		}
-		if !isNode || n.Role != wire.RoleInjection {
-			continue
-		}
-		for _, p := range n.Parts {
-			if t, ok := p.(wire.Text); ok {
-				for _, rel := range domain.ParseRecalledPaths(t.Text) {
-					seen[rel] = true
-				}
-			}
-		}
-	}
-	return seen
-}
-
 // ResolvePathPolicy returns the per-run toolrt.PathPolicy:
-//   - All runs (foreground and maintenance): summary.md paths are read-only so
-//     summaries have a single system writer (human users still edit summary.md
-//     directly via UI / local editor), and card writes under <mem_root>/*/cards/*.md
-//     pass zero-I/O domain.ValidateCardStrict.
-//   - KindMemoryMaintenance additionally adds a fail-closed AllowOnly jail to
-//     <mem_root> and a slot commit fence.
+//   - All runs (foreground and maintenance): summary.md paths under the memory
+//     root are declaratively denied via DenyWrite (case-folded and with a
+//     single-segment wildcard for sections/*/summary.md) so summaries keep a
+//     single system writer while human users edit them via UI / local editor.
+//   - Maintenance runs (identified by the trusted built-in preset source)
+//     additionally add a fail-closed AllowOnly jail to <mem_root>, bind
+//     LocalWorld when configured (desktop), and attach a slot commit fence.
 func (s *Service) ResolvePathPolicy(_ context.Context, req toolrt.PathPolicyReq) (*toolrt.PathPolicy, error) {
 	root := s.memRootRule()
-	check := s.memoryWriteCheck(root)
-	if req.RunKind != string(rundomain.KindMemoryMaintenance) {
-		return &toolrt.PathPolicy{WriteCheck: check}, nil
+	deny := memoryDenyWriteRules(root)
+	if !isMaintenanceSource(req.SourceKind, req.SourceID) {
+		return &toolrt.PathPolicy{DenyWrite: deny}, nil
 	}
 	p := toolrt.AllowOnlyPaths(root)
-	p.WriteCheck = check
+	p.DenyWrite = deny
+	p.World = s.d.LocalWorld
 	p.Commit = s.slotCheck(req.Owner, req.Run)
 	return p, nil
 }
 
-// memoryWriteCheck normalizes target under root case-insensitively once:
-// it refuses agent writes to summary.md paths, and when data is non-nil it
-// enforces domain.ValidateCardStrict on card files (*/cards/*.md). Non-card
-// and non-memory paths pass through untouched.
-func (s *Service) memoryWriteCheck(root toolrt.PathRule) func(context.Context, toolrt.PathSpace, string, []byte) error {
-	lowerPrefix := strings.ToLower(root.Prefix)
-	return func(_ context.Context, space toolrt.PathSpace, target string, data []byte) error {
-		if space != root.Space {
-			return nil
+func memoryDenyWriteRules(root toolrt.PathRule) []toolrt.PathRule {
+	prefix := strings.TrimRight(filepath.ToSlash(root.Prefix), "/")
+	join := func(rel string) string {
+		if prefix == "" {
+			return rel
 		}
-		lowerRel, ok := toolrt.RelUnderRoot(space, strings.ToLower(target), lowerPrefix)
-		if !ok {
-			return nil
-		}
-		if isProtectedSummaryRelPath(lowerRel) {
-			return fmt.Errorf("%w: %q is read-only under run policy", toolrt.ErrPathDenied, target)
-		}
-		if data != nil && domain.IsCardRelPath(lowerRel) {
-			if err := domain.ValidateCardStrict(data); err != nil {
-				return fmt.Errorf("%w: invalid memory card %q: %w", toolrt.ErrPathDenied, lowerRel, err)
-			}
-		}
-		return nil
+		return prefix + "/" + rel
 	}
-}
-
-func isProtectedSummaryRelPath(lowerRel string) bool {
-	if lowerRel == domain.GlobalSummaryRelPath || lowerRel == domain.LegacyGlobalPrefix+domain.V2SummaryFilename {
-		return true
+	return []toolrt.PathRule{
+		{Space: root.Space, Prefix: join(domain.GlobalSummaryRelPath), FoldCase: true},
+		{Space: root.Space, Prefix: join(domain.LegacyGlobalPrefix + domain.V2SummaryFilename), FoldCase: true},
+		{Space: root.Space, Prefix: join(domain.SectionsPrefix + "*/" + domain.V2SummaryFilename), FoldCase: true},
+		{Space: root.Space, Prefix: join(strings.TrimRight(domain.ManualEditSnapshotPrefix, "/")), FoldCase: true},
 	}
-	if rest, ok := strings.CutPrefix(lowerRel, domain.SectionsPrefix); ok {
-		sec, file, hasSlash := strings.Cut(rest, "/")
-		return hasSlash && sec != "" && file == domain.V2SummaryFilename
-	}
-	return false
 }
 
 // slotCheck is the commit check of a librarian run's writes: run must still
@@ -340,23 +215,43 @@ func (s *Service) memRootRule() toolrt.PathRule {
 	return toolrt.PathRule{Space: toolrt.PathSpaceCloud, Prefix: domain.CloudRoot}
 }
 
-// OnRunEnded reacts strictly inside tx (ZERO file I/O, ZERO nested transactions).
-// It switches on e.Kind:
-//   - KindMemoryMaintenance: verifies reset_epoch, commits cursor progress and
-//     branch_episodes, clears active_run_id, reschedules next work, and queues
-//     ephemeral maintenance branch cleanup.
-//   - Foreground runs: updates dual-segment memory_cursors (due_at + last_run_model),
-//     wakes backoff on Succeeded, schedules KindMaintain via RescheduleTx, and
-//     enqueues async KindPostRun for heat stats, explicit card routing refresh,
-//     and ΔL due refinement.
+// OnRunEnded reacts strictly inside tx (ZERO file I/O, ZERO nested transactions):
+//   - Maintenance runs (trusted built-in preset source): verify reset_epoch,
+//     commit cursor progress, clear active_run_id, reschedule next work, and
+//     queue ephemeral maintenance branch cleanup.
+//   - Unreadable config snapshots: release the maintenance slot and clean up if
+//     e.Run matches active_run_id; otherwise skip foreground learning.
+//   - Other hidden runs and manual compactions: no-op.
+//   - Foreground runs: update memory_cursors (due_at + last_run_model), wake
+//     backoff on Succeeded, schedule KindMaintain, and enqueue KindPostRun.
 func (s *Service) OnRunEnded(ctx context.Context, tx store.Tx, e rundomain.RunEnded) error {
-	if e.Kind == rundomain.KindMemoryMaintenance {
+	if e.ConfigUnreadable {
+		return s.onUnreadableRunEnded(ctx, tx, e)
+	}
+	if isMaintenanceSource(string(e.Source.Kind), string(e.Source.ID)) {
 		return s.onMaintenanceEnded(ctx, tx, e)
 	}
-	if e.Kind == rundomain.KindCompact {
+	if e.Hidden || e.Kind == rundomain.KindCompact {
 		return nil
 	}
 	return s.onForegroundEnded(ctx, tx, e)
+}
+
+func (s *Service) onUnreadableRunEnded(ctx context.Context, tx store.Tx, e rundomain.RunEnded) error {
+	const scope = domain.DefaultScopeID
+	repos := s.d.Bind(tx)
+	if err := repos.V2.LockScope(e.Owner, scope); err != nil {
+		return err
+	}
+	st, _, err := repos.V2.GetState(e.Owner, scope)
+	if err != nil {
+		return err
+	}
+	if !holdsSlot(st, e.Run) {
+		return nil
+	}
+	e.Succeeded = false
+	return s.onMaintenanceEndedLocked(ctx, tx, repos, st, e, "")
 }
 
 func (s *Service) onForegroundEnded(ctx context.Context, tx store.Tx, e rundomain.RunEnded) error {
@@ -423,7 +318,23 @@ func (s *Service) onForegroundEnded(ctx context.Context, tx store.Tx, e rundomai
 func (s *Service) onMaintenanceEnded(ctx context.Context, tx store.Tx, e rundomain.RunEnded) error {
 	const scope = domain.DefaultScopeID
 	repos := s.d.Bind(tx)
-	now := s.d.Clock.Now()
+	// When a succeeded maintenance run targets a source branch, acquire the
+	// source branch row lock BEFORE memory_state (LockScope) so UpsertEpisodeIn
+	// follows the exact same conv_branches -> memory_state lock order as
+	// foreground EndRun on PostgreSQL.
+	var lockedBranch kernel.BranchID
+	if e.Succeeded && s.d.Conv != nil {
+		preSt, _, err := repos.V2.GetState(e.Owner, scope)
+		if err != nil {
+			return err
+		}
+		if holdsSlot(preSt, e.Run) && preSt.Active.Branch != "" && preSt.Active.ToSeq > 0 {
+			if err := s.d.Conv.Bind(tx, nil).Branches().LockBranch(ctx, preSt.Active.Branch); err != nil {
+				return err
+			}
+			lockedBranch = preSt.Active.Branch
+		}
+	}
 	if err := repos.V2.LockScope(e.Owner, scope); err != nil {
 		return err
 	}
@@ -431,10 +342,16 @@ func (s *Service) onMaintenanceEnded(ctx context.Context, tx store.Tx, e rundoma
 	if err != nil {
 		return err
 	}
+	return s.onMaintenanceEndedLocked(ctx, tx, repos, st, e, lockedBranch)
+}
+
+func (s *Service) onMaintenanceEndedLocked(ctx context.Context, tx store.Tx, repos Repos, st domain.MemoryState, e rundomain.RunEnded, lockedBranch kernel.BranchID) error {
+	const scope = domain.DefaultScopeID
+	now := s.d.Clock.Now()
 	holder := holdsSlot(st, e.Run)
 	switch {
 	case holder && e.Succeeded:
-		if err := s.commitIncrement(ctx, tx, repos.V2, e, st); err != nil {
+		if err := s.commitIncrement(ctx, tx, repos.V2, e, st, lockedBranch); err != nil {
 			return err
 		}
 		if err := repos.V2.RecordRunSuccess(e.Owner, scope, now); err != nil {
@@ -449,8 +366,10 @@ func (s *Service) onMaintenanceEnded(ctx context.Context, tx store.Tx, e rundoma
 		if _, err := repos.V2.ReleaseActiveRun(e.Owner, scope, e.Run, now); err != nil {
 			return err
 		}
+		var morePages bool
 		if e.Succeeded {
-			if err := adoptHandedEditsIn(repos.V2, e.Owner, scope, st); err != nil {
+			var err error
+			if morePages, err = adoptHandedEditsIn(repos.V2, e.Owner, scope, st); err != nil {
 				return err
 			}
 		}
@@ -461,12 +380,27 @@ func (s *Service) onMaintenanceEnded(ctx context.Context, tx store.Tx, e rundoma
 		if err != nil {
 			return err
 		}
+		var next *time.Time
 		if minDue != nil {
-			next := *minDue
-			if !e.Succeeded {
-				next = later(next, now.Add(domain.ComputeBackoff(st.FailCount+1)))
+			t := *minDue
+			next = &t
+		}
+		if e.Succeeded {
+			if morePages && (next == nil || now.Before(*next)) {
+				t := now
+				next = &t
 			}
-			if err := s.scheduleMaintainTx(ctx, tx, e.Owner, scope, st.ResetEpoch, next); err != nil {
+		} else {
+			backoffAt := now.Add(domain.ComputeBackoff(st.FailCount + 1))
+			if next != nil {
+				t := later(*next, backoffAt)
+				next = &t
+			} else if hasPendingManualEdits(st, e.Run) {
+				next = &backoffAt
+			}
+		}
+		if next != nil {
+			if err := s.scheduleMaintainTx(ctx, tx, e.Owner, scope, st.ResetEpoch, *next); err != nil {
 				return err
 			}
 		}
@@ -477,16 +411,25 @@ func (s *Service) onMaintenanceEnded(ctx context.Context, tx store.Tx, e rundoma
 	}, now)
 }
 
-// adoptHandedEditsIn advances the stored summary token and exact handed text
-// baseline inside RunEnded's Tx (zero file I/O) for each handed owner edit
-// whose run ID, baseline token, and full-delivery proof (Complete) still match
-// the state observed at handoff time, and records Adopted markers until
-// KindRefresh publishes the new card-only render. Unfinished or legacy
-// unproved entries are preserved (with RunID cleared) so progress is never
-// silently truncated or dropped.
-func adoptHandedEditsIn(v2 V2Repo, o kernel.OwnerID, scope string, st domain.MemoryState) error {
+func hasPendingManualEdits(st domain.MemoryState, run kernel.RunID) bool {
+	for _, h := range st.HandedEdits {
+		if !h.Adopted && (h.RunID == run || (h.TotalBytes > 0 && h.DeliveredBytes < h.TotalBytes)) {
+			return true
+		}
+	}
+	return false
+}
+
+// adoptHandedEditsIn promotes PendingDeliveredBytes -> DeliveredBytes for each
+// handed owner edit on the succeeded holder run inside RunEnded's Tx (zero file
+// I/O). Once full delivery is proved (Complete), it advances the stored summary
+// token and baseline (inline ObservedText, or empty text + AdoptedRef for >256
+// KiB summaries) and records an Adopted marker until KindRefresh publishes the
+// replacement card-only render. Returns morePages=true when at least one manual
+// edit still has undelivered bytes so KindMaintain is scheduled immediately.
+func adoptHandedEditsIn(v2 V2Repo, o kernel.OwnerID, scope string, st domain.MemoryState) (bool, error) {
 	if len(st.HandedEdits) == 0 {
-		return nil
+		return false, nil
 	}
 	tokens := maps.Clone(st.LastTokens)
 	if tokens == nil {
@@ -496,45 +439,77 @@ func adoptHandedEditsIn(v2 V2Repo, o kernel.OwnerID, scope string, st domain.Mem
 	if summaries == nil {
 		summaries = map[string]string{}
 	}
-	nextHanded := map[string]domain.HandedEdit{}
-	for p, h := range st.HandedEdits {
-		if h.RunID == st.ActiveRunID {
+	nextHanded := make(map[string]domain.HandedEdit, len(st.HandedEdits))
+	changed := false
+	morePages := false
+	for _, p := range slices.Sorted(maps.Keys(st.HandedEdits)) {
+		h := st.HandedEdits[p]
+		wasActive := h.RunID == st.ActiveRunID
+		if wasActive {
 			h.RunID = ""
+		}
+		if !h.Adopted && wasActive && tokens[p] == h.BaseToken {
+			if h.PendingDeliveredBytes > h.DeliveredBytes {
+				h.DeliveredBytes = h.PendingDeliveredBytes
+				changed = true
+			}
+			h.PendingDeliveredBytes = 0
+			if h.Complete() {
+				tokens[p] = h.ObservedToken
+				if h.ObservedRef != "" {
+					if h.ObservedPrefix != "" {
+						summaries[p] = h.ObservedPrefix
+					} else {
+						summaries[p] = domain.AdoptedRefBaselineMarker
+					}
+				} else {
+					summaries[p] = h.ObservedText
+				}
+				retired := append([]string(nil), h.RetiredRefs...)
+				if old := h.EffectiveAdoptedRef(); old != "" && old != h.ObservedRef && !slices.Contains(retired, old) {
+					retired = append(retired, old)
+				}
+				if h.RevertFromRef != "" && h.RevertFromRef != h.ObservedRef && !slices.Contains(retired, h.RevertFromRef) {
+					retired = append(retired, h.RevertFromRef)
+				}
+				nextHanded[p] = domain.HandedEdit{
+					ObservedToken: h.ObservedToken,
+					Adopted:       true,
+					AdoptedToken:  h.ObservedToken,
+					AdoptedRef:    h.ObservedRef,
+					RetiredRefs:   retired,
+				}
+				changed = true
+				continue
+			}
+			if h.TotalBytes > 0 && h.DeliveredBytes < h.TotalBytes {
+				morePages = true
+			}
+		} else {
+			h.PendingDeliveredBytes = 0
+			if !h.Adopted && h.TotalBytes > 0 && h.DeliveredBytes < h.TotalBytes {
+				morePages = true
+			}
 		}
 		nextHanded[p] = h
 	}
-	changed := false
-	for _, p := range slices.Sorted(maps.Keys(st.HandedEdits)) {
-		h := st.HandedEdits[p]
-		if h.Adopted || h.RunID != st.ActiveRunID || tokens[p] != h.BaseToken || !h.Complete() || h.ObservedRef != "" {
-			continue
-		}
-		tokens[p] = h.ObservedToken
-		summaries[p] = h.ObservedText
-		nextHanded[p] = domain.HandedEdit{
-			ObservedToken: h.ObservedToken,
-			Adopted:       true,
-			AdoptedToken:  h.ObservedToken,
-		}
-		changed = true
-	}
 	if !changed {
-		return nil
+		return morePages, nil
 	}
-	return v2.AdoptHandedEdits(o, scope, st.ResetEpoch, tokens, summaries, nextHanded)
+	return morePages, v2.AdoptHandedEdits(o, scope, st.ResetEpoch, tokens, summaries, nextHanded)
 }
 
 // commitIncrement advances the slot's source cursor to its target, due again
 // at once when the branch has more past it, and stores the run's final reply
 // as the source branch's episode. A summary-only pass has no source.
-func (s *Service) commitIncrement(ctx context.Context, tx store.Tx, v2 V2Repo, e rundomain.RunEnded, st domain.MemoryState) error {
+func (s *Service) commitIncrement(ctx context.Context, tx store.Tx, v2 V2Repo, e rundomain.RunEnded, st domain.MemoryState, lockedBranch kernel.BranchID) error {
 	target := st.Active
 	if target.Branch == "" || target.ToSeq <= 0 {
 		return nil
 	}
 	var next *time.Time
 	if s.d.Conv != nil {
-		v, err := s.d.Conv.Bind(tx, nil).Branches().WriteView(ctx, target.Branch)
+		v, err := s.d.Conv.Bind(tx, nil).Branches().ReadView(ctx, target.Branch)
 		if err != nil && !isGone(err) {
 			return err
 		}
@@ -546,7 +521,7 @@ func (s *Service) commitIncrement(ctx context.Context, tx store.Tx, v2 V2Repo, e
 	if _, err := v2.AdvanceCursor(e.Owner, st.ScopeID, target.Branch, target.ToSeq, next, st.ResetEpoch); err != nil {
 		return err
 	}
-	if s.d.Conv == nil {
+	if s.d.Conv == nil || lockedBranch != target.Branch {
 		return nil
 	}
 	reply, err := s.finalReplyIn(ctx, tx, e.Owner, e.Branch)
@@ -601,7 +576,7 @@ func (s *Service) ensureCursorIn(ctx context.Context, tx store.Tx, repos Repos, 
 		path     = []kernel.BranchID{b}
 	)
 	if s.d.Conv != nil {
-		v, err := s.d.Conv.Bind(tx, nil).Branches().WriteView(ctx, b)
+		v, err := s.d.Conv.Bind(tx, nil).Branches().ReadView(ctx, b)
 		if isGone(err) {
 			return nil
 		}

@@ -144,12 +144,12 @@ func readMemoryProgress(db store.DB) (memoryProgress, error) {
 }
 
 // A chat long enough to be due at once is extracted by one hidden librarian
-// run on the worker: the run gets the conversation increment and the memory
-// root's file tools (no question tool, the slice reader on top), writes a
-// card with Write straight into cloud space, and its final reply becomes the
-// source branch's episode. The cursor moves to the increment's end, the global
-// summary routes to the card, and the librarian's tree is listed nowhere and
-// deleted after the run.
+// run on the worker: the run gets the minimal pure-pull ReadSession coordinates
+// and the memory root's file tools (no question tool, sessions tools on top),
+// writes a card with Write straight into cloud space, and its final reply
+// becomes the source branch's episode. The cursor moves to the increment's end,
+// the global summary routes to the card, and the librarian's tree is listed
+// nowhere and deleted after the run.
 func TestMemoryLibrarianExtractsOnWorker(t *testing.T) {
 	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		cardPath := "space:/" + memorydomain.CloudRoot + "/" + memorydomain.GlobalCardsPrefix + "indent.md"
@@ -180,10 +180,13 @@ func TestMemoryLibrarianExtractsOnWorker(t *testing.T) {
 			t.Fatalf("upstream requests = %d, want chat + two librarian rounds", len(reqs))
 		}
 		lib := string(reqs[1].Body)
-		for _, want := range []string{"I always indent with tabs.", `"name":"Write"`, `"name":"ListSessions"`, `"name":"ReadSession"`, "memory librarian"} {
+		for _, want := range []string{"ReadSession(", "includeContext: true", `"name":"Write"`, `"name":"ListSessions"`, `"name":"ReadSession"`, "memory librarian"} {
 			if !strings.Contains(lib, want) {
 				t.Fatalf("librarian request lacks %q: %.2000s", want, lib)
 			}
+		}
+		if strings.Contains(lib, "I always indent with tabs.") {
+			t.Fatalf("pure-pull librarian request unexpectedly pushed conversation transcript inline: %.2000s", lib)
 		}
 		if strings.Contains(lib, "AskUserQuestion") || strings.Contains(lib, `"name":"exec_command"`) || strings.Contains(lib, `"name":"Agent"`) || strings.Contains(lib, `"name":"SendMessage"`) {
 			t.Fatalf("librarian request offers a tool a hidden run cannot use: %.2000s", lib)

@@ -154,6 +154,10 @@ func (h *handler) branchMessages(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
+	if err := h.requireVisibleBranch(r.Context(), o, b); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
 	rows := h.encodeRows(r.Context(), o, hist.Rows)
 	var cs *contextStartJSON
 	if hist.ContextStart != 0 {
@@ -246,6 +250,10 @@ func (h *handler) treeMessages(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	if err := h.requireVisibleTree(r.Context(), o, treeID); err != nil {
 		h.writeError(w, r, err)
 		return
 	}

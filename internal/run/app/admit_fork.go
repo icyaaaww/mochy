@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -23,11 +24,26 @@ type forkSite struct {
 
 // fork forks the branch a Fork or Regenerate plan writes and returns the
 // branch it inherits from.
-func (s Stores) fork(ctx context.Context, conv convapp.Repos, p AdmissionPlan) (kernel.BranchID, error) {
+func (s Stores) fork(ctx context.Context, l *actapp.Listing, conv convapp.Repos, p AdmissionPlan) (kernel.BranchID, error) {
 	r := p.Run
 	site, err := siteOf(ctx, conv, r.Owner, p.Tree, p.Target)
 	if err != nil {
 		return "", err
+	}
+	if !RecordProps(ctx, nil, *r).Hidden {
+		v, err := conv.Branches().WriteView(ctx, site.Parent)
+		if err != nil {
+			return "", err
+		}
+		if !v.Deleted {
+			visible, err := l.BranchVisible(ctx, r.Owner, site.Parent)
+			if err != nil {
+				return "", err
+			}
+			if !visible {
+				return "", convdomain.ErrBranchNotFound
+			}
+		}
 	}
 	kind := wire.BranchUser
 	if r.Lineage.Parent != nil {
@@ -144,7 +160,7 @@ func lastUser(ctx context.Context, conv convapp.Reads, owner kernel.OwnerID, tre
 // genesis opens the root of a new tree or forks the branch the run
 // writes; it returns the branch the new one inherits its environment
 // from, empty for a new tree or an existing branch.
-func (s Stores) genesis(ctx context.Context, conv convapp.Repos, p AdmissionPlan) (kernel.BranchID, error) {
+func (s Stores) genesis(ctx context.Context, l *actapp.Listing, conv convapp.Repos, p AdmissionPlan) (kernel.BranchID, error) {
 	r := p.Run
 	switch {
 	case p.Target.Kind == domain.TargetExisting:
@@ -154,7 +170,7 @@ func (s Stores) genesis(ctx context.Context, conv convapp.Repos, p AdmissionPlan
 	case p.Target.Kind == domain.TargetNewTree:
 		return "", convapp.NewOpenRoot().Do(ctx, conv, r.Owner, p.Tree, p.Branch, s.Clock.Now())
 	case p.Target.Forks():
-		return s.fork(ctx, conv, p)
+		return s.fork(ctx, l, conv, p)
 	}
 	return "", fmt.Errorf("%w: target %q", domain.ErrInvalidRun, p.Target.Kind)
 }

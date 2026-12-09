@@ -44,6 +44,17 @@ func (h *handler) cancelBranch(w http.ResponseWriter, r *http.Request) {
 			h.writeError(w, r, domain.ErrRunNotFound)
 			return
 		}
+		if h.branches != nil {
+			ok, err := h.branches.Exists(r.Context(), p.Owner, b)
+			if err != nil {
+				h.writeError(w, r, err)
+				return
+			}
+			if !ok {
+				h.writeError(w, r, domain.ErrRunNotFound)
+				return
+			}
+		}
 	}
 	active, err := h.queries.ActiveOnBranch(r.Context(), p, b)
 	if err != nil {

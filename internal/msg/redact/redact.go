@@ -1,6 +1,5 @@
 // Package redact provides stateless secret redaction for conversation text
-// and tool outputs before they are shared across sessions or passed to
-// background maintenance.
+// and tool outputs before they are shared across sessions.
 package redact
 
 import (

@@ -21,6 +21,9 @@ func (s *Store) SessionEntries(sn store.Snapshot, p app.SessionPage) ([]app.Sess
 	case p.Branch != "":
 		sql += " AND e.branch = ?"
 		args = append(args, string(p.Branch))
+	case p.Tree != "":
+		sql += " AND e.tree = ?"
+		args = append(args, string(p.Tree))
 	case p.Pins:
 		sql += " AND " + pin
 		group := query.Pick(s.db.Engine(), "(body::jsonb ->> 'group')", "(body ->> 'group')")

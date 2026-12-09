@@ -12,6 +12,7 @@ import (
 type SessionPage struct {
 	Owner        kernel.OwnerID
 	Branch       kernel.BranchID
+	Tree         kernel.TreeID
 	Pins, Recent bool
 	OnlyLive     bool
 	Live         []kernel.BranchID
@@ -97,6 +98,19 @@ func (a *BranchAccess) Exists(ctx context.Context, owner kernel.OwnerID, b kerne
 		found = false
 		e, err := a.sessions.Branch(sn, owner, b)
 		found = e != nil
+		return err
+	})
+	return found, err
+}
+
+// TreeExists reports whether tree t has at least one visible session entry
+// owned by owner.
+func (a *BranchAccess) TreeExists(ctx context.Context, owner kernel.OwnerID, t kernel.TreeID) (bool, error) {
+	var found bool
+	err := a.db.Read(ctx, func(_ context.Context, sn store.Snapshot) error {
+		found = false
+		rows, err := a.sessions.page(sn, SessionPage{Owner: owner, Tree: t, Limit: 1})
+		found = len(rows) > 0
 		return err
 	})
 	return found, err

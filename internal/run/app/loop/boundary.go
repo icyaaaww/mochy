@@ -36,7 +36,11 @@ func (a *attempt) boundary(ctx context.Context) (domain.Step, *domain.CompiledPl
 			return domain.Step{}, nil, err
 		}
 		a.mu.Unlock()
-		desiredSnaps, activeTraits := a.selectTools()
+		policy, err := a.resolvePathPolicy(ctx)
+		if err != nil {
+			return domain.Step{}, nil, fmt.Errorf("resolve path policy: %w", err)
+		}
+		desiredSnaps, activeTraits := a.selectTools(policy)
 		a.mu.Lock()
 		a.activeTraits = activeTraits
 		a.mu.Unlock()
@@ -51,7 +55,7 @@ func (a *attempt) boundary(ctx context.Context) (domain.Step, *domain.CompiledPl
 			if len(s.Calls) > 0 {
 				a.sendNow = a.d.batches.begin(a.spec.Exec)
 			}
-			err = a.prepare(ctx, s.Calls, nil)
+			err = a.prepare(ctx, s.Calls, nil, policy)
 		}
 		a.mu.Unlock()
 		switch {
@@ -239,13 +243,11 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 		// cannot wait, as the declared schemas no longer match the tools.
 		res = domain.ReconcileResult{Kind: domain.ReconcileNoop, Folded: folded}
 	default:
-		if !a.spec.Maintenance {
-			names := make([]string, 0, len(desiredSnaps))
-			for _, sn := range desiredSnaps {
-				names = append(names, sn.Name)
-			}
-			recIn.MemoryFragments = a.epochFragments(ctx, a.d.p.CloudSpace != nil, names, recIn.Env)
+		names := make([]string, 0, len(desiredSnaps))
+		for _, sn := range desiredSnaps {
+			names = append(names, sn.Name)
 		}
+		recIn.MemoryFragments = a.epochFragments(ctx, a.d.p.CloudSpace != nil, names, recIn.Env)
 		if a.d.p.Tools != nil {
 			recIn.LookupFallback = a.d.p.Tools.Snapshot
 		}
@@ -259,10 +261,8 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 	if noticeNode, ok := a.checkFileNotices(ctx); ok {
 		extra = append(extra, noticeNode)
 	}
-	if !a.spec.Maintenance {
-		contribNodes := a.boundaryContrib(ctx, res.Folded.ActiveTools(), timeline)
-		extra = append(extra, NodeEntries(contribNodes)...)
-	}
+	contribNodes := a.boundaryContrib(ctx, res.Folded.ActiveTools(), timeline)
+	extra = append(extra, NodeEntries(contribNodes)...)
 
 	if len(extra) > 0 || len(res.NewSnapshots) > 0 {
 		a.mu.Lock()

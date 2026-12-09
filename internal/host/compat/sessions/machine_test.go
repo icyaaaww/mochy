@@ -1,11 +1,14 @@
 package sessions
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"testing"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
 	"github.com/mochyai/mochy/internal/host/compat/kit"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 // GET /machine answers as the old route: 200 {"machine_id"} of the mounted
@@ -84,5 +87,33 @@ func TestSetMountedMachine(t *testing.T) {
 	w.mountErr = errors.New("db down")
 	if code := w.do(http.MethodPut, "/v1/sessions/b1/machine", `{"machine_id":"m1"}`, &body); code != 500 {
 		t.Fatalf("store down = %d %v", code, body)
+	}
+}
+
+type fakeSessionReadDB struct{ store.DB }
+
+func (fakeSessionReadDB) Read(ctx context.Context, fn func(context.Context, store.Snapshot) error) error {
+	return fn(ctx, nil)
+}
+
+func TestHiddenBranchMachineForbidden(t *testing.T) {
+	w := newWorld(t)
+	// Only b1 is visible in activity_entries; b2 is owned by the caller but hidden.
+	w.branches = actapp.NewBranchAccess(fakeSessionReadDB{}, actapp.NewGetSessions(func(_ store.Snapshot, q actapp.SessionPage) ([]actapp.SessionEntry, error) {
+		if q.Branch == "b1" {
+			return []actapp.SessionEntry{{Tree: "t1", Branch: "b1"}}, nil
+		}
+		return nil, nil
+	}))
+	w.mounted["b2"] = "m1"
+	var body map[string]string
+	if code := w.do(http.MethodGet, "/v1/sessions/b1/machine", "", &body); code != 200 {
+		t.Fatalf("visible GET machine = %d %v, want 200", code, body)
+	}
+	if code := w.do(http.MethodGet, "/v1/sessions/b2/machine", "", &body); code != 403 {
+		t.Fatalf("hidden GET machine = %d %v, want 403", code, body)
+	}
+	if code := w.do(http.MethodPut, "/v1/sessions/b2/machine", `{"machine_id":"m1"}`, &body); code != 403 {
+		t.Fatalf("hidden PUT machine = %d %v, want 403", code, body)
 	}
 }

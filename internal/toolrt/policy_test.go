@@ -1,10 +1,7 @@
 package toolrt_test
 
 import (
-	"context"
 	"errors"
-	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -113,32 +110,17 @@ func TestPathPolicyAllowOnlyWorldJail(t *testing.T) {
 	}
 }
 
-func TestPathPolicyWriteCheckHook(t *testing.T) {
-	denySummaries := func(space toolrt.PathSpace, root string) func(context.Context, toolrt.PathSpace, string, []byte) error {
-		return func(_ context.Context, sp toolrt.PathSpace, target string, data []byte) error {
-			if sp != space {
-				return nil
-			}
-			rel, ok := toolrt.RelUnderRoot(sp, target, root)
-			if !ok {
-				return nil
-			}
-			low := strings.ToLower(rel)
-			if low == "global/summary.md" || (strings.HasPrefix(low, "sections/") && strings.HasSuffix(low, "/summary.md")) {
-				return fmt.Errorf("%w: %q is read-only", toolrt.ErrPathDenied, target)
-			}
-			if data != nil && strings.Contains(string(data), "INVALID") {
-				return fmt.Errorf("%w: invalid payload", toolrt.ErrPathDenied)
-			}
-			return nil
-		}
+func TestPathPolicyDenyWriteWildcardAndFoldCase(t *testing.T) {
+	cloudDeny := []toolrt.PathRule{
+		{Space: toolrt.PathSpaceCloud, Prefix: ".agents/memories/global/summary.md", FoldCase: true},
+		{Space: toolrt.PathSpaceCloud, Prefix: ".agents/memories/_global/summary.md", FoldCase: true},
+		{Space: toolrt.PathSpaceCloud, Prefix: ".agents/memories/sections/*/summary.md", FoldCase: true},
 	}
-
 	cloudPolicy := toolrt.AllowOnlyPaths(toolrt.PathRule{
 		Space:  toolrt.PathSpaceCloud,
 		Prefix: ".agents/memories",
 	})
-	cloudPolicy.WriteCheck = denySummaries(toolrt.PathSpaceCloud, ".agents/memories")
+	cloudPolicy.DenyWrite = cloudDeny
 
 	// Reading summaries stays allowed; writing summaries is denied; writing cards stays allowed.
 	for _, readOK := range []string{
@@ -155,7 +137,10 @@ func TestPathPolicyWriteCheckHook(t *testing.T) {
 		"/.agents/memories/global/summary.md",
 		".agents/memories/global/Summary.md",
 		".agents/memories/GLOBAL/SUMMARY.MD",
+		".agents/memories/_global/summary.md",
 		".agents/memories/sections/work/summary.md",
+		".agents/memories/sections/new/summary.md",
+		".agents/memories/sections/global/summary.md",
 		".agents/memories/sections/Work/Summary.MD",
 		".agents/memories/sections/proj/../work/summary.md",
 	} {
@@ -166,23 +151,23 @@ func TestPathPolicyWriteCheckHook(t *testing.T) {
 	for _, writeOK := range []string{
 		".agents/memories/global/cards/a.md",
 		".agents/memories/sections/work/cards/b.md",
+		".agents/memories/sections/work/cards/summary.md",
+		".agents/memories/sections/summary.md",
 	} {
 		if err := cloudPolicy.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, writeOK); err != nil {
 			t.Errorf("cloud write %q denied: %v", writeOK, err)
 		}
-	}
-	if err := cloudPolicy.CheckWrite(t.Context(), toolrt.PathSpaceCloud, ".agents/memories/global/cards/a.md", []byte("INVALID")); !errors.Is(err, toolrt.ErrPathDenied) {
-		t.Errorf("CheckWrite invalid payload err=%v, want ErrPathDenied", err)
-	}
-	if err := cloudPolicy.CheckWrite(t.Context(), toolrt.PathSpaceCloud, ".agents/memories/global/cards/a.md", []byte("valid")); err != nil {
-		t.Errorf("CheckWrite valid payload err=%v, want nil", err)
 	}
 
 	worldPolicy := toolrt.AllowOnlyPaths(toolrt.PathRule{
 		Space:  toolrt.PathSpaceWorld,
 		Prefix: "/srv/data/memories",
 	})
-	worldPolicy.WriteCheck = denySummaries(toolrt.PathSpaceWorld, "/srv/data/memories")
+	worldPolicy.DenyWrite = []toolrt.PathRule{
+		{Space: toolrt.PathSpaceWorld, Prefix: "/srv/data/memories/global/summary.md", FoldCase: true},
+		{Space: toolrt.PathSpaceWorld, Prefix: "/srv/data/memories/_global/summary.md", FoldCase: true},
+		{Space: toolrt.PathSpaceWorld, Prefix: "/srv/data/memories/sections/*/summary.md", FoldCase: true},
+	}
 	if err := worldPolicy.Check(toolrt.PathSpaceWorld, toolrt.PathRead, "/srv/data/memories/global/summary.md"); err != nil {
 		t.Errorf("world summary read denied: %v", err)
 	}
@@ -191,6 +176,7 @@ func TestPathPolicyWriteCheckHook(t *testing.T) {
 		"/srv/data/memories/global/Summary.md",
 		"/srv/data/memories/Global/SUMMARY.md",
 		"/srv/data/memories/sections/ops/summary.md",
+		"/srv/data/memories/sections/new/summary.md",
 		"/srv/data/memories/sections/ops/Summary.md",
 	} {
 		if err := worldPolicy.Check(toolrt.PathSpaceWorld, toolrt.PathWrite, writeDeny); !errors.Is(err, toolrt.ErrPathDenied) {
@@ -201,12 +187,58 @@ func TestPathPolicyWriteCheckHook(t *testing.T) {
 		t.Errorf("world card write denied: %v", err)
 	}
 
-	// WriteCheck-only policy (empty AllowOnly) permits all reads and checks writes.
-	writeOnly := &toolrt.PathPolicy{WriteCheck: denySummaries(toolrt.PathSpaceCloud, ".agents/memories")}
-	if err := writeOnly.Check(toolrt.PathSpaceCloud, toolrt.PathRead, "anything/anywhere.txt"); err != nil {
-		t.Errorf("write-only policy denied read: %v", err)
+	// DenyWrite-only policy (empty AllowOnly) permits all reads and non-matching writes.
+	denyOnly := &toolrt.PathPolicy{DenyWrite: cloudDeny}
+	if err := denyOnly.Check(toolrt.PathSpaceCloud, toolrt.PathRead, "anything/anywhere.txt"); err != nil {
+		t.Errorf("deny-only policy denied read: %v", err)
 	}
-	if err := writeOnly.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/global/summary.md"); !errors.Is(err, toolrt.ErrPathDenied) {
-		t.Errorf("write-only policy write err=%v, want ErrPathDenied", err)
+	if err := denyOnly.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, "notes/free.md"); err != nil {
+		t.Errorf("deny-only policy denied unrelated write: %v", err)
+	}
+	if err := denyOnly.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/global/summary.md"); !errors.Is(err, toolrt.ErrPathDenied) {
+		t.Errorf("deny-only policy write err=%v, want ErrPathDenied", err)
+	}
+	// Valid cloud paths containing literal backslashes outside denied roots must remain allowed.
+	if err := denyOnly.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, `notes/literal\backslash.txt`); err != nil {
+		t.Errorf("deny-only policy rejected valid cloud path with literal backslash: %v", err)
+	}
+	// FoldCase uses Unicode simple case folding (e.g. Kelvin sign '\u212a' folds
+	// to 'k', and long s '\u017f' folds to 's' which strings.ToLower misses).
+	unicodeDeny := &toolrt.PathPolicy{
+		DenyWrite: []toolrt.PathRule{
+			{Space: toolrt.PathSpaceCloud, Prefix: "dir/kelvin.md", FoldCase: true},
+			{Space: toolrt.PathSpaceCloud, Prefix: "dir/summary.md", FoldCase: true},
+		},
+	}
+	if err := unicodeDeny.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, "dir/\u212aelvin.md"); !errors.Is(err, toolrt.ErrPathDenied) {
+		t.Errorf("FoldCase failed to match Kelvin sign target: err=%v", err)
+	}
+	if err := unicodeDeny.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, "dir/\u017fummary.md"); !errors.Is(err, toolrt.ErrPathDenied) {
+		t.Errorf("FoldCase failed to match long-s Unicode fold target: err=%v", err)
+	}
+}
+
+func TestPathPolicyAllowsSpace(t *testing.T) {
+	var nilPolicy *toolrt.PathPolicy
+	if !nilPolicy.AllowsSpace(toolrt.PathSpaceWorld) || !nilPolicy.AllowsSpace(toolrt.PathSpaceCloud) {
+		t.Fatal("nil policy must allow all spaces")
+	}
+	denyOnly := &toolrt.PathPolicy{DenyWrite: []toolrt.PathRule{{Space: toolrt.PathSpaceCloud, Prefix: "a/b"}}}
+	if !denyOnly.AllowsSpace(toolrt.PathSpaceWorld) || !denyOnly.AllowsSpace(toolrt.PathSpaceCloud) {
+		t.Fatal("policy without AllowOnly must allow all spaces")
+	}
+	cloudOnly := toolrt.AllowOnlyPaths(toolrt.PathRule{Space: toolrt.PathSpaceCloud, Prefix: ".agents/memories"})
+	if cloudOnly.AllowsSpace(toolrt.PathSpaceWorld) {
+		t.Fatal("cloud-only jail must not allow world space")
+	}
+	if !cloudOnly.AllowsSpace(toolrt.PathSpaceCloud) {
+		t.Fatal("cloud-only jail must allow cloud space")
+	}
+	worldOnly := toolrt.AllowOnlyPaths(toolrt.PathRule{Space: toolrt.PathSpaceWorld, Prefix: "/data/memories"})
+	if !worldOnly.AllowsSpace(toolrt.PathSpaceWorld) {
+		t.Fatal("world-only jail must allow world space")
+	}
+	if worldOnly.AllowsSpace(toolrt.PathSpaceCloud) {
+		t.Fatal("world-only jail must not allow cloud space")
 	}
 }

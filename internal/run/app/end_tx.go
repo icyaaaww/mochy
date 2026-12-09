@@ -3,9 +3,11 @@ package app
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
+	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 
 	execapp "github.com/mochyai/mochy/internal/execution/app"
@@ -155,15 +157,30 @@ func (s Stores) endIn(ctx context.Context, l *actapp.Listing, p RunEndPlan) erro
 			return err
 		}
 	}
-	ev := domain.RunEnded{
-		Run:       r.ID,
-		Owner:     r.Owner,
-		Branch:    r.Branch,
-		Kind:      r.Kind,
-		Succeeded: o.Status == execdomain.Completed,
+	var (
+		cfg              agentdomain.RunConfig
+		configUnreadable bool
+	)
+	if len(r.Config.Body) > 0 {
+		if c, err := agentapp.DecodeRunConfig(r.Config.Body); err != nil {
+			slog.ErrorContext(ctx, "run: decode config snapshot on run end; continuing with conservative props",
+				"run", r.ID, "kind", r.Kind, "err", err)
+			configUnreadable = true
+		} else {
+			cfg = c
+		}
 	}
-	if c, err := agentapp.DecodeRunConfig(r.Config.Body); err == nil {
-		ev.Model = string(c.Model)
+	props := domain.RunProps(r.Kind, cfg)
+	ev := domain.RunEnded{
+		Run:              r.ID,
+		Owner:            r.Owner,
+		Branch:           r.Branch,
+		Kind:             r.Kind,
+		Model:            string(cfg.Model),
+		Succeeded:        o.Status == execdomain.Completed,
+		Hidden:           props.Hidden,
+		Source:           props.Source,
+		ConfigUnreadable: configUnreadable,
 	}
 	return s.ranEnded(ctx, tx, ev)
 }

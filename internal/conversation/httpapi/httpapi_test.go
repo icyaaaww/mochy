@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,12 +10,14 @@ import (
 	"strings"
 	"testing"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
 	"github.com/mochyai/mochy/internal/conversation/app"
 	"github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/logicalclock"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 func serve(f *fake, as kernel.OwnerID, method, target, body string) *httptest.ResponseRecorder {
@@ -375,5 +378,85 @@ func TestHistoryNativeContextEntriesJSON(t *testing.T) {
 	}
 	if gotMix.InstructionsHash != wire.InstructionsHash("") {
 		t.Fatalf("mixed empty instructions_hash = %q, want %q", gotMix.InstructionsHash, wire.InstructionsHash(""))
+	}
+}
+
+type fakeReadDB struct{ store.DB }
+
+func (fakeReadDB) Read(ctx context.Context, fn func(context.Context, store.Snapshot) error) error {
+	return fn(ctx, nil)
+}
+
+// TestHiddenBranchReadEndpointsReturn404 verifies that all 5 conversation
+// read endpoints refuse hidden branches/trees (absent from activity_entries)
+// with 404 while keeping visible branches readable.
+func TestHiddenBranchReadEndpointsReturn404(t *testing.T) {
+	f := newFake()
+	genR, _ := domain.NewRootLog("o", "t", "r")
+	genC, _ := domain.NewRootLog("o", "t", "c")
+	rawR, err := wire.Encode(genR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawC, err := wire.Encode(genC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.logs = map[kernel.BranchID][]wire.RawEntry{"r": {rawR}, "c": {rawC}}
+	// Add a separate hidden tree ("ht"/"hb") with no activity_entries row.
+	_, hv := domain.NewRootLog("o", "ht", "hb")
+	f.trees["ht"] = domain.NewTree("ht", "o", "hb", t0)
+	f.views["hb"] = hv
+	f.metas["hb"] = domain.MetaSnapshot{Branch: "hb", Kind: "user"}
+	// Visible tree ("t", root "r") has an activity row; hidden tree ("ht") does not.
+	entries := func(_ store.Snapshot, q actapp.SessionPage) ([]actapp.SessionEntry, error) {
+		if q.Owner != "o" {
+			return nil, nil
+		}
+		if q.Branch != "" && q.Branch != "r" && q.Branch != "c" {
+			return nil, nil
+		}
+		if q.Tree != "" && q.Tree != "t" {
+			return nil, nil
+		}
+		return []actapp.SessionEntry{{Tree: "t", Branch: "r"}}, nil
+	}
+	access := actapp.NewBranchAccess(fakeReadDB{}, actapp.NewGetSessions(entries))
+	d := f.deps(logicalclock.New(t0))
+	h := http.NewServeMux()
+	Register(h, app.NewService(d.Bind, f), d, Config{Branches: access})
+
+	do := func(method, target, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		req = req.WithContext(identity.WithPrincipal(req.Context(), kernel.Principal{Owner: "o"}))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Visible branch/tree succeeds.
+	for _, tc := range []struct{ method, path, body string }{
+		{"GET", "/branches/r/messages", ""},
+		{"GET", "/trees/t/messages", ""},
+		{"GET", "/branches/r/history?limit=10", ""},
+		{"GET", "/trees/t/map", ""},
+		{"POST", "/branches/r/attachments/resolve", `{"refs":["attachment:/n1/0"]}`},
+	} {
+		if rec := do(tc.method, tc.path, tc.body); rec.Code != http.StatusOK {
+			t.Fatalf("visible %s %s = %d, want 200 (body=%s)", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Hidden branch/tree returns 404 on every read endpoint.
+	for _, tc := range []struct{ method, path, body string }{
+		{"GET", "/branches/hb/messages", ""},
+		{"GET", "/trees/ht/messages", ""},
+		{"GET", "/branches/hb/history?limit=10", ""},
+		{"GET", "/trees/ht/map", ""},
+		{"POST", "/branches/hb/attachments/resolve", `{"refs":["attachment:/n1/0"]}`},
+	} {
+		if rec := do(tc.method, tc.path, tc.body); rec.Code != http.StatusNotFound {
+			t.Fatalf("hidden %s %s = %d, want 404 (body=%s)", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
 	}
 }

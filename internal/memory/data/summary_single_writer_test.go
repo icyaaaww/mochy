@@ -19,7 +19,6 @@ import (
 	memorydata "github.com/mochyai/mochy/internal/memory/data"
 	"github.com/mochyai/mochy/internal/memory/domain"
 	memoryworker "github.com/mochyai/mochy/internal/memory/worker"
-	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/sqlite"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -238,8 +237,8 @@ func TestHandedEditAdoptedOnlyOnSuccess(t *testing.T) {
 			t.Fatalf("initial absorb = (%q, %+v)", diffs, handed)
 		}
 
-		// Case 1: Librarian fails -> RunID cleared (progress entry preserved),
-		// baseline unchanged, next absorb re-detects!
+		// Case 1: Librarian fails -> single-page handed entry cleared (0 confirmed
+		// bytes), baseline unchanged, next absorb re-detects!
 		runFail := fenceRun("fail")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
 			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, runFail, domain.ActiveTarget{}, handed, nil, 0)
@@ -247,20 +246,15 @@ func TestHandedEditAdoptedOnlyOnSuccess(t *testing.T) {
 		})
 		must(t, "failed run end", fenceEnd(f, fenceLibrarian(f, runFail, false)))
 		stFail := f.state()
-		hFail, okFail := stFail.HandedEdits[domain.GlobalSummaryRelPath]
-		wantH := handed[domain.GlobalSummaryRelPath]
-		if !okFail || hFail.RunID != "" || hFail.Adopted ||
-			hFail.BaseToken != wantH.BaseToken || hFail.ObservedToken != wantH.ObservedToken ||
-			hFail.ObservedText != wantH.ObservedText || hFail.DeliveredBytes != wantH.DeliveredBytes ||
-			hFail.TotalBytes != wantH.TotalBytes || stFail.LastGeneratedSummaries[domain.GlobalSummaryRelPath] != base {
+		if len(stFail.HandedEdits) != 0 || stFail.LastGeneratedSummaries[domain.GlobalSummaryRelPath] != base {
 			t.Fatalf("after failed run: handed=%+v baseline=%q", stFail.HandedEdits, stFail.LastGeneratedSummaries[domain.GlobalSummaryRelPath])
 		}
 		if again := editAbsorb(f); len(again) != 1 || again[0] != diffs[0] {
 			t.Fatalf("after failed run, absorb = %q, want same diff", again)
 		}
 
-		// Case 2: Dead-slot release -> RunID cleared (progress entry preserved),
-		// baseline unchanged, next absorb re-detects!
+		// Case 2: Dead-slot release -> single-page handed entry cleared (0 confirmed
+		// bytes), baseline unchanged, next absorb re-detects!
 		runDead := fenceRun("dead")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
 			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, runDead, domain.ActiveTarget{}, handed, nil, 0)
@@ -271,11 +265,7 @@ func TestHandedEditAdoptedOnlyOnSuccess(t *testing.T) {
 			return err
 		})
 		stDead := f.state()
-		hDead, okDead := stDead.HandedEdits[domain.GlobalSummaryRelPath]
-		if !okDead || hDead.RunID != "" || hDead.Adopted ||
-			hDead.BaseToken != wantH.BaseToken || hDead.ObservedToken != wantH.ObservedToken ||
-			hDead.ObservedText != wantH.ObservedText || hDead.DeliveredBytes != wantH.DeliveredBytes ||
-			hDead.TotalBytes != wantH.TotalBytes || stDead.LastGeneratedSummaries[domain.GlobalSummaryRelPath] != base {
+		if len(stDead.HandedEdits) != 0 || stDead.LastGeneratedSummaries[domain.GlobalSummaryRelPath] != base {
 			t.Fatalf("after dead-slot release: handed=%+v baseline=%q", stDead.HandedEdits, stDead.LastGeneratedSummaries[domain.GlobalSummaryRelPath])
 		}
 		if again := editAbsorb(f); len(again) != 1 || again[0] != diffs[0] {
@@ -639,8 +629,10 @@ func TestLocalPrepareWriteRetryIdempotencyAndCrashSelfHeal(t *testing.T) {
 	})
 }
 
-// Whole-file manual-edit budget leaves overflowing sections unhanded for the
-// next pass so nothing is truncated and lost on adoption.
+// Per-run manual-edit byte budget (MaxManualDiffPageBytes = 24,000 B) delivers
+// s1 whole in pass 1 while queuing overflowing s2 un-delivered (DeliveredBytes=0,
+// Complete=false) so s2 is never adopted prematurely, Refresh preserves s2, and
+// pass 2 delivers & adopts s2 whole immediately.
 func TestManualEditWholeFileBudgetLeavesOverflowUnhanded(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
@@ -661,40 +653,38 @@ func TestManualEditWholeFileBudgetLeavesOverflowUnhanded(t *testing.T) {
 		f.putFile(s2Path, []byte(bigNote+editSummary(f, s2Path)))
 
 		diffs, handed := editAbsorbWithHanded(f)
-		if len(diffs) != 1 || len(handed) != 1 {
-			t.Fatalf("expected 1 whole-file diff fitting budget, got %d diffs and %d handed", len(diffs), len(handed))
+		if len(diffs) != 1 {
+			t.Fatalf("expected 1 prompt diff fitting 24KB budget, got %d diffs", len(diffs))
 		}
-		if _, ok := handed[s1Path]; !ok {
-			t.Fatalf("expected s1 handed first, got %+v", handed)
+		if h1, ok := handed[s1Path]; !ok || !h1.Complete() {
+			t.Fatalf("expected s1 handed complete in pass 1, got %+v", handed)
 		}
 		if _, ok := handed[s2Path]; ok {
-			t.Fatalf("overflowing s2 must NOT enter handed: %+v", handed)
+			t.Fatalf("overflowing s2 must NOT be placed in handed, got %+v", handed[s2Path])
 		}
 
-		// After pass 1 adopts s1, Refresh preserves s2 and next Absorb hands s2 whole.
+		// After pass 1 adopts s1, Refresh preserves s2 and next Absorb delivers s2 whole.
 		editCompleteHandedPass(f, handed)
 		diffs2, handed2 := editAbsorbWithHanded(f)
 		if len(diffs2) != 1 || len(handed2) != 1 {
 			t.Fatalf("pass 2 expected s2 diff, got %d diffs and %d handed", len(diffs2), len(handed2))
 		}
-		if _, ok := handed2[s2Path]; !ok {
-			t.Fatalf("pass 2 expected s2 handed, got %+v", handed2)
+		if h2, ok := handed2[s2Path]; !ok || !h2.Complete() {
+			t.Fatalf("pass 2 expected s2 handed complete, got %+v", handed2)
 		}
 		editCompleteHandedPass(f, handed2)
 
-		// Also verify the NormalSliceTokens (12,000 tokens) cap independently of
-		// MaxManualDiffPageBytes (24,000 B): two sections with 2-byte non-ASCII
-		// runes each ~10KB bytes (~7,500 tokens) fit under 24KB combined (~20KB)
-		// yet exceed 12,000 tokens combined (~15,000), so only s1 is handed first!
-		nonASCIINote := strings.Repeat("é", 5000) + "\n" // 10,000 bytes, ~7,500 tokens
+		// Multi-byte UTF-8 sections exceeding 24,000 B combined (~15KB each) also
+		// queue s2 cleanly without truncating or corrupting UTF-8 runes.
+		nonASCIINote := strings.Repeat("é", 7500) + "\n" // 15,000 bytes each
 		f.putFile(s1Path, []byte(nonASCIINote+editSummary(f, s1Path)))
 		f.putFile(s2Path, []byte(nonASCIINote+editSummary(f, s2Path)))
-		tokDiffs, tokHanded := editAbsorbWithHanded(f)
-		if len(tokDiffs) != 1 || len(tokHanded) != 1 {
-			t.Fatalf("token-budget overflow: expected 1 handed, got %d diffs / %+v", len(tokDiffs), tokHanded)
+		mbDiffs, mbHanded := editAbsorbWithHanded(f)
+		if len(mbDiffs) != 1 || !mbHanded[s1Path].Complete() {
+			t.Fatalf("multi-byte overflow: expected s1 complete, got %d diffs / %+v", len(mbDiffs), mbHanded)
 		}
-		if _, ok := tokHanded[s1Path]; !ok {
-			t.Fatalf("token-budget expected s1 handed first, got %+v", tokHanded)
+		if _, ok := mbHanded[s2Path]; ok {
+			t.Fatalf("multi-byte overflow: overflowing s2 must NOT be in handed, got %+v", mbHanded[s2Path])
 		}
 	})
 }
@@ -726,9 +716,7 @@ func TestMaintenancePolicyDeniesSummaryWrites(t *testing.T) {
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		// Cloud deployment form.
 		fc := newFx(t, db)
-		polCloud, err := fc.svc.ResolvePathPolicy(fc.ctx(), toolrt.PathPolicyReq{
-			Owner: fc.owner, Run: "r1", RunKind: string(rundomain.KindMemoryMaintenance),
-		})
+		polCloud, err := fc.svc.ResolvePathPolicy(fc.ctx(), maintPolicyReq(fc.owner, "", "r1"))
 		must(t, "cloud policy", err)
 		for _, p := range []string{".agents/memories/global/summary.md", ".agents/memories/sections/work/summary.md"} {
 			if err := polCloud.Check(toolrt.PathSpaceCloud, toolrt.PathRead, p); err != nil {
@@ -747,9 +735,7 @@ func TestMaintenancePolicyDeniesSummaryWrites(t *testing.T) {
 		local, err := memorydata.NewLocal(root)
 		must(t, "NewLocal", err)
 		fl := newFxWith(t, db, func(d app.Deps) app.Deps { d.Cloud = local; return d })
-		polWorld, err := fl.svc.ResolvePathPolicy(fl.ctx(), toolrt.PathPolicyReq{
-			Owner: fl.owner, Run: "r2", RunKind: string(rundomain.KindMemoryMaintenance),
-		})
+		polWorld, err := fl.svc.ResolvePathPolicy(fl.ctx(), maintPolicyReq(fl.owner, "", "r2"))
 		must(t, "world policy", err)
 		for _, rel := range []string{"global/summary.md", "sections/work/summary.md"} {
 			full := filepath.Join(root, rel)
@@ -1004,9 +990,7 @@ func runAuthorshipTrace(t *testing.T, ops []byte, shaTokens bool) {
 		case 3: // Active run succeeds.
 			if activeRun != "" {
 				if err := db.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-					return svc.OnRunEnded(ctx, tx, rundomain.RunEnded{
-						Run: activeRun, Owner: owner, Branch: "b-lib", Kind: rundomain.KindMemoryMaintenance, Succeeded: true,
-					})
+					return svc.OnRunEnded(ctx, tx, maintEnded(owner, "b-lib", activeRun, "", true))
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -1020,9 +1004,7 @@ func runAuthorshipTrace(t *testing.T, ops []byte, shaTokens bool) {
 		case 4: // Active run fails (handed must NOT be adopted).
 			if activeRun != "" {
 				if err := db.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-					return svc.OnRunEnded(ctx, tx, rundomain.RunEnded{
-						Run: activeRun, Owner: owner, Branch: "b-lib", Kind: rundomain.KindMemoryMaintenance, Succeeded: false,
-					})
+					return svc.OnRunEnded(ctx, tx, maintEnded(owner, "b-lib", activeRun, "", false))
 				}); err != nil {
 					t.Fatal(err)
 				}

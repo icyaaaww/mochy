@@ -13,20 +13,19 @@ import (
 
 // Token-first budget ceilings (with line caps as readability guardrails).
 const (
-	EpochMaxTokens      = 4000
-	EpochMaxLines       = 200
-	SummaryMaxTokens    = 2000
-	SummaryMaxLines     = 100
-	SectionsListMaxToks = 300
-	PreRecallMaxTokens  = 400
-	PreRecallMaxHits    = 5
-	EpisodeMaxTokens    = 800
+	EpochMaxTokens               = 5200
+	EpochMaxLines                = 200
+	SummaryMaxTokens             = 3200
+	SummaryMaxLines              = 100
+	MaxRenderedCardSummaryTokens = 110
+	MaxRenderedCardTitleTokens   = 32
+	SectionsListMaxToks          = 300
+	EpisodeMaxTokens             = 800
 
 	ActiveCardsHeading       = "## Active Cards"
 	AvailableSectionsHeading = "## Available Sections"
-	PreRecallOpenTag         = "<memory_recall>"
-	PreRecallCloseTag        = "</memory_recall>"
 
+	maxPinnedSlots   = 8
 	recentCardWindow = 7 * 24 * time.Hour
 	recentCardSlots  = 2
 	decayHalfLifeDay = 14.0
@@ -171,6 +170,14 @@ func SelectActiveCards(cards []CardEntry, stats map[string]CardStats, now time.T
 		return cmp.Or(strings.Compare(a.entry.Card.ID, b.entry.Card.ID), strings.Compare(a.entry.RelPath, b.entry.RelPath))
 	}
 	slices.SortFunc(pinnedList, cmpScored)
+	if len(pinnedList) > maxPinnedSlots {
+		// Guardrail: at most maxPinnedSlots cards occupy the guaranteed pinned
+		// zone so excessive pinning cannot starve active/recent rotation.
+		// Overflow pinned cards compete fairly by heat * time_decay in the
+		// remaining pool alongside non-pinned cards.
+		rest = append(rest, pinnedList[maxPinnedSlots:]...)
+		pinnedList = pinnedList[:maxPinnedSlots]
+	}
 	slices.SortFunc(rest, cmpScored)
 
 	out := make([]CardEntry, 0, min(maxCards, len(pinnedList)+len(rest)))
@@ -293,24 +300,60 @@ func RenderSummary(activeCards []CardEntry, maxTokens, maxLines int) string {
 	return b.String()
 }
 
+var cardTitleEscaper = strings.NewReplacer(`\`, `\\`, `[`, `\[`, `]`, `\]`)
+
 func formatActiveCardLine(c CardEntry) string {
-	title := strings.TrimSpace(c.Card.Title)
+	title := collapseSingleLine(c.Card.Title)
 	if title == "" {
 		title = c.RelPath
 	}
-	sum := strings.TrimSpace(c.Card.Summary)
+	title = truncateToTokensWithEllipsis(title, MaxRenderedCardTitleTokens)
+	title = cardTitleEscaper.Replace(title)
+	sum := collapseSingleLine(c.Card.Summary)
+	sum = truncateToTokensWithEllipsis(sum, MaxRenderedCardSummaryTokens)
 	if sum == "" {
 		return fmt.Sprintf("- [%s](%s)", title, c.RelPath)
 	}
 	return fmt.Sprintf("- [%s](%s) — %s", title, c.RelPath, sum)
 }
 
+func collapseSingleLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// truncateToTokensWithEllipsis truncates s on UTF-8 rune boundaries so that
+// the returned string (including the trailing "…" when truncated) fits within
+// maxTokens estimated tokens.
+func truncateToTokensWithEllipsis(s string, maxTokens int) string {
+	if s == "" || maxTokens <= 0 || EstimateTokens(s) <= maxTokens {
+		return s
+	}
+	const ellipsis = "…"
+	runes := []rune(s)
+	lo, hi := 0, len(runes)
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		cand := strings.TrimRightFunc(string(runes[:mid]), unicode.IsSpace) + ellipsis
+		if EstimateTokens(cand) <= maxTokens {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	if lo == 0 {
+		return ellipsis
+	}
+	return strings.TrimRightFunc(string(runes[:lo]), unicode.IsSpace) + ellipsis
+}
+
 // AssembleEpochSummary deterministically combines the global summary, the
 // summaries of the sections named in pinned, the dynamically built
-// Available Sections (<= 300 tokens) and the access guide under the global
-// Epoch cap (<= 4,000 tokens and <= 200 lines). A pinned section whose
-// summary made it in is not listed among the available ones; one without a
-// summary, or left with no room for a line of it, stays listed.
+// Available Sections (<= 300 tokens, trimmed further if needed so tailText
+// stays <= 800 tokens even with very long host root paths) and the access
+// guide under the global Epoch cap (<= 5,200 tokens and <= 200 lines). A
+// pinned section whose summary made it in is not listed among the available
+// ones; one without a summary, or left with no room for a line of it, stays
+// listed.
 //
 // withMap is whether the run can open the files the list names: without it,
 // no list is shown; with it and no section at all, the list says so.
@@ -322,8 +365,14 @@ func AssembleEpochSummary(globalSummary string, sections []SectionInfo, pinned [
 	// the rest. Spending is counted as the final cap counts it, line by line,
 	// blank separators included, and the list rendered at the end stays
 	// within the room measured for it, so the cap never reaches the tail.
-	full := sectionMap(sections, sections, withMap, SectionsListMaxToks, EpochMaxLines)
-	tailText := joinBlocks(full, strings.TrimSpace(rootGuide))
+	const tailMaxTokens = 800
+	trimmedGuide := strings.TrimSpace(rootGuide)
+	mapBudget := SectionsListMaxToks
+	if trimmedGuide != "" {
+		mapBudget = min(SectionsListMaxToks, max(tailMaxTokens-lineTokens(trimmedGuide), 0))
+	}
+	full := sectionMap(sections, sections, withMap, mapBudget, EpochMaxLines)
+	tailText := joinBlocks(full, trimmedGuide)
 	tokens, lines := EpochMaxTokens-lineTokens(tailText), EpochMaxLines-countLines(tailText)
 	if tailText != "" {
 		lines--
@@ -347,7 +396,7 @@ func AssembleEpochSummary(globalSummary string, sections []SectionInfo, pinned [
 		blocks = append(blocks, texts[name])
 	}
 	list := sectionMap(sections, listed, withMap, lineTokens(full), countLines(full))
-	if tail := joinBlocks(list, strings.TrimSpace(rootGuide)); tail != "" {
+	if tail := joinBlocks(list, trimmedGuide); tail != "" {
 		blocks = append(blocks, tail)
 	}
 	if len(blocks) == 0 {
@@ -414,10 +463,14 @@ const NoSectionsLine = "No sections yet; background maintenance creates them as 
 // a line saying so.
 func sectionMap(all, listed []SectionInfo, withMap bool, maxTokens, maxLines int) string {
 	switch {
-	case !withMap:
+	case !withMap || maxTokens <= 0 || maxLines <= 0:
 		return ""
 	case len(all) == 0:
-		return AvailableSectionsHeading + "\n" + NoSectionsLine
+		empty := AvailableSectionsHeading + "\n" + NoSectionsLine
+		if lineTokens(empty) > maxTokens || countLines(empty) > maxLines {
+			return ""
+		}
+		return empty
 	}
 	return renderAvailableSections(listed, maxTokens, maxLines)
 }
@@ -451,75 +504,6 @@ func renderAvailableSections(sections []SectionInfo, maxTokens, maxLines int) st
 		return ""
 	}
 	return strings.Join(out, "\n")
-}
-
-// FormatPreRecall formats up to PreRecallMaxHits vector pre-recall hits as a
-// compact <memory_recall> block bounded to maxTokens (default 400).
-func FormatPreRecall(hits []CardEntry, maxTokens int) string {
-	if len(hits) == 0 {
-		return ""
-	}
-	if maxTokens <= 0 {
-		maxTokens = PreRecallMaxTokens
-	}
-	var b strings.Builder
-	b.WriteString(PreRecallOpenTag)
-	b.WriteByte('\n')
-	toks := EstimateTokens(PreRecallOpenTag + "\n" + PreRecallCloseTag)
-	added := 0
-	for _, h := range hits {
-		if added >= PreRecallMaxHits {
-			break
-		}
-		sum := strings.TrimSpace(h.Card.Summary)
-		if sum == "" {
-			sum = strings.TrimSpace(h.Card.Title)
-		}
-		line := fmt.Sprintf("- %s: %s", h.RelPath, sum)
-		lt := EstimateTokens(line)
-		if toks+lt > maxTokens {
-			break
-		}
-		b.WriteString(line)
-		b.WriteByte('\n')
-		toks += lt
-		added++
-	}
-	if added == 0 {
-		return ""
-	}
-	b.WriteString(PreRecallCloseTag)
-	return b.String()
-}
-
-// ParseRecalledPaths extracts every card relPath previously emitted inside a
-// <memory_recall> injection block for Epoch-scoped deduplication.
-func ParseRecalledPaths(text string) []string {
-	start := strings.Index(text, PreRecallOpenTag)
-	if start < 0 {
-		return nil
-	}
-	rest := text[start+len(PreRecallOpenTag):]
-	if end := strings.Index(rest, PreRecallCloseTag); end >= 0 {
-		rest = rest[:end]
-	}
-	var out []string
-	for line := range strings.SplitSeq(rest, "\n") {
-		trimmed := strings.TrimSpace(line)
-		item, ok := strings.CutPrefix(trimmed, "- ")
-		if !ok {
-			continue
-		}
-		p, _, ok := strings.Cut(item, ":")
-		if !ok {
-			continue
-		}
-		p = strings.TrimSpace(p)
-		if ValidateRelPath(p) == nil {
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 func countLines(s string) int {

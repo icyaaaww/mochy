@@ -55,6 +55,15 @@ func (u *Attempts) messagePlan(ctx context.Context, parent domain.Record, call D
 	if st.Deleted {
 		return AdmissionPlan{}, convdomain.ErrBranchDeleted
 	}
+	if u.access != nil {
+		ok, err := u.access.Exists(ctx, parent.Owner, in.To)
+		if err != nil {
+			return AdmissionPlan{}, err
+		}
+		if !ok {
+			return AdmissionPlan{}, convdomain.ErrBranchNotFound
+		}
+	}
 	last, err := u.runs.Last(ctx, in.To)
 	if err != nil {
 		return AdmissionPlan{}, err
@@ -104,6 +113,13 @@ func (u *Attempts) commitStep(ctx context.Context, l *actapp.Listing, p Admissio
 		}
 		if v.Deleted {
 			return AdmitCommitted{}, convdomain.ErrBranchDeleted
+		}
+		visible, err := l.BranchVisible(ctx, p.Owner, p.Branch)
+		if err != nil {
+			return AdmitCommitted{}, err
+		}
+		if !visible {
+			return AdmitCommitted{}, convdomain.ErrBranchNotFound
 		}
 	}
 	return u.stores.admitIn(ctx, l, p)

@@ -47,10 +47,7 @@ const toHead = kernel.Seq(math.MaxInt64)
 // pageEntries is how many log entries one read of a source branch takes.
 const pageEntries = 64
 
-// dispatchGrace protects a freshly reserved active_run_id slot from being
-// prematurely released by another Maintain worker before AdmitMaintenance
-// commits the run record.
-const dispatchGrace = 30 * time.Second
+var errSlotContended = errors.New("memory: maintenance slot or target changed before commit")
 
 // Maintain is the single-owner background maintenance work handler
 // (KindMaintain). memory_state.active_run_id enforces real concurrency = 1.
@@ -160,7 +157,7 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 		return s.failed(ctx, err)
 	}
 	var (
-		plan    *slicePlan
+		plan    *pullPlan
 		model   string
 		waiting bool
 	)
@@ -172,17 +169,7 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 		if closed {
 			continue
 		}
-		m, skip, err := s.extractionModel(ctx, t.Owner, chosen, c.LastRunModel, st.LastToolModel)
-		if err != nil {
-			return s.failed(ctx, err)
-		}
-		if m == "" && !skip {
-			// No text model can read this range yet: it waits, due, until one
-			// is configured or the owner chats with one.
-			waiting = true
-			continue
-		}
-		p, alive, err := s.buildSandwichSlice(ctx, t.Owner, c, m, len(due))
+		p, alive, err := s.planPullRange(ctx, t.Owner, c)
 		if err != nil {
 			return s.failed(ctx, err)
 		}
@@ -195,12 +182,29 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 			}
 			continue
 		}
-		if skip || p.to <= c.BranchUpToSeq || p.text == "" {
+		var (
+			m    string
+			skip bool
+		)
+		if p.to > c.BranchUpToSeq && p.hasItems {
+			m, skip, err = s.extractionModel(ctx, t.Owner, chosen, c.LastRunModel, st.LastToolModel)
+			if err != nil {
+				return s.failed(ctx, err)
+			}
+			if m == "" && !skip {
+				// No text model can read this range yet: it waits, due, until one
+				// is configured or the owner chats with one.
+				waiting = true
+				continue
+			}
+		}
+		if skip || p.to <= c.BranchUpToSeq || !p.hasItems {
 			// Nothing new past the cursor, nothing in it to read, or a range its
 			// own model (one that writes no text) produced: settle it without
 			// extraction. Inside the commit transaction, re-check the live branch
-			// head so a concurrent message appended after the read snapshot keeps
-			// the branch due instead of being wiped by due_at = NULL.
+			// head via lock-free ReadView so a concurrent message appended after
+			// the read snapshot keeps the branch due without inverting the
+			// conv_branches -> memory_state lock order on PostgreSQL.
 			settleTo := p.to
 			if skip {
 				settleTo = p.head
@@ -214,7 +218,7 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 				if !skip && settleTo < p.head {
 					nextDue = &now
 				} else if s.d.Conv != nil {
-					v, err := s.d.Conv.Bind(tx, nil).Branches().WriteView(ctx, c.BranchID)
+					v, err := s.d.Conv.Bind(tx, nil).Branches().ReadView(ctx, c.BranchID)
 					if err != nil && !isGone(err) {
 						return err
 					}
@@ -240,8 +244,8 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 	if model == "" {
 		return s.rescheduleRest(ctx, t, st.ResetEpoch, waiting)
 	}
-	prompt := s.buildMaintenancePrompt(ctx, t.Owner, plan, explicitDiffs)
-	if err := s.dispatchLibrarian(ctx, t.Owner, t.ScopeID, st.ResetEpoch, model, plan, handed, prompt); err != nil {
+	prompt := buildMaintenancePrompt(plan, explicitDiffs)
+	if err := s.dispatchLibrarian(ctx, in.Lease, t.Owner, t.ScopeID, st.ResetEpoch, model, plan, handed, prompt); err != nil {
 		if errors.Is(err, domain.ErrEpochMismatch) {
 			return succeededOutcome
 		}
@@ -375,11 +379,11 @@ func (s *Service) consolidationModel(ctx context.Context, o kernel.OwnerID, chos
 	return lastToolModel, nil
 }
 
-// runAlive reports whether st.ActiveRunID has not ended. When the run record
-// does not yet exist in the run store, a non-expired dispatch_deadline keeps
-// the reserved slot alive (returning waitUntil != nil) so another Maintain
-// worker cannot steal it before AdmitMaintenance commits. Any other store
-// error is returned so a passing outage never frees a live run's slot.
+// runAlive reports whether st.ActiveRunID has not ended. Read-only fallback:
+// when a legacy two-Tx reservation left an un-admitted active_run_id with a
+// non-expired dispatch_deadline, keep it alive until that deadline passes so
+// rolling upgrades drain cleanly. Any other store error is returned so a
+// passing outage never frees a live run's slot.
 func (s *Service) runAlive(ctx context.Context, st domain.MemoryState, now time.Time) (alive bool, waitUntil *time.Time, err error) {
 	if s.d.Runs != nil {
 		rec, err := s.d.Runs.Get(ctx, st.ActiveRunID)
@@ -445,14 +449,62 @@ func isGone(err error) bool {
 		errors.Is(err, convdomain.ErrTreeNotFound)
 }
 
-func (s *Service) buildMaintenancePrompt(ctx context.Context, o kernel.OwnerID, p *slicePlan, explicitDiffs []string) string {
+type pullPlan struct {
+	tree     kernel.TreeID
+	branch   kernel.BranchID
+	from     kernel.Seq
+	to       kernel.Seq
+	head     kernel.Seq
+	episode  string
+	hasItems bool
+}
+
+// planPullRange inspects the next unprocessed physical sequence window of c
+// (at most domain.MaxMaintainSeqSpan entries) via run/app.SessionReads.ProbeRange
+// without serializing conversation transcripts into the maintenance prompt.
+func (s *Service) planPullRange(ctx context.Context, o kernel.OwnerID, c domain.Cursor) (pullPlan, bool, error) {
+	if s.d.Sessions == nil {
+		return pullPlan{}, false, errors.New("memory: SessionReads dependency is required for pull-mode maintenance")
+	}
+	from := max(c.BranchUpToSeq+1, 2)
+	capTo := from + domain.MaxMaintainSeqSpan - 1
+	probe, err := s.d.Sessions.ProbeRange(ctx, o, c.BranchID, from, capTo)
+	if isGone(err) {
+		return pullPlan{}, false, nil
+	}
+	if err != nil {
+		return pullPlan{}, false, err
+	}
+	var episode string
+	if probe.HasItems && probe.ToSeq > c.BranchUpToSeq && s.d.Conv != nil {
+		if err := s.d.Conv.View(ctx, func(ctx context.Context, r convapp.Reads) error {
+			episode = ""
+			ep, ok, err := r.Branches().GetEpisode(ctx, c.BranchID)
+			if err != nil {
+				return err
+			}
+			if ok && ep.CoveredUpToSeq <= c.BranchUpToSeq {
+				episode = strings.TrimSpace(ep.SummaryText)
+			}
+			return nil
+		}); err != nil {
+			return pullPlan{}, false, err
+		}
+	}
+	return pullPlan{
+		tree:     probe.Tree,
+		branch:   c.BranchID,
+		from:     probe.FromSeq,
+		to:       probe.ToSeq,
+		head:     probe.Head,
+		episode:  episode,
+		hasItems: probe.HasItems,
+	}, true, nil
+}
+
+func buildMaintenancePrompt(p *pullPlan, explicitDiffs []string) string {
 	var b strings.Builder
 	b.WriteString("Perform incremental memory maintenance.\n\n")
-	if overview := s.directoryOverview(ctx, o); overview != "" {
-		b.WriteString("## Current Memory Directory Overview\n")
-		b.WriteString(overview)
-		b.WriteString("\n")
-	}
 	if len(explicitDiffs) > 0 {
 		b.WriteString("## Explicit Manual Summary Edits (highest priority — update cards and record supersedes)\n")
 		for _, d := range explicitDiffs {
@@ -464,119 +516,126 @@ func (s *Service) buildMaintenancePrompt(ctx context.Context, o kernel.OwnerID, 
 		b.WriteString("There is no new conversation to extract in this pass; apply the edits above, then reply with one line saying what changed.\n")
 		return b.String()
 	}
-	b.WriteString(domain.FormatSourceContextHeader(p.sourceSystemPrompt, p.sourceLeadingContext))
 	if p.episode != "" {
 		b.WriteString("## Prior Branch Episode Summary\n")
 		b.WriteString(p.episode)
 		b.WriteString("\n\n")
 	}
-	if p.overlap != "" {
-		b.WriteString("## Context Before The Increment (already extracted; do not re-extract)\n")
-		b.WriteString(p.overlap)
-		b.WriteString("\n")
-	}
-	fmt.Fprintf(&b, "## New Conversation Increment\nsource: {tree_id: %s, branch_id: %s, from_seq: %d, to_seq: %d}\n\n%s\n",
-		p.tree, p.branch, p.from, p.to, p.text)
+	fmt.Fprintf(&b, "## New Conversation Range\nsource: {tree_id: %s, session_id: %s, from_seq: %d, to_seq: %d}\n\n"+
+		"Use ReadSession(session_id: %q, from_seq: %d, to_seq: %d, includeContext: true) to pull this range (follow nextCursor while hasMore is true; pass includeOutputs: true when full tool outputs matter), and use Glob/Read on the memory root to inspect existing cards before editing.\n",
+		p.tree, p.branch, p.from, p.to, p.branch, p.from, p.to)
 	fmt.Fprintf(&b, "\nYour final reply is stored as this conversation's episode summary (at most %d tokens): "+
-		"what the conversation has covered so far, folding the prior episode summary and this increment together.\n", domain.EpisodeMaxTokens)
+		"what the conversation has covered so far, folding the prior episode summary and this range together.\n", domain.EpisodeMaxTokens)
 	return b.String()
 }
 
-func (s *Service) directoryOverview(ctx context.Context, o kernel.OwnerID) string {
-	listed, err := s.d.Cloud.List(ctx, o)
-	if err != nil || len(listed) == 0 {
-		return ""
-	}
-	var paths []string
-	for p := range listed {
-		if domain.IsCardRelPath(p) || strings.HasSuffix(p, "/"+domain.V2SummaryFilename) && domain.SectionOfRelPath(p) != "" {
-			paths = append(paths, p)
-		}
-	}
-	slices.Sort(paths)
-	var b strings.Builder
-	for i, p := range paths {
-		if i == domain.OverviewMaxPaths {
-			fmt.Fprintf(&b, "- … %d more (Glob the root to list them)\n", len(paths)-i)
-			break
-		}
-		b.WriteString("- ")
-		b.WriteString(p)
-		b.WriteByte('\n')
-	}
-	return b.String()
-}
-
-// dispatchLibrarian takes the owner's single maintenance slot for plan (nil
-// for a summary-only pass) under the run id the admission will give, records
-// any handed manual summary edits and a dispatch_deadline atomically, then
-// admits the hidden librarian run.
-func (s *Service) dispatchLibrarian(ctx context.Context, o kernel.OwnerID, scopeID string, epoch int64, model string, p *slicePlan, handed map[string]domain.HandedEdit, prompt string) error {
+// dispatchLibrarian prepares the hidden maintenance run outside the write
+// transaction and then atomically locks memory_state, re-verifies epoch, reset
+// state, slot, cursor, and manual-edit baselines, admits the hidden run via
+// Admission.AdmitIn, and acquires the slot in a single transaction. If
+// TryAcquireActiveRun returns acquired=false, returning errSlotContended rolls
+// back the entire transaction (leaving zero orphan tree or run).
+func (s *Service) dispatchLibrarian(ctx context.Context, lease kernel.LeaseRef, o kernel.OwnerID, scopeID string, epoch int64, model string, p *pullPlan, handed map[string]domain.HandedEdit, prompt string) error {
 	if s.d.Admission == nil {
 		return nil
 	}
 	now := s.d.Clock.Now()
 	key := rundomain.AdmitKey(fmt.Sprintf("memory-maintain-%s-%d-%d", scopeID, epoch, now.UnixNano()))
-	run := kernel.RunOf(rundomain.UserRootExec(o, key))
 	var target domain.ActiveTarget
 	if p != nil {
 		target = domain.ActiveTarget{Branch: p.branch, ToSeq: p.to}
 	}
-	deadline := now.Add(dispatchGrace)
-	var acquired bool
-	if err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) (err error) {
-		acquired = false
+	modelID, err := s.resolveModelID(ctx, o, model)
+	if err != nil {
+		return err
+	}
+	rc := agentdomain.RunConfig{
+		Source:       agentdomain.PresetRef{Kind: agentdomain.RefBuiltin, ID: rundomain.MaintenancePresetID},
+		Model:        agentdomain.CatalogModelID(modelID),
+		Mode:         agentdomain.ModeAgent,
+		Instructions: domain.LibrarianSystemPrompt(s.d.Cloud.LocalRoot()),
+		ToolGroups:   []string{toolsapp.GroupFS, toolsdomain.GroupSessions},
+		Hidden:       true,
+	}
+	body, err := agentapp.EncodeRunConfig(rc, nil)
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(body)
+	userMsg, err := msg.UserInput(wire.Parts{wire.Text{Text: prompt}})
+	if err != nil {
+		return err
+	}
+	principal := kernel.Principal{Owner: o}
+	plan, err := s.d.Admission.PlanHidden(ctx, principal, runapp.AdmitHiddenInput{
+		Key:     key,
+		Kind:    rundomain.KindMemoryMaintenance,
+		Message: userMsg,
+		Config:  rundomain.ConfigSnapshot{Body: body, Hash: sum[:], Mode: rc.Mode},
+	})
+	if err != nil {
+		return err
+	}
+	var txOpts []store.TxOption
+	if lease.Key != "" {
+		txOpts = append(txOpts, store.Fenced(lease))
+	}
+	err = s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		if lease.Key != "" {
+			if err := s.d.DB.Leases().Check(tx, lease); err != nil {
+				return err
+			}
+		}
 		r := s.d.Bind(tx)
 		if err := r.V2.LockScope(o, scopeID); err != nil {
 			return err
+		}
+		st, _, err := r.V2.GetState(o, scopeID)
+		if err != nil {
+			return err
+		}
+		if st.ResetEpoch != epoch {
+			return domain.ErrEpochMismatch
 		}
 		if busy, err := s.resetBusy(ctx, tx, o); err != nil {
 			return err
 		} else if busy {
 			return domain.ErrEpochMismatch
 		}
-		acquired, err = r.V2.TryAcquireActiveRun(o, scopeID, run, target, handed, &deadline, epoch)
-		return err
-	}); err != nil || !acquired {
-		return err
-	}
-	release := func(cause error) error {
-		err := s.tx.do(ctx, func(r Repos) error {
-			_, err := r.V2.ReleaseActiveRun(o, scopeID, run, s.d.Clock.Now())
+		if st.ActiveRunID != "" {
+			return errSlotContended
+		}
+		if p != nil {
+			cur, ok, err := r.V2.GetCursor(o, scopeID, p.branch)
+			if err != nil {
+				return err
+			}
+			if !ok || cur.Closed || cur.BranchUpToSeq >= p.to {
+				return errSlotContended
+			}
+		}
+		for rel, h := range handed {
+			if st.LastTokens[rel] != h.BaseToken {
+				return errSlotContended
+			}
+		}
+		out, err := s.d.Admission.AdmitIn(ctx, tx, principal, plan)
+		if err != nil {
 			return err
-		})
-		return errors.Join(cause, err)
+		}
+		acquired, err := r.V2.TryAcquireActiveRun(o, scopeID, out.Run, target, handed, nil, epoch)
+		if err != nil {
+			return err
+		}
+		if !acquired {
+			return errSlotContended
+		}
+		return nil
+	}, txOpts...)
+	if errors.Is(err, errSlotContended) {
+		return nil
 	}
-	modelID, err := s.resolveModelID(ctx, o, model)
-	if err != nil {
-		return release(err)
-	}
-	rc := agentdomain.RunConfig{
-		Model:        agentdomain.CatalogModelID(modelID),
-		Mode:         agentdomain.ModeAgent,
-		Instructions: domain.LibrarianSystemPrompt(s.d.Cloud.LocalRoot()),
-		ToolGroups:   []string{toolsapp.GroupFS, toolsdomain.GroupSessions},
-	}
-	body, err := agentapp.EncodeRunConfig(rc, nil)
-	if err != nil {
-		return release(err)
-	}
-	sum := sha256.Sum256(body)
-	userMsg, err := msg.UserInput(wire.Parts{wire.Text{Text: prompt}})
-	if err != nil {
-		return release(err)
-	}
-	out, err := s.d.Admission.AdmitMaintenance(ctx, kernel.Principal{Owner: o}, runapp.AdmitMaintenanceInput{
-		Key: key, Message: userMsg, Config: rundomain.ConfigSnapshot{Body: body, Hash: sum[:], Mode: rc.Mode},
-	})
-	if err != nil {
-		return release(err)
-	}
-	if out.Run != run {
-		s.cancelRun(ctx, o, out.Run)
-		return release(fmt.Errorf("memory: librarian admitted as %s, slot taken for %s", out.Run, run))
-	}
-	return nil
+	return err
 }
 
 // cancelRun stops the librarian run, logging a failure: the run's writes are

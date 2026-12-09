@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/app"
 	"github.com/mochyai/mochy/internal/memory/domain"
@@ -74,11 +75,28 @@ func fenceForeground(f *fx, b kernel.BranchID) {
 	}))
 }
 
-func fenceLibrarian(f *fx, run kernel.RunID, ok bool) rundomain.RunEnded {
-	return rundomain.RunEnded{
-		Run: run, Owner: f.owner, Branch: kernel.BranchID("b-lib-" + string(run)),
-		Kind: rundomain.KindMemoryMaintenance, Model: "m", Succeeded: ok,
+func maintPolicyReq(owner kernel.OwnerID, b kernel.BranchID, run kernel.RunID) toolrt.PathPolicyReq {
+	return toolrt.PathPolicyReq{
+		Owner:      owner,
+		Branch:     b,
+		Run:        run,
+		SourceKind: string(agentdomain.RefBuiltin),
+		SourceID:   rundomain.MaintenancePresetID,
+		Hidden:     true,
 	}
+}
+
+func maintEnded(owner kernel.OwnerID, b kernel.BranchID, run kernel.RunID, model string, ok bool) rundomain.RunEnded {
+	return rundomain.RunEnded{
+		Run: run, Owner: owner, Branch: b,
+		Kind: rundomain.KindMemoryMaintenance, Model: model, Succeeded: ok,
+		Hidden: true,
+		Source: agentdomain.PresetRef{Kind: agentdomain.RefBuiltin, ID: rundomain.MaintenancePresetID},
+	}
+}
+
+func fenceLibrarian(f *fx, run kernel.RunID, ok bool) rundomain.RunEnded {
+	return maintEnded(f.owner, kernel.BranchID("b-lib-"+string(run)), run, "m", ok)
 }
 
 // fenceAcquire is the dispatch step: run claims the slot for target under epoch.
@@ -313,8 +331,7 @@ func TestFenceCommitCheckFollowsTheRunsSlot(t *testing.T) {
 		f, _ := fenceFx(t, db)
 		check := func(run kernel.RunID, want error) {
 			t.Helper()
-			pol, err := f.svc.ResolvePathPolicy(f.ctx(), toolrt.PathPolicyReq{Owner: f.owner, Run: run,
-				RunKind: string(rundomain.KindMemoryMaintenance)})
+			pol, err := f.svc.ResolvePathPolicy(f.ctx(), maintPolicyReq(f.owner, "", run))
 			must(t, "resolve policy", err)
 			published := false
 			if err := pol.CommitAround(f.ctx(), func() error { published = true; return nil }); !errors.Is(err, want) || published != (want == nil) {

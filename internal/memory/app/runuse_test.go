@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/inject"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/domain"
@@ -149,15 +150,17 @@ func TestEpochContributorPreRecallAndPathPolicyGates(t *testing.T) {
 	cfg.Enabled = true
 	svc := New(cfg, Deps{Cloud: fakeCloud{}})
 
-	// Pre-recall defaults off and short-circuits without touching DB.
-	nodes, err := svc.Contribute(t.Context(), inject.Req{Owner: "o1", Branch: "b1"})
-	if err != nil || len(nodes) != 0 {
-		t.Fatalf("default Contribute = (%v, %v), want empty", nodes, err)
+	// Maintenance preset self-skips ContributeEpoch without touching DB.
+	frags, err := svc.ContributeEpoch(t.Context(), inject.EpochReq{
+		Owner: "o1", Branch: "b-maint", SourceKind: string(agentdomain.RefBuiltin), SourceID: rundomain.MaintenancePresetID,
+	})
+	if err != nil || len(frags) != 0 {
+		t.Fatalf("maintenance ContributeEpoch = (%v, %v), want empty", frags, err)
 	}
 
 	// Librarian run gets strict AllowOnly jail on cloud .agents/memories.
 	pol, err := svc.ResolvePathPolicy(t.Context(), toolrt.PathPolicyReq{
-		Owner: "o1", Branch: "b-maint", RunKind: string(rundomain.KindMemoryMaintenance),
+		Owner: "o1", Branch: "b-maint", SourceKind: string(agentdomain.RefBuiltin), SourceID: rundomain.MaintenancePresetID, Hidden: true,
 	})
 	if err != nil || pol == nil {
 		t.Fatalf("maintenance ResolvePathPolicy = (%v, %v)", pol, err)
@@ -178,24 +181,29 @@ func TestEpochContributorPreRecallAndPathPolicyGates(t *testing.T) {
 		t.Fatalf("maintenance jail rejected writing card inside memory root: %v", err)
 	}
 
-	// Foreground run has no path jail, but shares the unified summary.md
-	// read-only rule and zero-I/O write-time card validation.
+	// Foreground run has no path jail, but shares the declarative summary.md
+	// read-only DenyWrite rules (including wildcard and case-folding).
 	fgPol, err := svc.ResolvePathPolicy(t.Context(), toolrt.PathPolicyReq{
-		Owner: "o1", Branch: "b1", RunKind: string(rundomain.KindUser),
+		Owner: "o1", Branch: "b1", SourceKind: string(agentdomain.RefBuiltin), SourceID: "builtin:agent",
 	})
-	if err != nil || fgPol == nil || len(fgPol.AllowOnly) != 0 || fgPol.Commit != nil || fgPol.WriteCheck == nil {
-		t.Fatalf("foreground ResolvePathPolicy = (%+v, %v), want WriteCheck-only policy", fgPol, err)
+	if err != nil || fgPol == nil || len(fgPol.AllowOnly) != 0 || fgPol.Commit != nil || len(fgPol.DenyWrite) == 0 {
+		t.Fatalf("foreground ResolvePathPolicy = (%+v, %v), want DenyWrite-only policy", fgPol, err)
 	}
 	if err := fgPol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, "notes/secret.txt"); err != nil {
 		t.Fatalf("foreground policy denied non-memory write: %v", err)
 	}
-	if err := fgPol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/global/summary.md"); err == nil {
-		t.Fatal("foreground policy allowed writing global/summary.md")
+	for _, denied := range []string{
+		".agents/memories/global/summary.md",
+		".agents/memories/Global/Summary.md",
+		".agents/memories/sections/work/summary.md",
+		".agents/memories/sections/new/summary.md",
+		".agents/memories/sections/global/summary.md",
+	} {
+		if err := fgPol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, denied); err == nil {
+			t.Fatalf("foreground policy allowed writing %s", denied)
+		}
 	}
-	if err := fgPol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/sections/work/summary.md"); err == nil {
-		t.Fatal("foreground policy allowed writing sections/*/summary.md")
-	}
-	if err := fgPol.CheckWrite(t.Context(), toolrt.PathSpaceCloud, ".agents/memories/global/cards/bad.md", []byte("no frontmatter")); err == nil {
-		t.Fatal("foreground policy allowed invalid memory card write")
+	if err := fgPol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/global/cards/pref.md"); err != nil {
+		t.Fatalf("foreground policy denied card write: %v", err)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
 	"github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
@@ -39,10 +40,10 @@ var (
 // retries bounds the use cases that rerun on a lost CAS.
 const retries = 3
 
-func retry(ctx context.Context, d Deps, retryOn error, fn func(Repos) error) error {
+func retryListing(ctx context.Context, d Deps, retryOn error, fn func(Repos, *actapp.Listing) error) error {
 	var err error
 	for range retries {
-		if err = d.inTx(ctx, fn); !errors.Is(err, retryOn) {
+		if err = d.inTxListing(ctx, fn); !errors.Is(err, retryOn) {
 			return err
 		}
 	}

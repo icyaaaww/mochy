@@ -219,22 +219,20 @@ func (a *attempt) endImageGen(k domain.CallKey) {
 	a.mu.Unlock()
 }
 
-// resolvePathPolicy computes the per-run PathPolicy placed on toolrt.Scope.
-// An explicit policy on AttemptSpec takes precedence; otherwise the Driver's
-// PathPolicyResolver is consulted (fail-closed on error).
+// resolvePathPolicy computes the per-run PathPolicy placed on toolrt.Scope via
+// the Driver's PathPolicyResolver (fail-closed on error).
 func (a *attempt) resolvePathPolicy(ctx context.Context) (*toolrt.PathPolicy, error) {
-	if a.spec.PathPolicy != nil {
-		return a.spec.PathPolicy, nil
-	}
 	if a.d.pathPolicy == nil {
 		return nil, nil
 	}
 	return a.d.pathPolicy.ResolvePathPolicy(ctx, toolrt.PathPolicyReq{
-		Owner:   a.spec.Owner,
-		Tree:    a.spec.Tree,
-		Branch:  a.spec.Branch,
-		Run:     a.spec.Run,
-		RunKind: a.spec.Kind,
+		Owner:      a.spec.Owner,
+		Tree:       a.spec.Tree,
+		Branch:     a.spec.Branch,
+		Run:        a.spec.Run,
+		SourceKind: a.spec.SourceKind,
+		SourceID:   a.spec.SourceID,
+		Hidden:     a.spec.Hidden,
 	})
 }
 

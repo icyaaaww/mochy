@@ -19,6 +19,6 @@ type BranchDelete struct {
 }
 
 func (d BranchDelete) Delete(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID) error {
-	_, err := d.Tx.Do(ctx, owner, b)
+	_, err := d.Tx.DoVisible(ctx, owner, b)
 	return err
 }

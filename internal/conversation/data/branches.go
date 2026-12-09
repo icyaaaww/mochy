@@ -25,6 +25,18 @@ func (r branches) WriteView(_ context.Context, b kernel.BranchID) (domain.WriteV
 	if r.tx != nil {
 		lock = query.Pick(r.db.Engine(), " FOR UPDATE", "")
 	}
+	return r.readView(b, lock)
+}
+
+// ReadView reads the branch view without taking a FOR UPDATE row lock, so
+// callers holding another aggregate's lock in a write Tx (such as memory
+// cursor settlement checking live head) never invert the conv_branches ->
+// memory_state lock order on PostgreSQL.
+func (r branches) ReadView(_ context.Context, b kernel.BranchID) (domain.WriteView, error) {
+	return r.readView(b, "")
+}
+
+func (r branches) readView(b kernel.BranchID, lock string) (domain.WriteView, error) {
 	v, err := scanView(r.q.QueryRow("SELECT "+branchCols+" FROM conv_branches WHERE id = ?"+lock, b).Scan)
 	if errors.Is(err, store.ErrNotFound) {
 		return domain.WriteView{}, domain.ErrBranchDeleted

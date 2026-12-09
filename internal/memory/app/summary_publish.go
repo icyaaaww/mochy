@@ -2,9 +2,14 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
+	"slices"
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/domain"
@@ -37,11 +42,13 @@ func commitSingleBaselineIn(v2 V2Repo, o kernel.OwnerID, scopeID string, st doma
 	summaries[relPath] = text
 	delete(pending, relPath)
 	if h, ok := handed[relPath]; ok {
-		if h.RunID == "" && h.ObservedRef == "" && (h.TotalBytes == 0 || h.Complete()) {
+		if h.RunID == "" && (h.Adopted || (h.DeliveredBytes == 0 && !h.HasRevertBase) || h.Complete()) {
 			delete(handed, relPath)
 		} else {
 			h.Adopted = false
 			h.AdoptedToken = ""
+			h.AdoptedRef = ""
+			h.RetiredRefs = nil
 			handed[relPath] = h
 		}
 	}
@@ -54,6 +61,48 @@ func (s *Service) selfHealBaseline(ctx context.Context, o kernel.OwnerID, scopeI
 			return ErrConflict
 		}
 		return commitSingleBaselineIn(r.V2, o, scopeID, st, sumPath, curTok, rendered)
+	})
+}
+
+// clearMissingAdoptedRef recovers when an AdoptedRef snapshot is missing on
+// disk/cloud without silently adopting unabsorbed user edits: it clears the
+// broken Adopted/AdoptedRef marker and inline baseline text while keeping
+// LastTokens[sumPath] unchanged so the current file is re-delivered in full
+// and Refresh cannot overwrite it until maintenance finishes and advances the
+// baseline token.
+func (s *Service) clearMissingAdoptedRef(ctx context.Context, o kernel.OwnerID, scopeID, sumPath, observedBase string, expectedEpoch int64) error {
+	return s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(_ context.Context, _ store.Tx, r Repos, st domain.MemoryState) error {
+		if st.LastTokens[sumPath] != observedBase {
+			return ErrConflict
+		}
+		tokens := maps.Clone(st.LastTokens)
+		if tokens == nil {
+			tokens = map[string]string{}
+		}
+		summaries := maps.Clone(st.LastGeneratedSummaries)
+		if summaries == nil {
+			summaries = map[string]string{}
+		}
+		pending := maps.Clone(st.PendingPublish)
+		if pending == nil {
+			pending = map[string]domain.PendingSummaryPublish{}
+		}
+		handed := maps.Clone(st.HandedEdits)
+		if handed == nil {
+			handed = map[string]domain.HandedEdit{}
+		}
+		summaries[sumPath] = ""
+		if h, ok := handed[sumPath]; ok {
+			h.Adopted = false
+			h.AdoptedToken = ""
+			h.AdoptedRef = ""
+			if h.RunID == "" && h.DeliveredBytes == 0 && !h.HasRevertBase && len(h.RetiredRefs) == 0 {
+				delete(handed, sumPath)
+			} else {
+				handed[sumPath] = h
+			}
+		}
+		return r.V2.CommitSummaryPublish(o, scopeID, st.ResetEpoch, tokens, summaries, pending, handed)
 	})
 }
 
@@ -189,4 +238,127 @@ func (s *Service) publishSummaryLocal(ctx context.Context, o kernel.OwnerID, sco
 
 	// Step 3 (Tx2): atomically commit baseline and clear pending_publish[relPath].
 	return s.commitPendingPublish(ctx, o, scopeID, relPath, newTok, text, expectedEpoch)
+}
+
+func (s *Service) prepareObservedSummary(ctx context.Context, o kernel.OwnerID, scopeID, section, curText, reusableRef string, expectedEpoch int64) (obsText, obsRef, obsPrefix string, err error) {
+	if len(curText) <= domain.MaxInlineObservedSummaryBytes {
+		return curText, "", "", nil
+	}
+	if reusableRef != "" {
+		return "", reusableRef, domain.RollbackBaselinePrefix(curText), nil
+	}
+	var nonce [8]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", "", "", fmt.Errorf("memory: snapshot nonce: %w", err)
+	}
+	refPath := domain.ManualEditSnapshotPath(section, curText, hex.EncodeToString(nonce[:]))
+	if err := s.writeImmutableSnapshot(ctx, o, scopeID, refPath, []byte(curText), expectedEpoch); err != nil {
+		return "", "", "", err
+	}
+	return "", refPath, domain.RollbackBaselinePrefix(curText), nil
+}
+
+// writeImmutableSnapshot stores a uniquely named immutable snapshot under
+// _internal/manual-edits/ fenced by reset_epoch and !resetBusy. When an entry
+// already exists (ErrConflict from Local.WriteIf, Cloud.PrepareWrite, or
+// publish), it verifies the existing bytes match sha256(body) before treating
+// the write as idempotently landed.
+func (s *Service) writeImmutableSnapshot(ctx context.Context, o kernel.OwnerID, scopeID, relPath string, body []byte, expectedEpoch int64) error {
+	verifySame := func(origErr error) error {
+		existing, _, rerr := s.d.Cloud.Read(ctx, o, relPath)
+		if rerr != nil {
+			if errors.Is(rerr, fs.ErrNotExist) {
+				return origErr
+			}
+			return rerr
+		}
+		if sha256.Sum256(existing) == sha256.Sum256(body) {
+			return nil
+		}
+		return origErr
+	}
+	if s.d.Cloud.LocalRoot() != "" {
+		preCheck := func(ctx context.Context) error {
+			st, _, busy, err := s.readStateWithReset(ctx, o, scopeID)
+			if err != nil {
+				return err
+			}
+			if st.ResetEpoch != expectedEpoch || busy {
+				return domain.ErrEpochMismatch
+			}
+			return nil
+		}
+		err := s.d.Cloud.WriteIf(ctx, o, relPath, body, "", preCheck)
+		if errors.Is(err, ErrConflict) {
+			return verifySame(err)
+		}
+		return err
+	}
+	publish, _, err := s.d.Cloud.PrepareWrite(ctx, o, relPath, body, "")
+	if err != nil {
+		if errors.Is(err, ErrConflict) {
+			return verifySame(err)
+		}
+		return err
+	}
+	err = s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(ctx context.Context, tx store.Tx, _ Repos, _ domain.MemoryState) error {
+		return publish(ctx, tx)
+	})
+	if errors.Is(err, ErrConflict) {
+		return verifySame(err)
+	}
+	return err
+}
+
+func isSnapshotReferenced(st domain.MemoryState, relPath string) bool {
+	for _, h := range st.HandedEdits {
+		if h.ObservedRef == relPath || h.EffectiveAdoptedRef() == relPath || h.RevertFromRef == relPath {
+			return true
+		}
+	}
+	return false
+}
+
+// retireSnapshots deletes only explicitly retired snapshot paths under
+// LockScope + reset_epoch fencing via Cloud.DeleteIn after confirming no
+// HandedEdit in memory_state still references them. Targeting specific retired
+// paths avoids both directory-wide listing overhead and any race with a
+// concurrent Maintain writing a newly prepared snapshot before AdmitIn.
+func (s *Service) retireSnapshots(ctx context.Context, o kernel.OwnerID, scopeID string, refs []string, expectedEpoch int64) {
+	if len(refs) == 0 {
+		return
+	}
+	seen := make(map[string]bool, len(refs))
+	var unique []string
+	for _, p := range refs {
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		unique = append(unique, p)
+	}
+	slices.Sort(unique)
+	for _, p := range unique {
+		_, tok, rerr := s.d.Cloud.Read(ctx, o, p)
+		if errors.Is(rerr, fs.ErrNotExist) {
+			continue
+		}
+		if rerr != nil {
+			s.d.Log.WarnContext(ctx, "memory: read retired manual-edit snapshot", "owner", o, "path", p, "err", rerr)
+			continue
+		}
+		err := s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(ctx context.Context, tx store.Tx, _ Repos, st domain.MemoryState) error {
+			if isSnapshotReferenced(st, p) {
+				return nil
+			}
+			derr := s.d.Cloud.DeleteIn(ctx, tx, o, p, tok)
+			if errors.Is(derr, fs.ErrNotExist) || errors.Is(derr, ErrConflict) {
+				return nil
+			}
+			return derr
+		})
+		if err != nil && !errors.Is(err, domain.ErrEpochMismatch) {
+			s.d.Log.WarnContext(ctx, "memory: delete retired manual-edit snapshot", "owner", o, "path", p, "err", err)
+		}
+	}
 }

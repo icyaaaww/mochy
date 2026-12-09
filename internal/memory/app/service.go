@@ -10,6 +10,7 @@ import (
 	"time"
 
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
+	"github.com/mochyai/mochy/internal/execenv"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/domain"
@@ -29,11 +30,13 @@ type Deps struct {
 	BindRead     ReadBinder
 	Work         *workapp.Queue
 	Cloud        Cloud
+	LocalWorld   execenv.World
 	Vectors      domain.VectorIndex
 	Conv         *convapp.Service
 	Models       *modelapp.Catalog
 	Admission    *runapp.Admission
 	Runs         *runapp.Runs
+	Sessions     *runapp.SessionReads
 	Exec         *execapp.Service
 	DeleteBranch *runapp.DeleteBranch
 	Clock        kernel.Clock
@@ -318,27 +321,6 @@ func (s *Service) fitOf(ctx context.Context, o kernel.OwnerID, modelName string)
 func (s *Service) isTextToolModel(ctx context.Context, o kernel.OwnerID, modelName string) (bool, error) {
 	fit, err := s.fitOf(ctx, o, modelName)
 	return fit == modelText, err
-}
-
-// modelWindow resolves modelName's context window from the catalog, returning
-// (0, nil) when unnamed or missing from the catalog and propagating real
-// catalog/store errors so maintenance retries instead of silently downgrading.
-func (s *Service) modelWindow(ctx context.Context, o kernel.OwnerID, modelName string) (int, error) {
-	if modelName == "" || s.d.Models == nil {
-		return 0, nil
-	}
-	id, err := s.resolveModelID(ctx, o, modelName)
-	if err != nil {
-		return 0, err
-	}
-	caps, err := s.d.Models.Capabilities(ctx, o, id)
-	if errors.Is(err, modelapp.ErrNotFound) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	return caps.ContextWindow, nil
 }
 
 func (s *Service) resolveModelID(ctx context.Context, o kernel.OwnerID, name string) (modeldomain.ModelID, error) {

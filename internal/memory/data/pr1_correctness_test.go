@@ -517,7 +517,9 @@ func TestCrossRunManualEditDualReadAndOversizeDeferral(t *testing.T) {
 			t.Fatalf("complete PR 1 pass did not adopt: %+v", st)
 		}
 
-		// 2. Oversized > 24,000 B manual edit: preserved intact and deferred (never truncated & adopted).
+		// 2. Oversized > 24,000 B manual edit: paginates losslessly across runs
+		// (never truncated & adopted prematurely; Refresh preserves the file
+		// intact while pages remain).
 		editRefresh(f, domain.GlobalSectionID)
 		base2 := editSummary(f, domain.GlobalSummaryRelPath)
 		oversized := strings.Repeat("oversized manual summary edit line with user notes. ", 520) + "\n\n" + base2
@@ -525,22 +527,59 @@ func TestCrossRunManualEditDualReadAndOversizeDeferral(t *testing.T) {
 			t.Fatalf("test fixture not > 24KB: %d", len(oversized))
 		}
 		f.putFile(domain.GlobalSummaryRelPath, []byte(oversized))
-		if oDiffs, oHanded := editAbsorbWithHanded(f); len(oDiffs) != 0 || len(oHanded) != 0 {
-			t.Fatalf("oversized >24KB diff must be deferred, got %d diffs / %+v", len(oDiffs), oHanded)
+		_, overTok, err := f.clouds.Read(f.ctx(), f.owner, domain.GlobalSummaryRelPath)
+		must(t, "read oversized", err)
+
+		// Page 1: delivers <= 24,000 B with DeliveredBytes=0, PendingDeliveredBytes < TotalBytes.
+		p1Diffs, p1Handed := editAbsorbWithHanded(f)
+		p1H := p1Handed[domain.GlobalSummaryRelPath]
+		if len(p1Diffs) != 1 || p1H.DeliveredBytes != 0 || p1H.PendingDeliveredBytes <= 0 || p1H.PendingDeliveredBytes >= p1H.TotalBytes || p1H.Complete() {
+			t.Fatalf("page 1 handoff = (%d diffs, %+v)", len(p1Diffs), p1H)
+		}
+		p1Run := fenceRun("over-p1")
+		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
+			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, p1Run, domain.ActiveTarget{}, p1Handed, nil, 0)
+			return err
+		})
+		must(t, "page 1 end", fenceEnd(f, fenceLibrarian(f, p1Run, true)))
+		stAfterP1 := f.state()
+		if stAfterP1.LastTokens[domain.GlobalSummaryRelPath] == overTok {
+			t.Fatalf("incomplete page 1 prematurely adopted oversized edit: %+v", stAfterP1)
+		}
+		if gotH := stAfterP1.HandedEdits[domain.GlobalSummaryRelPath]; gotH.DeliveredBytes != p1H.PendingDeliveredBytes || gotH.PendingDeliveredBytes != 0 || gotH.RunID != "" || gotH.Adopted {
+			t.Fatalf("after page 1 handed state = %+v", gotH)
 		}
 		editRefresh(f, domain.GlobalSectionID)
 		if got := editSummary(f, domain.GlobalSummaryRelPath); got != oversized {
-			t.Fatalf("Refresh overwrote deferred oversized user edit")
+			t.Fatalf("Refresh overwrote in-progress multi-page user edit")
+		}
+
+		// Page 2+: finishes remaining bytes and adopts ObservedToken cleanly.
+		for page := 2; page <= 5; page++ {
+			pDiffs, pHanded := editAbsorbWithHanded(f)
+			if len(pDiffs) == 0 {
+				break
+			}
+			rID := fenceRun("over-p")
+			f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
+				_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rID, domain.ActiveTarget{}, pHanded, nil, 0)
+				return err
+			})
+			must(t, "page end", fenceEnd(f, fenceLibrarian(f, rID, true)))
+		}
+		if st := f.state(); st.LastTokens[domain.GlobalSummaryRelPath] != overTok || !st.HandedEdits[domain.GlobalSummaryRelPath].Adopted {
+			t.Fatalf("multi-page oversized edit did not adopt after final page: %+v", st)
 		}
 
 		// 3. Multi-page record (DeliveredBytes < TotalBytes) and ObservedRef:
-		// ReleaseActiveRun clears ONLY RunID; succeeded run does NOT adopt
-		// incomplete or ObservedRef-backed records without inline ObservedText.
+		// ReleaseActiveRun clears ONLY RunID and PendingDeliveredBytes while
+		// preserving confirmed DeliveredBytes/TotalBytes/ObservedRef; completed
+		// ObservedRef record adopts cleanly with empty inline summary + AdoptedRef.
 		var decoded domain.HandedEdit
-		rawMulti := []byte(`{"run_id":"r-multi","base":"b1","token":"t2","text":"full","observed_ref":"ref-1","delivered_bytes":24000,"total_bytes":60000}`)
+		rawMulti := []byte(`{"run_id":"r-multi","base":"b1","token":"t2","text":"full","observed_ref":"_internal/manual-edits/sections/notes/ref-1.md","delivered_bytes":24000,"pending_delivered_bytes":48000,"total_bytes":60000}`)
 		must(t, "unmarshal HandedEdit", json.Unmarshal(rawMulti, &decoded))
 		if decoded.BaseToken != "b1" || decoded.ObservedToken != "t2" || decoded.ObservedText != "full" ||
-			decoded.ObservedRef != "ref-1" || decoded.DeliveredBytes != 24000 || decoded.TotalBytes != 60000 || decoded.Complete() {
+			decoded.ObservedRef != "_internal/manual-edits/sections/notes/ref-1.md" || decoded.DeliveredBytes != 24000 || decoded.PendingDeliveredBytes != 48000 || decoded.TotalBytes != 60000 || decoded.Complete() {
 			t.Fatalf("decoded multi-page HandedEdit = %+v", decoded)
 		}
 		multiRun := fenceRun("multi")
@@ -558,12 +597,12 @@ func TestCrossRunManualEditDualReadAndOversizeDeferral(t *testing.T) {
 			return err
 		})
 		got := f.state().HandedEdits[domain.SummaryRelPathOfSection("notes")]
-		if got.RunID != "" || got.DeliveredBytes != 24000 || got.TotalBytes != 60000 || got.ObservedRef != "ref-1" || got.Adopted {
+		if got.RunID != "" || got.DeliveredBytes != 24000 || got.PendingDeliveredBytes != 0 || got.TotalBytes != 60000 || got.ObservedRef != "_internal/manual-edits/sections/notes/ref-1.md" || got.Adopted {
 			t.Fatalf("ReleaseActiveRun corrupted multi-page progress: %+v", got)
 		}
 
-		// ObservedRef != "" with DeliveredBytes == TotalBytes must NOT be adopted
-		// in-Tx (would overwrite LastGeneratedSummaries with empty ObservedText).
+		// Completed ObservedRef record adopts in-Tx without file I/O, storing
+		// AdoptedRefBaselineMarker for rollback safety and recording AdoptedRef.
 		refRun := fenceRun("obs-ref")
 		notesPath := domain.SummaryRelPathOfSection("notes")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
@@ -572,7 +611,7 @@ func TestCrossRunManualEditDualReadAndOversizeDeferral(t *testing.T) {
 					BaseToken:      "",
 					ObservedToken:  "tok-ref",
 					ObservedText:   "",
-					ObservedRef:    "blob://ref-1",
+					ObservedRef:    "_internal/manual-edits/sections/notes/ref-1.md",
 					DeliveredBytes: 100,
 					TotalBytes:     100,
 				},
@@ -580,8 +619,10 @@ func TestCrossRunManualEditDualReadAndOversizeDeferral(t *testing.T) {
 			return err
 		})
 		must(t, "obs-ref run end", fenceEnd(f, fenceLibrarian(f, refRun, true)))
-		if st := f.state(); st.LastTokens[notesPath] == "tok-ref" {
-			t.Fatalf("ObservedRef entry was blindly adopted in-Tx: %+v", st)
+		stRef := f.state()
+		if stRef.LastTokens[notesPath] != "tok-ref" || stRef.LastGeneratedSummaries[notesPath] != domain.AdoptedRefBaselineMarker ||
+			!stRef.HandedEdits[notesPath].Adopted || stRef.HandedEdits[notesPath].EffectiveAdoptedRef() != "_internal/manual-edits/sections/notes/ref-1.md" {
+			t.Fatalf("completed ObservedRef entry did not adopt with AdoptedRef: %+v", stRef)
 		}
 	})
 }

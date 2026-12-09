@@ -24,6 +24,10 @@ func (r branches) WriteView(_ context.Context, b kernel.BranchID) (domain.WriteV
 	return v, nil
 }
 
+func (r branches) ReadView(ctx context.Context, b kernel.BranchID) (domain.WriteView, error) {
+	return r.WriteView(ctx, b)
+}
+
 func (r branches) ForkPoint(_ context.Context, n kernel.NodeID) (wire.NodeRef, bool, error) {
 	x, ok := r.st.nodes[n]
 	if !ok {

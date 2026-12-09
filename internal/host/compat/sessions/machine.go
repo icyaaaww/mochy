@@ -99,6 +99,17 @@ func (d *deps) machineBranch(w http.ResponseWriter, r *http.Request) (kernel.Pri
 		d.fail(w, r, err)
 		return p, "", false
 	}
+	if d.branches != nil {
+		ok, err := d.branches.Exists(r.Context(), p.Owner, b)
+		if err != nil {
+			d.fail(w, r, err)
+			return p, "", false
+		}
+		if !ok {
+			d.fail(w, r, errForbidden)
+			return p, "", false
+		}
+	}
 	return p, b, true
 }
 

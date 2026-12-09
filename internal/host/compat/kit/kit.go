@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	captureapp "github.com/mochyai/mochy/internal/capture/app"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
@@ -127,8 +128,9 @@ type Services struct {
 	Exec      *execapp.Service
 	Inbox     Inbox
 	// Questions are inbox's question use cases the old question routes call.
-	Questions *inboxapp.Questions
-	Branches  Branches
+	Questions    *inboxapp.Questions
+	Branches     Branches
+	BranchAccess *actapp.BranchAccess
 	// Runs and Streams are the reads the old session-addressed routes
 	// need beyond the use cases: a branch's last run with its admit key,
 	// and the stream head the old cursors are numbered against.

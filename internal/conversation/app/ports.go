@@ -93,6 +93,7 @@ type TreeRepo interface {
 //     node index, in no order, without bodies.
 type BranchRepo interface {
 	WriteView(ctx context.Context, b kernel.BranchID) (domain.WriteView, error)
+	ReadView(ctx context.Context, b kernel.BranchID) (domain.WriteView, error)
 	LockBranch(ctx context.Context, b kernel.BranchID) error
 	ForkPoint(ctx context.Context, n kernel.NodeID) (ref wire.NodeRef, closed bool, err error)
 	Map(ctx context.Context, t kernel.TreeID) (domain.TreeMap, map[kernel.BranchID]int64, error)

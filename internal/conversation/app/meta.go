@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
 	"github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
@@ -14,8 +15,8 @@ type SetTitle struct{ deps Deps }
 func NewSetTitle(d Deps) SetTitle { return SetTitle{deps: d} }
 
 func (u SetTitle) Do(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID, t domain.Title) error {
-	return retry(ctx, u.deps, domain.ErrMetaVersionConflict, func(r Repos) error {
-		m, err := loadMeta(ctx, r, owner, b)
+	return retryListing(ctx, u.deps, domain.ErrMetaVersionConflict, func(r Repos, l *actapp.Listing) error {
+		m, err := loadMeta(ctx, r, l, owner, b)
 		if err != nil {
 			return err
 		}
@@ -34,8 +35,8 @@ func NewSetPinned(d Deps) SetPinned { return SetPinned{deps: d} }
 
 func (u SetPinned) Do(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID, on bool) error {
 	at := u.deps.Clock.Now()
-	return retry(ctx, u.deps, domain.ErrMetaVersionConflict, func(r Repos) error {
-		m, err := loadMeta(ctx, r, owner, b)
+	return retryListing(ctx, u.deps, domain.ErrMetaVersionConflict, func(r Repos, l *actapp.Listing) error {
+		m, err := loadMeta(ctx, r, l, owner, b)
 		if err != nil {
 			return err
 		}
@@ -47,12 +48,26 @@ func (u SetPinned) Do(ctx context.Context, owner kernel.OwnerID, b kernel.Branch
 	})
 }
 
-func loadMeta(ctx context.Context, r Repos, owner kernel.OwnerID, b kernel.BranchID) (domain.BranchMeta, error) {
+func loadMeta(ctx context.Context, r Repos, l *actapp.Listing, owner kernel.OwnerID, b kernel.BranchID) (domain.BranchMeta, error) {
 	v, err := r.Branches().WriteView(ctx, b)
 	if err != nil {
 		return domain.BranchMeta{}, err
 	}
-	return writable(ctx, r, v, owner)
+	m, err := writable(ctx, r, v, owner)
+	if err != nil {
+		return domain.BranchMeta{}, err
+	}
+	// Checked after writable (which checks owner and Deleted first) so deleted
+	// visible branches still report ErrBranchDeleted while hidden branches
+	// report ErrBranchNotFound.
+	visible, err := l.BranchVisible(ctx, owner, b)
+	if err != nil {
+		return domain.BranchMeta{}, err
+	}
+	if !visible {
+		return domain.BranchMeta{}, domain.ErrBranchNotFound
+	}
+	return m, nil
 }
 
 func saveMeta(ctx context.Context, r Repos, m domain.BranchMeta, f wire.Fact) error {

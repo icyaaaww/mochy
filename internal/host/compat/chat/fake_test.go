@@ -209,6 +209,14 @@ func (f fakeRuns) Last(_ context.Context, b kernel.BranchID) (*rundomain.Record,
 	return f.pick(b, func(*rundomain.Record) bool { return true }), nil
 }
 
+func (f fakeRuns) Origin(context.Context, kernel.BranchID) (*execapp.SubagentOrigin, error) {
+	return nil, nil
+}
+
+func (f fakeRuns) ByAdmitKey(context.Context, kernel.OwnerID, rundomain.AdmitKey) (*rundomain.Record, error) {
+	return nil, nil
+}
+
 func (f fakeRuns) ListActive(_ context.Context, o kernel.OwnerID) ([]rundomain.Record, error) {
 	var out []rundomain.Record
 	for _, r := range f.w.runs {
@@ -260,7 +268,7 @@ func (f fakeRoutes) SwitchNow(_ context.Context, _ kernel.OwnerID, b kernel.Bran
 // handler serves the chat routes over w as owner.
 func (w *world) handler() http.Handler {
 	d := &deps{admit: fakeAdmit{w}, exec: fakeExec{w}, stop: fakeStop{w}, queue: fakeQueue{w}, models: fakeModels{w},
-		images: w.images, routes: fakeRoutes{w}, branches: fakeBranch{w}, runs: fakeRuns{w}, streams: fakeStreams{w},
+		images: w.images, routes: fakeRoutes{w}, branches: fakeBranch{w}, runs: fakeRuns{w}, queries: runapp.NewQueries(fakeRuns{w}), streams: fakeStreams{w},
 		draining: func() bool { return w.draining }, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	mux := http.NewServeMux()
 	d.register(mux)

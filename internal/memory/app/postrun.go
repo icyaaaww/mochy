@@ -14,7 +14,7 @@ import (
 	"github.com/mochyai/mochy/internal/memory/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/resourceuri"
-	rundomain "github.com/mochyai/mochy/internal/run/domain"
+	runapp "github.com/mochyai/mochy/internal/run/app"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/toolrt"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
@@ -200,7 +200,7 @@ func (s *Service) coldStartBackfill(ctx context.Context, o kernel.OwnerID, scope
 			if err != nil {
 				return err
 			}
-			if last != nil && last.Kind == rundomain.KindMemoryMaintenance {
+			if last != nil && runapp.RecordProps(ctx, s.d.Log, *last).Hidden {
 				continue
 			}
 		}

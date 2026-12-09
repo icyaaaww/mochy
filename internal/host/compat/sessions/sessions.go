@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/host/compat/kit"
@@ -22,7 +23,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/msg/wire"
-	rundomain "github.com/mochyai/mochy/internal/run/domain"
+	runapp "github.com/mochyai/mochy/internal/run/app"
 )
 
 // The use cases the routes call, declared here with only the methods used.
@@ -39,14 +40,12 @@ type (
 	models interface {
 		List(ctx context.Context, owner kernel.OwnerID) ([]modelapp.ModelEntry, error)
 	}
-	activeRuns interface {
-		ListActive(ctx context.Context, o kernel.OwnerID) ([]rundomain.Record, error)
-	}
 )
 
 type deps struct {
 	rows     kit.SessionRows
-	runs     activeRuns
+	queries  *runapp.Queries
+	branches *actapp.BranchAccess
 	pin      pinner
 	del      kit.BranchDeleter
 	owners   kit.BranchOwners
@@ -62,7 +61,7 @@ type deps struct {
 
 // Register mounts the old session tree routes on mux over s.
 func Register(mux *http.ServeMux, s kit.Services) {
-	d := &deps{rows: s.Sessions.Rows, runs: s.Runs, pin: s.Sessions.Pin, del: s.Sessions.Delete, owners: kit.Owners{Branches: s.Branches},
+	d := &deps{rows: s.Sessions.Rows, queries: s.Queries, branches: s.BranchAccess, pin: s.Sessions.Pin, del: s.Sessions.Delete, owners: kit.Owners{Branches: s.Branches},
 		presets: s.Agents.Get, items: s.Inbox.ItemAt, models: s.Models, files: s.Files, registry: s.Registry,
 		mount: s.Sessions.Machine, log: s.Log()}
 	d.inline, _ = s.Files.(inliner)
@@ -105,6 +104,14 @@ func (d *deps) branch(w http.ResponseWriter, r *http.Request) (kernel.Principal,
 	if err == nil && owner != p.Owner {
 		err = errForbidden
 	}
+	if err == nil && d.branches != nil {
+		visible, verr := d.branches.Exists(r.Context(), p.Owner, b)
+		if verr != nil {
+			err = verr
+		} else if !visible {
+			err = errNotFound
+		}
+	}
 	if err != nil {
 		d.fail(w, r, err)
 		return p, "", false
@@ -138,13 +145,15 @@ func (d *deps) leaf(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	runs, err := d.runs.ListActive(r.Context(), p.Owner)
+	running := map[kernel.BranchID]bool{}
+	views, err := d.queries.ListActiveRuns(r.Context(), p, nil)
+	if err == nil {
+		for _, rv := range views {
+			running[rv.Branch] = true
+		}
+	}
 	var leaf kernel.BranchID
 	if err == nil {
-		running := make(map[kernel.BranchID]bool, len(runs))
-		for _, run := range runs {
-			running[run.Branch] = true
-		}
 		leaf, err = d.rows.BranchLeaf(r.Context(), p.Owner, b, running)
 	}
 	if err != nil {

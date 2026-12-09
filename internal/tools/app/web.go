@@ -39,8 +39,8 @@ func NewWebTools(s *Web) []toolrt.Tool {
 }
 
 // webTool is a tool whose result is external content: every result it
-// returns carries the source web:<exec>, which memory passes along as an
-// external source marker, and may carry display metadata.
+// returns carries the source web:<exec> as an external provenance marker, and
+// may carry display metadata.
 type webTool struct {
 	info   *schema.ToolInfo
 	traits tool.Traits

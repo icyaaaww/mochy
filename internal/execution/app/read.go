@@ -12,7 +12,7 @@ import (
 // GetStatus shows one execution to its owner; anyone else gets ErrNotFound.
 func (s *Service) GetStatus(ctx context.Context, p kernel.Principal, id kernel.ExecID) (v StatusView, err error) {
 	err = s.do(ctx, func(u Unit) error {
-		e, _, err := getVisible(ctx, u, p.Owner, id)
+		e, _, err := s.getVisible(ctx, u, p.Owner, id)
 		if err == nil {
 			v = statusOf(e)
 		}
@@ -25,7 +25,7 @@ func (s *Service) GetStatus(ctx context.Context, p kernel.Principal, id kernel.E
 // caller; rows of another owner are left out as if absent.
 func (s *Service) Lineage(ctx context.Context, p kernel.Principal, root kernel.ExecID) (rows []domain.EdgeRow, err error) {
 	err = s.do(ctx, func(u Unit) error {
-		e, _, err := getVisible(ctx, u, p.Owner, root)
+		e, _, err := s.getVisible(ctx, u, p.Owner, root)
 		if err != nil {
 			return err
 		}

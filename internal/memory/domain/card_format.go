@@ -19,9 +19,8 @@ var (
 )
 
 // CardFormatGuide describes a card file. The compact form is for a
-// foreground run that may write memory: its example has no sources, which
-// take several lines each, and one line states their shape instead. The full
-// form is for the librarian and shows a complete card.
+// foreground run that may write memory; the full form is for background
+// maintenance and includes expanded examples and pruning rules.
 func CardFormatGuide(full bool) string {
 	if full {
 		return cardFormatFull
@@ -37,40 +36,50 @@ func renderCardFormat(full bool) string {
 		panic("memory: card format example is invalid: " + err.Error())
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Card file: Markdown with YAML frontmatter, at most %d bytes. Example:\n", MaxCardBytes)
+	fmt.Fprintf(&b, "Card file (memory record, not docs/README): Markdown with YAML frontmatter, at most %d bytes. Write title, summary, and body in the user's language. Example:\n", MaxCardBytes)
 	b.WriteString(strings.TrimRight(string(raw), "\n"))
 	b.WriteByte('\n')
 	if full {
 		b.WriteByte('\n') // the example ends in its text: keep what follows apart from it
 	}
-	fmt.Fprintf(&b, "Required: id (unique), title, summary; the card's text goes below the closing ---. "+
-		"Optional: dimensions (topic list, kind: %s, period: YYYY-MM), links (paths relative to the memory root), "+
-		"supersedes (ids of the cards this one replaces), origin (%s or %s; default %s), updated_at (RFC3339).\n",
+	fmt.Fprintf(&b, "Required: id (unique), title, summary; card body goes below ---. "+
+		"Optional: dimensions (topic list, kind: %s, period: YYYY-MM), links (paths relative to memory root), "+
+		"supersedes (replaced card ids), origin (%s|%s; default %s), updated_at (RFC3339).\n",
 		strings.Join(slices.Sorted(maps.Keys(validCardKinds)), "|"), OriginBackground, OriginExplicit, OriginBackground)
 	if full {
-		b.WriteString("sources: one entry per conversation range the card draws on, as in the example. ")
+		b.WriteString("sources: list of {tree_id, branch_id, from_seq, to_seq, at} as above; keep only the ~5 most recent entries and merge adjacent ranges.\n")
+		b.WriteString("Summary (single line, 2-3 sentences, ~40-70 CJK chars or 100-260 ASCII chars): state self-contained facts, decisions, or constraints directly usable without opening the card; add a short tail pointer ONLY when full configs/steps/lists live in the body. Never write pure meta-descriptions.\n")
+		b.WriteString("- Good (with pointer): \"Primary editor is Neovim with Go and TypeScript LSP, and prefers Vim keybindings across all tools. Commits use Conventional Commits in English. Open for plugin list and terminal shortcuts when setting up a machine.\"\n")
+		b.WriteString("- Good (self-contained, no pointer needed): \"Always pass GOWORK=off for manual go commands in this repo. Submit changes via PR to main and never push directly.\"\n")
+		b.WriteString("- Bad (meta-description): \"Records the user's editor and git preferences.\"\n")
+		b.WriteString("Body (BLUF evergreen): Layer 1 (required) states the current truth directly without repeating summary; stop there for simple cards. Layer 2 (optional) adds configs, steps, exceptions, or context only when needed. Never append \"## YYYY-MM-DD Update\" logs (keep real event dates on event cards). Prefer minimal-diff Edit; overwrite or prune stale facts and merge overlaps.\n")
+		b.WriteString("Visibility switches: pinned: true is available to both foreground and maintenance runs with strict restraint (long-lived cross-conversation core rules/preferences only, <=6-8 per section, never temporary tasks or transient project status; maintenance may unpin stale pins). frontpage_hidden is user-only: set true only on explicit user request or an explicit summary diff deletion (normal rotation/truncation is never treated as a user deletion), and restore false only when the user asks.")
 	} else {
-		b.WriteString("sources: a list of {tree_id, branch_id, from_seq, to_seq, at}, one per conversation range the card draws on. ")
+		b.WriteString("sources: {tree_id, branch_id, from_seq, to_seq, at} (keep ~5 recent, merge ranges).\n")
+		b.WriteString("Summary: 1 line, 2-3 sentences of directly usable facts; add a tail pointer only if details live in body (no meta-descriptions like \"Records preferences.\").\n")
+		b.WriteString("Body (BLUF evergreen): current truth first, optional details if needed; no \"## YYYY-MM-DD Update\" logs; minimal-diff Edit, overwrite stale facts.\n")
+		b.WriteString("Switches: pinned: true sparingly for core rules/preferences (<=6-8/section, never temporary tasks/transient status); frontpage_hidden is user-only.")
 	}
-	b.WriteString("pinned and frontpage_hidden are the user's switches: keep them as they are.")
 	return b.String()
 }
 
 func exampleCard(full bool) Card {
 	c := Card{
 		ID:        "c-3f9a1b2c4d5e",
-		Title:     "Editor preference",
-		Summary:   "Edits code in Neovim.",
+		Title:     "Editor & Git",
+		Summary:   "Uses Neovim with Go/TS LSP and Vim keybindings everywhere. Open for plugin list and shortcuts when setting up a machine.",
 		Links:     []string{GlobalCardsPrefix + "dev-setup.md"},
 		Origin:    OriginExplicit,
 		UpdatedAt: time.Date(2026, 12, 4, 9, 30, 0, 0, time.UTC),
 	}
 	if full {
+		c.Title = "Editor & Git workflow"
+		c.Summary = "Primary editor is Neovim with Go and TypeScript LSP, and prefers Vim keybindings across all tools. Commits use Conventional Commits in English. Open for plugin list and terminal shortcuts when setting up a machine."
 		c.Dimensions = CardDimensions{Topic: []string{"tools"}, Kind: "preference", Period: "2026-12"}
 		c.Sources = []CardSource{{TreeID: "t-8c1d", BranchID: "b-42e7", FromSeq: 12, ToSeq: 18, At: "2026-12-04T09:28:00Z"}}
 		c.Supersedes = []string{"c-0a1b2c3d4e5f"}
 		c.Origin = OriginBackground
-		c.Body = "Uses Neovim with LSP for Go and TypeScript; asked for Vim keybindings in every tool."
+		c.Body = "Uses lazy.nvim with gopls and vtsls; terminal emulator is Ghostty with Vim navigation in tmux and browser.\n\n## Setup details\n- Leader key: Space; format on save enabled for Go and TypeScript.\n- Conventional Commit types: feat, fix, perf, refactor, test, docs, chore."
 	}
 	return c
 }

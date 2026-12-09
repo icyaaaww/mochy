@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
+	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	envapp "github.com/mochyai/mochy/internal/environment/app"
 	envdomain "github.com/mochyai/mochy/internal/environment/domain"
@@ -35,6 +37,7 @@ type Admission struct {
 	first             FirstAttempt
 	mounts            *envapp.SessionMachine
 	router            *modelapp.Router
+	access            *actapp.BranchAccess
 	cloudSpaceEnabled bool
 }
 
@@ -55,6 +58,13 @@ type Option func(*Admission)
 // admission allows >64M-pixel stored images for agents that can pull originals.
 func WithCloudSpace(enabled bool) Option {
 	return func(a *Admission) { a.cloudSpaceEnabled = enabled }
+}
+
+// WithBranchAccess filters hidden branches out of public admission targets
+// (existing, regenerate, and fork) while keeping deleted visible branches
+// reporting ErrBranchDeleted.
+func WithBranchAccess(access *actapp.BranchAccess) Option {
+	return func(a *Admission) { a.access = access }
 }
 
 // AdmitOutput reports the admitted (or replayed) run. Queued means the
@@ -201,32 +211,6 @@ func (a *Admission) Compact(ctx context.Context, p kernel.Principal, in CompactI
 	})
 }
 
-// AdmitMaintenanceInput starts an internal background maintenance run on a
-// fresh hidden tree (zero rows written to activity_entries). Config is the
-// pre-built frozen run configuration (model, instructions, tool selection).
-type AdmitMaintenanceInput struct {
-	Key     domain.AdmitKey
-	Message *msg.Message
-	Config  domain.ConfigSnapshot
-}
-
-// AdmitMaintenance admits a KindMemoryMaintenance root run on a new hidden
-// tree. It skips activity projection, session listings and parent delivery.
-func (a *Admission) AdmitMaintenance(ctx context.Context, p kernel.Principal, in AdmitMaintenanceInput) (AdmitOutput, error) {
-	if in.Key == "" || len(in.Config.Body) == 0 {
-		return AdmitOutput{}, fmt.Errorf("%w: maintenance admission requires key and config", domain.ErrInvalidRun)
-	}
-	cfg := in.Config
-	return a.admit(ctx, admission{
-		owner:   p.Owner,
-		target:  domain.NewTree(),
-		kind:    domain.KindMemoryMaintenance,
-		key:     in.Key,
-		message: in.Message,
-		config:  &cfg,
-	})
-}
-
 type admission struct {
 	owner       kernel.OwnerID
 	target      domain.AdmitTarget
@@ -280,105 +264,25 @@ func (a *Admission) admit(ctx context.Context, in admission) (AdmitOutput, error
 	return out, err
 }
 
+type builtAdmission struct {
+	plan   AdmissionPlan
+	run    *domain.Record
+	replay *domain.Record
+	queue  bool
+}
+
 func (a *Admission) admitOnce(ctx context.Context, in admission, hash, sentHash []byte) (AdmitOutput, error) {
-	req := domain.AdmitRequest{Owner: in.owner, Target: in.target, AdmitKey: in.key, RequestHash: hash, SentHash: sentHash,
-		Kind: in.kind, WokenFor: in.wokenFor}
-	existing, err := a.runs.ByAdmitKey(ctx, in.owner, in.key)
+	built, err := a.buildAdmissionPlan(ctx, in, hash, sentHash)
 	if err != nil {
 		return AdmitOutput{}, err
 	}
-	if r, err := domain.MatchAdmitKey(existing, req); err != nil || r != nil {
-		return replayed(r), err
+	if built.replay != nil {
+		return replayed(built.replay), nil
 	}
-	at, active, status, err := a.place(ctx, in.owner, in.target)
-	if err != nil {
-		return AdmitOutput{}, err
+	if built.queue {
+		return a.commitQueued(ctx, built.plan)
 	}
-	if in.kind == domain.KindCompact {
-		if err := domain.CheckSlot(active, status); err != nil {
-			return AdmitOutput{}, err
-		}
-		if err := a.checkCompactable(ctx, at.Branch); err != nil {
-			return AdmitOutput{}, err
-		}
-	}
-	message, err := a.resolveQuotes(ctx, in.owner, in.target, in.message)
-	if err != nil {
-		return AdmitOutput{}, err
-	}
-	ic, err := a.checkImages(ctx, in.owner, message)
-	if err != nil {
-		return AdmitOutput{}, err
-	}
-	plan := AdmissionPlan{Owner: in.owner, Branch: at.Branch, Tree: at.Tree, Key: in.key, RequestHash: hash, SentHash: sentHash,
-		Target: in.target, Message: message, ClientID: in.clientID, QueueIfBusy: in.queueIfBusy, First: a.first,
-		WakeHead: in.wakeHead, WakeSeq: in.wakeSeq, WakeConfig: in.wakeConfig}
-	if in.deliver != "" {
-		if plan.Mode, err = inboxdomain.ModeOf(in.deliver); err != nil {
-			return AdmitOutput{}, err
-		}
-	}
-	if in.sendMount != nil {
-		plan.Mount = in.sendMount
-	} else if plan.Mount, err = a.prepareMount(ctx, in); err != nil {
-		return AdmitOutput{}, err
-	}
-	if domain.ClientKeyed(in.kind) {
-		at.Exec = domain.UserRootExec(in.owner, in.key)
-		plan.Stop = StopRef{Owner: in.owner, Exec: at.Exec}
-	}
-	d := domain.SendAdmit
-	if in.queueIfBusy {
-		if d, err = domain.DecideSend(active, status); err != nil {
-			return AdmitOutput{}, err
-		}
-	}
-	// A message queued on a busy branch keeps the config its request
-	// resolved, for the wake run that may deliver it (commits-5#23).
-	if req.Config, err = a.configOf(ctx, in, configBranch(in.target, at.Branch), active); err != nil {
-		return AdmitOutput{}, err
-	}
-	if in.kind == domain.KindCompact && pureImage(req.Config) {
-		return AdmitOutput{}, domain.ErrCompactionUnsupported
-	}
-	// A request naming no agent reuses a stored config (configOf).
-	run, err := a.validateRun(ctx, in.owner, req.Config, ic.count, in.agent == nil)
-	if err != nil {
-		return AdmitOutput{}, err
-	}
-	if ic.oversizedPixels != nil && !a.canPullAttachments(run.cfg) {
-		return AdmitOutput{}, ic.oversizedPixels
-	}
-	anchorNo, err := a.checkRegenerateAnchor(ctx, in.owner, in.target, run)
-	if err != nil {
-		return AdmitOutput{}, err
-	}
-	if in.target.Kind == domain.TargetRegenerate && in.target.AtNo == 0 && anchorNo > 0 {
-		plan.Target.AtNo = anchorNo
-	}
-	plan.Config = req.Config
-	plan.PureImage = run.pure
-	plan.Isolated = run.pure || ic.oversizedPixels != nil || in.isolated
-	// A pure-image turn runs alone, a pure-image run has no round boundary to
-	// deliver at, and a >64M-pixel turn relying on cloud_pull runs isolated
-	// under its own config: all wait for a run end and never merge into
-	// another run's batch.
-	if plan.Isolated || active != nil && pureImage(active.Config) {
-		plan.Mode = inboxdomain.Queued
-	}
-	if d == domain.SendEnqueue || in.queue {
-		return a.commitQueued(ctx, plan)
-	}
-	r, err := domain.Admit(req, at, active, status, a.clock.Now())
-	if err != nil {
-		return AdmitOutput{}, err
-	}
-	if in.kind == domain.KindContinue && a.router != nil {
-		if err := a.router.Continue(ctx, in.owner, at.Branch, string(in.key), in.switchChannel, in.channel); err != nil {
-			return AdmitOutput{}, err
-		}
-	}
-	plan.Run, plan.WorkItemID, plan.RootBranch = &r, mintID("w"), r.Lineage.RootBranch
+	plan, r := built.plan, *built.run
 	c, err := a.stores.Admit(ctx, plan)
 	if errors.Is(err, ErrBranchHeld) && plan.Message != nil {
 		if !plan.QueueIfBusy {
@@ -396,6 +300,111 @@ func (a *Admission) admitOnce(ctx context.Context, in admission, hash, sentHash 
 		return receipt(plan, c), nil
 	}
 	return AdmitOutput{Run: r.ID, Exec: r.Exec(), Tree: r.Tree, Branch: r.Branch}, nil
+}
+
+// buildAdmissionPlan performs all read-only validation and identity minting
+// outside a write transaction, shared by Admit and AdmitIn.
+func (a *Admission) buildAdmissionPlan(ctx context.Context, in admission, hash, sentHash []byte) (builtAdmission, error) {
+	req := domain.AdmitRequest{Owner: in.owner, Target: in.target, AdmitKey: in.key, RequestHash: hash, SentHash: sentHash,
+		Kind: in.kind, WokenFor: in.wokenFor}
+	existing, err := a.runs.ByAdmitKey(ctx, in.owner, in.key)
+	if err != nil {
+		return builtAdmission{}, err
+	}
+	if r, err := domain.MatchAdmitKey(existing, req); err != nil || r != nil {
+		return builtAdmission{replay: r}, err
+	}
+	at, active, status, err := a.place(ctx, in.owner, in.target)
+	if err != nil {
+		return builtAdmission{}, err
+	}
+	if in.kind == domain.KindCompact {
+		if err := domain.CheckSlot(active, status); err != nil {
+			return builtAdmission{}, err
+		}
+		if err := a.checkCompactable(ctx, at.Branch); err != nil {
+			return builtAdmission{}, err
+		}
+	}
+	message, err := a.resolveQuotes(ctx, in.owner, in.target, in.message)
+	if err != nil {
+		return builtAdmission{}, err
+	}
+	ic, err := a.checkImages(ctx, in.owner, message)
+	if err != nil {
+		return builtAdmission{}, err
+	}
+	plan := AdmissionPlan{Owner: in.owner, Branch: at.Branch, Tree: at.Tree, Key: in.key, RequestHash: hash, SentHash: sentHash,
+		Target: in.target, Message: message, ClientID: in.clientID, QueueIfBusy: in.queueIfBusy, First: a.first,
+		WakeHead: in.wakeHead, WakeSeq: in.wakeSeq, WakeConfig: in.wakeConfig}
+	if in.deliver != "" {
+		if plan.Mode, err = inboxdomain.ModeOf(in.deliver); err != nil {
+			return builtAdmission{}, err
+		}
+	}
+	if in.sendMount != nil {
+		plan.Mount = in.sendMount
+	} else if plan.Mount, err = a.prepareMount(ctx, in); err != nil {
+		return builtAdmission{}, err
+	}
+	hidden := in.config != nil && RecordProps(ctx, nil, domain.Record{Kind: in.kind, Config: *in.config}).Hidden
+	if domain.ClientKeyed(in.kind) && !hidden {
+		at.Exec = domain.UserRootExec(in.owner, in.key)
+		plan.Stop = StopRef{Owner: in.owner, Exec: at.Exec}
+	}
+	d := domain.SendAdmit
+	if in.queueIfBusy {
+		if d, err = domain.DecideSend(active, status); err != nil {
+			return builtAdmission{}, err
+		}
+	}
+	// A message queued on a busy branch keeps the config its request
+	// resolved, for the wake run that may deliver it (commits-5#23).
+	if req.Config, err = a.configOf(ctx, in, configBranch(in.target, at.Branch), active); err != nil {
+		return builtAdmission{}, err
+	}
+	if in.kind == domain.KindCompact && pureImage(req.Config) {
+		return builtAdmission{}, domain.ErrCompactionUnsupported
+	}
+	// A request naming no agent reuses a stored config (configOf).
+	run, err := a.validateRun(ctx, in.owner, req.Config, ic.count, in.agent == nil)
+	if err != nil {
+		return builtAdmission{}, err
+	}
+	if ic.oversizedPixels != nil && !a.canPullAttachments(run.cfg) {
+		return builtAdmission{}, ic.oversizedPixels
+	}
+	anchorNo, err := a.checkRegenerateAnchor(ctx, in.owner, in.target, run)
+	if err != nil {
+		return builtAdmission{}, err
+	}
+	if in.target.Kind == domain.TargetRegenerate && in.target.AtNo == 0 && anchorNo > 0 {
+		plan.Target.AtNo = anchorNo
+	}
+	plan.Config = req.Config
+	plan.PureImage = run.pure
+	plan.Isolated = run.pure || ic.oversizedPixels != nil || in.isolated
+	// A pure-image turn runs alone, a pure-image run has no round boundary to
+	// deliver at, and a >64M-pixel turn relying on cloud_pull runs isolated
+	// under its own config: all wait for a run end and never merge into
+	// another run's batch.
+	if plan.Isolated || active != nil && pureImage(active.Config) {
+		plan.Mode = inboxdomain.Queued
+	}
+	if d == domain.SendEnqueue || in.queue {
+		return builtAdmission{plan: plan, queue: true}, nil
+	}
+	r, err := domain.Admit(req, at, active, status, a.clock.Now())
+	if err != nil {
+		return builtAdmission{}, err
+	}
+	if in.kind == domain.KindContinue && a.router != nil {
+		if err := a.router.Continue(ctx, in.owner, at.Branch, string(in.key), in.switchChannel, in.channel); err != nil {
+			return builtAdmission{}, err
+		}
+	}
+	plan.Run, plan.WorkItemID, plan.RootBranch = &r, mintID("w"), r.Lineage.RootBranch
+	return builtAdmission{plan: plan, run: &r}, nil
 }
 
 func (a *Admission) checkCompactable(ctx context.Context, b kernel.BranchID) error {
@@ -490,6 +499,15 @@ func (a *Admission) place(ctx context.Context, owner kernel.OwnerID, t domain.Ad
 		if err != nil {
 			return at, nil, st, err
 		}
+		if !st.Deleted && a.access != nil {
+			ok, err := a.access.Exists(ctx, owner, t.Branch)
+			if err != nil {
+				return at, nil, st, err
+			}
+			if !ok {
+				return at, nil, st, convdomain.ErrBranchNotFound
+			}
+		}
 		active, err := a.runs.Active(ctx, t.Branch)
 		at.Tree, at.Branch = st.Tree, t.Branch
 		return at, active, st, err
@@ -500,6 +518,15 @@ func (a *Admission) place(ctx context.Context, owner kernel.OwnerID, t domain.Ad
 		}
 		if st.Deleted {
 			return at, nil, st, wire.ErrBranchDeleted
+		}
+		if a.access != nil {
+			ok, err := a.access.Exists(ctx, owner, t.Branch)
+			if err != nil {
+				return at, nil, st, err
+			}
+			if !ok {
+				return at, nil, st, convdomain.ErrBranchNotFound
+			}
 		}
 		if t.Tree != "" && t.Tree != st.Tree {
 			return at, nil, st, fmt.Errorf("%w: tree %s is not branch %s's", domain.ErrForbidden, t.Tree, t.Branch)
@@ -512,6 +539,30 @@ func (a *Admission) place(ctx context.Context, owner kernel.OwnerID, t domain.Ad
 		}
 		if err != nil {
 			return at, nil, convdomain.BranchStatus{}, fmt.Errorf("tree %s: %w", t.Tree, err)
+		}
+		if a.access != nil {
+			var treeDeleted bool
+			if a.stores.Conversation != nil {
+				if err := a.stores.Conversation.View(ctx, func(ctx context.Context, r convapp.Reads) error {
+					tr, err := r.Trees().Get(ctx, t.Tree)
+					if err != nil {
+						return err
+					}
+					treeDeleted = tr.Deleted()
+					return nil
+				}); err != nil {
+					return at, nil, convdomain.BranchStatus{}, err
+				}
+			}
+			if !treeDeleted {
+				ok, err := a.access.TreeExists(ctx, owner, t.Tree)
+				if err != nil {
+					return at, nil, convdomain.BranchStatus{}, err
+				}
+				if !ok {
+					return at, nil, convdomain.BranchStatus{}, convdomain.ErrBranchNotFound
+				}
+			}
 		}
 		at.Tree, at.Branch = t.Tree, kernel.BranchID(mintID("b"))
 	case domain.TargetNewTree:

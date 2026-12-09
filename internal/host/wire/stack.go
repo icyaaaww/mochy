@@ -34,6 +34,7 @@ import (
 	msgwire "github.com/mochyai/mochy/internal/msg/wire"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
+	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/store"
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
 	toolsdata "github.com/mochyai/mochy/internal/tools/data"
@@ -99,10 +100,9 @@ type stack struct {
 	Profiles *identityapp.Profiles
 	Capture  *captureStack
 	// Memory is nil where the deployment has memory off.
-	Memory           *memoryapp.Service
-	Monitor          *monitorapp.Service
-	maintenanceWorld execenv.World
-	memoryDir        string
+	Memory    *memoryapp.Service
+	Monitor   *monitorapp.Service
+	memoryDir string
 
 	Admission *runapp.Admission
 	// Imports is conversation's import, at the deployment's limit.
@@ -166,7 +166,7 @@ func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.Dep
 	s.Queue = workapp.NewQueue(s.Work, s.Clock)
 	s.WorkProc = workapp.NewProcess(db.Process(), workOptions())
 	if s.Exec, err = execapp.New(execapp.Deps{Tx: db, Bind: es.Bind, Leases: db.Leases(), Holds: db.Process(), Batcher: es.Batcher(), Tail: es, Hints: db.Hints(),
-		Work: s.Queue, Clock: s.Clock, Runs: es.Runs()}); err != nil {
+		Work: s.Queue, Clock: s.Clock, Runs: es.Runs(), HiddenRunKinds: rundomain.LegacyHiddenRunKinds()}); err != nil {
 		return nil, err
 	}
 	s.Conversation = conversationdata.New(db, s.Registry)
@@ -177,6 +177,7 @@ func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.Dep
 	s.Env = environmentdata.New(db)
 	s.Agents = agentsql.New(db, s.Clock)
 	s.Activity = activitydata.New(db)
+	s.Env.Access = s.branchAccess()
 	s.Feed = actapp.NewFollowFeed(s.Activity, s.Activity, s.Clock, actapp.DefaultCoalesce)
 	fs, err := buildFiles(db, plan, cat, s.Queue, s.Clock, keys.FilesPut)
 	if err != nil {

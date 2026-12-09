@@ -154,28 +154,48 @@ func TestSchedulingCoarseningAndPreRecallHelpers(t *testing.T) {
 	if got := ComputeDueDelay(5_000); got != MediumChatIdleDelay {
 		t.Fatalf("ComputeDueDelay(5K) = %v, want %v", got, MediumChatIdleDelay)
 	}
-	if got := CoarsenedSliceBudget(200_000, 1, time.Hour); got != NormalSliceTokens {
-		t.Fatalf("normal slice = %d, want %d", got, NormalSliceTokens)
-	}
-	if got := CoarsenedSliceBudget(80_000, 10, time.Hour); got != 40_000 {
-		t.Fatalf("coarsened 80K window = %d, want 40000", got)
-	}
-	if got := CoarsenedSliceBudget(16_000, 1, time.Hour); got != 8_000 {
-		t.Fatalf("small window budget = %d, want half the window", got)
-	}
-	if got := CoarsenedSliceBudget(200_000, 1, 5*24*time.Hour); got != MaxCoarsenSliceTokens {
-		t.Fatalf("coarsened 200K window = %d, want %d", got, MaxCoarsenSliceTokens)
-	}
 	if PickBatchOrder(1) || PickBatchOrder(2) || PickBatchOrder(3) || !PickBatchOrder(4) {
 		t.Fatal("PickBatchOrder anti-starvation cadence mismatch")
 	}
+}
 
-	block := FormatPreRecall([]CardEntry{
-		{RelPath: "global/cards/go.md", Card: Card{Summary: "Uses Go"}},
-	}, PreRecallMaxTokens)
-	paths := ParseRecalledPaths(block)
-	if len(paths) != 1 || paths[0] != "global/cards/go.md" {
-		t.Fatalf("ParseRecalledPaths = %v", paths)
+func TestSliceUTF8PageSingleLineAndCJK(t *testing.T) {
+	// Single-line >24KB mixed ASCII + 3-byte CJK + 4-byte emoji must split
+	// losslessly on UTF-8 rune boundaries with strict forward progress.
+	unit := "你好世界🚀alpha-"
+	singleLine := strings.Repeat(unit, 2600)
+	if len(singleLine) <= MaxManualDiffPageBytes {
+		t.Fatalf("fixture too small: %d", len(singleLine))
+	}
+	var rebuilt strings.Builder
+	off := 0
+	pages := 0
+	for off < len(singleLine) {
+		chunk, next := SliceUTF8Page(singleLine, off, MaxManualDiffPageBytes)
+		if next <= off || len(chunk) == 0 || len(chunk) > MaxManualDiffPageBytes {
+			t.Fatalf("page %d invalid bounds: off=%d next=%d len=%d", pages, off, next, len(chunk))
+		}
+		if strings.ToValidUTF8(chunk, "") != chunk {
+			t.Fatalf("page %d split mid-rune", pages)
+		}
+		rebuilt.WriteString(chunk)
+		off = next
+		pages++
+	}
+	if pages < 2 || rebuilt.String() != singleLine {
+		t.Fatalf("single-line reassembly mismatch: pages=%d equal=%v", pages, rebuilt.String() == singleLine)
+	}
+
+	// Multi-line text prefers breaking after a newline near the end of the page.
+	line := strings.Repeat("x", 199) + "\n"
+	multi := strings.Repeat(line, 200) // 40,000 B
+	chunk1, next1 := SliceUTF8Page(multi, 0, MaxManualDiffPageBytes)
+	if !strings.HasSuffix(chunk1, "\n") || next1 != len(chunk1) {
+		t.Fatalf("multi-line page 1 did not break on newline: end=%q next=%d", chunk1[len(chunk1)-5:], next1)
+	}
+	chunk2, next2 := SliceUTF8Page(multi, next1, MaxManualDiffPageBytes)
+	if next2 != len(multi) || chunk1+chunk2 != multi {
+		t.Fatalf("multi-line reassembly mismatch: next2=%d len=%d", next2, len(multi))
 	}
 }
 

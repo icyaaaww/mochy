@@ -45,12 +45,15 @@ func NewStopByKey(runs RunStore, withdraw WithdrawItem, exec ExecCanceller) *Sto
 func (u *StopByKey) Do(ctx context.Context, p kernel.Principal, key domain.AdmitKey) error {
 	r, err := u.runs.ByAdmitKey(ctx, p.Owner, key)
 	if err != nil {
-		// A client's run is its key's derived root, so its stop is tried
-		// all the same: execution stops the run held here even when the
-		// record cannot be written either.
+		// A client's run is its key's derived root, so its public stop is tried
+		// all the same: execution stops only locally watched attempts already
+		// confirmed public for this owner, never hidden runs.
 		return errors.Join(err, u.stopExec(ctx, p.Owner, domain.UserRootExec(p.Owner, key)))
 	}
 	if r != nil {
+		if RecordProps(ctx, nil, *r).Hidden {
+			return domain.ErrRunNotFound
+		}
 		return u.stopExec(ctx, p.Owner, r.Exec())
 	}
 	err = u.stopExec(ctx, p.Owner, domain.UserRootExec(p.Owner, key))
@@ -60,10 +63,12 @@ func (u *StopByKey) Do(ctx context.Context, p kernel.Principal, key domain.Admit
 	return u.withdrawTurn(ctx, p.Owner, key)
 }
 
-// stopExec cancels exec as the user's stop; a root an admission claimed
-// only to queue its message is ErrTurnQueued.
+// stopExec cancels exec as a public user stop; a root an admission claimed
+// only to queue its message is ErrTurnQueued. PublicOnly guarantees hidden runs
+// (including legacy ones whose execution ID was derived from an admit key) are
+// rejected on DB hit and never stopped locally on DB outage.
 func (u *StopByKey) stopExec(ctx context.Context, owner kernel.OwnerID, exec kernel.ExecID) error {
-	_, err := u.exec.Cancel(ctx, execapp.CancelCmd{Owner: owner, ID: exec, Reason: execdomain.UserStop})
+	_, err := u.exec.Cancel(ctx, execapp.CancelCmd{Owner: owner, ID: exec, Reason: execdomain.UserStop, PublicOnly: true})
 	if errors.Is(err, execapp.ErrStartClaimed) {
 		return fmt.Errorf("%w: %w", ErrTurnQueued, err)
 	}

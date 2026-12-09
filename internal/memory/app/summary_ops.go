@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"slices"
@@ -21,13 +22,17 @@ const (
 var errHealedReanchor = errors.New("memory: healed pending summary requires re-anchor")
 
 type summaryObservation struct {
-	exists        bool
-	curText       string
-	curTok        string
-	baseText      string
-	baseTok       string
-	diff          string
-	healedPending bool
+	exists            bool
+	curText           string
+	curTok            string
+	baseText          string
+	baseTok           string
+	adopted           bool
+	adoptedRef        string
+	retiredRefs       []string
+	diff              string
+	healedPending     bool
+	inFlightMultiPage bool
 }
 
 // loadSectionCardEntries reads and parses all valid cards belonging to section
@@ -131,15 +136,18 @@ func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID,
 		curText := string(curBytes)
 
 		var (
-			lastTok    string
-			lastText   string
-			adopted    bool
-			stale      bool
-			healed     bool
-			healedText string
+			lastTok           string
+			lastText          string
+			adopted           bool
+			adoptedRef        string
+			retiredRefs       []string
+			inFlightMultiPage bool
+			stale             bool
+			healed            bool
+			healedText        string
 		)
 		if err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-			lastTok, lastText, adopted, stale, healed, healedText = "", "", false, false, false, ""
+			lastTok, lastText, adopted, adoptedRef, retiredRefs, inFlightMultiPage, stale, healed, healedText = "", "", false, "", nil, false, false, false, ""
 			r := s.d.Bind(tx)
 			if err := r.V2.LockScope(o, scopeID); err != nil {
 				return err
@@ -158,7 +166,12 @@ func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID,
 			}
 			lastText = st.LastGeneratedSummaries[sumPath]
 			h := st.HandedEdits[sumPath]
+			inFlightMultiPage = !h.Adopted && h.DeliveredBytes < h.TotalBytes && (h.DeliveredBytes > 0 || h.HasRevertBase)
+			retiredRefs = slices.Clone(h.RetiredRefs)
 			adopted = lastTok != "" && h.EffectiveAdoptedToken() == lastTok
+			if adopted {
+				adoptedRef = h.EffectiveAdoptedRef()
+			}
 
 			if pending, hasPending := st.PendingPublish[sumPath]; hasPending {
 				if pending.ResetEpoch != expectedEpoch {
@@ -217,11 +230,15 @@ func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID,
 
 		base := domain.CardOnlySummary(lastText)
 		obs := summaryObservation{
-			exists:   exists,
-			curText:  curText,
-			curTok:   curTok,
-			baseText: base,
-			baseTok:  lastTok,
+			exists:            exists,
+			curText:           curText,
+			curTok:            curTok,
+			baseText:          base,
+			baseTok:           lastTok,
+			adopted:           adopted,
+			adoptedRef:        adoptedRef,
+			retiredRefs:       retiredRefs,
+			inFlightMultiPage: inFlightMultiPage,
 		}
 		if !exists {
 			return obs, nil
@@ -231,7 +248,30 @@ func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID,
 		}
 		diffBase := base
 		if adopted {
-			diffBase = lastText
+			if adoptedRef != "" {
+				refBytes, _, rerr := s.d.Cloud.Read(ctx, o, adoptedRef)
+				if errors.Is(rerr, fs.ErrNotExist) {
+					s.d.Log.ErrorContext(ctx, "memory: adopted manual-edit snapshot missing; clearing ref to re-deliver current summary", "owner", o, "path", sumPath, "ref", adoptedRef)
+					if herr := s.clearMissingAdoptedRef(ctx, o, scopeID, sumPath, lastTok, expectedEpoch); herr != nil {
+						if errors.Is(herr, ErrConflict) {
+							continue
+						}
+						return summaryObservation{}, herr
+					}
+					obs.adopted = false
+					obs.adoptedRef = ""
+					obs.baseText = ""
+					diffBase = ""
+				} else if rerr != nil {
+					return summaryObservation{}, fmt.Errorf("read adopted manual-edit snapshot %q: %w", adoptedRef, rerr)
+				} else {
+					diffBase = string(refBytes)
+					obs.baseText = diffBase
+				}
+			} else {
+				diffBase = lastText
+				obs.baseText = diffBase
+			}
 		}
 		obs.diff = domain.UnifiedDiff(sumPath, diffBase, curText)
 		if obs.diff != "" {
@@ -295,11 +335,15 @@ func (s *Service) renderSectionSummary(ctx context.Context, o kernel.OwnerID, sc
 }
 
 // AbsorbManualEdits inspects global/summary.md and all sections/*/summary.md
-// via inspectSummary. Every owner deviation whose unified diff fits within
-// MaxManualDiffPageBytes (24,000 B) is delivered whole with proof of full
-// delivery (DeliveredBytes == TotalBytes). Diffs exceeding
-// MaxManualDiffPageBytes are NEVER truncated and adopted: the user's file is
-// preserved intact and deferred until multi-page delivery is enabled.
+// via inspectSummary. Every owner deviation is delivered losslessly as a
+// unified diff: edits fitting within MaxManualDiffPageBytes (24,000 B) complete
+// in a single pass, while larger edits (including single lines > 24,000 B)
+// paginate cleanly across multiple runs via UTF-8 rune-aligned slices tracked
+// in HandedEdit.DeliveredBytes / PendingDeliveredBytes. Summaries exceeding
+// MaxInlineObservedSummaryBytes (256 KiB) store their observed baseline in an
+// immutable content-addressed snapshot (ObservedRef) instead of bloating DB
+// rows. Mid-delivery re-edits recompute from byte 0 with an explicit
+// idempotent-absorption note.
 func (s *Service) AbsorbManualEdits(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) ([]string, map[string]domain.HandedEdit, error) {
 	var st domain.MemoryState
 	if err := s.tx.do(ctx, func(r Repos) error {
@@ -337,7 +381,6 @@ func (s *Service) AbsorbManualEdits(ctx context.Context, o kernel.OwnerID, scope
 		explicitDiffs  []string
 		handed         map[string]domain.HandedEdit
 		usedBytes      int
-		usedTok        int
 		missingSummary bool
 	)
 	for _, sec := range slices.Sorted(maps.Keys(sections)) {
@@ -352,35 +395,101 @@ func (s *Service) AbsorbManualEdits(ctx context.Context, o kernel.OwnerID, scope
 			}
 			continue
 		}
-		if obs.diff == "" {
+		prev := st.HandedEdits[sumPath]
+		inFlightPrev := !prev.Adopted && prev.DeliveredBytes > 0 && prev.DeliveredBytes < prev.TotalBytes
+		hasRevertPrev := !prev.Adopted && prev.DeliveredBytes < prev.TotalBytes && prev.HasRevertBase
+		resumingRevert := hasRevertPrev && prev.ObservedToken == obs.curTok
+		reEditedAfterFailedRevert := !inFlightPrev && hasRevertPrev && prev.ObservedToken != obs.curTok
+		midPageRevert := obs.diff == "" && ((inFlightPrev && prev.ObservedToken != obs.curTok) || reEditedAfterFailedRevert)
+		reEdited := !midPageRevert && !resumingRevert &&
+			((inFlightPrev && prev.ObservedToken != "" && prev.ObservedToken != obs.curTok) || reEditedAfterFailedRevert)
+
+		var (
+			diffText       string
+			hasRevertBase  bool
+			revertFromText string
+			revertFromRef  string
+		)
+		switch {
+		case midPageRevert || reEdited || resumingRevert:
+			hasRevertBase = true
+			if (midPageRevert || reEdited) && !reEditedAfterFailedRevert {
+				revertFromText, revertFromRef = prev.ObservedText, prev.ObservedRef
+			} else {
+				revertFromText, revertFromRef = prev.RevertFromText, prev.RevertFromRef
+			}
+			prevBody := revertFromText
+			if revertFromRef != "" {
+				rawPrev, _, rerr := s.d.Cloud.Read(ctx, o, revertFromRef)
+				if errors.Is(rerr, fs.ErrNotExist) {
+					s.d.Log.ErrorContext(ctx, "memory: in-flight manual-edit snapshot missing on revert; continuing from empty draft", "owner", o, "path", sumPath, "ref", revertFromRef)
+					prevBody = ""
+				} else if rerr != nil {
+					return nil, nil, fmt.Errorf("read in-flight manual-edit snapshot %q: %w", revertFromRef, rerr)
+				} else {
+					prevBody = string(rawPrev)
+				}
+			}
+			diffText = buildReEditDiff(sumPath, obs.diff, prevBody, obs.curText)
+		case obs.diff == "":
+			continue
+		default:
+			diffText = obs.diff
+		}
+
+		totalBytes := len(diffText)
+		resuming := (inFlightPrev || hasRevertPrev) &&
+			prev.BaseToken == obs.baseTok &&
+			prev.ObservedToken == obs.curTok &&
+			prev.TotalBytes == totalBytes &&
+			!midPageRevert &&
+			!reEdited
+		startOffset := 0
+		if resuming {
+			startOffset = prev.DeliveredBytes
+		}
+
+		remBytes := domain.MaxManualDiffPageBytes - usedBytes
+		if len(explicitDiffs) > 0 && totalBytes-startOffset > remBytes {
+			// Leave this section out of handed; Refresh detects the unhanded
+			// manual edit and schedules KindMaintain immediately after this run.
 			continue
 		}
-		diffText := obs.diff
-		diffBytes := len(diffText)
-		if diffBytes > domain.MaxManualDiffPageBytes {
-			// Preserve original text and defer adoption rather than truncating
-			// and losing user edits.
-			s.d.Log.WarnContext(ctx, "memory: deferring oversized manual summary diff",
-				"owner", o, "path", sumPath, "bytes", diffBytes, "limit", domain.MaxManualDiffPageBytes)
-			continue
+		reusableRef := ""
+		if resuming && prev.ObservedRef != "" {
+			reusableRef = prev.ObservedRef
 		}
-		tok := domain.EstimateTokens(diffText)
-		if len(explicitDiffs) > 0 && (usedBytes+diffBytes > domain.MaxManualDiffPageBytes || usedTok+tok > domain.NormalSliceTokens) {
-			continue
+		obsText, obsRef, obsPrefix, err := s.prepareObservedSummary(ctx, o, scopeID, sec, obs.curText, reusableRef, expectedEpoch)
+		if err != nil {
+			return nil, nil, err
 		}
-		usedBytes += diffBytes
-		usedTok += tok
-		explicitDiffs = append(explicitDiffs, diffText)
 		if handed == nil {
 			handed = map[string]domain.HandedEdit{}
 		}
-		handed[sumPath] = domain.HandedEdit{
+		chunk, nextOffset := domain.SliceUTF8Page(diffText, startOffset, remBytes)
+		usedBytes += len(chunk)
+		revertedNote := midPageRevert || (resumingRevert && startOffset == 0 && obs.diff == "")
+		reEditedNote := reEdited || (resumingRevert && startOffset == 0 && obs.diff != "")
+		explicitDiffs = append(explicitDiffs, formatManualDiffPage(sumPath, diffText, chunk, startOffset, nextOffset, totalBytes, reEditedNote, revertedNote))
+
+		h := domain.HandedEdit{
 			BaseToken:      obs.baseTok,
 			ObservedToken:  obs.curTok,
-			ObservedText:   obs.curText,
-			DeliveredBytes: diffBytes,
-			TotalBytes:     diffBytes,
+			ObservedText:   obsText,
+			ObservedRef:    obsRef,
+			ObservedPrefix: obsPrefix,
+			TotalBytes:     totalBytes,
+			HasRevertBase:  hasRevertBase,
+			RevertFromText: revertFromText,
+			RevertFromRef:  revertFromRef,
 		}
+		if startOffset == 0 && nextOffset == totalBytes {
+			h.DeliveredBytes = totalBytes
+		} else {
+			h.DeliveredBytes = startOffset
+			h.PendingDeliveredBytes = nextOffset
+		}
+		handed[sumPath] = h
 	}
 	if missingSummary && s.d.Work != nil {
 		now := s.d.Clock.Now()
@@ -391,6 +500,64 @@ func (s *Service) AbsorbManualEdits(ctx context.Context, o kernel.OwnerID, scope
 		}
 	}
 	return explicitDiffs, handed, nil
+}
+
+func buildReEditDiff(sumPath, fromBase, prevDraft, curText string) string {
+	deltaFromDraft := domain.UnifiedDiff(sumPath, prevDraft, curText)
+	if fromBase == "" {
+		if deltaFromDraft != "" {
+			return deltaFromDraft
+		}
+		return fmt.Sprintf("[User reverted %s back to its prior baseline; undo any partial card changes applied during earlier pages.]\n", sumPath)
+	}
+	if deltaFromDraft == "" {
+		return fromBase
+	}
+	return "[Target diff from baseline (apply idempotently):]\n" + fromBase +
+		"\n[Delta from interrupted previous draft (undo any removed items already applied in earlier pages):]\n" + deltaFromDraft
+}
+
+func nearestHunkHeader(prefix string) string {
+	lines := strings.Split(prefix, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.HasPrefix(lines[i], "@@ ") {
+			return lines[i]
+		}
+	}
+	return ""
+}
+
+func formatManualDiffPage(sumPath, diffText, chunk string, startOffset, nextOffset, totalBytes int, reEdited, reverted bool) string {
+	var b strings.Builder
+	switch {
+	case reverted:
+		fmt.Fprintf(&b, "[Note: %s was reverted to its prior baseline before the previous multi-page diff finished; apply this reverse diff from byte 0 to reconcile any partial card changes from earlier pages.]\n", sumPath)
+	case reEdited:
+		fmt.Fprintf(&b, "[Note: %s was edited again before the previous multi-page diff finished; apply this fresh diff from byte 0 idempotently.]\n", sumPath)
+	}
+	switch {
+	case nextOffset < totalBytes:
+		fmt.Fprintf(&b, "[%s diff bytes %d..%d of %d — remaining bytes follow in the next maintenance pass]\n", sumPath, startOffset, nextOffset, totalBytes)
+	case startOffset > 0:
+		fmt.Fprintf(&b, "[%s diff bytes %d..%d of %d — final page]\n", sumPath, startOffset, nextOffset, totalBytes)
+	}
+	if startOffset > 0 && startOffset <= len(diffText) {
+		lineStart := strings.LastIndexByte(diffText[:startOffset], '\n') + 1
+		if startOffset > lineStart {
+			linePrefix := diffText[lineStart]
+			if hunk := nearestHunkHeader(diffText[:lineStart]); hunk != "" {
+				fmt.Fprintf(&b, "[continued %q line under %s]\n%c", string(linePrefix), hunk, linePrefix)
+			} else {
+				fmt.Fprintf(&b, "[continued %q line]\n%c", string(linePrefix), linePrefix)
+			}
+		} else if !strings.HasPrefix(chunk, "@@ ") && !strings.HasPrefix(chunk, "--- ") {
+			if hunk := nearestHunkHeader(diffText[:startOffset]); hunk != "" {
+				fmt.Fprintf(&b, "%s (continued)\n", hunk)
+			}
+		}
+	}
+	b.WriteString(chunk)
+	return b.String()
 }
 
 // refreshSummaries anchors per-path baselines under LockScope (verifying
@@ -495,18 +662,33 @@ func (s *Service) refreshSectionWithCards(ctx context.Context, o kernel.OwnerID,
 	if obs.baseTok != anchoredBase {
 		return false, ErrConflict
 	}
-	if obs.diff != "" {
+	if obs.diff != "" || obs.inFlightMultiPage {
 		return true, nil
+	}
+	toRetire := append([]string(nil), obs.retiredRefs...)
+	if obs.adoptedRef != "" {
+		toRetire = append(toRetire, obs.adoptedRef)
 	}
 	active := domain.SelectActiveCards(cards, statsMap, s.d.Clock.Now(), defaultActiveCardCap)
 	rendered := domain.RenderSummary(active, domain.SummaryMaxTokens, domain.SummaryMaxLines)
 	if obs.exists && domain.CanonicalText(obs.curText) == domain.CanonicalText(rendered) {
 		if obs.baseTok == obs.curTok && domain.CanonicalText(obs.baseText) == domain.CanonicalText(rendered) {
+			if obs.adopted || len(obs.retiredRefs) > 0 {
+				if err := s.selfHealBaseline(ctx, o, scopeID, sumPath, obs.baseTok, obs.curTok, rendered, expectedEpoch); err != nil {
+					return false, err
+				}
+			}
+			s.retireSnapshots(ctx, o, scopeID, toRetire, expectedEpoch)
 			return false, nil
 		}
-		return false, s.selfHealBaseline(ctx, o, scopeID, sumPath, obs.baseTok, obs.curTok, rendered, expectedEpoch)
+		if err := s.selfHealBaseline(ctx, o, scopeID, sumPath, obs.baseTok, obs.curTok, rendered, expectedEpoch); err != nil {
+			return false, err
+		}
+		s.retireSnapshots(ctx, o, scopeID, toRetire, expectedEpoch)
+		return false, nil
 	}
 	if rendered == "" && !obs.exists {
+		s.retireSnapshots(ctx, o, scopeID, toRetire, expectedEpoch)
 		return false, nil
 	}
 	// Separate DB baseline obs.baseTok from file CAS expectedFile: a 1A
@@ -515,7 +697,11 @@ func (s *Service) refreshSectionWithCards(ctx context.Context, o kernel.OwnerID,
 	if obs.exists {
 		expectedFile = obs.curTok
 	}
-	return false, s.publishSummary(ctx, o, scopeID, sumPath, []byte(rendered), expectedFile, obs.baseTok, expectedEpoch)
+	if err := s.publishSummary(ctx, o, scopeID, sumPath, []byte(rendered), expectedFile, obs.baseTok, expectedEpoch); err != nil {
+		return false, err
+	}
+	s.retireSnapshots(ctx, o, scopeID, toRetire, expectedEpoch)
+	return false, nil
 }
 
 func (s *Service) verifyEpoch(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) error {

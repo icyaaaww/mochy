@@ -63,10 +63,22 @@ type Deleted struct {
 	Cancelled []kernel.ExecID
 }
 
-// Do deletes b for owner. Errors are the conversation's: an unknown or
-// deleted b is convdomain.ErrBranchNotFound, another owner's
+// Do deletes b for owner (trusted internal entry, including hidden branches
+// such as temporary maintenance cleanup). Errors are the conversation's: an
+// unknown or deleted b is convdomain.ErrBranchNotFound, another owner's
 // convdomain.ErrForbidden, and on either nothing is cancelled.
 func (u DeleteBranch) Do(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID) (Deleted, error) {
+	return u.do(ctx, owner, b, false)
+}
+
+// DoVisible deletes a publicly visible branch for owner. Unknown, already
+// deleted, or hidden branches return convdomain.ErrBranchNotFound without
+// modifying or cancelling them.
+func (u DeleteBranch) DoVisible(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID) (Deleted, error) {
+	return u.do(ctx, owner, b, true)
+}
+
+func (u DeleteBranch) do(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID, visibleOnly bool) (Deleted, error) {
 	at := u.d.Clock.Now()
 	var out Deleted
 	var err error
@@ -78,7 +90,7 @@ func (u DeleteBranch) Do(ctx context.Context, owner kernel.OwnerID, b kernel.Bra
 		err = u.d.Tx.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
 			l := u.d.Activity.Begin(tx)
 			var err error
-			if out, err = u.deleteIn(ctx, l, owner, b, at, prelocked); err != nil {
+			if out, err = u.deleteIn(ctx, l, owner, b, at, prelocked, visibleOnly); err != nil {
 				return err
 			}
 			return l.Flush(ctx)
@@ -93,7 +105,7 @@ func (u DeleteBranch) Do(ctx context.Context, owner kernel.OwnerID, b kernel.Bra
 	return out, nil
 }
 
-func (u DeleteBranch) deleteIn(ctx context.Context, l *actapp.Listing, owner kernel.OwnerID, b kernel.BranchID, at time.Time, prelocked []kernel.ExecID) (Deleted, error) {
+func (u DeleteBranch) deleteIn(ctx context.Context, l *actapp.Listing, owner kernel.OwnerID, b kernel.BranchID, at time.Time, prelocked []kernel.ExecID, visibleOnly bool) (Deleted, error) {
 	tx := l.Tx()
 	// The roots read before the Tx are locked first (D-r4-7); one found
 	// later in the Tx was admitted meanwhile, and the delete reruns.
@@ -110,6 +122,15 @@ func (u DeleteBranch) deleteIn(ctx context.Context, l *actapp.Listing, owner ker
 	site, err := convapp.LockDeleteIn(ctx, conv, owner, b)
 	if err != nil {
 		return Deleted{}, err
+	}
+	if visibleOnly {
+		visible, err := l.BranchVisible(ctx, owner, b)
+		if err != nil {
+			return Deleted{}, err
+		}
+		if !visible {
+			return Deleted{}, convdomain.ErrBranchNotFound
+		}
 	}
 	running, err := activeOf(ctx, runs, site.Branches())
 	if err != nil {

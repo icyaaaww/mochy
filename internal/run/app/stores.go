@@ -49,8 +49,7 @@ type Stores struct {
 	Env func(store.Tx) envapp.Repos
 	// Activity is the list every writer Tx folds its changes into last.
 	Activity actapp.Binder
-	// RunEnded are the reactions host registers on run's "run ended"
-	// point; none yet: memory's data layer is not wired in this server.
+	// RunEnded are the reactions host registers on run's "run ended" point.
 	RunEnded []OnRunEnded
 }
 

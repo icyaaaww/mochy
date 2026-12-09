@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/store"
 )
@@ -33,10 +34,15 @@ const (
 	PathWrite
 )
 
-// PathRule names one rooted subtree inside a PathSpace.
+// PathRule names one rooted subtree or pattern inside a PathSpace.
+// For AllowOnly rules, Prefix is a literal rooted directory prefix.
+// For DenyWrite rules, Prefix may include single-segment "*" wildcards (for
+// example ".agents/memories/sections/*/summary.md"), and FoldCase enables
+// case-insensitive matching across case-folding filesystems.
 type PathRule struct {
-	Space  PathSpace
-	Prefix string
+	Space    PathSpace
+	Prefix   string
+	FoldCase bool
 }
 
 // PathPolicy is a per-run path access policy carried on Scope.
@@ -45,10 +51,12 @@ type PathRule struct {
 // When AllowOnly is non-empty, every read and write must fall inside at least
 // one AllowOnly rule for the operation's PathSpace (fail-closed jail).
 //
-// WriteCheck, when set, runs on every PathWrite check (with data == nil) and
-// again right before write bytes are published (with the proposed data). A
-// non-nil error refuses the write (wrapping ErrPathDenied when appropriate)
-// without affecting reads.
+// When DenyWrite is non-empty, any PathWrite matching a DenyWrite rule for its
+// PathSpace is refused with ErrPathDenied without affecting reads.
+//
+// World, when set, binds ordinary tool calls to this execution world instead
+// of resolving the branch's normal environment focus (for example, a confined
+// host root filesystem for local maintenance runs).
 //
 // Commit, when set, must pass for each write the policy allows, at the
 // moment the write is published: inside the transaction that publishes a
@@ -57,22 +65,25 @@ type PathRule struct {
 // while still holding what the check took. A refusal wraps ErrPathDenied
 // and the write does not land.
 type PathPolicy struct {
-	AllowOnly  []PathRule
-	WriteCheck func(ctx context.Context, space PathSpace, target string, data []byte) error
-	Commit     func(ctx context.Context, tx store.Tx, publish func() error) error
+	AllowOnly []PathRule
+	DenyWrite []PathRule
+	World     execenv.World
+	Commit    func(ctx context.Context, tx store.Tx, publish func() error) error
 }
 
-// CheckWrite runs p's WriteCheck hook, if any, with the proposed bytes before
-// a write is published.
-func (p *PathPolicy) CheckWrite(ctx context.Context, space PathSpace, target string, data []byte) error {
-	if p == nil || p.WriteCheck == nil {
-		return nil
+// AllowsSpace reports whether space can satisfy p. A nil policy or one with no
+// AllowOnly rules permits every space; when AllowOnly is non-empty, space is
+// allowed only if at least one AllowOnly rule targets it.
+func (p *PathPolicy) AllowsSpace(space PathSpace) bool {
+	if p == nil || len(p.AllowOnly) == 0 {
+		return true
 	}
-	cleanTarget, ok := cleanPolicyPath(space, target)
-	if !ok {
-		return fmt.Errorf("%w: invalid path %q", ErrPathDenied, target)
+	for _, rule := range p.AllowOnly {
+		if rule.Space == space {
+			return true
+		}
 	}
-	return p.WriteCheck(ctx, space, cleanTarget, data)
+	return false
 }
 
 // CheckCommit runs p's Commit check, if any, in tx, the transaction that
@@ -100,7 +111,7 @@ func AllowOnlyPaths(rules ...PathRule) *PathPolicy {
 
 // Check verifies whether op on target in space is permitted by p.
 func (p *PathPolicy) Check(space PathSpace, op PathOp, target string) error {
-	if p == nil || (len(p.AllowOnly) == 0 && p.WriteCheck == nil) {
+	if p == nil || (len(p.AllowOnly) == 0 && len(p.DenyWrite) == 0) {
 		return nil
 	}
 	if op != PathRead && op != PathWrite {
@@ -132,8 +143,15 @@ func (p *PathPolicy) Check(space PathSpace, op PathOp, target string) error {
 			return fmt.Errorf("%w: %q is outside allowed roots", ErrPathDenied, target)
 		}
 	}
-	if op == PathWrite && p.WriteCheck != nil {
-		return p.WriteCheck(context.Background(), space, cleanTarget, nil)
+	if op == PathWrite && len(p.DenyWrite) > 0 {
+		for _, rule := range p.DenyWrite {
+			if rule.Space != space {
+				continue
+			}
+			if matchesDenyRule(cleanTarget, rule) {
+				return fmt.Errorf("%w: %q is read-only under run policy", ErrPathDenied, target)
+			}
+		}
 	}
 	return nil
 }
@@ -172,13 +190,15 @@ func relUnderRoot(target, root string) (string, bool) {
 }
 
 // PathPolicyReq is the read-only context passed to a PathPolicyResolver when
-// building a tool call's Scope.
+// building a tool call's Scope or preparing a round's tool selection and world.
 type PathPolicyReq struct {
-	Owner   kernel.OwnerID
-	Tree    kernel.TreeID
-	Branch  kernel.BranchID
-	Run     kernel.RunID
-	RunKind string
+	Owner      kernel.OwnerID
+	Tree       kernel.TreeID
+	Branch     kernel.BranchID
+	Run        kernel.RunID
+	SourceKind string
+	SourceID   string
+	Hidden     bool
 }
 
 // PathPolicyResolver resolves the per-run PathPolicy placed on toolrt.Scope.
@@ -195,9 +215,6 @@ func cleanPolicyPath(space PathSpace, raw string) (string, bool) {
 	}
 	switch space {
 	case PathSpaceCloud:
-		if strings.ContainsRune(raw, '\\') {
-			return "", false
-		}
 		trimmed := strings.TrimLeft(raw, "/")
 		if trimmed == "" {
 			return "", true
@@ -228,4 +245,45 @@ func hasPathPrefix(target, prefix string) bool {
 		return strings.HasPrefix(target, "/")
 	}
 	return target == prefix || strings.HasPrefix(target, prefix+"/")
+}
+
+// matchesDenyRule checks whether cleanTarget matches rule's segment prefix
+// (supporting single-segment "*" wildcards and Unicode simple case folding via
+// strings.EqualFold; filesystem-specific normalizations such as NFD or OS short
+// names remain the responsibility of the underlying filesystem).
+func matchesDenyRule(cleanTarget string, rule PathRule) bool {
+	cleanPat, ok := cleanPolicyPath(rule.Space, rule.Prefix)
+	if !ok {
+		return false
+	}
+	if cleanPat == "" {
+		return true
+	}
+	if cleanPat == "/" {
+		return strings.HasPrefix(cleanTarget, "/")
+	}
+	if strings.HasPrefix(cleanTarget, "/") != strings.HasPrefix(cleanPat, "/") {
+		return false
+	}
+	tSegs := strings.Split(strings.TrimPrefix(cleanTarget, "/"), "/")
+	pSegs := strings.Split(strings.TrimPrefix(cleanPat, "/"), "/")
+	if len(tSegs) < len(pSegs) {
+		return false
+	}
+	for i, ps := range pSegs {
+		if ps == "*" {
+			if tSegs[i] == "" {
+				return false
+			}
+			continue
+		}
+		if rule.FoldCase {
+			if !strings.EqualFold(tSegs[i], ps) {
+				return false
+			}
+		} else if tSegs[i] != ps {
+			return false
+		}
+	}
+	return true
 }

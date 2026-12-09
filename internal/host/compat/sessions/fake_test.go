@@ -11,9 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	envdomain "github.com/mochyai/mochy/internal/environment/domain"
+	execapp "github.com/mochyai/mochy/internal/execution/app"
 	filesapp "github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/host/compat/kit"
 	"github.com/mochyai/mochy/internal/identity"
@@ -21,6 +23,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	runapp "github.com/mochyai/mochy/internal/run/app"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 )
 
@@ -28,11 +31,12 @@ const owner kernel.OwnerID = "u1"
 
 // world is the state the fakes read and record.
 type world struct {
-	t       *testing.T
-	owners  map[kernel.BranchID]kernel.OwnerID
-	history convdomain.History
-	tree    []convdomain.Row
-	leaf    kernel.BranchID
+	t        *testing.T
+	branches *actapp.BranchAccess
+	owners   map[kernel.BranchID]kernel.OwnerID
+	history  convdomain.History
+	tree     []convdomain.Row
+	leaf     kernel.BranchID
 	// active are the owner's runs that have not ended; running is the set
 	// the last leaf read was given.
 	active   []rundomain.Record
@@ -135,6 +139,22 @@ func (f fakeRows) BranchLeaf(_ context.Context, _ kernel.OwnerID, _ kernel.Branc
 	return f.w.leaf, f.w.rowsErr
 }
 
+func (f fakeRuns) Origin(context.Context, kernel.BranchID) (*execapp.SubagentOrigin, error) {
+	return nil, nil
+}
+func (f fakeRuns) Get(context.Context, kernel.RunID) (rundomain.Record, error) {
+	return rundomain.Record{}, rundomain.ErrRunNotFound
+}
+func (f fakeRuns) Active(context.Context, kernel.BranchID) (*rundomain.Record, error) {
+	return nil, nil
+}
+func (f fakeRuns) Last(context.Context, kernel.BranchID) (*rundomain.Record, error) {
+	return nil, nil
+}
+func (f fakeRuns) ByAdmitKey(context.Context, kernel.OwnerID, rundomain.AdmitKey) (*rundomain.Record, error) {
+	return nil, nil
+}
+
 func (f fakeRuns) ListActive(context.Context, kernel.OwnerID) ([]rundomain.Record, error) {
 	return f.w.active, nil
 }
@@ -184,7 +204,7 @@ func (f fakeModels) List(context.Context, kernel.OwnerID) ([]modelapp.ModelEntry
 
 // handler serves the routes as the caller (owner) over the fakes.
 func (w *world) handler() http.Handler {
-	d := &deps{rows: fakeRows{w}, runs: fakeRuns{w}, pin: fakePin{w}, del: fakeDelete{w}, owners: fakeOwners{w}, presets: fakePresets{w},
+	d := &deps{rows: fakeRows{w}, queries: runapp.NewQueries(fakeRuns{w}), branches: w.branches, pin: fakePin{w}, del: fakeDelete{w}, owners: fakeOwners{w}, presets: fakePresets{w},
 		items: fakeItems{w}, models: fakeModels{w}, files: fakeSigner{w}, registry: wire.NewRegistry(), mount: fakeMount{w},
 		log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	if w.display != nil {
