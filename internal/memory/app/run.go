@@ -479,10 +479,11 @@ func (s *Service) onMaintenanceEnded(ctx context.Context, tx store.Tx, e rundoma
 
 // adoptHandedEditsIn advances the stored summary token and exact handed text
 // baseline inside RunEnded's Tx (zero file I/O) for each handed owner edit
-// whose run ID and baseline token still match the state observed at handoff
-// time, and records Adopted markers until KindRefresh publishes the new
-// card-only render. Keeping token and text paired ensures that undoing back to
-// an earlier text produces a non-empty diff instead of being overwritten.
+// whose run ID, baseline token, and full-delivery proof (Complete) still match
+// the state observed at handoff time, and records Adopted markers until
+// KindRefresh publishes the new card-only render. Unfinished or legacy
+// unproved entries are preserved (with RunID cleared) so progress is never
+// silently truncated or dropped.
 func adoptHandedEditsIn(v2 V2Repo, o kernel.OwnerID, scope string, st domain.MemoryState) error {
 	if len(st.HandedEdits) == 0 {
 		return nil
@@ -495,27 +496,32 @@ func adoptHandedEditsIn(v2 V2Repo, o kernel.OwnerID, scope string, st domain.Mem
 	if summaries == nil {
 		summaries = map[string]string{}
 	}
-	adopted := map[string]domain.HandedEdit{}
+	nextHanded := map[string]domain.HandedEdit{}
 	for p, h := range st.HandedEdits {
-		if h.Adopted {
-			adopted[p] = h
+		if h.RunID == st.ActiveRunID {
+			h.RunID = ""
 		}
+		nextHanded[p] = h
 	}
 	changed := false
 	for _, p := range slices.Sorted(maps.Keys(st.HandedEdits)) {
 		h := st.HandedEdits[p]
-		if h.Adopted || h.RunID != st.ActiveRunID || tokens[p] != h.Base {
+		if h.Adopted || h.RunID != st.ActiveRunID || tokens[p] != h.BaseToken || !h.Complete() || h.ObservedRef != "" {
 			continue
 		}
-		tokens[p] = h.Token
-		summaries[p] = h.Text
-		adopted[p] = domain.HandedEdit{Token: h.Token, Adopted: true}
+		tokens[p] = h.ObservedToken
+		summaries[p] = h.ObservedText
+		nextHanded[p] = domain.HandedEdit{
+			ObservedToken: h.ObservedToken,
+			Adopted:       true,
+			AdoptedToken:  h.ObservedToken,
+		}
 		changed = true
 	}
 	if !changed {
 		return nil
 	}
-	return v2.AdoptHandedEdits(o, scope, st.ResetEpoch, tokens, summaries, adopted)
+	return v2.AdoptHandedEdits(o, scope, st.ResetEpoch, tokens, summaries, nextHanded)
 }
 
 // commitIncrement advances the slot's source cursor to its target, due again

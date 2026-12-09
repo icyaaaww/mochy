@@ -238,21 +238,29 @@ func TestHandedEditAdoptedOnlyOnSuccess(t *testing.T) {
 			t.Fatalf("initial absorb = (%q, %+v)", diffs, handed)
 		}
 
-		// Case 1: Librarian fails -> handed cleared, baseline unchanged, next absorb re-detects!
+		// Case 1: Librarian fails -> RunID cleared (progress entry preserved),
+		// baseline unchanged, next absorb re-detects!
 		runFail := fenceRun("fail")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
 			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, runFail, domain.ActiveTarget{}, handed, nil, 0)
 			return err
 		})
 		must(t, "failed run end", fenceEnd(f, fenceLibrarian(f, runFail, false)))
-		if st := f.state(); len(st.HandedEdits) != 0 || st.LastGeneratedSummaries[domain.GlobalSummaryRelPath] != base {
-			t.Fatalf("after failed run: handed=%+v baseline=%q", st.HandedEdits, st.LastGeneratedSummaries[domain.GlobalSummaryRelPath])
+		stFail := f.state()
+		hFail, okFail := stFail.HandedEdits[domain.GlobalSummaryRelPath]
+		wantH := handed[domain.GlobalSummaryRelPath]
+		if !okFail || hFail.RunID != "" || hFail.Adopted ||
+			hFail.BaseToken != wantH.BaseToken || hFail.ObservedToken != wantH.ObservedToken ||
+			hFail.ObservedText != wantH.ObservedText || hFail.DeliveredBytes != wantH.DeliveredBytes ||
+			hFail.TotalBytes != wantH.TotalBytes || stFail.LastGeneratedSummaries[domain.GlobalSummaryRelPath] != base {
+			t.Fatalf("after failed run: handed=%+v baseline=%q", stFail.HandedEdits, stFail.LastGeneratedSummaries[domain.GlobalSummaryRelPath])
 		}
 		if again := editAbsorb(f); len(again) != 1 || again[0] != diffs[0] {
 			t.Fatalf("after failed run, absorb = %q, want same diff", again)
 		}
 
-		// Case 2: Dead-slot release -> handed cleared, baseline unchanged, next absorb re-detects!
+		// Case 2: Dead-slot release -> RunID cleared (progress entry preserved),
+		// baseline unchanged, next absorb re-detects!
 		runDead := fenceRun("dead")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
 			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, runDead, domain.ActiveTarget{}, handed, nil, 0)
@@ -262,8 +270,13 @@ func TestHandedEditAdoptedOnlyOnSuccess(t *testing.T) {
 			_, err := r.V2.ReleaseActiveRun(f.owner, domain.DefaultScopeID, runDead, f.clock.Now())
 			return err
 		})
-		if st := f.state(); len(st.HandedEdits) != 0 || st.LastGeneratedSummaries[domain.GlobalSummaryRelPath] != base {
-			t.Fatalf("after dead-slot release: handed=%+v baseline=%q", st.HandedEdits, st.LastGeneratedSummaries[domain.GlobalSummaryRelPath])
+		stDead := f.state()
+		hDead, okDead := stDead.HandedEdits[domain.GlobalSummaryRelPath]
+		if !okDead || hDead.RunID != "" || hDead.Adopted ||
+			hDead.BaseToken != wantH.BaseToken || hDead.ObservedToken != wantH.ObservedToken ||
+			hDead.ObservedText != wantH.ObservedText || hDead.DeliveredBytes != wantH.DeliveredBytes ||
+			hDead.TotalBytes != wantH.TotalBytes || stDead.LastGeneratedSummaries[domain.GlobalSummaryRelPath] != base {
+			t.Fatalf("after dead-slot release: handed=%+v baseline=%q", stDead.HandedEdits, stDead.LastGeneratedSummaries[domain.GlobalSummaryRelPath])
 		}
 		if again := editAbsorb(f); len(again) != 1 || again[0] != diffs[0] {
 			t.Fatalf("after dead-slot release, absorb = %q, want same diff", again)
@@ -279,8 +292,8 @@ func TestHandedEditAdoptedOnlyOnSuccess(t *testing.T) {
 		must(t, "succeeded run end", fenceEnd(f, fenceLibrarian(f, runOK, true)))
 		st := f.state()
 		adopted := st.HandedEdits[domain.GlobalSummaryRelPath]
-		if !adopted.Adopted || adopted.Token != handed[domain.GlobalSummaryRelPath].Token ||
-			st.LastTokens[domain.GlobalSummaryRelPath] != handed[domain.GlobalSummaryRelPath].Token ||
+		if !adopted.Adopted || adopted.ObservedToken != handed[domain.GlobalSummaryRelPath].ObservedToken ||
+			st.LastTokens[domain.GlobalSummaryRelPath] != handed[domain.GlobalSummaryRelPath].ObservedToken ||
 			st.LastGeneratedSummaries[domain.GlobalSummaryRelPath] != edited {
 			t.Fatalf("after succeeded run: handed=%+v token=%q baseline=%q", st.HandedEdits, st.LastTokens[domain.GlobalSummaryRelPath], st.LastGeneratedSummaries[domain.GlobalSummaryRelPath])
 		}
@@ -574,9 +587,8 @@ func TestLocalPrepareWriteRetryIdempotencyAndCrashSelfHeal(t *testing.T) {
 		f := newFxWith(t, db, func(d app.Deps) app.Deps { d.Cloud = local; return d })
 		f.enable(true)
 
-		// 1. Create stays strictly ErrConflict on retry when file exists; replacement
-		// PrepareWrite closure is stateless and idempotent when retried after landing,
-		// yet fails with ErrConflict if a concurrent edit changed the file.
+		// 1. Both Create and Replace PrepareWrite enforce 100% strict CAS (no
+		// same-content bypass when expected != cur).
 		pubCreate, tok1, err := local.PrepareWrite(f.ctx(), f.owner, domain.GlobalSummaryRelPath, []byte("v1\n"), "")
 		must(t, "PrepareWrite create", err)
 		must(t, "first create publish", pubCreate(f.ctx(), nil))
@@ -586,7 +598,9 @@ func TestLocalPrepareWriteRetryIdempotencyAndCrashSelfHeal(t *testing.T) {
 		pubReplace, tok2, err := local.PrepareWrite(f.ctx(), f.owner, domain.GlobalSummaryRelPath, []byte("v2\n"), tok1)
 		must(t, "PrepareWrite replace", err)
 		must(t, "first replace publish", pubReplace(f.ctx(), nil))
-		must(t, "retried replace publish after landing", pubReplace(f.ctx(), nil))
+		if err := pubReplace(f.ctx(), nil); !errors.Is(err, app.ErrConflict) {
+			t.Fatalf("retried replace with stale expected err = %v, want ErrConflict", err)
+		}
 		must(t, "concurrent edit", local.Write(f.ctx(), f.owner, domain.GlobalSummaryRelPath, []byte("owner\n"), tok2))
 		if err := pubReplace(f.ctx(), nil); !errors.Is(err, app.ErrConflict) {
 			t.Fatalf("retry after concurrent edit err = %v, want ErrConflict", err)
@@ -638,8 +652,9 @@ func TestManualEditWholeFileBudgetLeavesOverflowUnhanded(t *testing.T) {
 		editRefresh(f, "s1")
 		editRefresh(f, "s2")
 
-		// Make s1 and s2 each carry ~8K tokens of manual edits (> NormalSliceTokens combined).
-		bigNote := strings.Repeat("important project architecture note with unique details. ", 700) + "\n"
+		// Make s1 and s2 each carry ~18KB of manual edits (each fits within
+		// MaxManualDiffPageBytes = 24KB individually, > 24KB combined).
+		bigNote := strings.Repeat("important project architecture note with unique details. ", 320) + "\n"
 		s1Path := domain.SummaryRelPathOfSection("s1")
 		s2Path := domain.SummaryRelPathOfSection("s2")
 		f.putFile(s1Path, []byte(bigNote+editSummary(f, s1Path)))
@@ -664,6 +679,22 @@ func TestManualEditWholeFileBudgetLeavesOverflowUnhanded(t *testing.T) {
 		}
 		if _, ok := handed2[s2Path]; !ok {
 			t.Fatalf("pass 2 expected s2 handed, got %+v", handed2)
+		}
+		editCompleteHandedPass(f, handed2)
+
+		// Also verify the NormalSliceTokens (12,000 tokens) cap independently of
+		// MaxManualDiffPageBytes (24,000 B): two sections with 2-byte non-ASCII
+		// runes each ~10KB bytes (~7,500 tokens) fit under 24KB combined (~20KB)
+		// yet exceed 12,000 tokens combined (~15,000), so only s1 is handed first!
+		nonASCIINote := strings.Repeat("é", 5000) + "\n" // 10,000 bytes, ~7,500 tokens
+		f.putFile(s1Path, []byte(nonASCIINote+editSummary(f, s1Path)))
+		f.putFile(s2Path, []byte(nonASCIINote+editSummary(f, s2Path)))
+		tokDiffs, tokHanded := editAbsorbWithHanded(f)
+		if len(tokDiffs) != 1 || len(tokHanded) != 1 {
+			t.Fatalf("token-budget overflow: expected 1 handed, got %d diffs / %+v", len(tokDiffs), tokHanded)
+		}
+		if _, ok := tokHanded[s1Path]; !ok {
+			t.Fatalf("token-budget expected s1 handed first, got %+v", tokHanded)
 		}
 	})
 }
@@ -878,7 +909,7 @@ func runAuthorshipTrace(t *testing.T, ops []byte, shaTokens bool) {
 	work := workdata.New(db, workdata.Options{Kinds: reg.Spec})
 	queue := workapp.NewQueue(work, clock)
 	svc := app.New(domain.Config{Enabled: true, UseMemories: true, GenerateMemories: true}, app.Deps{
-		DB: db, Bind: memorydata.Binder(db),
+		DB: db, Bind: memorydata.Binder(db), BindRead: memorydata.ReadBinder(db),
 		Work: queue, Cloud: storeCloud, Clock: clock,
 	})
 	for _, k := range memoryworker.Kinds(svc) {
@@ -979,7 +1010,7 @@ func runAuthorshipTrace(t *testing.T, ops []byte, shaTokens bool) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				if h, ok := activeHanded[sumPath]; ok && h.Token == ownerTok {
+				if h, ok := activeHanded[sumPath]; ok && h.ObservedToken == ownerTok {
 					ownerText = ""
 					ownerTok = ""
 					authorIsSystem = true

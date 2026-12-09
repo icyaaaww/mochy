@@ -405,7 +405,9 @@ func (s *Service) foregroundBusy(ctx context.Context, o kernel.OwnerID) (bool, e
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(rs, func(r rundomain.Record) bool { return r.Kind != rundomain.KindMemoryMaintenance }), nil
+	return slices.ContainsFunc(rs, func(r rundomain.Record) bool {
+		return !runapp.RecordProps(ctx, s.d.Log, r).Hidden
+	}), nil
 }
 
 // pages reads b's entries from from on, a page at a time, while fn wants more
@@ -522,8 +524,17 @@ func (s *Service) dispatchLibrarian(ctx context.Context, o kernel.OwnerID, scope
 	}
 	deadline := now.Add(dispatchGrace)
 	var acquired bool
-	if err := s.tx.do(ctx, func(r Repos) (err error) {
+	if err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) (err error) {
 		acquired = false
+		r := s.d.Bind(tx)
+		if err := r.V2.LockScope(o, scopeID); err != nil {
+			return err
+		}
+		if busy, err := s.resetBusy(ctx, tx, o); err != nil {
+			return err
+		} else if busy {
+			return domain.ErrEpochMismatch
+		}
 		acquired, err = r.V2.TryAcquireActiveRun(o, scopeID, run, target, handed, &deadline, epoch)
 		return err
 	}); err != nil || !acquired {

@@ -26,6 +26,7 @@ import (
 type Deps struct {
 	DB           store.DB
 	Bind         Binder
+	BindRead     ReadBinder
 	Work         *workapp.Queue
 	Cloud        Cloud
 	Vectors      domain.VectorIndex
@@ -182,23 +183,98 @@ func (s *Service) inEpoch(ctx context.Context, o kernel.OwnerID, scopeID string,
 	})
 }
 
-func (s *Service) writeFenced(ctx context.Context, o kernel.OwnerID, scopeID, relPath string, data []byte, expected string, expectedEpoch int64) error {
-	publish, _, err := s.d.Cloud.PrepareWrite(ctx, o, relPath, data, expected)
-	if err != nil {
-		return err
+// readStateWithReset reads memory_state and whether a KindReset item is live
+// for o inside a single read-only store.Snapshot (never opening a write Tx, so
+// it is safe inside Local.WriteIf preCheck while holding Local.mu).
+func (s *Service) readStateWithReset(ctx context.Context, o kernel.OwnerID, scopeID string) (domain.MemoryState, bool, bool, error) {
+	if s.d.BindRead == nil {
+		return domain.MemoryState{}, false, false, errors.New("memory: ReadBinder is required for read-only state reads")
 	}
+	var (
+		st    domain.MemoryState
+		found bool
+		busy  bool
+	)
+	err := s.d.DB.Read(ctx, func(ctx context.Context, sn store.Snapshot) error {
+		st, found, busy = domain.MemoryState{}, false, false
+		var rerr error
+		st, found, rerr = s.d.BindRead(sn).GetState(o, scopeID)
+		if rerr != nil {
+			return rerr
+		}
+		if s.d.Work != nil {
+			items, werr := s.d.Work.LiveAt(ctx, sn, KindReset, string(o))
+			if werr != nil {
+				return werr
+			}
+			for _, it := range items {
+				if it.Key == ownerKey(o) {
+					busy = true
+					break
+				}
+			}
+		}
+		return nil
+	})
+	return st, found, busy, err
+}
+
+// inActiveScope runs fn inside a LockScope transaction after verifying that
+// reset_epoch still matches expectedEpoch and no KindReset item is live.
+func (s *Service) inActiveScope(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64, fn func(context.Context, store.Tx, Repos, domain.MemoryState) error) error {
 	return s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-		v2 := s.d.Bind(tx).V2
-		if err := v2.LockScope(o, scopeID); err != nil {
+		repos := s.d.Bind(tx)
+		if err := repos.V2.LockScope(o, scopeID); err != nil {
 			return err
 		}
-		st, _, err := v2.GetState(o, scopeID)
+		st, _, err := repos.V2.GetState(o, scopeID)
 		if err != nil {
 			return err
 		}
 		if st.ResetEpoch != expectedEpoch {
 			return domain.ErrEpochMismatch
 		}
+		if busy, err := s.resetBusy(ctx, tx, o); err != nil {
+			return err
+		} else if busy {
+			return domain.ErrEpochMismatch
+		}
+		return fn(ctx, tx, repos, st)
+	})
+}
+
+func (s *Service) writeFenced(ctx context.Context, o kernel.OwnerID, scopeID, relPath string, data []byte, expected string, expectedEpoch int64) error {
+	publish, newTok, err := s.d.Cloud.PrepareWrite(ctx, o, relPath, data, expected)
+	if err != nil {
+		return err
+	}
+	if s.d.Cloud.LocalRoot() != "" {
+		// Verify epoch and !resetBusy under LockScope before acquiring Local.mu,
+		// then re-verify both in a single read-only snapshot inside WriteIf.
+		if err := s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(context.Context, store.Tx, Repos, domain.MemoryState) error {
+			return nil
+		}); err != nil {
+			return err
+		}
+		preCheck := func(ctx context.Context) error {
+			st, _, busy, err := s.readStateWithReset(ctx, o, scopeID)
+			if err != nil {
+				return err
+			}
+			if st.ResetEpoch != expectedEpoch || busy {
+				return domain.ErrEpochMismatch
+			}
+			return nil
+		}
+		werr := s.d.Cloud.WriteIf(ctx, o, relPath, data, expected, preCheck)
+		if errors.Is(werr, ErrConflict) {
+			if _, curTok, rerr := s.d.Cloud.Read(ctx, o, relPath); rerr == nil && curTok == newTok {
+				return nil
+			}
+		}
+		return werr
+	}
+	return s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(ctx context.Context, tx store.Tx, _ Repos, _ domain.MemoryState) error {
 		return publish(ctx, tx)
 	})
 }
@@ -280,11 +356,19 @@ func (s *Service) resolveModelID(ctx context.Context, o kernel.OwnerID, name str
 }
 
 // emptyRoot deletes every file of o's memory root while reset_epoch still
-// equals expectedEpoch and the tracked reset item remains active. Re-checking
-// before listing and before each delete ensures a paused inline Reset or stale
-// ResetItem cannot delete cards created after the reset completed.
-func (s *Service) emptyRoot(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64, item workdomain.ItemID, fromRequest bool) error {
-	if err := s.verifyResetActive(ctx, o, scopeID, expectedEpoch, item, fromRequest); err != nil {
+// equals expectedEpoch and the tracked reset item remains owned by this caller.
+// Each delete runs inside a LockScope transaction alongside assertResetOwnerTx
+// (cloud via files.DeleteEntry.DeleteIn in the same DB tx; desktop via
+// Local.DeleteIn obeying DB write Tx -> Local.mu), so a paused or overtaken
+// reset cannot delete post-reset files.
+func (s *Service) emptyRoot(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64, item workdomain.ItemID, fromRequest bool, lease *kernel.LeaseRef) error {
+	var txOpts []store.TxOption
+	if lease != nil {
+		txOpts = append(txOpts, store.Fenced(*lease))
+	}
+	if err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		return s.assertResetOwnerTx(ctx, tx, o, scopeID, expectedEpoch, item, fromRequest, lease)
+	}, txOpts...); err != nil {
 		return err
 	}
 	all, err := s.d.Cloud.List(ctx, o)
@@ -292,10 +376,13 @@ func (s *Service) emptyRoot(ctx context.Context, o kernel.OwnerID, scopeID strin
 		return err
 	}
 	for p, token := range all {
-		if err := s.verifyResetActive(ctx, o, scopeID, expectedEpoch, item, fromRequest); err != nil {
-			return err
-		}
-		if err := s.d.Cloud.Delete(ctx, o, p, token); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, ErrConflict) {
+		err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			if err := s.assertResetOwnerTx(ctx, tx, o, scopeID, expectedEpoch, item, fromRequest, lease); err != nil {
+				return err
+			}
+			return s.d.Cloud.DeleteIn(ctx, tx, o, p, token)
+		}, txOpts...)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, ErrConflict) {
 			return err
 		}
 	}

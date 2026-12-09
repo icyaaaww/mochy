@@ -26,7 +26,17 @@ func (s *Store) WakeTx(ctx context.Context, tx store.Tx, ref app.ItemRef, at, no
 // dedupe key starts with prefix, oldest first. It takes no lock: a claim
 // or end committed after the caller's snapshot is not seen.
 func (s *Store) LiveTx(_ context.Context, tx store.Tx, kind domain.KindName, prefix string) ([]app.LiveItem, error) {
-	rows, err := query.Of(tx).Query(`SELECT id, dedupe_key, payload, state, seq FROM work_items
+	return s.liveItems(query.Of(tx), kind, prefix)
+}
+
+// LiveAt reads the live items of kind whose dedupe key starts with prefix on a
+// read-only store.Snapshot.
+func (s *Store) LiveAt(_ context.Context, sn store.Snapshot, kind domain.KindName, prefix string) ([]app.LiveItem, error) {
+	return s.liveItems(query.Of(sn), kind, prefix)
+}
+
+func (s *Store) liveItems(q query.Q, kind domain.KindName, prefix string) ([]app.LiveItem, error) {
+	rows, err := q.Query(`SELECT id, dedupe_key, payload, state, seq FROM work_items
 		WHERE kind = ? AND state IN (?, ?, ?) AND substr(dedupe_key, 1, ?) = ? ORDER BY due, id`,
 		string(kind), int64(domain.Scheduled), int64(domain.Running), int64(domain.Parked), int64(len(prefix)), prefix)
 	if err != nil {
@@ -47,6 +57,30 @@ func (s *Store) LiveTx(_ context.Context, tx store.Tx, kind domain.KindName, pre
 		out = append(out, it)
 	}
 	return out, rows.Err()
+}
+
+// LockLiveItemTx locks and reads the live work_items row id inside the caller's
+// Tx (using FOR UPDATE on PostgreSQL). Returns found=false when id is absent or
+// already terminal.
+func (s *Store) LockLiveItemTx(_ context.Context, tx store.Tx, id domain.ItemID) (app.LiveItem, bool, error) {
+	stmt := `SELECT id, dedupe_key, payload, state, seq FROM work_items
+		WHERE id = ? AND state IN (?, ?, ?)` + s.forUpdate()
+	var (
+		it        app.LiveItem
+		key       string
+		state, no int64
+	)
+	err := query.Of(tx).QueryRow(stmt,
+		string(id), int64(domain.Scheduled), int64(domain.Running), int64(domain.Parked)).Scan(
+		&it.ID, &key, &it.Payload, &state, &no)
+	if errors.Is(err, store.ErrNotFound) {
+		return app.LiveItem{}, false, nil
+	}
+	if err != nil {
+		return app.LiveItem{}, false, fmt.Errorf("work: lock live %s: %w", id, err)
+	}
+	it.Key, it.Running, it.Started = domain.DedupeKey(key), domain.ItemState(state) == domain.Running, no > 0
+	return it, true, nil
 }
 
 func (s *Store) RescheduleTx(ctx context.Context, tx store.Tx, ref app.ItemRef, at, now time.Time) error {

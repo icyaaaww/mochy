@@ -118,7 +118,7 @@ func treeOf(ctx context.Context, r Repos, trees map[kernel.BranchID]kernel.TreeI
 	case domain.TreeDeleted:
 		return f.Tree, f.Owner, true, nil
 	case domain.BranchForked:
-		if f.Origin == domain.OriginMemoryMaintenance {
+		if f.Origin == domain.OriginHidden {
 			return "", "", false, nil
 		}
 		trees[f.Branch] = f.Tree

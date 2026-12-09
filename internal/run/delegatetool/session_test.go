@@ -21,7 +21,7 @@ func TestSessionToolParameters(t *testing.T) {
 	}{
 		{SendMessage{}, "delegation", "message summary to", "message to"},
 		{ListSessions{}, "sessions", "cursor limit mode", ""},
-		{ReadSession{}, "sessions", "cursor from_seq includeOutputs maxOutputCharsPerItem session_id to_seq turnLimit", "session_id"},
+		{ReadSession{}, "sessions", "cursor from_seq includeContext includeOutputs maxOutputCharsPerItem session_id to_seq turnLimit", "session_id"},
 	} {
 		if got := tc.tool.Traits().Group; got != tc.group {
 			t.Fatalf("%T group = %q, want %q", tc.tool, got, tc.group)

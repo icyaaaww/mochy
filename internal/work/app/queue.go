@@ -71,6 +71,18 @@ func (q *Queue) LiveTx(ctx context.Context, tx store.Tx, kind domain.KindName, p
 	return q.items.LiveTx(ctx, tx, kind, prefix)
 }
 
+// LiveAt reads the live items of kind whose dedupe key starts with prefix on a
+// read-only store.Snapshot.
+func (q *Queue) LiveAt(ctx context.Context, sn store.Snapshot, kind domain.KindName, prefix string) ([]LiveItem, error) {
+	return q.items.LiveAt(ctx, sn, kind, prefix)
+}
+
+// LockLiveItemTx locks and reads the live work_items row id inside the caller's
+// Tx so concurrent claim/void/end transitions serialize against the caller.
+func (q *Queue) LockLiveItemTx(ctx context.Context, tx store.Tx, id domain.ItemID) (LiveItem, bool, error) {
+	return q.items.LockLiveItemTx(ctx, tx, id)
+}
+
 // EndTx ends the attempt Running under lease with out and lets lease go.
 // An owner whose business commit is its attempt's end calls it there, so
 // no reader sees the business end while the key is still held; the

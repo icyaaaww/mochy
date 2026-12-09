@@ -62,3 +62,43 @@ func TestSnapshotRoundTripFreezesCompactionThreshold(t *testing.T) {
 		t.Fatalf("legacy CompactionThreshold = %d, want 0", gotLegacy.ModelFacts.CompactionThreshold)
 	}
 }
+
+func TestSnapshotRoundTripHiddenFlag(t *testing.T) {
+	orig := domain.RunConfig{
+		Source: domain.PresetRef{Kind: domain.RefBuiltin, ID: "builtin:memory-maintenance"},
+		Model:  "m1",
+		Mode:   domain.ModeAgent,
+		Hidden: true,
+	}
+	raw, err := app.EncodeRunConfig(orig, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if hidden, ok := m["hidden"].(bool); !ok || !hidden {
+		t.Fatalf("encoded snapshot missing hidden=true: %s", raw)
+	}
+	got, err := app.DecodeRunConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Hidden {
+		t.Fatalf("decoded Hidden = false, want true")
+	}
+
+	delete(m, "hidden")
+	legacy, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotLegacy, err := app.DecodeRunConfig(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotLegacy.Hidden {
+		t.Fatalf("legacy snapshot without hidden decoded Hidden = true, want false")
+	}
+}

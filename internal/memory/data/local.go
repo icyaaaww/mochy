@@ -240,10 +240,8 @@ func (l *Local) Read(ctx context.Context, _ kernel.OwnerID, p string) ([]byte, s
 }
 
 // PrepareWrite validates p and snapshots data; the returned CloudWrite writes
-// atomically when invoked inside the caller's fenced transaction, so a reset
-// that advances the epoch before the transaction sees no file written. It is
-// stateless across InTx retries (relying on writeRel's same-content idempotency
-// for replacements) and returns the deterministic SHA-256 content token.
+// atomically under strict CAS when invoked inside the caller's fenced
+// transaction, and returns the deterministic SHA-256 content token.
 func (l *Local) PrepareWrite(ctx context.Context, _ kernel.OwnerID, p string, data []byte, expected string) (app.CloudWrite, string, error) {
 	rel, err := localPath(ctx, p)
 	if err != nil {
@@ -252,8 +250,34 @@ func (l *Local) PrepareWrite(ctx context.Context, _ kernel.OwnerID, p string, da
 	body := bytes.Clone(data)
 	tok := sha256Hex(body)
 	return func(ctx context.Context, _ store.Tx) error {
-		return l.writeRel(ctx, rel, body, expected, true)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.writeRelLocked(ctx, rel, body, expected)
 	}, tok, nil
+}
+
+// WriteIf acquires Local.mu once, runs preCheck (which must only perform
+// read-only snapshot checks and never open a write Tx) while holding the lock,
+// and then writes atomically under strict CAS via lock-free writeRelLocked.
+func (l *Local) WriteIf(ctx context.Context, _ kernel.OwnerID, p string, data []byte, expected string, preCheck func(context.Context) error) error {
+	rel, err := localPath(ctx, p)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if preCheck != nil {
+		if err := preCheck(ctx); err != nil {
+			return err
+		}
+	}
+	return l.writeRelLocked(ctx, rel, data, expected)
 }
 
 // Write creates (when expected == "") or replaces (when expected matches the
@@ -263,15 +287,18 @@ func (l *Local) Write(ctx context.Context, _ kernel.OwnerID, p string, data []by
 	if err != nil {
 		return err
 	}
-	return l.writeRel(ctx, rel, data, expected, false)
-}
-
-func (l *Local) writeRel(ctx context.Context, rel string, data []byte, expected string, allowSameHash bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.writeRelLocked(ctx, rel, data, expected)
+}
+
+func (l *Local) writeRelLocked(ctx context.Context, rel string, data []byte, expected string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	create := expected == ""
 	root, err := l.openRoot(create)
@@ -309,9 +336,6 @@ func (l *Local) writeRel(ctx context.Context, rel string, data []byte, expected 
 		}
 		if create {
 			return fmt.Errorf("%s: %w", rel, app.ErrConflict)
-		}
-		if allowSameHash && cur == sha256Hex(data) {
-			return nil
 		}
 		if cur != expected {
 			return fmt.Errorf("%s: %w", rel, app.ErrConflict)
@@ -371,6 +395,12 @@ func writeTempFile(root *os.Root, dir string, data []byte) (_ string, err error)
 		return "", err
 	}
 	return name, nil
+}
+
+// DeleteIn removes the file at p under the global DB write Tx -> Local.mu lock
+// order by delegating directly to Delete (which acquires Local.mu once).
+func (l *Local) DeleteIn(ctx context.Context, _ store.Tx, o kernel.OwnerID, p string, expected string) error {
+	return l.Delete(ctx, o, p, expected)
 }
 
 // Delete removes the file at p when its current SHA-256 token equals expected,

@@ -83,6 +83,15 @@ func (c *fakeCloud) PrepareWrite(context.Context, kernel.OwnerID, string, []byte
 	return func(context.Context, store.Tx) error { return nil }, "tok", nil
 }
 
+func (c *fakeCloud) WriteIf(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string, preCheck func(context.Context) error) error {
+	if preCheck != nil {
+		if err := preCheck(ctx); err != nil {
+			return err
+		}
+	}
+	return c.Write(ctx, o, p, data, expected)
+}
+
 func (c *fakeCloud) Write(_ context.Context, o kernel.OwnerID, p string, data []byte, _ string) error {
 	c.put(o, p, data)
 	return nil
@@ -93,6 +102,10 @@ func (c *fakeCloud) Delete(_ context.Context, o kernel.OwnerID, p string, _ stri
 	defer c.mu.Unlock()
 	delete(c.files[o], p)
 	return nil
+}
+
+func (c *fakeCloud) DeleteIn(ctx context.Context, _ store.Tx, o kernel.OwnerID, p string, expected string) error {
+	return c.Delete(ctx, o, p, expected)
 }
 
 type env struct {
@@ -132,11 +145,12 @@ func newEnv(t *testing.T, withService bool) (*env, http.Handler) {
 		cfg := memorydomain.DefaultConfig()
 		cfg.Enabled = true
 		e.svc = memoryapp.New(cfg, memoryapp.Deps{
-			DB:    db,
-			Bind:  bind,
-			Work:  e.queue,
-			Cloud: e.cloud,
-			Clock: clk,
+			DB:       db,
+			Bind:     bind,
+			BindRead: memorydata.ReadBinder(db),
+			Work:     e.queue,
+			Cloud:    e.cloud,
+			Clock:    clk,
 		})
 		for _, k := range memoryworker.Kinds(e.svc) {
 			if err := reg.Register(k); err != nil {

@@ -65,7 +65,7 @@ func foldOne(tree map[kernel.BranchID]Entry, touched map[kernel.BranchID]bool, r
 		delete(tree, f.Branch)
 		delete(touched, f.Branch)
 	case BranchForked:
-		if f.Origin == OriginMemoryMaintenance {
+		if f.Origin == OriginHidden {
 			return
 		}
 		if _, ok := tree[f.Branch]; ok {

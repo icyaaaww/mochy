@@ -18,28 +18,29 @@ const (
 	maxInspectRetries    = 3
 )
 
-type cardFile struct {
-	relPath string
-	token   string
-	card    domain.Card
-}
+var errHealedReanchor = errors.New("memory: healed pending summary requires re-anchor")
 
 type summaryObservation struct {
-	exists   bool
-	curText  string
-	curTok   string
-	baseText string
-	baseTok  string
-	diff     string
+	exists        bool
+	curText       string
+	curTok        string
+	baseText      string
+	baseTok       string
+	diff          string
+	healedPending bool
 }
 
-// loadSectionCards reads and parses all valid cards belonging to section
+// loadSectionCardEntries reads and parses all valid cards belonging to section
 // (domain.GlobalSectionID or "<section-name>").
-func (s *Service) loadSectionCards(ctx context.Context, o kernel.OwnerID, section string) ([]cardFile, error) {
+func (s *Service) loadSectionCardEntries(ctx context.Context, o kernel.OwnerID, section string) ([]domain.CardEntry, error) {
 	listed, err := s.d.Cloud.List(ctx, o)
 	if err != nil {
 		return nil, err
 	}
+	return s.readCardEntries(ctx, o, listed, section)
+}
+
+func (s *Service) readCardEntries(ctx context.Context, o kernel.OwnerID, listed map[string]string, section string) ([]domain.CardEntry, error) {
 	var paths []string
 	for p := range listed {
 		if domain.IsCardRelPath(p) && domain.SectionOfRelPath(p) == section {
@@ -47,9 +48,9 @@ func (s *Service) loadSectionCards(ctx context.Context, o kernel.OwnerID, sectio
 		}
 	}
 	slices.Sort(paths)
-	out := make([]cardFile, 0, len(paths))
+	out := make([]domain.CardEntry, 0, len(paths))
 	for _, p := range paths {
-		raw, tok, rerr := s.d.Cloud.Read(ctx, o, p)
+		raw, _, rerr := s.d.Cloud.Read(ctx, o, p)
 		if errors.Is(rerr, fs.ErrNotExist) {
 			continue
 		}
@@ -61,29 +62,48 @@ func (s *Service) loadSectionCards(ctx context.Context, o kernel.OwnerID, sectio
 			s.d.Log.WarnContext(ctx, "memory: skip invalid card", "owner", o, "path", p, "err", perr)
 			continue
 		}
-		out = append(out, cardFile{relPath: p, token: tok, card: card})
+		out = append(out, domain.CardEntry{RelPath: p, Card: card})
+	}
+	return out, nil
+}
+
+// loadAllSectionCards reads every valid card across all sections in one
+// listing pass, returning cards grouped independently per section so
+// supersedes is computed strictly per section.
+func (s *Service) loadAllSectionCards(ctx context.Context, o kernel.OwnerID, listed map[string]string) (map[string][]domain.CardEntry, error) {
+	sections := map[string]bool{}
+	for p := range listed {
+		if !domain.IsCardRelPath(p) {
+			continue
+		}
+		if sec := domain.SectionOfRelPath(p); sec != "" {
+			sections[sec] = true
+		}
+	}
+	out := make(map[string][]domain.CardEntry, len(sections))
+	for _, sec := range slices.Sorted(maps.Keys(sections)) {
+		entries, err := s.readCardEntries(ctx, o, listed, sec)
+		if err != nil {
+			return nil, err
+		}
+		out[sec] = entries
 	}
 	return out, nil
 }
 
 // inspectSummary is the single pure observation helper used by both
-// AbsorbManualEdits and refreshSummary. It pins the per-path baseline token
-// LastTokens[sumPath] before reading the file, then acquires LockScope and
-// verifies LastTokens[sumPath] did not move while reading (retrying up to
-// maxInspectRetries times). Because both N and N-1 update last_tokens_json on
-// publish, this catches concurrent publishes even during rolling upgrades.
+// AbsorbManualEdits and refreshSummary. It pins LastTokens[sumPath] before
+// reading the file, then acquires LockScope and verifies LastTokens[sumPath]
+// did not move while reading (retrying up to maxInspectRetries times).
 //
-// Single cleanliness rule:
-//   - A missing file on disk is clean (rebuilt deterministically from cards).
-//   - A file whose token matches LastTokens[sumPath] with either an Adopted
-//     marker for that token or a card-only stored baseline is clean.
-//   - Otherwise, UnifiedDiff(diffBase, curText) is computed off-lock under one
-//     canonical normalizer (using lastText for Adopted edits so undos produce a
-//     non-empty diff, and CardOnlySummary(lastText) otherwise so legacy N-1
-//     inline prose surfaces as + lines). If a non-empty diff matches the exact
-//     deterministic card-only render (e.g. after a desktop crash between rename
-//     and DB commit), the baseline self-heals immediately in both Maintain and
-//     Refresh.
+// Pending desktop publishes (pending_publish_json[sumPath]) are reconciled
+// atomically inside the same LockScope transaction:
+//   - Stale ResetEpoch (!= expectedEpoch): cleared and ignored.
+//   - On-disk curTok == TargetToken: committed as baseline and cleared
+//     (post-rename crash recovery).
+//   - On-disk matches FileExpected (in-flight write): NEVER cleared here.
+//   - On-disk differs from both FileExpected and TargetToken (external
+//     overwrite): cleared and surfaced as a manual diff.
 func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID, section string, expectedEpoch int64) (summaryObservation, error) {
 	sumPath := domain.SummaryRelPathOfSection(section)
 	for range maxInspectRetries {
@@ -111,13 +131,16 @@ func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID,
 		curText := string(curBytes)
 
 		var (
-			lastTok  string
-			lastText string
-			adopted  bool
-			stale    bool
+			lastTok    string
+			lastText   string
+			adopted    bool
+			stale      bool
+			healed     bool
+			healedText string
 		)
-		if err := s.tx.do(ctx, func(r Repos) error {
-			lastTok, lastText, adopted, stale = "", "", false, false
+		if err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			lastTok, lastText, adopted, stale, healed, healedText = "", "", false, false, false, ""
+			r := s.d.Bind(tx)
 			if err := r.V2.LockScope(o, scopeID); err != nil {
 				return err
 			}
@@ -135,13 +158,61 @@ func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID,
 			}
 			lastText = st.LastGeneratedSummaries[sumPath]
 			h := st.HandedEdits[sumPath]
-			adopted = h.Adopted && h.Token == lastTok
+			adopted = lastTok != "" && h.EffectiveAdoptedToken() == lastTok
+
+			if pending, hasPending := st.PendingPublish[sumPath]; hasPending {
+				if pending.ResetEpoch != expectedEpoch {
+					if busy, err := s.resetBusy(ctx, tx, o); err != nil {
+						return err
+					} else if busy {
+						return domain.ErrEpochMismatch
+					}
+					nextPending := maps.Clone(st.PendingPublish)
+					delete(nextPending, sumPath)
+					return r.V2.SavePendingPublish(o, scopeID, expectedEpoch, nextPending)
+				}
+				switch {
+				case exists && curTok == pending.TargetToken:
+					if busy, err := s.resetBusy(ctx, tx, o); err != nil {
+						return err
+					} else if busy {
+						return domain.ErrEpochMismatch
+					}
+					if err := commitSingleBaselineIn(r.V2, o, scopeID, st, sumPath, pending.TargetToken, pending.TargetText); err != nil {
+						return err
+					}
+					healed = true
+					healedText = pending.TargetText
+					return nil
+				case (!exists && pending.FileExpected == "") || (exists && curTok == pending.FileExpected):
+					// In-flight publish managed by single-writer Refresh: never clear it here.
+				default:
+					if busy, err := s.resetBusy(ctx, tx, o); err != nil {
+						return err
+					} else if busy {
+						return domain.ErrEpochMismatch
+					}
+					nextPending := maps.Clone(st.PendingPublish)
+					delete(nextPending, sumPath)
+					return r.V2.SavePendingPublish(o, scopeID, expectedEpoch, nextPending)
+				}
+			}
 			return nil
 		}); err != nil {
 			return summaryObservation{}, err
 		}
 		if stale {
 			continue
+		}
+		if healed {
+			return summaryObservation{
+				exists:        true,
+				curText:       curText,
+				curTok:        curTok,
+				baseText:      healedText,
+				baseTok:       curTok,
+				healedPending: true,
+			}, nil
 		}
 
 		base := domain.CardOnlySummary(lastText)
@@ -164,10 +235,10 @@ func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID,
 		}
 		obs.diff = domain.UnifiedDiff(sumPath, diffBase, curText)
 		if obs.diff != "" {
-			// Desktop crash-after-rename recovery: if the on-disk file already
-			// equals the deterministic card-only render, self-heal the baseline
-			// so neither Maintain nor Refresh misreports a system write as an
-			// owner edit.
+			// Legacy/fallback crash-after-rename recovery: if the on-disk file
+			// already equals the deterministic card-only render, self-heal the
+			// baseline so neither Maintain nor Refresh misreports a system write
+			// as an owner edit.
 			rendered, rerr := s.renderSectionSummary(ctx, o, scopeID, section, expectedEpoch)
 			if rerr == nil && domain.CanonicalText(curText) == domain.CanonicalText(rendered) {
 				if err := s.selfHealBaseline(ctx, o, scopeID, sumPath, lastTok, curTok, rendered, expectedEpoch); err != nil {
@@ -179,6 +250,7 @@ func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID,
 				obs.baseTok = curTok
 				obs.baseText = rendered
 				obs.diff = ""
+				obs.healedPending = true
 			}
 		}
 		return obs, nil
@@ -186,30 +258,7 @@ func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID,
 	return summaryObservation{}, ErrConflict
 }
 
-func (s *Service) selfHealBaseline(ctx context.Context, o kernel.OwnerID, scopeID, sumPath, observedBase, curTok, rendered string, expectedEpoch int64) error {
-	return s.tx.do(ctx, func(r Repos) error {
-		if err := r.V2.LockScope(o, scopeID); err != nil {
-			return err
-		}
-		st, _, err := r.V2.GetState(o, scopeID)
-		if err != nil {
-			return err
-		}
-		if st.ResetEpoch != expectedEpoch {
-			return domain.ErrEpochMismatch
-		}
-		if st.LastTokens[sumPath] != observedBase {
-			return ErrConflict
-		}
-		return saveSingleBaselineIn(r.V2, o, scopeID, st, sumPath, curTok, rendered)
-	})
-}
-
-func (s *Service) renderSectionSummary(ctx context.Context, o kernel.OwnerID, scopeID, section string, expectedEpoch int64) (string, error) {
-	cards, err := s.loadSectionCards(ctx, o, section)
-	if err != nil {
-		return "", err
-	}
+func (s *Service) loadStatsMap(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) (map[string]domain.CardStats, error) {
 	var statsList []domain.CardStats
 	if err := s.tx.do(ctx, func(r Repos) error {
 		statsList = nil
@@ -223,75 +272,34 @@ func (s *Service) renderSectionSummary(ctx context.Context, o kernel.OwnerID, sc
 		statsList, err = r.V2.ListCardStats(o, scopeID)
 		return err
 	}); err != nil {
-		return "", err
+		return nil, err
 	}
 	statsMap := make(map[string]domain.CardStats, len(statsList))
 	for _, cs := range statsList {
 		statsMap[cs.RelPath] = cs
 	}
-	entries := make([]domain.CardEntry, 0, len(cards))
-	for _, cf := range cards {
-		entries = append(entries, domain.CardEntry{RelPath: cf.relPath, Card: cf.card})
+	return statsMap, nil
+}
+
+func (s *Service) renderSectionSummary(ctx context.Context, o kernel.OwnerID, scopeID, section string, expectedEpoch int64) (string, error) {
+	entries, err := s.loadSectionCardEntries(ctx, o, section)
+	if err != nil {
+		return "", err
+	}
+	statsMap, err := s.loadStatsMap(ctx, o, scopeID, expectedEpoch)
+	if err != nil {
+		return "", err
 	}
 	active := domain.SelectActiveCards(entries, statsMap, s.d.Clock.Now(), defaultActiveCardCap)
 	return domain.RenderSummary(active, domain.SummaryMaxTokens, domain.SummaryMaxLines), nil
 }
 
-// saveSingleBaselineIn merges one summary path update into st's baseline maps
-// and writes through the single V2Repo.SaveSummaryBaselines path.
-func saveSingleBaselineIn(v2 V2Repo, o kernel.OwnerID, scopeID string, st domain.MemoryState, relPath, token, text string) error {
-	tokens := maps.Clone(st.LastTokens)
-	if tokens == nil {
-		tokens = map[string]string{}
-	}
-	summaries := maps.Clone(st.LastGeneratedSummaries)
-	if summaries == nil {
-		summaries = map[string]string{}
-	}
-	tokens[relPath] = token
-	summaries[relPath] = text
-	return v2.SaveSummaryBaselines(o, scopeID, st.ResetEpoch, tokens, summaries)
-}
-
-// publishSummary is the single system write path for summary.md files.
-// It uploads/hashes outside DB transactions, then in a single fenced Tx
-// acquires LockScope, verifies reset_epoch and per-path baseline CAS
-// (st.LastTokens[relPath] == observedBase), publishes the file, and atomically
-// updates the baseline.
-func (s *Service) publishSummary(ctx context.Context, o kernel.OwnerID, scopeID, relPath string, body []byte, expectedFile, observedBase string, expectedEpoch int64) error {
-	publish, newTok, err := s.d.Cloud.PrepareWrite(ctx, o, relPath, body, expectedFile)
-	if err != nil {
-		return err
-	}
-	text := string(body)
-	return s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-		v2 := s.d.Bind(tx).V2
-		if err := v2.LockScope(o, scopeID); err != nil {
-			return err
-		}
-		st, _, err := v2.GetState(o, scopeID)
-		if err != nil {
-			return err
-		}
-		if st.ResetEpoch != expectedEpoch {
-			return domain.ErrEpochMismatch
-		}
-		if st.LastTokens[relPath] != observedBase {
-			return ErrConflict
-		}
-		if err := publish(ctx, tx); err != nil {
-			return err
-		}
-		return saveSingleBaselineIn(v2, o, scopeID, st, relPath, newTok, text)
-	})
-}
-
 // AbsorbManualEdits inspects global/summary.md and all sections/*/summary.md
-// via inspectSummary. Every owner deviation from the card-only baseline (and
-// any unabsorbed N-1 inline prose) is packed whole-file into NormalSliceTokens
-// as one UnifiedDiff(base -> current) with a matching HandedEdit pinned to the
-// observed baseline token. Files that do not fit whole stay unhanded for the
-// next maintenance pass so nothing is truncated and silently lost on adoption.
+// via inspectSummary. Every owner deviation whose unified diff fits within
+// MaxManualDiffPageBytes (24,000 B) is delivered whole with proof of full
+// delivery (DeliveredBytes == TotalBytes). Diffs exceeding
+// MaxManualDiffPageBytes are NEVER truncated and adopted: the user's file is
+// preserved intact and deferred until multi-page delivery is enabled.
 func (s *Service) AbsorbManualEdits(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) ([]string, map[string]domain.HandedEdit, error) {
 	var st domain.MemoryState
 	if err := s.tx.do(ctx, func(r Repos) error {
@@ -328,6 +336,7 @@ func (s *Service) AbsorbManualEdits(ctx context.Context, o kernel.OwnerID, scope
 	var (
 		explicitDiffs  []string
 		handed         map[string]domain.HandedEdit
+		usedBytes      int
 		usedTok        int
 		missingSummary bool
 	)
@@ -347,22 +356,30 @@ func (s *Service) AbsorbManualEdits(ctx context.Context, o kernel.OwnerID, scope
 			continue
 		}
 		diffText := obs.diff
-		tok := domain.EstimateTokens(diffText)
-		if len(explicitDiffs) == 0 && tok > domain.NormalSliceTokens {
-			diffText = domain.TruncateTokens(diffText, domain.NormalSliceTokens)
-			tok = domain.EstimateTokens(diffText)
-		} else if len(explicitDiffs) > 0 && usedTok+tok > domain.NormalSliceTokens {
+		diffBytes := len(diffText)
+		if diffBytes > domain.MaxManualDiffPageBytes {
+			// Preserve original text and defer adoption rather than truncating
+			// and losing user edits.
+			s.d.Log.WarnContext(ctx, "memory: deferring oversized manual summary diff",
+				"owner", o, "path", sumPath, "bytes", diffBytes, "limit", domain.MaxManualDiffPageBytes)
 			continue
 		}
+		tok := domain.EstimateTokens(diffText)
+		if len(explicitDiffs) > 0 && (usedBytes+diffBytes > domain.MaxManualDiffPageBytes || usedTok+tok > domain.NormalSliceTokens) {
+			continue
+		}
+		usedBytes += diffBytes
 		usedTok += tok
 		explicitDiffs = append(explicitDiffs, diffText)
 		if handed == nil {
 			handed = map[string]domain.HandedEdit{}
 		}
 		handed[sumPath] = domain.HandedEdit{
-			Base:  obs.baseTok,
-			Token: obs.curTok,
-			Text:  obs.curText,
+			BaseToken:      obs.baseTok,
+			ObservedToken:  obs.curTok,
+			ObservedText:   obs.curText,
+			DeliveredBytes: diffBytes,
+			TotalBytes:     diffBytes,
 		}
 	}
 	if missingSummary && s.d.Work != nil {
@@ -376,11 +393,26 @@ func (s *Service) AbsorbManualEdits(ctx context.Context, o kernel.OwnerID, scope
 	return explicitDiffs, handed, nil
 }
 
+// refreshSummaries anchors per-path baselines under LockScope (verifying
+// reset_epoch and !resetBusy), reads all cards once outside the lock, computes
+// supersedes strictly per section, and verifies & publishes each section summary.
 func (s *Service) refreshSummaries(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) (bool, error) {
-	if err := s.verifyEpoch(ctx, o, scopeID, expectedEpoch); err != nil {
+	var anchoredTokens map[string]string
+	if err := s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(_ context.Context, _ store.Tx, _ Repos, st domain.MemoryState) error {
+		anchoredTokens = maps.Clone(st.LastTokens)
+		return nil
+	}); err != nil {
 		return false, err
 	}
 	listed, err := s.d.Cloud.List(ctx, o)
+	if err != nil {
+		return false, err
+	}
+	cardsBySection, err := s.loadAllSectionCards(ctx, o, listed)
+	if err != nil {
+		return false, err
+	}
+	statsMap, err := s.loadStatsMap(ctx, o, scopeID, expectedEpoch)
 	if err != nil {
 		return false, err
 	}
@@ -390,9 +422,24 @@ func (s *Service) refreshSummaries(ctx context.Context, o kernel.OwnerID, scopeI
 			sections[sec] = true
 		}
 	}
+	for p := range anchoredTokens {
+		if sec := domain.SectionOfRelPath(p); sec != "" {
+			sections[sec] = true
+		}
+	}
 	skippedAny := false
 	for _, sec := range slices.Sorted(maps.Keys(sections)) {
-		skipped, err := s.refreshSummary(ctx, o, scopeID, sec, expectedEpoch)
+		sumPath := domain.SummaryRelPathOfSection(sec)
+		skipped, err := s.refreshSectionWithCards(ctx, o, scopeID, sec, cardsBySection[sec], statsMap, anchoredTokens[sumPath], expectedEpoch)
+		if errors.Is(err, errHealedReanchor) {
+			// inspectSummary healed a crash-pending publish; re-anchor and
+			// re-read fresh cards for this section so stale cards never
+			// overwrite the healed summary.
+			skipped, err = s.refreshSectionOnce(ctx, o, scopeID, sec, expectedEpoch)
+			if errors.Is(err, errHealedReanchor) {
+				err = ErrConflict
+			}
+		}
 		if err != nil {
 			return false, err
 		}
@@ -406,27 +453,53 @@ func (s *Service) refreshSummaries(ctx context.Context, o kernel.OwnerID, scopeI
 // RefreshSummary refreshes section's summary without overwriting any unhanded
 // owner edit.
 func (s *Service) RefreshSummary(ctx context.Context, o kernel.OwnerID, scopeID, section string, expectedEpoch int64) error {
-	_, err := s.refreshSummary(ctx, o, scopeID, section, expectedEpoch)
+	_, err := s.refreshSectionOnce(ctx, o, scopeID, section, expectedEpoch)
+	if errors.Is(err, errHealedReanchor) {
+		_, err = s.refreshSectionOnce(ctx, o, scopeID, section, expectedEpoch)
+		if errors.Is(err, errHealedReanchor) {
+			return ErrConflict
+		}
+	}
 	return err
 }
 
-// refreshSummary deterministically renders section's card-only summary.md
-// (0 LLM tokens) under reset_epoch and per-path LastTokens fencing. If an
-// unhanded owner edit is present it stays strictly read-only and returns
-// skippedOwnerEdit=true.
-func (s *Service) refreshSummary(ctx context.Context, o kernel.OwnerID, scopeID, section string, expectedEpoch int64) (bool, error) {
+func (s *Service) refreshSectionOnce(ctx context.Context, o kernel.OwnerID, scopeID, section string, expectedEpoch int64) (bool, error) {
+	var anchoredBase string
+	sumPath := domain.SummaryRelPathOfSection(section)
+	if err := s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(_ context.Context, _ store.Tx, _ Repos, st domain.MemoryState) error {
+		anchoredBase = st.LastTokens[sumPath]
+		return nil
+	}); err != nil {
+		return false, err
+	}
+	entries, err := s.loadSectionCardEntries(ctx, o, section)
+	if err != nil {
+		return false, err
+	}
+	statsMap, err := s.loadStatsMap(ctx, o, scopeID, expectedEpoch)
+	if err != nil {
+		return false, err
+	}
+	return s.refreshSectionWithCards(ctx, o, scopeID, section, entries, statsMap, anchoredBase, expectedEpoch)
+}
+
+func (s *Service) refreshSectionWithCards(ctx context.Context, o kernel.OwnerID, scopeID, section string, cards []domain.CardEntry, statsMap map[string]domain.CardStats, anchoredBase string, expectedEpoch int64) (bool, error) {
 	sumPath := domain.SummaryRelPathOfSection(section)
 	obs, err := s.inspectSummary(ctx, o, scopeID, section, expectedEpoch)
 	if err != nil {
 		return false, err
 	}
+	if obs.healedPending {
+		return false, errHealedReanchor
+	}
+	if obs.baseTok != anchoredBase {
+		return false, ErrConflict
+	}
 	if obs.diff != "" {
 		return true, nil
 	}
-	rendered, err := s.renderSectionSummary(ctx, o, scopeID, section, expectedEpoch)
-	if err != nil {
-		return false, err
-	}
+	active := domain.SelectActiveCards(cards, statsMap, s.d.Clock.Now(), defaultActiveCardCap)
+	rendered := domain.RenderSummary(active, domain.SummaryMaxTokens, domain.SummaryMaxLines)
 	if obs.exists && domain.CanonicalText(obs.curText) == domain.CanonicalText(rendered) {
 		if obs.baseTok == obs.curTok && domain.CanonicalText(obs.baseText) == domain.CanonicalText(rendered) {
 			return false, nil
@@ -436,6 +509,8 @@ func (s *Service) refreshSummary(ctx context.Context, o kernel.OwnerID, scopeID,
 	if rendered == "" && !obs.exists {
 		return false, nil
 	}
+	// Separate DB baseline obs.baseTok from file CAS expectedFile: a 1A
+	// missing-file rebuild uses expectedFile == "" even when obs.baseTok != "".
 	expectedFile := ""
 	if obs.exists {
 		expectedFile = obs.curTok

@@ -132,3 +132,74 @@ func TestMemoryMaintenanceRunHiddenAndNoParentDelivery(t *testing.T) {
 		}
 	})
 }
+
+// KindUser with RunConfig.Hidden == true obeys the same hidden-run projection
+// and listing rules via runapp.RecordProps as KindMemoryMaintenance.
+func TestHiddenUserRunConfigPropertiesAndProjection(t *testing.T) {
+	t.Parallel()
+	one(t, func(t *testing.T, d fx) {
+		body, err := agentapp.EncodeRunConfig(agentdomain.RunConfig{
+			Model:        "mem-model",
+			Mode:         agentdomain.ModeAgent,
+			Instructions: "hidden generic run",
+			Hidden:       true,
+			Source:       agentdomain.PresetRef{Kind: agentdomain.RefBuiltin, ID: agentdomain.PresetID(rundomain.MaintenancePresetID)},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap := rundomain.ConfigSnapshot{Body: body, Mode: agentdomain.ModeAgent}
+		runID := kernel.RunID("r-hidden-user")
+		treeID := kernel.TreeID("t-hidden-user")
+		brID := kernel.BranchID("b-hidden-user")
+		plan := runapp.AdmissionPlan{
+			Owner:      owner,
+			Tree:       treeID,
+			Branch:     brID,
+			RootBranch: brID,
+			Key:        "hidden-user-1",
+			Target:     rundomain.NewTree(),
+			Message:    text("hidden task"),
+			Run: &rundomain.Record{
+				ID:         runID,
+				Owner:      owner,
+				Tree:       treeID,
+				Branch:     brID,
+				Kind:       rundomain.KindUser,
+				Lineage:    rundomain.Lineage{Root: runID},
+				Config:     snap,
+				AdmitKey:   "hidden-user-1",
+				AdmittedAt: d.Clock.Now(),
+			},
+		}
+		if _, err := d.Stores.Admit(ctx, plan); err != nil {
+			t.Fatalf("Admit hidden KindUser: %v", err)
+		}
+		rec, err := d.Runs.Get(ctx, runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !runapp.RecordProps(ctx, nil, rec).Hidden {
+			t.Fatalf("RecordProps(hidden KindUser).Hidden = false, want true")
+		}
+		active, err := runapp.NewQueries(d.Runs).ListActiveRuns(ctx, kernel.Principal{Owner: owner}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(active) != 0 {
+			t.Fatalf("ListActiveRuns leaked hidden KindUser run: %+v", active)
+		}
+		actStore := activitydata.New(d.DB)
+		var rows []actapp.SessionEntry
+		if err := d.DB.Read(ctx, func(_ context.Context, sn store.Snapshot) error {
+			var rerr error
+			rows, rerr = actStore.SessionEntries(sn, actapp.SessionPage{Owner: owner, Limit: 20})
+			return rerr
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 0 {
+			t.Fatalf("activity_entries leaked hidden KindUser branch: %+v", rows)
+		}
+	})
+}

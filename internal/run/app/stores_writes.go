@@ -17,20 +17,20 @@ import (
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
 
-// recordStarted lists r's start. Internal maintenance runs are hidden from
-// activity_entries and skip projection.
-func (s Stores) recordStarted(l *actapp.Listing, r domain.Record) {
-	if r.Kind == domain.KindMemoryMaintenance {
+// recordStarted lists r's start. Hidden runs stay out of activity_entries and
+// skip projection.
+func (s Stores) recordStarted(ctx context.Context, l *actapp.Listing, r domain.Record) {
+	if RecordProps(ctx, nil, r).Hidden {
 		return
 	}
 	l.Add(startedFact(r, s.Clock.Now()))
 }
 
 // recordEnded lists r's end with outcome o and wakes its branch in the
-// Tx: inbox items may still wait there. Internal maintenance runs live on
-// hidden temporary branches and skip both activity projection and branch wakes.
+// Tx: inbox items may still wait there. Hidden runs live on hidden temporary
+// branches and skip both activity projection and branch wakes.
 func (s Stores) recordEnded(ctx context.Context, l *actapp.Listing, r domain.Record, o execdomain.Outcome, stop *wire.RunStop) error {
-	if r.Kind == domain.KindMemoryMaintenance {
+	if RecordProps(ctx, nil, r).Hidden {
 		return nil
 	}
 	l.Add(endedFact(r, o, stop))

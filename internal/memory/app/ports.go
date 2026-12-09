@@ -36,6 +36,9 @@ type Repos struct {
 // Binder returns the Repos bound to tx; memory/data's Binder is one.
 type Binder func(tx store.Tx) Repos
 
+// ReadBinder binds a read-only V2Repo to a store.Snapshot (from store.DB.Read).
+type ReadBinder func(sn store.Snapshot) V2Repo
+
 type txRepos struct {
 	db store.DB
 	b  Binder
@@ -92,6 +95,8 @@ type V2Repo interface {
 	ReleaseActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, at time.Time) (bool, error)
 	SetLastToolModel(o kernel.OwnerID, scopeID, model string) error
 	SaveSummaryBaselines(o kernel.OwnerID, scopeID string, expectedEpoch int64, tokens, summaries map[string]string) error
+	SavePendingPublish(o kernel.OwnerID, scopeID string, expectedEpoch int64, pending map[string]domain.PendingSummaryPublish) error
+	CommitSummaryPublish(o kernel.OwnerID, scopeID string, expectedEpoch int64, tokens, summaries map[string]string, pending map[string]domain.PendingSummaryPublish, handed map[string]domain.HandedEdit) error
 	AdoptHandedEdits(o kernel.OwnerID, scopeID string, expectedEpoch int64, tokens, summaries map[string]string, adopted map[string]domain.HandedEdit) error
 	RecordRunSuccess(o kernel.OwnerID, scopeID string, at time.Time) error
 	RecordRunFailure(o kernel.OwnerID, scopeID string, backoffUntil, at time.Time) (int64, error)
@@ -125,8 +130,13 @@ type CloudWrite func(context.Context, store.Tx) error
 type Cloud interface {
 	LocalRoot() string
 	PrepareWrite(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) (CloudWrite, string, error)
+	// WriteIf runs preCheck and writes p under strict CAS. On the local
+	// filesystem adapter (LocalRoot != ""), preCheck and the atomic rename run
+	// serialized under Local.mu; preCheck must perform read-only checks only.
+	WriteIf(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string, preCheck func(context.Context) error) error
 	List(ctx context.Context, o kernel.OwnerID) (map[string]string, error)
 	Read(ctx context.Context, o kernel.OwnerID, p string) ([]byte, string, error)
 	Write(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) error
 	Delete(ctx context.Context, o kernel.OwnerID, p string, expected string) error
+	DeleteIn(ctx context.Context, tx store.Tx, o kernel.OwnerID, p string, expected string) error
 }

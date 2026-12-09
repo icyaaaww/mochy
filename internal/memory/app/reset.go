@@ -80,7 +80,7 @@ func (s *Service) Reset(ctx context.Context, o kernel.OwnerID) error {
 	if errors.Is(vecErr, domain.ErrEpochMismatch) {
 		vecErr = nil
 	}
-	emptied := s.emptyRoot(ctx, o, scope, epoch, item, true)
+	emptied := s.emptyRoot(ctx, o, scope, epoch, item, true, nil)
 	if errors.Is(emptied, domain.ErrEpochMismatch) {
 		emptied = nil
 	}
@@ -123,7 +123,11 @@ func (s *Service) ResetItem(ctx context.Context, in workapp.AttemptInput) workdo
 	if errors.Is(vecErr, domain.ErrEpochMismatch) {
 		return succeededOutcome
 	}
-	emptied := s.emptyRoot(ctx, t.Owner, t.ScopeID, t.Epoch, in.ItemID, false)
+	var lease *kernel.LeaseRef
+	if in.Lease.Key != "" {
+		lease = &in.Lease
+	}
+	emptied := s.emptyRoot(ctx, t.Owner, t.ScopeID, t.Epoch, in.ItemID, false, lease)
 	if errors.Is(emptied, domain.ErrEpochMismatch) {
 		return succeededOutcome
 	}
@@ -173,36 +177,49 @@ func (s *Service) ResetEnded(_ context.Context, tx store.Tx, payload []byte) err
 	return repos.State.Clear(t.Owner)
 }
 
-// verifyResetActive verifies that expectedEpoch is still current and, when a
-// durable KindReset item is tracked, that the reset item is still live (and,
-// for the inline HTTP Reset caller, has not already been taken over by
-// ResetItem). Returning ErrEpochMismatch stops paused or superseded callers
-// from deleting files created after the reset finished.
-func (s *Service) verifyResetActive(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64, item workdomain.ItemID, fromRequest bool) error {
-	return s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-		repos := s.d.Bind(tx)
-		st, _, err := repos.V2.GetState(o, scopeID)
+// assertResetOwnerTx locks the durable KindReset item row (when tracked) BEFORE
+// acquiring LockScope (matching ResetEnded's work_items -> memory_state lock
+// order) and verifies that expectedEpoch is still current and this caller still
+// owns the reset:
+//   - HTTP inline Reset (fromRequest=true) requires the locked live item has
+//     !it.Started (loses ownership immediately once the worker claims it).
+//   - ResetItem worker (fromRequest=false) requires the locked live item is
+//     it.Running && it.Started and, when lease is set, that the lease still
+//     holds (checked before any DeleteIn side-effect).
+func (s *Service) assertResetOwnerTx(ctx context.Context, tx store.Tx, o kernel.OwnerID, scopeID string, expectedEpoch int64, item workdomain.ItemID, fromRequest bool, lease *kernel.LeaseRef) error {
+	if s.d.Work != nil && item != "" {
+		it, found, err := s.d.Work.LockLiveItemTx(ctx, tx, item)
 		if err != nil {
 			return err
 		}
-		if st.ResetEpoch != expectedEpoch {
+		if !found {
 			return domain.ErrEpochMismatch
 		}
-		if s.d.Work == nil || item == "" {
-			return nil
-		}
-		live, err := s.d.Work.LiveTx(ctx, tx, KindReset, string(o))
-		if err != nil {
-			return err
-		}
-		for _, it := range live {
-			if it.ID == item {
-				if fromRequest && it.Started {
-					return domain.ErrEpochMismatch
+		if fromRequest {
+			if it.Started {
+				return domain.ErrEpochMismatch
+			}
+		} else {
+			if !it.Running || !it.Started {
+				return domain.ErrEpochMismatch
+			}
+			if lease != nil {
+				if err := s.d.DB.Leases().Check(tx, *lease); err != nil {
+					return err
 				}
-				return nil
 			}
 		}
+	}
+	repos := s.d.Bind(tx)
+	if err := repos.V2.LockScope(o, scopeID); err != nil {
+		return err
+	}
+	st, _, err := repos.V2.GetState(o, scopeID)
+	if err != nil {
+		return err
+	}
+	if st.ResetEpoch != expectedEpoch {
 		return domain.ErrEpochMismatch
-	})
+	}
+	return nil
 }

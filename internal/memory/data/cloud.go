@@ -115,6 +115,15 @@ func (c Cloud) PrepareWrite(ctx context.Context, o kernel.OwnerID, p string, dat
 	return func(ctx context.Context, tx store.Tx) error { return cloudErr(p, w.ApplyIn(ctx, tx)) }, string(w.View().Token), nil
 }
 
+func (c Cloud) WriteIf(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string, preCheck func(context.Context) error) error {
+	if preCheck != nil {
+		if err := preCheck(ctx); err != nil {
+			return err
+		}
+	}
+	return c.Write(ctx, o, p, data, expected)
+}
+
 func (c Cloud) Write(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) error {
 	req, err := writeRequest(o, p, data, expected)
 	if err != nil {
@@ -130,4 +139,12 @@ func (c Cloud) Delete(ctx context.Context, o kernel.OwnerID, p string, expected 
 		return err
 	}
 	return cloudErr(p, c.Deleter.Do(ctx, actor(o), ep, filesdomain.EntryToken(expected)))
+}
+
+func (c Cloud) DeleteIn(ctx context.Context, tx store.Tx, o kernel.OwnerID, p string, expected string) error {
+	ep, err := entryPath(p)
+	if err != nil {
+		return err
+	}
+	return cloudErr(p, c.Deleter.DeleteIn(ctx, tx, actor(o), ep, filesdomain.EntryToken(expected)))
 }

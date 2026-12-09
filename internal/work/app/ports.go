@@ -31,6 +31,13 @@ type Items interface {
 	// LiveTx reads the live items of kind whose dedupe key starts with
 	// prefix, oldest first, without locking them.
 	LiveTx(ctx context.Context, tx store.Tx, kind domain.KindName, prefix string) ([]LiveItem, error)
+	// LiveAt reads the live items of kind whose dedupe key starts with prefix
+	// on a read-only store.Snapshot without opening a write transaction.
+	LiveAt(ctx context.Context, sn store.Snapshot, kind domain.KindName, prefix string) ([]LiveItem, error)
+	// LockLiveItemTx locks and reads the live work_items row id inside the
+	// caller's Tx (FOR UPDATE on PostgreSQL). Returns found=false when id is
+	// absent or already terminal.
+	LockLiveItemTx(ctx context.Context, tx store.Tx, id domain.ItemID) (LiveItem, bool, error)
 	// EndTx ends the attempt Running under lease with out, as End does,
 	// and lets lease go; no item Running under lease is a no-op.
 	EndTx(ctx context.Context, tx store.Tx, lease kernel.LeaseRef, out domain.Outcome, now time.Time) error

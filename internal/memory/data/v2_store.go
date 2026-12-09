@@ -27,6 +27,11 @@ func NewV2Store(tx store.Tx, engine store.Engine) *V2Store {
 	return &V2Store{h: tx, engine: engine}
 }
 
+// NewV2ReadStore binds a read-only V2Store to sn on engine.
+func NewV2ReadStore(sn store.Snapshot, engine store.Engine) *V2Store {
+	return &V2Store{h: sn, engine: engine}
+}
+
 func (s *V2Store) q() query.Q { return query.Of(s.h) }
 
 // LockScope seeds the (owner, scope_id) row in memory_state if absent and takes
@@ -58,13 +63,14 @@ func (s *V2Store) GetState(o kernel.OwnerID, scopeID string) (domain.MemoryState
 		tokensJSON    string
 		summariesJSON string
 		handedJSON    string
+		pendingJSON   string
 	)
 	err := s.q().QueryRow(`SELECT enabled_at, reset_epoch, active_run_id, active_branch, active_to_seq, last_tool_model,
-	last_tokens_json, last_generated_summaries_json, handed_edits_json,
+	last_tokens_json, last_generated_summaries_json, handed_edits_json, pending_publish_json,
 	dispatch_deadline, backoff_until, fail_count, last_run_at
 FROM memory_state WHERE owner = ? AND scope_id = ?`, string(o), sc).Scan(
 		&st.EnabledAt, &st.ResetEpoch, &activeRun, &activeBranch, &st.Active.ToSeq, &st.LastToolModel,
-		&tokensJSON, &summariesJSON, &handedJSON,
+		&tokensJSON, &summariesJSON, &handedJSON, &pendingJSON,
 		&st.DispatchDeadline, &st.BackoffUntil, &st.FailCount, &st.LastRunAt,
 	)
 	if errors.Is(err, store.ErrNotFound) {
@@ -91,6 +97,12 @@ FROM memory_state WHERE owner = ? AND scope_id = ?`, string(o), sc).Scan(
 		st.HandedEdits = map[string]domain.HandedEdit{}
 		if err := json.Unmarshal([]byte(handedJSON), &st.HandedEdits); err != nil {
 			return domain.MemoryState{}, false, wrap("decode handed_edits_json", err)
+		}
+	}
+	if pendingJSON != "" && pendingJSON != "{}" {
+		st.PendingPublish = map[string]domain.PendingSummaryPublish{}
+		if err := json.Unmarshal([]byte(pendingJSON), &st.PendingPublish); err != nil {
+			return domain.MemoryState{}, false, wrap("decode pending_publish_json", err)
 		}
 	}
 	return st, true, nil
@@ -135,7 +147,8 @@ func (s *V2Store) TryAcquireActiveRun(o kernel.OwnerID, scopeID string, runID ke
 	); err != nil {
 		return false, wrap("seed memory state", err)
 	}
-	// Preserve any Adopted entries awaiting Refresh for paths not re-handed now.
+	// Preserve existing Adopted markers and unfinished cross-run progress for
+	// paths not re-handed in this pass.
 	merged := map[string]domain.HandedEdit{}
 	var curHandedJSON string
 	if err := s.q().QueryRow(`SELECT handed_edits_json FROM memory_state WHERE owner = ? AND scope_id = ?`, string(o), sc).Scan(&curHandedJSON); err != nil {
@@ -143,17 +156,21 @@ func (s *V2Store) TryAcquireActiveRun(o kernel.OwnerID, scopeID string, runID ke
 	}
 	if curHandedJSON != "" && curHandedJSON != "{}" {
 		var existing map[string]domain.HandedEdit
-		if err := json.Unmarshal([]byte(curHandedJSON), &existing); err == nil {
-			for p, h := range existing {
-				if h.Adopted {
-					merged[p] = h
-				}
-			}
+		if err := json.Unmarshal([]byte(curHandedJSON), &existing); err != nil {
+			return false, wrap("decode handed_edits_json", err)
+		}
+		for p, h := range existing {
+			merged[p] = h
 		}
 	}
 	for p, h := range handed {
 		if err := domain.ValidateRelPath(p); err != nil {
 			return false, fmt.Errorf("memory: handed edit path %q: %w", p, err)
+		}
+		if prev, ok := merged[p]; ok {
+			if tok := prev.EffectiveAdoptedToken(); tok != "" {
+				h.AdoptedToken = tok
+			}
 		}
 		h.RunID = runID
 		h.Adopted = false
@@ -185,9 +202,10 @@ func (s *V2Store) affected(what, stmt string, args ...any) (bool, error) {
 	return n == 1, nil
 }
 
-// ReleaseActiveRun clears active_run_id, any pending (non-adopted) handed
-// edits, and dispatch_deadline when active_run_id still matches runID, and
-// updates last_run_at. Returns released=true if runID held the slot.
+// ReleaseActiveRun clears active_run_id, dispatch_deadline, and ONLY the
+// matching RunID on handed_edits_json entries (preserving unfinished cross-run
+// manual-edit progress and Adopted markers) when active_run_id still matches
+// runID, and updates last_run_at. Returns released=true if runID held the slot.
 func (s *V2Store) ReleaseActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, at time.Time) (bool, error) {
 	sc := domain.NormalizeScopeID(scopeID)
 	var curHandedJSON string
@@ -202,20 +220,21 @@ func (s *V2Store) ReleaseActiveRun(o kernel.OwnerID, scopeID string, runID kerne
 	keepJSON := "{}"
 	if curHandedJSON != "" && curHandedJSON != "{}" {
 		var existing map[string]domain.HandedEdit
-		if json.Unmarshal([]byte(curHandedJSON), &existing) == nil {
-			kept := map[string]domain.HandedEdit{}
-			for p, h := range existing {
-				if h.Adopted {
-					kept[p] = h
-				}
+		if err := json.Unmarshal([]byte(curHandedJSON), &existing); err != nil {
+			return false, wrap("decode handed edits on release", err)
+		}
+		for p, h := range existing {
+			if h.RunID == runID {
+				h.RunID = ""
+				existing[p] = h
 			}
-			if len(kept) > 0 {
-				b, err := json.Marshal(kept)
-				if err != nil {
-					return false, wrap("encode adopted handed edits", err)
-				}
-				keepJSON = string(b)
+		}
+		if len(existing) > 0 {
+			b, err := json.Marshal(existing)
+			if err != nil {
+				return false, wrap("encode handed edits on release", err)
 			}
+			keepJSON = string(b)
 		}
 	}
 	return s.affected("release active run", `UPDATE memory_state
@@ -271,6 +290,105 @@ WHERE owner = ? AND scope_id = ? AND reset_epoch = ?`,
 		return wrap("save summary baselines rows", err)
 	}
 	return nil
+}
+
+// SavePendingPublish updates pending_publish_json under a single reset_epoch
+// CAS (callers already hold LockScope). Every key must be a valid relative path.
+func (s *V2Store) SavePendingPublish(o kernel.OwnerID, scopeID string, expectedEpoch int64, pending map[string]domain.PendingSummaryPublish) error {
+	pendingBytes, err := marshalPendingPublish(pending)
+	if err != nil {
+		return err
+	}
+	sc := domain.NormalizeScopeID(scopeID)
+	if expectedEpoch == 0 {
+		if _, err := s.q().Exec(
+			`INSERT INTO memory_state (owner, scope_id) VALUES (?, ?) ON CONFLICT (owner, scope_id) DO NOTHING`,
+			string(o), sc,
+		); err != nil {
+			return wrap("seed memory state", err)
+		}
+	}
+	res, err := s.q().Exec(
+		`UPDATE memory_state SET pending_publish_json = ? WHERE owner = ? AND scope_id = ? AND reset_epoch = ?`,
+		string(pendingBytes), string(o), sc, expectedEpoch,
+	)
+	if err != nil {
+		return wrap("save pending publish", err)
+	}
+	if err := query.ExpectOne(res); err != nil {
+		if errors.Is(err, store.ErrVersionConflict) {
+			return domain.ErrEpochMismatch
+		}
+		return wrap("save pending publish rows", err)
+	}
+	return nil
+}
+
+// CommitSummaryPublish atomically commits updated summary baselines, clears the
+// matching pending_publish_json entry, and updates handed_edits_json under a
+// single reset_epoch CAS (callers already hold LockScope).
+func (s *V2Store) CommitSummaryPublish(o kernel.OwnerID, scopeID string, expectedEpoch int64, tokens, summaries map[string]string, pending map[string]domain.PendingSummaryPublish, handed map[string]domain.HandedEdit) error {
+	tokBytes, sumBytes, err := marshalBaselines(tokens, summaries)
+	if err != nil {
+		return err
+	}
+	pendingBytes, err := marshalPendingPublish(pending)
+	if err != nil {
+		return err
+	}
+	if handed == nil {
+		handed = map[string]domain.HandedEdit{}
+	}
+	for p := range handed {
+		if err := domain.ValidateRelPath(p); err != nil {
+			return fmt.Errorf("memory: handed edit path %q: %w", p, err)
+		}
+	}
+	handedBytes, err := json.Marshal(handed)
+	if err != nil {
+		return wrap("encode handed_edits_json", err)
+	}
+	sc := domain.NormalizeScopeID(scopeID)
+	if expectedEpoch == 0 {
+		if _, err := s.q().Exec(
+			`INSERT INTO memory_state (owner, scope_id) VALUES (?, ?) ON CONFLICT (owner, scope_id) DO NOTHING`,
+			string(o), sc,
+		); err != nil {
+			return wrap("seed memory state", err)
+		}
+	}
+	res, err := s.q().Exec(
+		`UPDATE memory_state
+SET last_tokens_json = ?, last_generated_summaries_json = ?, pending_publish_json = ?, handed_edits_json = ?
+WHERE owner = ? AND scope_id = ? AND reset_epoch = ?`,
+		string(tokBytes), string(sumBytes), string(pendingBytes), string(handedBytes), string(o), sc, expectedEpoch,
+	)
+	if err != nil {
+		return wrap("commit summary publish", err)
+	}
+	if err := query.ExpectOne(res); err != nil {
+		if errors.Is(err, store.ErrVersionConflict) {
+			return domain.ErrEpochMismatch
+		}
+		return wrap("commit summary publish rows", err)
+	}
+	return nil
+}
+
+func marshalPendingPublish(pending map[string]domain.PendingSummaryPublish) ([]byte, error) {
+	if pending == nil {
+		pending = map[string]domain.PendingSummaryPublish{}
+	}
+	for p := range pending {
+		if err := domain.ValidateRelPath(p); err != nil {
+			return nil, fmt.Errorf("memory: pending publish path %q: %w", p, err)
+		}
+	}
+	b, err := json.Marshal(pending)
+	if err != nil {
+		return nil, wrap("encode pending_publish_json", err)
+	}
+	return b, nil
 }
 
 // AdoptHandedEdits atomically advances last_tokens_json and
@@ -393,6 +511,7 @@ SET reset_epoch = reset_epoch + 1,
 	last_tokens_json = '{}',
 	last_generated_summaries_json = '{}',
 	handed_edits_json = '{}',
+	pending_publish_json = '{}',
 	dispatch_deadline = NULL,
 	backoff_until = NULL,
 	fail_count = 0

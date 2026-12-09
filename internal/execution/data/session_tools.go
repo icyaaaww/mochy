@@ -8,6 +8,7 @@ import (
 	"github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/redact"
 	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/query"
@@ -65,11 +66,27 @@ func sessionToolOutput(q query.Q, t *app.SessionTool, budget int, candidate stri
 	if err != nil {
 		return err
 	}
-	var output strings.Builder
+	var raw strings.Builder
+	redacted := ""
 	chars := 0
-	const pageSize = 16
-	for after < last && chars <= budget {
-		limit := min(pageSize, budget-chars+1)
+	rawRunes := 0
+	lookaheadStart := -1
+	const (
+		pageSize       = 16
+		tokenLookahead = 256
+	)
+	needsLookahead := func() bool {
+		if lookaheadStart >= 0 && rawRunes-lookaheadStart > tokenLookahead {
+			return false
+		}
+		return redact.EndsWithPotentialSecret(raw.String())
+	}
+	for after < last && (chars <= budget || needsLookahead()) {
+		rem := budget - chars + 1
+		if rem < 1 {
+			rem = 1
+		}
+		limit := min(pageSize, rem)
 		rows, err := q.Query(`SELECT seq,type,ver,data,at FROM execution_stream
             WHERE key=? AND type=? AND seq>? AND (ver<>? OR `+candidate+`) ORDER BY seq LIMIT ?`,
 			id, string(domain.ChunkData), after, int64(codecVer), progress, int64(limit))
@@ -77,6 +94,7 @@ func sessionToolOutput(q query.Q, t *app.SessionTool, budget int, candidate stri
 			return err
 		}
 		read := 0
+		brokeEarly := false
 		for rows.Next() {
 			read++
 			var r store.Record
@@ -90,13 +108,12 @@ func sessionToolOutput(q query.Q, t *app.SessionTool, budget int, candidate stri
 				rows.Close()
 				return err
 			}
-			left := budget - chars
-			chars += utf8.RuneCountInString(text)
-			if chars > budget {
-				output.WriteString(string([]rune(text)[:left]))
+			raw.WriteString(text)
+			rawRunes += utf8.RuneCountInString(text)
+			if rawRunes > budget && !needsLookahead() {
+				brokeEarly = true
 				break
 			}
-			output.WriteString(text)
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -105,12 +122,27 @@ func sessionToolOutput(q query.Q, t *app.SessionTool, budget int, candidate stri
 		if err := rows.Close(); err != nil {
 			return err
 		}
-		if read < limit && chars <= budget {
-			// The rest consisted entirely of filtered progress events.
+		// Redact once per page (avoiding O(N^2) per-row regex scans) before
+		// measuring or truncating to budget.
+		if read > 0 {
+			redacted = redact.Secrets(raw.String())
+			chars = utf8.RuneCountInString(redacted)
+			if chars > budget && lookaheadStart < 0 {
+				lookaheadStart = rawRunes
+			}
+		}
+		if !brokeEarly && read < limit {
+			// Candidate rows are exhausted (any remaining stream records up to
+			// last are filtered progress events). Advance unconditionally so
+			// lookahead never loops on trailing progress records.
 			after = last
 		}
 	}
-	t.Output = output.String()
+	if chars > budget {
+		t.Output = string([]rune(redacted)[:budget])
+	} else {
+		t.Output = redacted
+	}
 	if after >= last {
 		t.Length = new(chars)
 	}

@@ -50,7 +50,7 @@ func nodeItems(node wire.Node, outputs bool, n int) []map[string]any {
 			if len(node.Annotations.Sources) > 0 {
 				m["sources"] = append([]wire.SourceID(nil), node.Annotations.Sources...)
 			}
-			if outputs {
+			if outputs || v.Name == "AskUserQuestion" {
 				previewField(m, "output", redact.Secrets(v.Content), n)
 				if v.Spill != nil {
 					m["output_ref"] = v.Spill
@@ -110,7 +110,7 @@ func appendProgress(items []map[string]any, cs []execdomain.Chunk, outputs bool,
 			kind, node, call, field, value = "tool_call", parents[e.ToolCallID], e.ToolCallID, "arguments", e.Delta
 		case runevent.ToolCallResult:
 			kind, node, call = "tool_result", e.MessageID, e.ToolCallID
-			if outputs {
+			if outputs || e.ToolName == "AskUserQuestion" {
 				field, value = "output", e.Content
 			}
 		default:
@@ -249,11 +249,16 @@ func sessionMessageItem(node wire.Node, raw json.RawMessage, outputs bool, n int
 	out := map[string]any{"type": "session_message", "id": node.ID}
 	var decoded any
 	var msgText string
+	var fromSource bool
 	if json.Unmarshal(raw, &decoded) == nil {
 		redacted := redactJSONValue(decoded)
 		if obj, ok := redacted.(map[string]any); ok {
 			if s, ok := obj["message"].(string); ok {
 				msgText = s
+				fromSource = true
+				// Keep only compact routing metadata in source; the message
+				// body itself is exposed via the bounded/paginated text field.
+				delete(obj, "message")
 			}
 		}
 		if b, err := json.Marshal(redacted); err == nil {
@@ -262,20 +267,19 @@ func sessionMessageItem(node wire.Node, raw json.RawMessage, outputs bool, n int
 			out["source"] = redacted
 		}
 	} else {
-		out["source"] = redact.Secrets(string(raw))
+		msgText = redact.Secrets(string(raw))
+		fromSource = true
 	}
-	if outputs {
-		if msgText == "" {
-			for _, p := range node.Parts {
-				if t, ok := p.(wire.Text); ok && t.Text != "" {
-					msgText = redact.Secrets(t.Text)
-					break
-				}
+	if !fromSource && outputs {
+		for _, p := range node.Parts {
+			if t, ok := p.(wire.Text); ok && t.Text != "" {
+				msgText = redact.Secrets(t.Text)
+				break
 			}
 		}
-		if msgText != "" {
-			previewField(out, "text", msgText, n)
-		}
+	}
+	if msgText != "" && (fromSource || outputs) {
+		previewField(out, "text", msgText, n)
 	}
 	return out
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/domain"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/toolrt"
 )
 
@@ -61,6 +62,12 @@ func (fakeV2Repo) ReleaseActiveRun(kernel.OwnerID, string, kernel.RunID, time.Ti
 }
 func (fakeV2Repo) SetLastToolModel(kernel.OwnerID, string, string) error { return nil }
 func (fakeV2Repo) SaveSummaryBaselines(kernel.OwnerID, string, int64, map[string]string, map[string]string) error {
+	return nil
+}
+func (fakeV2Repo) SavePendingPublish(kernel.OwnerID, string, int64, map[string]domain.PendingSummaryPublish) error {
+	return nil
+}
+func (fakeV2Repo) CommitSummaryPublish(kernel.OwnerID, string, int64, map[string]string, map[string]string, map[string]domain.PendingSummaryPublish, map[string]domain.HandedEdit) error {
 	return nil
 }
 func (fakeV2Repo) AdoptHandedEdits(kernel.OwnerID, string, int64, map[string]string, map[string]string, map[string]domain.HandedEdit) error {
@@ -116,12 +123,18 @@ func (c fakeCloud) LocalRoot() string { return c.local }
 func (fakeCloud) PrepareWrite(context.Context, kernel.OwnerID, string, []byte, string) (CloudWrite, string, error) {
 	return nil, "", nil
 }
+func (fakeCloud) WriteIf(context.Context, kernel.OwnerID, string, []byte, string, func(context.Context) error) error {
+	return nil
+}
 func (fakeCloud) List(context.Context, kernel.OwnerID) (map[string]string, error) { return nil, nil }
 func (fakeCloud) Read(context.Context, kernel.OwnerID, string) ([]byte, string, error) {
 	return nil, "", nil
 }
 func (fakeCloud) Write(context.Context, kernel.OwnerID, string, []byte, string) error { return nil }
 func (fakeCloud) Delete(context.Context, kernel.OwnerID, string, string) error        { return nil }
+func (fakeCloud) DeleteIn(context.Context, store.Tx, kernel.OwnerID, string, string) error {
+	return nil
+}
 
 func TestEpochContributorPreRecallAndPathPolicyGates(t *testing.T) {
 	var c inject.EpochContributor = fakeEpochContributor(func(_ context.Context, r inject.EpochReq) ([]string, error) {

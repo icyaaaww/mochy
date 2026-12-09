@@ -217,25 +217,27 @@ func TestEntryInstructionsHashAndWebMonthSanitize(t *testing.T) {
 	}
 }
 
-func TestForkMemoryMaintenanceAndHostScopeRoundTrip(t *testing.T) {
-	f := BranchForked{
-		Owner:  "o1",
-		Tree:   "t1",
-		Branch: "b1",
-		Kind:   BranchUser,
-		Origin: ForkMemoryMaintenance,
-		Run:    "r1",
-	}
-	raw, err := EncodeFact(f)
-	if err != nil {
-		t.Fatalf("EncodeFact: %v", err)
-	}
-	back, err := UpcastFact(raw)
-	if err != nil {
-		t.Fatalf("UpcastFact: %v", err)
-	}
-	if !reflect.DeepEqual(back, f) {
-		t.Fatalf("BranchForked roundtrip = %#v, want %#v", back, f)
+func TestBranchForkedAndHostScopeRoundTrip(t *testing.T) {
+	for _, origin := range []ForkOrigin{ForkDelegation, ForkOrigin("memory_maintenance")} {
+		f := BranchForked{
+			Owner:  "o1",
+			Tree:   "t1",
+			Branch: "b1",
+			Kind:   BranchUser,
+			Origin: origin,
+			Run:    "r1",
+		}
+		raw, err := EncodeFact(f)
+		if err != nil {
+			t.Fatalf("EncodeFact(%q): %v", origin, err)
+		}
+		back, err := UpcastFact(raw)
+		if err != nil {
+			t.Fatalf("UpcastFact(%q): %v", origin, err)
+		}
+		if !reflect.DeepEqual(back, f) {
+			t.Fatalf("BranchForked(%q) roundtrip = %#v, want %#v", origin, back, f)
+		}
 	}
 
 	ep := Node{

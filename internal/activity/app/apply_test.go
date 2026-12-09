@@ -165,7 +165,7 @@ func TestApplyErrorRollsBack(t *testing.T) {
 func TestApplySkipsMemoryMaintenanceBranch(t *testing.T) {
 	s := newFakeStore()
 	mustProject(t, s,
-		fork("o", "tm", "m1", domain.OriginMemoryMaintenance),
+		fork("o", "tm", "m1", domain.OriginHidden),
 		domain.RunStarted{Branch: "m1", Run: "r1", At: t0},
 		say("m1", 1, "user", "maintain", t0),
 		domain.TitleSet{Branch: "m1", Title: "internal"},
@@ -183,7 +183,7 @@ func TestApplySkipsMemoryMaintenanceBranch(t *testing.T) {
 	// root creation on a hidden maintenance tree writes zero rows.
 	err := s.InTx(t.Context(), func(ctx context.Context, tx store.Tx) error {
 		l := Binder(s.Bind).Begin(tx)
-		l.TagBranchOrigin("m2", domain.OriginMemoryMaintenance)
+		l.TagBranchOrigin("m2", domain.OriginHidden)
 		l.Add(fork("o", "tm2", "m2", domain.OriginUser), say("m2", 1, "user", "hidden", t0))
 		return l.Flush(ctx)
 	})

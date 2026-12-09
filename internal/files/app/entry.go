@@ -116,19 +116,25 @@ func NewDeleteEntry(t Transactor, bind Binder, c Clock, cfg Config) *DeleteEntry
 }
 
 func (u *DeleteEntry) Do(ctx context.Context, a domain.Actor, p domain.Path, expected domain.EntryToken) error {
-	return u.tx.do(ctx, func(s Store) error {
-		cur, err := readSlot(s, a.Owner, p)
-		if err != nil {
-			return err
-		}
-		if cur.entry == nil {
-			return domain.ErrNotFound
-		}
-		pl, err := domain.RemoveEntry(a, *cur.entry, *cur.obj, expected, u.cfg.grants)
-		if err != nil {
-			return err
-		}
-		versions := map[domain.ObjectID]Version{cur.obj.ID(): cur.version}
-		return s.Apply(u.cfg.placementChanges(pl, versions, u.clock.Now()))
+	return u.tx.t.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		return u.DeleteIn(ctx, tx, a, p, expected)
 	})
+}
+
+// DeleteIn removes an entry and releases its object inside the caller's transaction.
+func (u *DeleteEntry) DeleteIn(ctx context.Context, tx store.Tx, a domain.Actor, p domain.Path, expected domain.EntryToken) error {
+	s := u.tx.b.Bind(ctx, tx)
+	cur, err := readSlot(s, a.Owner, p)
+	if err != nil {
+		return err
+	}
+	if cur.entry == nil {
+		return domain.ErrNotFound
+	}
+	pl, err := domain.RemoveEntry(a, *cur.entry, *cur.obj, expected, u.cfg.grants)
+	if err != nil {
+		return err
+	}
+	versions := map[domain.ObjectID]Version{cur.obj.ID(): cur.version}
+	return s.Apply(u.cfg.placementChanges(pl, versions, u.clock.Now()))
 }

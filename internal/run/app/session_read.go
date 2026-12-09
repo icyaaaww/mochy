@@ -2,28 +2,18 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"time"
-	"unicode/utf8"
 
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/redact"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/store"
-)
-
-const (
-	maxSeqReadEntries = 256
-	// maxSeqReadBytes keeps final serialized JSON strictly under
-	// toolsdomain.ResultLimit (30,000 B) so nextFromSeq is never spilled or
-	// truncated away when a caller has no execution world.
-	maxSeqReadBytes = 28_000
-	seqReadPageSize = 64
 )
 
 type ReadSessionOptions struct {
@@ -33,6 +23,7 @@ type ReadSessionOptions struct {
 	FromSeq               *int64          `json:"from_seq,omitempty"`
 	ToSeq                 *int64          `json:"to_seq,omitempty"`
 	IncludeOutputs        bool            `json:"includeOutputs,omitempty"`
+	IncludeContext        bool            `json:"includeContext,omitempty"`
 	MaxOutputCharsPerItem *int            `json:"maxOutputCharsPerItem,omitempty"`
 }
 
@@ -70,7 +61,23 @@ func (s SessionReads) Read(ctx context.Context, o kernel.OwnerID, a ReadSessionO
 		if a.ToSeq != nil && *a.ToSeq > 0 && *a.ToSeq < *a.FromSeq {
 			return nil, errors.New("to_seq must be >= from_seq")
 		}
-		return s.readSeqRange(ctx, o, a, n)
+		return s.readSeqRange(ctx, o, a, nil, n)
+	}
+	c, err := decodeCursor(a.Cursor, o, a.Session)
+	if err != nil {
+		return nil, err
+	}
+	if c.Range != nil {
+		if a.TurnLimit != nil {
+			return nil, errors.New("sequence-range cursor cannot be combined with turnLimit")
+		}
+		if a.MaxOutputCharsPerItem != nil && *a.MaxOutputCharsPerItem != c.Range.MaxChars {
+			return nil, convapp.ErrBadCursor
+		}
+		return s.readSeqRange(ctx, o, a, c.Range, c.Range.MaxChars)
+	}
+	if a.IncludeContext {
+		return nil, errors.New("includeContext is only supported when reading by sequence range")
 	}
 	limit := 1
 	if a.TurnLimit != nil {
@@ -78,10 +85,6 @@ func (s SessionReads) Read(ctx context.Context, o kernel.OwnerID, a ReadSessionO
 	}
 	if limit < 1 || limit > 10 {
 		return nil, errors.New("expected session_id, turnLimit 1–10 and maxOutputCharsPerItem 0–20000")
-	}
-	c, err := decodeCursor(a.Cursor, o, a.Session)
-	if err != nil {
-		return nil, err
 	}
 	var result map[string]any
 	err = s.DB.Read(ctx, func(ctx context.Context, sn store.Snapshot) error {
@@ -118,7 +121,7 @@ func (s SessionReads) Read(ctx context.Context, o kernel.OwnerID, a ReadSessionO
 				}
 				t.Status, t.StartedAt, t.CompletedAt = st.Status, st.StartedAt, st.CompletedAt
 				if t.branch == a.Session {
-					t.Error = st.Error
+					t.Error = redact.Secrets(st.Error)
 				}
 				if t.StartedAt != nil && t.CompletedAt != nil {
 					d := t.CompletedAt.Sub(*t.StartedAt).Milliseconds()
@@ -150,200 +153,6 @@ func (s SessionReads) Read(ctx context.Context, o kernel.OwnerID, a ReadSessionO
 		return nil
 	})
 	return result, err
-}
-
-func (s SessionReads) readSeqRange(ctx context.Context, o kernel.OwnerID, a ReadSessionOptions, maxChars int) (map[string]any, error) {
-	var result map[string]any
-	err := s.DB.Read(ctx, func(ctx context.Context, sn store.Snapshot) error {
-		result = nil
-		entry, err := s.Activity.Branch(sn, o, a.Session)
-		if err != nil {
-			return err
-		}
-		if entry == nil {
-			return convdomain.ErrBranchNotFound
-		}
-		work, branches, err := s.Exec.SessionBranchAt(sn, a.Session)
-		if err != nil {
-			return err
-		}
-		if !work.Background {
-			wakes, err := s.pendingSessionWork(sn, o, branches)
-			if err != nil {
-				return err
-			}
-			work.Background = len(wakes) > 0
-		}
-		br := s.Conversation.ReadBind(sn).Branches()
-		v, err := br.WriteView(ctx, a.Session)
-		if err != nil {
-			return err
-		}
-		if v.Authorize(o) != nil {
-			return convdomain.ErrBranchNotFound
-		}
-		start := max(kernel.Seq(*a.FromSeq), 2)
-		end := v.Head
-		if a.ToSeq != nil && *a.ToSeq > 0 && kernel.Seq(*a.ToSeq) < end {
-			end = kernel.Seq(*a.ToSeq)
-		}
-
-		sessSummary := summary(*entry, work)
-		placeholderNext := int64(end + 1)
-		envBytes := jsonByteLen(map[string]any{
-			"schemaVersion": 1,
-			"session":       sessSummary,
-			"page": map[string]any{
-				"order":       "oldest_first",
-				"fromSeq":     int64(start),
-				"toSeq":       int64(end),
-				"headSeq":     int64(v.Head),
-				"nextFromSeq": &placeholderNext,
-				"hasMore":     true,
-			},
-			"items": []map[string]any{},
-		})
-		availBytes := max(maxSeqReadBytes-envBytes, 1024)
-
-		items := []map[string]any{}
-		usedBytes := 0
-		scanned := 0
-		lastSeq := start - 1
-		var nextFromSeq *int64
-
-		for cur := start; cur <= end && nextFromSeq == nil; {
-			chunkEnd := min(cur+seqReadPageSize-1, end)
-			sl, err := br.ReadPhysicalRange(ctx, o, a.Session, cur, chunkEnd)
-			if err != nil {
-				return err
-			}
-			if len(sl.Entries) == 0 {
-				break
-			}
-			for _, e := range sl.Entries {
-				scanned++
-				entryItems := seqEntryItems(e, a.IncludeOutputs, maxChars)
-				entryBytes := itemSliceBytes(entryItems)
-				if len(items) > 0 && len(entryItems) > 0 && usedBytes+entryBytes > availBytes {
-					ns := int64(e.Ref.Seq)
-					nextFromSeq = &ns
-					break
-				}
-				if len(items) == 0 && len(entryItems) > 0 && entryBytes > availBytes {
-					clampEntryBytes(entryItems, availBytes)
-					entryBytes = itemSliceBytes(entryItems)
-				}
-				items = append(items, entryItems...)
-				usedBytes += entryBytes
-				lastSeq = e.Ref.Seq
-				if scanned >= maxSeqReadEntries && e.Ref.Seq < end {
-					ns := int64(e.Ref.Seq + 1)
-					nextFromSeq = &ns
-					break
-				}
-			}
-			if sl.ToSeq >= end || sl.ToSeq >= sl.Head {
-				break
-			}
-			cur = sl.ToSeq + 1
-		}
-
-		result = map[string]any{
-			"schemaVersion": 1,
-			"session":       sessSummary,
-			"page": map[string]any{
-				"order":       "oldest_first",
-				"fromSeq":     int64(start),
-				"toSeq":       int64(max(lastSeq, 0)),
-				"headSeq":     int64(v.Head),
-				"nextFromSeq": nextFromSeq,
-				"hasMore":     nextFromSeq != nil,
-			},
-			"items": items,
-		}
-		return nil
-	})
-	return result, err
-}
-
-func seqEntryItems(e convdomain.PhysicalEntry, includeOutputs bool, maxChars int) []map[string]any {
-	node, ok := e.Entry.(wire.Node)
-	if !ok || node.Superseded || node.Role == wire.RoleInjection || wire.IsContextEntry(node) {
-		return nil
-	}
-	out := nodeItems(node, includeOutputs, maxChars)
-	at := ""
-	if !e.At.IsZero() {
-		at = e.At.UTC().Format(time.RFC3339)
-	}
-	for _, m := range out {
-		m["seq"] = int64(e.Ref.Seq)
-		if at != "" {
-			m["at"] = at
-		}
-	}
-	return out
-}
-
-func jsonByteLen(v any) int {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return 0
-	}
-	return len(b)
-}
-
-func itemSliceBytes(items []map[string]any) int {
-	if len(items) == 0 {
-		return 0
-	}
-	// +1 accounts for the comma separator when appended to an existing slice.
-	return jsonByteLen(items) + 1
-}
-
-// clampEntryBytes shrinks string payloads inside an oversized first entry so
-// the page's final marshaled JSON never exceeds maxSeqReadBytes.
-func clampEntryBytes(items []map[string]any, budget int) {
-	fields := []string{"text", "output", "arguments"}
-	for itemSliceBytes(items) > budget {
-		var (
-			bestItem map[string]any
-			bestKey  string
-			bestLen  int
-		)
-		for _, m := range items {
-			for _, k := range fields {
-				if s, ok := m[k].(string); ok && len(s) > bestLen {
-					bestItem, bestKey, bestLen = m, k, len(s)
-				}
-			}
-		}
-		if bestItem == nil || bestLen == 0 {
-			return
-		}
-		excess := itemSliceBytes(items) - budget
-		s := bestItem[bestKey].(string)
-		// Trim proportional UTF-8 runes (at least 1 rune per step).
-		runes := []rune(s)
-		drop := max(len(runes)*excess/max(len(s), 1), 1)
-		if drop >= len(runes) {
-			drop = len(runes) - 1
-		}
-		if drop <= 0 {
-			if _, hasLen := bestItem[bestKey+"Length"]; !hasLen {
-				bestItem[bestKey+"Length"] = utf8.RuneCountInString(s)
-			}
-			bestItem[bestKey] = ""
-			bestItem[bestKey+"Truncated"] = true
-			continue
-		}
-		keep := len(runes) - drop
-		if _, hasLen := bestItem[bestKey+"Length"]; !hasLen {
-			bestItem[bestKey+"Length"] = utf8.RuneCountInString(s)
-		}
-		bestItem[bestKey] = string(runes[:keep])
-		bestItem[bestKey+"Truncated"] = true
-	}
 }
 
 func sessionHistory(ctx context.Context, h convapp.ReadHistory, o kernel.OwnerID, b kernel.BranchID, before wire.NodeRef, limit int, active kernel.RunID) ([]sessionTurn, *wire.NodeRef, error) {
@@ -388,7 +197,7 @@ func sessionHistory(ctx context.Context, h convapp.ReadHistory, o kernel.OwnerID
 			}
 			t := &turns[len(turns)-1]
 			if failure != "" {
-				t.Status, t.Error = "failed", failure
+				t.Status, t.Error = "failed", redact.Secrets(failure)
 			}
 			if node != nil {
 				t.nodes = append(t.nodes, *node)

@@ -26,3 +26,54 @@ func TestSecretsRedactsCommonCredentials(t *testing.T) {
 		t.Fatalf("unexpected redacted output: %q", out)
 	}
 }
+
+func TestTruncatedPreviewRedactsTailPrefixes(t *testing.T) {
+	cases := []struct {
+		in   string
+		leak string
+	}{
+		{in: "please check " + "sk-" + "Ab3dEf6h", leak: "Ab3dEf6h"},
+		{in: "sk-" + "123456789012...", leak: "123456789012"},
+		{in: "Authorization: Bearer eyJhbG", leak: "eyJhbG"},
+		{in: "Bearer eyJhbGci...", leak: "eyJhbGci"},
+		{in: "password=甲乙丙丁", leak: "甲乙丙丁"},
+		{in: "password=甲乙丙丁…", leak: "甲乙丙丁"},
+		{in: "ghp_123456", leak: "123456"},
+	}
+	for _, tc := range cases {
+		out := redact.TruncatedPreview(tc.in)
+		if strings.Contains(out, tc.leak) || !strings.Contains(out, "[REDACTED_SECRET]") {
+			t.Fatalf("TruncatedPreview(%q) = %q, leaked %q", tc.in, out, tc.leak)
+		}
+	}
+	for _, benign := range []string{"ordinary preview text", "hello world foo..."} {
+		if got := redact.TruncatedPreview(benign); got != benign {
+			t.Fatalf("ordinary text %q modified: %q", benign, got)
+		}
+	}
+}
+
+func TestEndsWithPotentialSecret(t *testing.T) {
+	for _, yes := range []string{
+		"prefix " + "sk-" + "Ab3dEf",
+		"prefix " + "sk-",
+		"Authorization: Bearer ",
+		"password=甲乙丙丁",
+		`password="`,
+	} {
+		if !redact.EndsWithPotentialSecret(yes) {
+			t.Errorf("EndsWithPotentialSecret(%q) = false, want true", yes)
+		}
+	}
+	for _, no := range []string{
+		"",
+		"你好世界",
+		"hello world",
+		"prefix " + "sk-" + "Ab3dEf\n",
+		`password="done" trailing`,
+	} {
+		if redact.EndsWithPotentialSecret(no) {
+			t.Errorf("EndsWithPotentialSecret(%q) = true, want false", no)
+		}
+	}
+}

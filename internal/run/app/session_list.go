@@ -1,10 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"slices"
 	"time"
@@ -14,6 +16,7 @@ import (
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/redact"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/store"
@@ -43,7 +46,7 @@ type SessionSummary struct {
 }
 
 func summary(e actapp.SessionEntry, w execapp.SessionWork) SessionSummary {
-	s := SessionSummary{ID: e.Branch, Tree: e.Tree, Parent: e.Parent, Title: e.Title, Preview: e.Preview, UpdatedAt: e.LastActivityAt, Pinned: e.Pinned, Pending: e.Pending, Run: e.LatestRun, Status: "idle", Background: w.Background}
+	s := SessionSummary{ID: e.Branch, Tree: e.Tree, Parent: e.Parent, Title: redact.TruncatedPreview(e.Title), Preview: redact.TruncatedPreview(e.Preview), UpdatedAt: e.LastActivityAt, Pinned: e.Pinned, Pending: e.Pending, Run: e.LatestRun, Status: "idle", Background: w.Background}
 	if w.Run != "" {
 		s.Run = w.Run
 		s.Status = "running"
@@ -54,12 +57,34 @@ func summary(e actapp.SessionEntry, w execapp.SessionWork) SessionSummary {
 	return s
 }
 
+type seqCursorPhase string
+
+const (
+	seqPhaseContext seqCursorPhase = "context"
+	seqPhaseItems   seqCursorPhase = "items"
+)
+
+type seqRangeCursor struct {
+	FrozenHead     kernel.Seq     `json:"frozen_head"`
+	FromSeq        kernel.Seq     `json:"from_seq"`
+	ToSeq          kernel.Seq     `json:"to_seq"`
+	MaxChars       int            `json:"max_chars"`
+	IncludeOutputs bool           `json:"include_outputs,omitempty"`
+	IncludeContext bool           `json:"include_context,omitempty"`
+	Phase          seqCursorPhase `json:"phase"`
+	Seq            kernel.Seq     `json:"seq"`
+	ItemIndex      int            `json:"item_index"`
+	ByteOffset     int            `json:"byte_offset"`
+	CharTarget     string         `json:"char_target,omitempty"`
+}
+
 type sessionCursor struct {
 	Owner   kernel.OwnerID  `json:"owner"`
 	Session kernel.BranchID `json:"session,omitempty"`
 	Time    time.Time       `json:"at,omitzero"`
 	ID      kernel.BranchID `json:"id,omitempty"`
 	Ref     wire.NodeRef    `json:"ref,omitzero"`
+	Range   *seqRangeCursor `json:"range,omitempty"`
 }
 
 func (c sessionCursor) encode() string {
@@ -73,10 +98,68 @@ func decodeCursor(raw string, owner kernel.OwnerID, b kernel.BranchID) (sessionC
 		return c, nil
 	}
 	data, err := base64.RawURLEncoding.DecodeString(raw)
-	if err != nil || json.Unmarshal(data, &c) != nil || c.Owner != owner || c.Session != b || (b == "" && (c.ID == "" || c.Time.IsZero())) || (b != "" && (c.Ref.Branch == "" || c.Ref.Seq <= 0)) {
+	if err != nil {
+		return c, convapp.ErrBadCursor
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return c, convapp.ErrBadCursor
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return c, convapp.ErrBadCursor
+	}
+	if c.Owner != owner || c.Session != b {
+		return c, convapp.ErrBadCursor
+	}
+	if b == "" {
+		if c.Range != nil || c.Ref != (wire.NodeRef{}) || c.ID == "" || c.Time.IsZero() {
+			return c, convapp.ErrBadCursor
+		}
+		return c, nil
+	}
+	if c.Range != nil {
+		if c.ID != "" || !c.Time.IsZero() || c.Ref != (wire.NodeRef{}) || !validSeqRangeCursor(*c.Range) {
+			return c, convapp.ErrBadCursor
+		}
+		return c, nil
+	}
+	if c.ID != "" || !c.Time.IsZero() || c.Ref.Branch == "" || c.Ref.Seq <= 0 {
 		return c, convapp.ErrBadCursor
 	}
 	return c, nil
+}
+
+func validSeqRangeCursor(r seqRangeCursor) bool {
+	if r.FrozenHead < 1 || r.FromSeq < 2 || r.ToSeq > r.FrozenHead {
+		return false
+	}
+	if r.MaxChars < 0 || r.MaxChars > 20000 {
+		return false
+	}
+	if r.ItemIndex < 0 || r.ByteOffset < 0 {
+		return false
+	}
+	if r.ByteOffset > 0 && r.CharTarget == "" {
+		return false
+	}
+	switch r.Phase {
+	case seqPhaseContext:
+		if r.CharTarget != "" && r.CharTarget != "instructions" && r.CharTarget != "leading_context" {
+			return false
+		}
+		return r.IncludeContext && r.Seq == 0 && r.ItemIndex == 0 && (r.ToSeq >= r.FromSeq || r.FromSeq > r.FrozenHead)
+	case seqPhaseItems:
+		switch r.CharTarget {
+		case "", "text", "output", "arguments", "instructions", "question":
+		default:
+			return false
+		}
+		return r.ToSeq >= r.FromSeq && r.Seq >= r.FromSeq && r.Seq <= r.ToSeq
+	default:
+		return false
+	}
 }
 
 type ListSessionOptions struct {

@@ -484,7 +484,8 @@ func TestReadSessionSeqRangeChronologicalRedactionAndPagination(t *testing.T) {
 			}
 		}
 
-		// 2. includeOutputs=false omits tool/notice outputs and session_message text.
+		// 2. includeOutputs=false omits tool/notice outputs while preserving
+		// redacted peer message text from session_message.source.message.
 		noOut, err := reads.Read(ctx, owner, runapp.ReadSessionOptions{
 			Session:        br,
 			FromSeq:        &from2,
@@ -501,8 +502,12 @@ func TestReadSessionSeqRangeChronologicalRedactionAndPagination(t *testing.T) {
 				}
 			}
 			if m["type"] == "session_message" {
-				if _, has := m["text"]; has {
-					t.Fatalf("includeOutputs=false still returned text on %+v", m)
+				txt, _ := m["text"].(string)
+				if !strings.Contains(txt, "peer payload") || strings.Contains(txt, "peer-secret") || !strings.Contains(txt, "[REDACTED_SECRET]") {
+					t.Fatalf("includeOutputs=false dropped or leaked session_message text: %+v", m)
+				}
+				if rawSrc, err := json.Marshal(m["source"]); err != nil || strings.Contains(string(rawSrc), "peer payload") {
+					t.Fatalf("session_message.source still carries raw message payload: %s", rawSrc)
 				}
 			}
 		}
@@ -532,19 +537,30 @@ func TestReadSessionSeqRangeChronologicalRedactionAndPagination(t *testing.T) {
 			t.Fatalf("import big: %+v, %v", bigRows, err)
 		}
 		bigBr := bigRows[0].Branch
-		var seen []int64
-		curFrom := int64(2)
-		pages := 0
+		// 3a. Lossless nextCursor pagination across oversized 42KB CJK item + 19 normal items.
+		var (
+			seenUnique     []int64
+			seenSet        = map[int64]bool{}
+			rebuiltCJK     strings.Builder
+			sawMidItemNil  bool
+			sawWholeSeqPtr bool
+			curTok         string
+			curFrom        = int64(2)
+			pages          = 0
+		)
 		for {
 			pages++
-			if pages > 12 {
-				t.Fatalf("pagination did not terminate after %d pages (seen=%d)", pages, len(seen))
+			if pages > 16 {
+				t.Fatalf("cursor pagination did not terminate after %d pages (seen=%d)", pages, len(seenUnique))
 			}
-			p, err := reads.Read(ctx, owner, runapp.ReadSessionOptions{
-				Session:        bigBr,
-				FromSeq:        &curFrom,
-				IncludeOutputs: true,
-			})
+			opts := runapp.ReadSessionOptions{Session: bigBr}
+			if curTok == "" {
+				opts.FromSeq = &curFrom
+				opts.IncludeOutputs = true
+			} else {
+				opts.Cursor = curTok
+			}
+			p, err := reads.Read(ctx, owner, opts)
 			if err != nil {
 				t.Fatalf("page %d read: %v", pages, err)
 			}
@@ -556,24 +572,74 @@ func TestReadSessionSeqRangeChronologicalRedactionAndPagination(t *testing.T) {
 				t.Fatalf("page %d marshaled to %d bytes > 28000 hard budget (must stay under 30000 spill cap)", pages, len(marshaled))
 			}
 			for _, m := range p["items"].([]map[string]any) {
-				seen = append(seen, m["seq"].(int64))
+				seq := m["seq"].(int64)
+				if seq == 2 {
+					rebuiltCJK.WriteString(m["text"].(string))
+				}
+				if !seenSet[seq] {
+					seenSet[seq] = true
+					seenUnique = append(seenUnique, seq)
+				}
+			}
+			pageObj := p["page"].(map[string]any)
+			nextCur := pageObj["nextCursor"].(*string)
+			nextFrom := pageObj["nextFromSeq"].(*int64)
+			if nextCur == nil {
+				break
+			}
+			if pages == 1 {
+				if nextFrom != nil {
+					t.Fatalf("mid-item split on 42KB CJK must set nextFromSeq=nil, got %d", *nextFrom)
+				}
+				sawMidItemNil = true
+			} else if nextFrom != nil {
+				sawWholeSeqPtr = true
+			}
+			curTok = *nextCur
+		}
+		if pages < 4 || !sawMidItemNil || !sawWholeSeqPtr {
+			t.Fatalf("expected multi-page pagination with mid-item nil and whole-seq nextFromSeq, got pages=%d midNil=%v wholePtr=%v", pages, sawMidItemNil, sawWholeSeqPtr)
+		}
+		if rebuiltCJK.String() != "HUGE_CJK "+strings.Repeat("中", 14000) {
+			t.Fatalf("rebuilt 42KB CJK length = %d, want exact lossless match", rebuiltCJK.Len())
+		}
+		if len(seenUnique) != 20 {
+			t.Fatalf("paginated read saw %d unique seqs, want 20 (seqs=%v)", len(seenUnique), seenUnique)
+		}
+		for i := range 20 {
+			if seenUnique[i] != int64(i+2) {
+				t.Fatalf("paginated seq[%d] = %d, want %d (gap or duplicate)", i, seenUnique[i], i+2)
+			}
+		}
+
+		// 3b. Whole-seq nextFromSeq pagination over normal items (seqs 3..21).
+		var wholeSeen []int64
+		wholeFrom := int64(3)
+		wholePages := 0
+		for {
+			wholePages++
+			if wholePages > 12 {
+				t.Fatalf("whole-seq pagination did not terminate")
+			}
+			p, err := reads.Read(ctx, owner, runapp.ReadSessionOptions{
+				Session:        bigBr,
+				FromSeq:        &wholeFrom,
+				IncludeOutputs: true,
+			})
+			if err != nil {
+				t.Fatalf("whole page %d read: %v", wholePages, err)
+			}
+			for _, m := range p["items"].([]map[string]any) {
+				wholeSeen = append(wholeSeen, m["seq"].(int64))
 			}
 			next := p["page"].(map[string]any)["nextFromSeq"].(*int64)
 			if next == nil {
 				break
 			}
-			curFrom = *next
+			wholeFrom = *next
 		}
-		if pages < 3 {
-			t.Fatalf("expected multi-page 28KB-budget pagination, got %d pages", pages)
-		}
-		if len(seen) != 20 {
-			t.Fatalf("paginated read saw %d items, want 20 (seqs=%v)", len(seen), seen)
-		}
-		for i := range 20 {
-			if seen[i] != int64(i+2) {
-				t.Fatalf("paginated seq[%d] = %d, want %d (gap or duplicate)", i, seen[i], i+2)
-			}
+		if wholePages < 3 || len(wholeSeen) != 19 {
+			t.Fatalf("whole-seq pagination got %d pages / %d items, want >=3 pages & 19 items", wholePages, len(wholeSeen))
 		}
 
 		// 4. Foreign owner and hidden maintenance branch (no activity row) are both rejected.

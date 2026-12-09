@@ -40,6 +40,7 @@ func (s *stack) buildMemory(plan hostdomain.DeploymentPlan, cfg memorydomain.Con
 	s.Memory = memoryapp.New(cfg, memoryapp.Deps{
 		DB:           s.DB,
 		Bind:         memorydata.Binder(s.DB),
+		BindRead:     memorydata.ReadBinder(s.DB),
 		Work:         s.Queue,
 		Cloud:        memRoot,
 		Vectors:      vectors,

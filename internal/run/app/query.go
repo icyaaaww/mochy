@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
+	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -106,7 +108,7 @@ func (q *Queries) ListActiveRuns(ctx context.Context, p kernel.Principal, tree *
 	}
 	out := make([]RunView, 0, len(rs))
 	for _, r := range rs {
-		if r.Kind == domain.KindMemoryMaintenance {
+		if RecordProps(ctx, nil, r).Hidden {
 			continue
 		}
 		if tree == nil || r.Tree == *tree {
@@ -114,6 +116,25 @@ func (q *Queries) ListActiveRuns(ctx context.Context, p kernel.Principal, tree *
 		}
 	}
 	return out, nil
+}
+
+// RecordProps decodes r's config snapshot and returns its RunProperties. An
+// empty config body maps to the zero RunConfig; a corrupt non-empty body logs
+// an error and falls back conservatively to the zero RunConfig.
+func RecordProps(ctx context.Context, log *slog.Logger, r domain.Record) domain.RunProperties {
+	var cfg agentdomain.RunConfig
+	if len(r.Config.Body) > 0 {
+		c, err := agentapp.DecodeRunConfig(r.Config.Body)
+		if err != nil {
+			if log == nil {
+				log = slog.Default()
+			}
+			log.ErrorContext(ctx, "run: decode config snapshot for properties", "run", r.ID, "kind", r.Kind, "err", err)
+		} else {
+			cfg = c
+		}
+	}
+	return domain.RunProps(r.Kind, cfg)
 }
 
 func view(r domain.Record) RunView {

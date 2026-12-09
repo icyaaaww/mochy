@@ -70,12 +70,20 @@ func (c *clouds) PrepareWrite(ctx context.Context, o kernel.OwnerID, p string, d
 	return c.of(o).PrepareWrite(ctx, o, p, data, expected)
 }
 
+func (c *clouds) WriteIf(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string, preCheck func(context.Context) error) error {
+	return c.of(o).WriteIf(ctx, o, p, data, expected, preCheck)
+}
+
 func (c *clouds) Write(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) error {
 	return c.of(o).Write(ctx, o, p, data, expected)
 }
 
 func (c *clouds) Delete(ctx context.Context, o kernel.OwnerID, p string, expected string) error {
 	return c.of(o).Delete(ctx, o, p, expected)
+}
+
+func (c *clouds) DeleteIn(ctx context.Context, tx store.Tx, o kernel.OwnerID, p string, expected string) error {
+	return c.of(o).DeleteIn(ctx, tx, o, p, expected)
 }
 
 func (c *cloud) check(op, p string) error {
@@ -138,6 +146,15 @@ func (c *cloud) PrepareWrite(_ context.Context, _ kernel.OwnerID, p string, data
 	}, tok, nil
 }
 
+func (c *cloud) WriteIf(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string, preCheck func(context.Context) error) error {
+	if preCheck != nil {
+		if err := preCheck(ctx); err != nil {
+			return err
+		}
+	}
+	return c.Write(ctx, o, p, data, expected)
+}
+
 func (c *cloud) Write(_ context.Context, _ kernel.OwnerID, p string, data []byte, expected string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -156,6 +173,10 @@ func (c *cloud) put(p string, data []byte) {
 	c.n++
 	sum := sha256.Sum256(data)
 	c.files[p], c.tokens[p] = data, fmt.Sprintf("%s-%d", hex.EncodeToString(sum[:4]), c.n)
+}
+
+func (c *cloud) DeleteIn(ctx context.Context, _ store.Tx, o kernel.OwnerID, p string, expected string) error {
+	return c.Delete(ctx, o, p, expected)
 }
 
 func (c *cloud) Delete(_ context.Context, _ kernel.OwnerID, p string, expected string) error {

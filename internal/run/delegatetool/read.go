@@ -28,13 +28,14 @@ func (ListSessions) Info(context.Context) (*schema.ToolInfo, error) {
 }
 
 func (ReadSession) Info(context.Context) (*schema.ToolInfo, error) {
-	return &schema.ToolInfo{Name: "ReadSession", Desc: "Read a session’s latest state and recent turns without opening it, or read a chronological physical sequence range with from_seq (and optional to_seq). Use the returned pagination cursor or nextFromSeq to continue.", ParamsOneOf: toolrt.Params(map[string]*schema.ParameterInfo{
+	return &schema.ToolInfo{Name: "ReadSession", Desc: "Read a session’s latest state and recent turns without opening it, or read a chronological physical sequence range with from_seq (and optional to_seq / includeContext). Use the returned pagination cursor (or nextFromSeq) to continue.", ParamsOneOf: toolrt.Params(map[string]*schema.ParameterInfo{
 		"session_id":            {Type: schema.String, Required: true, Desc: "Session ID to read."},
-		"cursor":                {Type: schema.String, Desc: "Cursor for older turns (turn mode)."},
+		"cursor":                {Type: schema.String, Desc: "Opaque pagination cursor returned by a previous ReadSession call (turn mode or sequence-range mode)."},
 		"turnLimit":             {Type: schema.Integer, Desc: "Number of turns (1–10, default 1, turn mode)."},
 		"from_seq":              {Type: schema.Integer, Desc: "Starting physical sequence number (>= 1) for chronological range reading (redacted). Mutually exclusive with cursor and turnLimit."},
 		"to_seq":                {Type: schema.Integer, Desc: "Optional inclusive ending physical sequence number for range reading (0 or omitted reads to session head)."},
 		"includeOutputs":        {Type: schema.Boolean, Desc: "Include tool and command output bodies (default false)."},
+		"includeContext":        {Type: schema.Boolean, Desc: "Include folded source context (system instructions and leading context, excluding memory fragments) and in-range context_change items (sequence-range mode, default false)."},
 		"maxOutputCharsPerItem": {Type: schema.Integer, Desc: "Maximum characters of each output or argument preview (0–20000, default 2000)."},
 	})}, nil
 }

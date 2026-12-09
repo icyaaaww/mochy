@@ -24,7 +24,7 @@ func (s *Service) MigrateLegacy(ctx context.Context, o kernel.OwnerID, scopeID s
 		legacyOutputs []domain.Stage1Output
 		legacyThreads []Thread
 	)
-	if err := s.tx.do(ctx, func(r Repos) error {
+	if err := s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(_ context.Context, _ store.Tx, r Repos, _ domain.MemoryState) error {
 		legacyOutputs, legacyThreads = nil, nil
 		var err error
 		if legacyOutputs, err = r.State.ListLegacyOutputs(o); err != nil {

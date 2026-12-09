@@ -156,7 +156,7 @@ func TestMemoryMaintenanceWritesZeroActivityRows(t *testing.T) {
 	engines(t, func(t *testing.T, h *harness) {
 		ctx := t.Context()
 		h.project(
-			domain.BranchForked{Branch: "m1", Owner: "alice", Tree: "tm", Origin: domain.OriginMemoryMaintenance, At: t0},
+			domain.BranchForked{Branch: "m1", Owner: "alice", Tree: "tm", Origin: domain.OriginHidden, At: t0},
 			domain.RunStarted{Branch: "m1", Run: "r1", At: t0},
 			domain.MessageCommitted{Branch: "m1", Head: 1, At: t0,
 				Nodes: []wire.CommittedNode{{No: 1, Role: wire.RoleUser, Visible: true, Preview: "extract memory", Turn: true}}},

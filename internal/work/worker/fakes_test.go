@@ -97,6 +97,12 @@ func (f *items) VoidTx(context.Context, store.Tx, app.ItemRef, time.Time) error 
 func (f *items) LiveTx(context.Context, store.Tx, domain.KindName, string) ([]app.LiveItem, error) {
 	return nil, errUnused
 }
+func (f *items) LiveAt(context.Context, store.Snapshot, domain.KindName, string) ([]app.LiveItem, error) {
+	return nil, errUnused
+}
+func (f *items) LockLiveItemTx(context.Context, store.Tx, domain.ItemID) (app.LiveItem, bool, error) {
+	return app.LiveItem{}, false, errUnused
+}
 func (f *items) EndTx(context.Context, store.Tx, kernel.LeaseRef, domain.Outcome, time.Time) error {
 	return errUnused
 }

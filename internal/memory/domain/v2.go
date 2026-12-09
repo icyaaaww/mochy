@@ -33,6 +33,10 @@ const (
 
 	// MaxCardBytes is the hard size ceiling for a single topic card file.
 	MaxCardBytes = 16 * 1024
+
+	// MaxManualDiffPageBytes is the maximum byte length of a manual summary
+	// edit diff delivered in a single maintenance pass.
+	MaxManualDiffPageBytes = 24_000
 )
 
 var (
@@ -129,23 +133,60 @@ type ActiveTarget struct {
 	ToSeq  kernel.Seq
 }
 
+// PendingSummaryPublish records an in-flight desktop summary write between Tx1
+// (intent registration) and Tx2 (baseline commit) so a crash after disk rename
+// self-heals cleanly and Reset fences any stale writer before rename.
+type PendingSummaryPublish struct {
+	ResetEpoch   int64  `json:"reset_epoch,omitempty"`
+	BaseToken    string `json:"base_token,omitempty"`
+	FileExpected string `json:"file_expected,omitempty"`
+	TargetToken  string `json:"target_token"`
+	TargetText   string `json:"target_text"`
+}
+
 // HandedEdit records an owner manual summary edit handed to the active
-// librarian run, pinned to the baseline token, handed content, and run ID
-// observed at handoff time so stale N-1 or cross-run records are never adopted.
-// After a succeeded run adopts the edit, Adopted is set until Refresh publishes
-// the replacement card-only summary.
+// librarian run, pinned to the baseline token, observed content, delivery
+// progress, and run ID observed at handoff time so stale or incomplete records
+// are never blindly adopted. After a succeeded run completes full delivery,
+// Adopted/AdoptedToken preserve the adopted baseline marker until Refresh
+// publishes the replacement card-only summary.
 type HandedEdit struct {
-	Base    string       `json:"base,omitempty"`
-	Token   string       `json:"token"`
-	Text    string       `json:"text,omitempty"`
-	RunID   kernel.RunID `json:"run_id,omitempty"`
-	Adopted bool         `json:"adopted,omitempty"`
+	RunID          kernel.RunID `json:"run_id,omitempty"`
+	BaseToken      string       `json:"base,omitempty"`
+	ObservedToken  string       `json:"token"`
+	ObservedText   string       `json:"text,omitempty"`
+	ObservedRef    string       `json:"observed_ref,omitempty"`
+	DeliveredBytes int          `json:"delivered_bytes,omitempty"`
+	TotalBytes     int          `json:"total_bytes,omitempty"`
+	Adopted        bool         `json:"adopted,omitempty"`
+	AdoptedToken   string       `json:"adopted_token,omitempty"`
+}
+
+// Complete reports whether this handed edit proves the entire diff was
+// delivered (TotalBytes > 0 and DeliveredBytes == TotalBytes). Legacy records
+// lacking TotalBytes return false and are never adopted without re-delivery.
+func (h HandedEdit) Complete() bool {
+	return h.TotalBytes > 0 && h.DeliveredBytes == h.TotalBytes
+}
+
+// EffectiveAdoptedToken returns the adopted summary token represented by h,
+// whether stored directly on an idle Adopted marker or carried forward across a
+// subsequent run handoff.
+func (h HandedEdit) EffectiveAdoptedToken() string {
+	if h.AdoptedToken != "" {
+		return h.AdoptedToken
+	}
+	if h.Adopted {
+		return h.ObservedToken
+	}
+	return ""
 }
 
 // MemoryState is the per-(owner, scope_id) runtime baseline stored in
 // memory_state: single-writer active_run_id lock with its target, reset_epoch
 // fence, last text+tool model fallback, generated summary baselines, handed
-// manual edits, dispatch deadline, and failure backoff.
+// manual edits, in-flight desktop pending publishes, dispatch deadline, and
+// failure backoff.
 type MemoryState struct {
 	Owner                  kernel.OwnerID
 	ScopeID                string
@@ -157,6 +198,7 @@ type MemoryState struct {
 	LastTokens             map[string]string
 	LastGeneratedSummaries map[string]string
 	HandedEdits            map[string]HandedEdit
+	PendingPublish         map[string]PendingSummaryPublish
 	DispatchDeadline       *time.Time
 	BackoffUntil           *time.Time
 	FailCount              int64

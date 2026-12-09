@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -208,6 +209,45 @@ func TestReadSessionMonitorNotice(t *testing.T) {
 				if exit, ok := got["exit"]; ok != (outputs && tt.exit != nil) || ok && exit != tt.exit {
 					t.Fatalf("outputs %t: exit %v, want %v", outputs, got["exit"], tt.exit)
 				}
+			}
+		})
+	}
+}
+
+// fitStringField must never panic on len(rem) == room-1 (where a naive hi =
+// len(rem) binary search indexes rem[len(rem)]) and must always advance on
+// valid UTF-8 boundaries across dense HTML-escaped and multi-byte inputs.
+func TestFitStringFieldBoundaryNoPanic(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		text   string
+		budget int
+	}{
+		{"ascii exact boundary", strings.Repeat("a", 63), 120},
+		{"ascii one over", strings.Repeat("a", 64), 120},
+		{"escaped quote exact boundary", strings.Repeat("a", 60) + `"`, 120},
+		{"html escaped <>& exact boundary", strings.Repeat("a", 58) + "<", 120},
+		{"cjk boundary", strings.Repeat("中", 25), 120},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var rebuilt strings.Builder
+			off := 0
+			for step := range 20 {
+				obj := map[string]any{"type": "user_message"}
+				chunk, nextOff, more := fitStringField(obj, "text", tc.text, off, tc.budget)
+				if nextOff <= off && off < len(tc.text) {
+					t.Fatalf("step %d made no progress: off=%d nextOff=%d", step, off, nextOff)
+				}
+				rebuilt.WriteString(chunk)
+				off = nextOff
+				if !more {
+					break
+				}
+			}
+			if rebuilt.String() != tc.text {
+				t.Fatalf("rebuilt %q != original %q", rebuilt.String(), tc.text)
 			}
 		})
 	}

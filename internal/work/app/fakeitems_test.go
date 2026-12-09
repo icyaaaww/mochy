@@ -152,7 +152,11 @@ func (f *fakeItems) VoidTx(_ context.Context, _ store.Tx, ref ItemRef, now time.
 	return f.with(ref, func(it *domain.Item) error { _, err := it.Void(now); return err })
 }
 
-func (f *fakeItems) LiveTx(_ context.Context, _ store.Tx, kind domain.KindName, prefix string) ([]LiveItem, error) {
+func (f *fakeItems) LiveTx(ctx context.Context, _ store.Tx, kind domain.KindName, prefix string) ([]LiveItem, error) {
+	return f.LiveAt(ctx, nil, kind, prefix)
+}
+
+func (f *fakeItems) LiveAt(_ context.Context, _ store.Snapshot, kind domain.KindName, prefix string) ([]LiveItem, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []LiveItem
@@ -162,6 +166,16 @@ func (f *fakeItems) LiveTx(_ context.Context, _ store.Tx, kind domain.KindName, 
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeItems) LockLiveItemTx(_ context.Context, _ store.Tx, id domain.ItemID) (LiveItem, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	it, ok := f.items[id]
+	if !ok || it.State().Terminal() {
+		return LiveItem{}, false, nil
+	}
+	return LiveItem{ID: it.ID(), Key: it.Key(), Payload: it.Payload(), Running: it.State() == domain.Running, Started: it.No() > 0}, true, nil
 }
 
 func (f *fakeItems) with(ref ItemRef, cmd func(*domain.Item) error) error {

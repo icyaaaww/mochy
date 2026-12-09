@@ -212,6 +212,7 @@ type RunConfig struct {
 	ToolGroups     []string
 	SkillNames     []SkillName
 	MemorySections []string
+	Hidden         bool
 }
 
 // ModelKey names the run's model as clients key it: its client key, else
