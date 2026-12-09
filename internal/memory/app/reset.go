@@ -76,16 +76,12 @@ func (s *Service) Reset(ctx context.Context, o kernel.OwnerID) error {
 		return err
 	}
 	s.cancelRun(ctx, o, activeRun)
-	vecErr := s.d.Vectors.ReplaceScope(ctx, o, scope, &epoch, nil)
-	if errors.Is(vecErr, domain.ErrEpochMismatch) {
-		vecErr = nil
-	}
 	emptied := s.emptyRoot(ctx, o, scope, epoch, item, true, nil)
 	if errors.Is(emptied, domain.ErrEpochMismatch) {
 		emptied = nil
 	}
 	voidErr := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-		if emptied != nil || vecErr != nil || item == "" || s.d.Work == nil {
+		if emptied != nil || item == "" || s.d.Work == nil {
 			return nil
 		}
 		err := s.d.Work.VoidTx(ctx, tx, workapp.ItemRef{ID: item})
@@ -94,7 +90,7 @@ func (s *Service) Reset(ctx context.Context, o kernel.OwnerID) error {
 		}
 		return err
 	})
-	return errors.Join(vecErr, emptied, voidErr)
+	return errors.Join(emptied, voidErr)
 }
 
 func (s *Service) resetBusy(ctx context.Context, tx store.Tx, o kernel.OwnerID) (bool, error) {
@@ -113,15 +109,27 @@ func (s *Service) resetBusy(ctx context.Context, tx store.Tx, o kernel.OwnerID) 
 	return false, nil
 }
 
+func (s *Service) resetBusyAt(ctx context.Context, sn store.Snapshot, o kernel.OwnerID) (bool, error) {
+	if s.d.Work == nil {
+		return false, nil
+	}
+	items, err := s.d.Work.LiveAt(ctx, sn, KindReset, string(o))
+	if err != nil {
+		return false, err
+	}
+	for _, it := range items {
+		if it.Key == ownerKey(o) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // ResetItem completes a reset whose request process did not finish emptying the root.
 func (s *Service) ResetItem(ctx context.Context, in workapp.AttemptInput) workdomain.Outcome {
 	t, err := ParseTask(in.Payload)
 	if err != nil {
 		return invalidOutcome
-	}
-	vecErr := s.d.Vectors.ReplaceScope(ctx, t.Owner, t.ScopeID, &t.Epoch, nil)
-	if errors.Is(vecErr, domain.ErrEpochMismatch) {
-		return succeededOutcome
 	}
 	var lease *kernel.LeaseRef
 	if in.Lease.Key != "" {
@@ -148,7 +156,7 @@ func (s *Service) ResetItem(ctx context.Context, in workapp.AttemptInput) workdo
 		}
 		return nil
 	}, store.Fenced(in.Lease))
-	if err := errors.Join(vecErr, emptied, stateErr); err != nil {
+	if err := errors.Join(emptied, stateErr); err != nil {
 		return s.failed(ctx, err)
 	}
 	return succeededOutcome

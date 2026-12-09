@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/app"
@@ -183,6 +184,7 @@ func TestMemoryV2WithNativeAndLegacyContextEntries(t *testing.T) {
 				if !ok || cur.Closed || cur.DueAt == nil {
 					t.Fatalf("bExt cursor = (%+v, %v), want active with DueAt != nil", cur, ok)
 				}
+				l.advance(domain.IdleDelay + time.Second)
 				extReq, ok := l.scheduleAndMaintain(bExt)
 				if !ok {
 					t.Fatalf("failed to dispatch librarian for bExt %s", tc.name)

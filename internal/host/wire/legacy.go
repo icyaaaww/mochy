@@ -65,12 +65,16 @@ func (a *Assembler) Import(ctx context.Context, plan hostdomain.DeploymentPlan, 
 	if err := RegisterKinds(s.Kinds, s.Jobs, nil); err != nil {
 		return nil, err
 	}
+	memRestore := memoryapp.NewRestore(db, memorydata.Binder(db), s.memoryCloud())
+	if s.Memory != nil {
+		memRestore = memRestore.WithWork(s.Queue, s.Clock)
+	}
 	deps := legacyapp.Deps{Source: in.Source, Blobs: in.Blobs, OldKey: in.OldKey, Identity: in.Identity,
 		Accounts: identityapp.NewImportAccount(identitydata.NewAccounts(db)),
 		Conv:     convapp.NewRestore(s.convTx, db.Process()),
 		Inbox:    inboxapp.NewReserveSeq(s.inboxTx),
 		Usage:    usageapp.NewRestore(db, usagedata.Bind),
-		Memory:   memoryapp.NewRestore(db, memorydata.Binder(db), s.memoryCloud()),
+		Memory:   memRestore,
 		Runs:     actapp.NewRestoreRuns(db, s.Activity.Bind),
 		Presets:  agentapp.NewCreatePreset(s.Agents, s.Model.Models, s.Tools, s.AgentCfg.Global, s.AgentCfg.User),
 		Catalog:  s.Model.Models, Channels: s.Model.ChannelOps, Images: s.Files.Keys, Space: s.Files.Space,

@@ -76,7 +76,7 @@ func TestForkCursorDualSegment(t *testing.T) {
 		o := newOwner()
 		due, far := start.Add(time.Hour), start.Add(48*time.Hour)
 		forkV2(t, db, func(v2 *memorydata.V2Store) error {
-			if _, err := v2.ScheduleBranchDue(o, forkTestScope, "p", due, "m"); err != nil {
+			if _, err := v2.ScheduleBranchDue(o, forkTestScope, "p", due); err != nil {
 				return err
 			}
 			_, err := v2.AdvanceCursor(o, forkTestScope, "p", 8, nil, 0)
@@ -97,7 +97,7 @@ func TestForkCursorDualSegment(t *testing.T) {
 
 		// The child's own seqs restart at 1: it is due from 0, and its progress never moves the parent.
 		forkV2(t, db, func(v2 *memorydata.V2Store) error {
-			_, err := v2.ScheduleBranchDue(o, forkTestScope, "c-before", due, "m")
+			_, err := v2.ScheduleBranchDue(o, forkTestScope, "c-before", due)
 			return err
 		})
 		if got := forkDue(t, db, o, far); !slices.Contains(got, "c-before") {
@@ -129,7 +129,7 @@ func TestForkCursorDualSegment(t *testing.T) {
 			t.Fatal("ordinary cursor survived reset")
 		}
 		forkV2(t, db, func(v2 *memorydata.V2Store) error {
-			if _, err := v2.ScheduleBranchDue(o, forkTestScope, "q", due, "m"); err != nil {
+			if _, err := v2.ScheduleBranchDue(o, forkTestScope, "q", due); err != nil {
 				return err
 			}
 			_, err := v2.AdvanceCursor(o, forkTestScope, "q", 4, nil, epoch)
@@ -219,8 +219,8 @@ func TestPathPolicyCloudRoot(t *testing.T) {
 			{"legacy disabled", rundomain.KindUser, "b-disabled"},
 			{"continue foreground", rundomain.KindContinue, "b-cont"},
 		} {
-			if p := forkPolicy(f, tc.kind, tc.b); p == nil || len(p.AllowOnly) != 0 || p.Commit != nil || len(p.DenyWrite) == 0 {
-				t.Fatalf("%s policy = %+v, want DenyWrite-only policy with no path restriction", tc.name, p)
+			if p := forkPolicy(f, tc.kind, tc.b); p == nil || len(p.AllowOnly) != 0 || p.Commit == nil || p.BeginRead == nil || len(p.DenyWrite) == 0 {
+				t.Fatalf("%s policy = %+v, want DenyWrite + Commit + BeginRead with no path restriction", tc.name, p)
 			} else {
 				forkCheck(t, p, cloud, toolrt.PathWrite, "notes/free.md", true)
 				forkCheck(t, p, cloud, toolrt.PathWrite, ".agents/memories/global/summary.md", false)
@@ -253,8 +253,8 @@ func TestPathPolicyLocalRoot(t *testing.T) {
 			forkCheck(t, jail, world, toolrt.PathRead, outside, false)
 		}
 
-		if p := forkPolicy(f, rundomain.KindUser, "b-clean"); p == nil || len(p.AllowOnly) != 0 || p.Commit != nil || len(p.DenyWrite) == 0 {
-			t.Fatalf("foreground policy = %+v, want DenyWrite-only policy with no path restriction", p)
+		if p := forkPolicy(f, rundomain.KindUser, "b-clean"); p == nil || len(p.AllowOnly) != 0 || p.Commit == nil || p.BeginRead == nil || len(p.DenyWrite) == 0 {
+			t.Fatalf("foreground policy = %+v, want DenyWrite + Commit + BeginRead with no path restriction", p)
 		} else {
 			forkCheck(t, p, world, toolrt.PathWrite, other, true)
 		}
@@ -265,7 +265,7 @@ func forkRunEnded(f *fx, b kernel.BranchID) {
 	f.t.Helper()
 	must(f.t, "run ended", f.db.InTx(f.ctx(), func(ctx context.Context, tx store.Tx) error {
 		return f.svc.OnRunEnded(ctx, tx, rundomain.RunEnded{Run: kernel.RunID("r-" + uniq()), Owner: f.owner, Branch: b,
-			Kind: rundomain.KindUser, Model: "m", Succeeded: true})
+			Kind: rundomain.KindUser, Succeeded: true})
 	}))
 }
 
@@ -481,7 +481,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 					if err != nil || !found || !c.Closed || c.DueAt != nil {
 						t.Fatalf("after 0005, %s = (%+v, found=%v, err=%v), want Closed=true DueAt=nil", b, c, found, err)
 					}
-					if _, err := v2.ScheduleBranchDue(o, scope, b, dueAt, "m"); err != nil {
+					if _, err := v2.ScheduleBranchDue(o, scope, b, dueAt); err != nil {
 						return err
 					}
 				}
@@ -491,7 +491,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 					if err != nil || !found || c.Closed {
 						t.Fatalf("after 0005, %s = (%+v, found=%v, err=%v), want Closed=false", b, c, found, err)
 					}
-					if _, err := v2.ScheduleBranchDue(o, scope, b, dueAt, "m"); err != nil {
+					if _, err := v2.ScheduleBranchDue(o, scope, b, dueAt); err != nil {
 						return err
 					}
 				}

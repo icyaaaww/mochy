@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
@@ -175,7 +176,7 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 		toolrt.PathRule{Space: toolrt.PathSpaceCloud, Prefix: ".agents/memories"},
 		toolrt.PathRule{Space: toolrt.PathSpaceWorld, Prefix: worldDir + "/mem"},
 	)
-	refused.Commit = func(context.Context, store.Tx, func() error) error {
+	refused.Commit = func(context.Context, store.Tx, toolrt.WriteCommit, func() error) error {
 		return fmt.Errorf("%w: slot lost", toolrt.ErrPathDenied)
 	}
 	if o := call(refused, nil, app.ToolWriteFile, map[string]any{"file_path": "space:/.agents/memories/global/late.md", "content": "x"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
@@ -245,5 +246,138 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 	}
 	if o := call(denyPol, nil, app.ToolWriteFile, map[string]any{"file_path": "space:/.agents/memories/sections/new/cards/ok.md", "content": "ok"}); o.IsError {
 		t.Fatalf("DenyWrite blocked card write: %+v", o)
+	}
+
+	// 4. BeginRead & WriteCommit hooks: BeginRead invokes finish ONLY on non-empty
+	// delivered reads (excluding empty files, past-EOF, RepeatRead, errors, Glob/Grep),
+	// and WriteCommit fires across Write, Edit, cloud_push, and delete_object.
+	sp.seed(".agents/memories/global/cards/empty.md", "")
+	sp.seed(".agents/memories/global/cards/card.md", "hello card\n")
+	var readHits []string
+	var commitHits []toolrt.WriteCommit
+	obsPol := &toolrt.PathPolicy{
+		BeginRead: func(_ context.Context, ev toolrt.ReadEvent) func(context.Context, time.Time) {
+			return func(_ context.Context, _ time.Time) {
+				readHits = append(readHits, ev.Target)
+			}
+		},
+		Commit: func(_ context.Context, _ store.Tx, ev toolrt.WriteCommit, publish func() error) error {
+			commitHits = append(commitHits, ev)
+			if publish != nil {
+				return publish()
+			}
+			return nil
+		},
+	}
+	// Empty file -> delivered=false -> finish NOT called.
+	if o := call(obsPol, nil, app.ToolReadFile, map[string]any{"file_path": "space:/.agents/memories/global/cards/empty.md"}); o.IsError {
+		t.Fatalf("empty cloud Read failed: %+v", o)
+	}
+	// Past-EOF -> delivered=false -> finish NOT called.
+	if o := call(obsPol, nil, app.ToolReadFile, map[string]any{"file_path": "space:/.agents/memories/global/cards/card.md", "offset": 99}); o.IsError {
+		t.Fatalf("past-EOF cloud Read failed: %+v", o)
+	}
+	if len(readHits) != 0 {
+		t.Fatalf("empty/past-EOF reads wrongly fired BeginRead finish: %v", readHits)
+	}
+	// Non-empty card read -> finish called once; RepeatRead -> NOT called again.
+	firstCardRead := call(obsPol, nil, app.ToolReadFile, map[string]any{"file_path": "space:/.agents/memories/global/cards/card.md"})
+	if firstCardRead.IsError {
+		t.Fatalf("card Read failed: %+v", firstCardRead)
+	}
+	fcCard := tool.Collect([]tool.FileResult{{CallID: "c1", State: firstCardRead.File}})
+	if o := call(obsPol, fcCard, app.ToolReadFile, map[string]any{"file_path": "space:/.agents/memories/global/cards/card.md"}); o.IsError {
+		t.Fatalf("repeat card Read failed: %+v", o)
+	}
+	// Glob/Grep never trigger BeginRead.
+	if o := call(obsPol, nil, app.ToolGlob, map[string]any{"path": "space:/.agents/memories", "pattern": "**/*.md"}); o.IsError {
+		t.Fatalf("Glob failed: %+v", o)
+	}
+	if len(readHits) != 1 || readHits[0] != ".agents/memories/global/cards/card.md" {
+		t.Fatalf("BeginRead finish hits = %v, want single card.md hit", readHits)
+	}
+	// cloud_push, delete_object, Write, and Edit all invoke WriteCommit with
+	// exact Space and Target across both Cloud and World.
+	if o := call(obsPol, nil, string(domain.ToolCloudPush), map[string]any{"path": worldDir + "/mem/src.md", "dest": ".agents/memories/global/cards/pushed.md"}); o.IsError {
+		t.Fatalf("cloud_push failed: %+v", o)
+	}
+	if o := call(obsPol, nil, string(domain.ToolDeleteObject), map[string]any{"s3_key": ".agents/memories/global/cards/pushed.md"}); o.IsError {
+		t.Fatalf("delete_object failed: %+v", o)
+	}
+	if o := call(obsPol, nil, app.ToolWriteFile, map[string]any{"file_path": "space:/.agents/memories/global/cards/cloud-w.md", "content": "alpha\n"}); o.IsError {
+		t.Fatalf("cloud Write failed: %+v", o)
+	}
+	rCloudW := call(obsPol, nil, app.ToolReadFile, map[string]any{"file_path": "space:/.agents/memories/global/cards/cloud-w.md"})
+	if rCloudW.IsError {
+		t.Fatalf("cloud Read for Edit failed: %+v", rCloudW)
+	}
+	fcCloudW := tool.Collect([]tool.FileResult{{CallID: "cw", State: rCloudW.File}})
+	if o := call(obsPol, fcCloudW, app.ToolEditFile, map[string]any{"file_path": "space:/.agents/memories/global/cards/cloud-w.md", "old_string": "alpha", "new_string": "beta"}); o.IsError {
+		t.Fatalf("cloud Edit failed: %+v", o)
+	}
+	worldCardPath := worldDir + "/mem/global/cards/world-w.md"
+	if o := call(obsPol, nil, app.ToolWriteFile, map[string]any{"file_path": worldCardPath, "content": "one\n"}); o.IsError {
+		t.Fatalf("world Write failed: %+v", o)
+	}
+	rWorldW := call(obsPol, nil, app.ToolReadFile, map[string]any{"file_path": worldCardPath})
+	if rWorldW.IsError {
+		t.Fatalf("world Read for Edit failed: %+v", rWorldW)
+	}
+	fcWorldW := tool.Collect([]tool.FileResult{{CallID: "ww", State: rWorldW.File}})
+	editWorldW := call(obsPol, fcWorldW, app.ToolEditFile, map[string]any{"file_path": worldCardPath, "old_string": "one", "new_string": "two"})
+	if editWorldW.IsError {
+		t.Fatalf("world Edit failed: %+v", editWorldW)
+	}
+	fcWorldAfterEdit := tool.Collect([]tool.FileResult{{CallID: "we", State: editWorldW.File}})
+	wantCommits := []struct {
+		space  toolrt.PathSpace
+		target string
+	}{
+		{toolrt.PathSpaceCloud, ".agents/memories/global/cards/pushed.md"},
+		{toolrt.PathSpaceCloud, ".agents/memories/global/cards/pushed.md"},
+		{toolrt.PathSpaceCloud, ".agents/memories/global/cards/cloud-w.md"},
+		{toolrt.PathSpaceCloud, ".agents/memories/global/cards/cloud-w.md"},
+		{toolrt.PathSpaceWorld, worldCardPath},
+		{toolrt.PathSpaceWorld, worldCardPath},
+	}
+	if len(commitHits) != len(wantCommits) {
+		t.Fatalf("WriteCommit hits count = %d (%+v), want %d", len(commitHits), commitHits, len(wantCommits))
+	}
+	for i, w := range wantCommits {
+		if commitHits[i].Space != w.space || commitHits[i].Target != w.target {
+			t.Fatalf("WriteCommit[%d] = (%v, %q), want (%v, %q)", i, commitHits[i].Space, commitHits[i].Target, w.space, w.target)
+		}
+	}
+
+	// 5. BeginRead finish MUST run strictly after lockFile is released:
+	// writing to the exact same path inside finish must succeed without deadlock.
+	reentrantDone := make(chan error, 1)
+	reentrantPol := &toolrt.PathPolicy{
+		BeginRead: func(_ context.Context, _ toolrt.ReadEvent) func(context.Context, time.Time) {
+			return func(_ context.Context, _ time.Time) {
+				go func() {
+					o := call(&toolrt.PathPolicy{}, fcWorldAfterEdit, app.ToolWriteFile, map[string]any{
+						"file_path": worldCardPath,
+						"content":   "updated-inside-finish\n",
+					})
+					if o.IsError {
+						reentrantDone <- fmt.Errorf("write inside finish failed: %+v", o)
+						return
+					}
+					reentrantDone <- nil
+				}()
+				select {
+				case err := <-reentrantDone:
+					if err != nil {
+						t.Errorf("reentrant write inside finish: %v", err)
+					}
+				case <-time.After(2 * time.Second):
+					t.Errorf("deadlock: BeginRead finish ran while lockFile was still held")
+				}
+			}
+		},
+	}
+	if o := call(reentrantPol, nil, app.ToolReadFile, map[string]any{"file_path": worldCardPath}); o.IsError {
+		t.Fatalf("world Read with reentrant finish failed: %+v", o)
 	}
 }

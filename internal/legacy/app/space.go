@@ -10,12 +10,14 @@ import (
 
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 // Space is the owner's cloud space the import copies the old one into:
 // files' Space.
 type Space interface {
-	Put(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path, data []byte, mediaType string) (filesdomain.EntryView, error)
+	Put(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path, data []byte, mediaType string,
+		check ...func(context.Context, store.Tx) error) (filesdomain.EntryView, error)
 	MakeFolder(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path) error
 }
 

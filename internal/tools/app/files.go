@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"time"
 
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -58,27 +59,57 @@ type worldFile struct {
 
 // openWorldFile resolves path, checks the run's PathPolicy for op, and takes
 // its operation lock; the caller calls unlock. The key is read after Resolve,
-// which opens a lazy world.
+// which opens a lazy world. It never triggers BeginRead (only Read's content
+// delivery entry point does).
 func openWorldFile(ctx context.Context, sc toolrt.Scope, path string, opKind toolrt.PathOp) (worldFile, func(), error) {
+	f, _, unlock, err := openWorldFileInternal(ctx, sc, path, opKind, false, nil)
+	return f, unlock, err
+}
+
+// openWorldFileWithRead resolves path, checks the run's PathPolicy for opKind,
+// invokes PathPolicy.BeginRead before taking lockFile, and takes the path's
+// operation lock.
+func openWorldFileWithRead(ctx context.Context, sc toolrt.Scope, path string, opKind toolrt.PathOp, clock kernel.Clock) (worldFile, func(context.Context, time.Time), func(), error) {
+	return openWorldFileInternal(ctx, sc, path, opKind, opKind == toolrt.PathRead, clock)
+}
+
+func openWorldFileInternal(ctx context.Context, sc toolrt.Scope, path string, opKind toolrt.PathOp, observeRead bool, clock kernel.Clock) (worldFile, func(context.Context, time.Time), func(), error) {
 	if !sc.PathPolicy.AllowsSpace(toolrt.PathSpaceWorld) {
-		return worldFile{}, nil, fmt.Errorf("%w: world paths are outside run policy", toolrt.ErrPathDenied)
+		return worldFile{}, nil, nil, fmt.Errorf("%w: world paths are outside run policy", toolrt.ErrPathDenied)
 	}
 	fsys, err := worldFS(sc)
 	if err != nil {
-		return worldFile{}, nil, err
+		return worldFile{}, nil, nil, err
 	}
 	t, err := fsys.Resolve(ctx, path)
 	if err != nil {
-		return worldFile{}, nil, err
+		return worldFile{}, nil, nil, err
 	}
 	if err := sc.PathPolicy.Check(toolrt.PathSpaceWorld, opKind, t.Path); err != nil {
-		return worldFile{}, nil, err
+		return worldFile{}, nil, nil, err
 	}
-	f := worldFile{fs: fsys, t: t, world: worldKey(sc.World), run: sc.Run,
-		commit: sc.PathPolicy.CommitAround}
+	world := worldKey(sc.World)
+	var finish func(context.Context, time.Time)
+	if observeRead {
+		var startedAt time.Time
+		if clock != nil {
+			startedAt = clock.Now()
+		}
+		finish = sc.PathPolicy.BeginReadCall(ctx, toolrt.ReadEvent{
+			Space:     toolrt.PathSpaceWorld,
+			WorldKey:  world,
+			Target:    t.Path,
+			StartedAt: startedAt,
+		})
+	}
+	ev := toolrt.WriteCommit{Space: toolrt.PathSpaceWorld, WorldKey: world, Target: t.Path}
+	f := worldFile{fs: fsys, t: t, world: world, run: sc.Run,
+		commit: func(ctx context.Context, publish func() error) error {
+			return sc.PathPolicy.CommitAround(ctx, ev, publish)
+		}}
 	op, unlock := lockFile(f.world, t.Path)
 	f.op = op
-	return f, unlock, nil
+	return f, finish, unlock, nil
 }
 
 // state is a FileState of the file at version v.

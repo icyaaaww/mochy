@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"maps"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/domain"
@@ -208,8 +210,11 @@ func (s *Service) publishSummaryLocal(ctx context.Context, o kernel.OwnerID, sco
 		if err != nil {
 			return err
 		}
-		if st.ResetEpoch != expectedEpoch || busy {
+		if st.ResetEpoch != expectedEpoch {
 			return domain.ErrEpochMismatch
+		}
+		if busy {
+			return ErrBusy
 		}
 		p, ok := st.PendingPublish[relPath]
 		if !ok || p.ResetEpoch != expectedEpoch || p.TargetToken != newTok {
@@ -227,8 +232,8 @@ func (s *Service) publishSummaryLocal(ctx context.Context, o kernel.OwnerID, sco
 			}
 		}
 		if !landed {
-			if !errors.Is(werr, domain.ErrEpochMismatch) {
-				if cerr := s.clearPendingPublish(ctx, o, scopeID, relPath, newTok, expectedEpoch); cerr != nil && !errors.Is(cerr, domain.ErrEpochMismatch) {
+			if !errors.Is(werr, domain.ErrEpochMismatch) && !errors.Is(werr, ErrBusy) {
+				if cerr := s.clearPendingPublish(ctx, o, scopeID, relPath, newTok, expectedEpoch); cerr != nil && !errors.Is(cerr, domain.ErrEpochMismatch) && !errors.Is(cerr, ErrBusy) {
 					s.d.Log.WarnContext(ctx, "memory: clear failed pending summary publish", "owner", o, "path", relPath, "err", cerr)
 				}
 			}
@@ -283,8 +288,11 @@ func (s *Service) writeImmutableSnapshot(ctx context.Context, o kernel.OwnerID, 
 			if err != nil {
 				return err
 			}
-			if st.ResetEpoch != expectedEpoch || busy {
+			if st.ResetEpoch != expectedEpoch {
 				return domain.ErrEpochMismatch
+			}
+			if busy {
+				return ErrBusy
 			}
 			return nil
 		}
@@ -361,4 +369,149 @@ func (s *Service) retireSnapshots(ctx context.Context, o kernel.OwnerID, scopeID
 			s.d.Log.WarnContext(ctx, "memory: delete retired manual-edit snapshot", "owner", o, "path", p, "err", err)
 		}
 	}
+}
+
+// syncAndLoadCardStats runs ONLY on Refresh write paths (never inside read-only
+// inspectSummary). Given a complete Cloud.List snapshot and statsBeforeList
+// snapshotted BEFORE Cloud.List began, it loads current rows under LockScope +
+// reset_epoch == expectedEpoch + !resetBusy, batch-seeds only missing
+// created_at timestamps via InitCreatedAt(now, lf.ModTime), and prunes ONLY
+// orphan rows that already existed in statsBeforeList with unchanged
+// (created_at, last_used_at). Any card created or touched while waiting on a
+// file lock (even with StartedAt < list time) or across clock-skewed instances
+// is never pruned.
+func (s *Service) syncAndLoadCardStats(ctx context.Context, o kernel.OwnerID, scopeID, section string, listed map[string]domain.ListedFile, statsBeforeList map[string]domain.CardStats, expectedEpoch int64) (map[string]domain.CardStats, error) {
+	now := s.d.Clock.Now()
+	foldCase := s.d.Cloud.LocalRoot() != ""
+	seeds := map[string]time.Time{}
+	liveExact := map[string]bool{}
+	liveLower := map[string]bool{}
+	for p, lf := range listed {
+		if !domain.IsCardRelPath(p) {
+			continue
+		}
+		if section != "" && domain.SectionOfRelPath(p) != section {
+			continue
+		}
+		seeds[p] = domain.InitCreatedAt(now, lf.ModTime)
+		liveExact[p] = true
+		if foldCase {
+			liveLower[strings.ToLower(p)] = true
+		}
+	}
+	var statsList []domain.CardStats
+	if err := s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(_ context.Context, _ store.Tx, r Repos, _ domain.MemoryState) error {
+		statsList = nil
+		var err error
+		statsList, err = r.V2.ListCardStats(o, scopeID)
+		if err != nil {
+			return err
+		}
+		existing := make(map[string]bool, len(statsList))
+		for _, cs := range statsList {
+			existing[cs.RelPath] = true
+		}
+		missingSeeds := make(map[string]time.Time)
+		for p, created := range seeds {
+			if !existing[p] {
+				missingSeeds[p] = created
+			}
+		}
+		if len(missingSeeds) > 0 {
+			if err := r.V2.SeedCardCreatedAt(o, scopeID, missingSeeds); err != nil {
+				return err
+			}
+			for _, p := range slices.Sorted(maps.Keys(missingSeeds)) {
+				statsList = append(statsList, domain.CardStats{
+					Owner:     o,
+					ScopeID:   scopeID,
+					RelPath:   p,
+					CreatedAt: missingSeeds[p],
+				})
+			}
+		}
+		var orphans []string
+		for _, cs := range statsList {
+			if section != "" && domain.SectionOfRelPath(cs.RelPath) != section {
+				continue
+			}
+			if liveExact[cs.RelPath] || (foldCase && liveLower[strings.ToLower(cs.RelPath)]) {
+				continue
+			}
+			prev, existedBefore := statsBeforeList[cs.RelPath]
+			if !existedBefore || !sameCardStatsTimes(cs, prev) {
+				continue
+			}
+			orphans = append(orphans, cs.RelPath)
+		}
+		if len(orphans) > 0 {
+			if err := r.V2.DeleteCardStatsForPaths(o, scopeID, orphans); err != nil {
+				return err
+			}
+			orphanSet := make(map[string]bool, len(orphans))
+			for _, p := range orphans {
+				orphanSet[p] = true
+			}
+			kept := statsList[:0]
+			for _, cs := range statsList {
+				if !orphanSet[cs.RelPath] {
+					kept = append(kept, cs)
+				}
+			}
+			statsList = kept
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	statsMap := make(map[string]domain.CardStats, len(statsList))
+	for _, cs := range statsList {
+		statsMap[cs.RelPath] = cs
+	}
+	return statsMap, nil
+}
+
+func sameCardStatsTimes(a, b domain.CardStats) bool {
+	if !a.CreatedAt.Equal(b.CreatedAt) {
+		return false
+	}
+	if a.LastUsedAt == nil || b.LastUsedAt == nil {
+		return a.LastUsedAt == nil && b.LastUsedAt == nil
+	}
+	return a.LastUsedAt.Equal(*b.LastUsedAt)
+}
+
+// normalizeStatsForCards joins statsMap onto cards' canonical RelPaths. On
+// Desktop (foldCase=true), any stats rows recorded under case-variant paths are
+// folded in memory (max LastUsedAt, earliest non-zero CreatedAt) with zero
+// extra filesystem I/O on the read hot path.
+func normalizeStatsForCards(statsMap map[string]domain.CardStats, cards []domain.CardEntry, foldCase bool) map[string]domain.CardStats {
+	if !foldCase || len(statsMap) == 0 || len(cards) == 0 {
+		return statsMap
+	}
+	byLower := make(map[string]domain.CardStats, len(statsMap))
+	for k, cs := range statsMap {
+		lk := strings.ToLower(k)
+		prev, ok := byLower[lk]
+		if !ok {
+			byLower[lk] = cs
+			continue
+		}
+		if cs.LastUsedAt != nil && (prev.LastUsedAt == nil || cs.LastUsedAt.After(*prev.LastUsedAt)) {
+			t := *cs.LastUsedAt
+			prev.LastUsedAt = &t
+		}
+		if !cs.CreatedAt.IsZero() && (prev.CreatedAt.IsZero() || cs.CreatedAt.Before(prev.CreatedAt)) {
+			prev.CreatedAt = cs.CreatedAt
+		}
+		byLower[lk] = prev
+	}
+	out := make(map[string]domain.CardStats, len(cards))
+	for _, c := range cards {
+		if cs, ok := byLower[strings.ToLower(c.RelPath)]; ok {
+			cs.RelPath = c.RelPath
+			out[c.RelPath] = cs
+		}
+	}
+	return out
 }

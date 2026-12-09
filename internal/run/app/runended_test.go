@@ -59,7 +59,7 @@ func TestRunEndedReactions(t *testing.T) {
 		if len(calls) != 2 || calls[0] != "a" || calls[1] != "b" {
 			t.Fatalf("reactions ran %v, want a then b", calls)
 		}
-		want := rundomain.RunEnded{Run: w.Ref.Run, Owner: owner, Branch: w.Branch, Kind: rundomain.KindUser, Model: "m1", Succeeded: true}
+		want := rundomain.RunEnded{Run: w.Ref.Run, Owner: owner, Branch: w.Branch, Kind: rundomain.KindUser, Succeeded: true}
 		if got[0] != want {
 			t.Fatalf("reaction got %+v, want %+v", got[0], want)
 		}

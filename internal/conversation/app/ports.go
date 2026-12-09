@@ -55,10 +55,6 @@ type TreeRepo interface {
 	Insert(ctx context.Context, t domain.Tree) (inserted bool, err error)
 	Count(ctx context.Context) (int64, error)
 	MarkDeleted(ctx context.Context, id kernel.TreeID, at time.Time) error
-	// Recent are owner's live user branches of live trees whose last log
-	// event is within [from, to], newest first, at most limit, without
-	// except.
-	Recent(ctx context.Context, owner kernel.OwnerID, except kernel.BranchID, from, to time.Time, limit int) ([]domain.BranchActivity, error)
 }
 
 // BranchRepo:
@@ -109,8 +105,6 @@ type BranchRepo interface {
 	LastNodeAt(ctx context.Context, b kernel.BranchID, upTo kernel.Seq) (seq kernel.Seq, no int64, ok bool, err error)
 	ReadLog(ctx context.Context, b kernel.BranchID, from, to kernel.Seq) ([]domain.LogEntry, error)
 	NodeIndex(ctx context.Context, t kernel.TreeID) ([]domain.IndexNode, error)
-	GetEpisode(ctx context.Context, b kernel.BranchID) (domain.BranchEpisode, bool, error)
-	UpsertEpisode(ctx context.Context, ep domain.BranchEpisode) error
 	ReadPhysicalRange(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID, from, to kernel.Seq) (domain.PhysicalSlice, error)
 }
 

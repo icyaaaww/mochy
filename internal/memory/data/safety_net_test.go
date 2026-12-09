@@ -45,7 +45,7 @@ func TestUndoOfHandedEditIsPreservedAndRehanded(t *testing.T) {
 		run := fenceRun("undo-race")
 		ep := f.state().ResetEpoch
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			acq, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run, domain.ActiveTarget{}, handed1, nil, ep)
+			acq, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run, domain.ActiveTarget{}, handed1, ep)
 			if err == nil && !acq {
 				t.Fatal("failed to acquire slot")
 			}
@@ -90,7 +90,7 @@ type listPauseCloud struct {
 	onList func()
 }
 
-func (c *listPauseCloud) List(ctx context.Context, o kernel.OwnerID) (map[string]string, error) {
+func (c *listPauseCloud) List(ctx context.Context, o kernel.OwnerID) (map[string]domain.ListedFile, error) {
 	c.mu.Lock()
 	fn := c.onList
 	if c.armed {

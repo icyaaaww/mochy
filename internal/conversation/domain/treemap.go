@@ -20,13 +20,6 @@ type BranchRow struct {
 	CreatedAt time.Time
 }
 
-// BranchActivity is a branch and the time of its last log event, its own
-// node or its genesis: the session's last activity.
-type BranchActivity struct {
-	Branch kernel.BranchID
-	At     time.Time
-}
-
 // MapRow is one branch of a TreeMap. LeafSeq and LeafAt are the seq and
 // write time of the branch's own last node, zero when it has none.
 // DeletedAt and PurgeAt are a deleted branch's purge schedule (PlanPurge),

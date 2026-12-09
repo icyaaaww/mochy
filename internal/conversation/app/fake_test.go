@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -242,32 +240,4 @@ func (r imports) Take(_ context.Context, owner kernel.OwnerID, now time.Time, wi
 	}
 	r.st.quota[owner] = q
 	return true, nil
-}
-
-func (r trees) Recent(_ context.Context, owner kernel.OwnerID, except kernel.BranchID, from, to time.Time,
-	limit int) ([]domain.BranchActivity, error) {
-	var out []domain.BranchActivity
-	for b, x := range r.st.branches {
-		if b == except || x.deleted || x.row.Kind != wire.BranchUser {
-			continue
-		}
-		t, ok := r.st.trees[x.row.Tree]
-		if !ok || t.Deleted() || t.Owner() != owner {
-			continue
-		}
-		if x.lastAt.Before(from) || x.lastAt.After(to) {
-			continue
-		}
-		out = append(out, domain.BranchActivity{Branch: b, At: x.lastAt})
-	}
-	slices.SortFunc(out, func(a, b domain.BranchActivity) int {
-		if !a.At.Equal(b.At) {
-			if a.At.After(b.At) {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(string(b.Branch), string(a.Branch))
-	})
-	return out[:min(limit, len(out))], nil
 }

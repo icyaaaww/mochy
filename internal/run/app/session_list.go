@@ -222,6 +222,46 @@ func (s SessionReads) List(ctx context.Context, o kernel.OwnerID, a ListSessionO
 	return out, err
 }
 
+// RecentVisibleBranches returns up to limit non-hidden, non-deleted,
+// non-delegated visible branches of o with last activity at or after from,
+// ordered most-recent first.
+func (s SessionReads) RecentVisibleBranches(ctx context.Context, o kernel.OwnerID, from time.Time, limit int) ([]kernel.BranchID, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	var out []kernel.BranchID
+	err := s.DB.Read(ctx, func(_ context.Context, sn store.Snapshot) error {
+		out = nil
+		var (
+			curTime time.Time
+			curID   kernel.BranchID
+		)
+		for len(out) < limit {
+			batch := min(limit-len(out), 100)
+			rows, err := s.Activity.NonDelegatedHistory(sn, o, curTime, curID, batch)
+			if err != nil {
+				return err
+			}
+			if len(rows) == 0 {
+				return nil
+			}
+			for _, e := range rows {
+				if !from.IsZero() && e.LastActivityAt.Before(from) {
+					return nil
+				}
+				out = append(out, e.Branch)
+			}
+			if len(rows) < batch {
+				return nil
+			}
+			last := rows[len(rows)-1]
+			curTime, curID = last.LastActivityAt, last.Branch
+		}
+		return nil
+	})
+	return out, err
+}
+
 func (s SessionReads) sessionWork(sn store.Snapshot, owner kernel.OwnerID) (map[kernel.BranchID]execapp.SessionWork, error) {
 	wakes, err := s.pendingSessionWork(sn, owner, nil)
 	if err != nil {

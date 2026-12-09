@@ -1,93 +1,99 @@
 package data
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/domain"
+	"github.com/mochyai/mochy/internal/store"
 )
 
-// RecordCardRead records a successful card read idempotently by (run_id, call_id).
-// Returns applied=true when this (run_id, call_id) was newly counted and false
-// on duplicate replays. Concurrency-safe on PostgreSQL via ON CONFLICT DO NOTHING.
-func (s *V2Store) RecordCardRead(o kernel.OwnerID, scopeID, relPath string, runID kernel.RunID, callID string, at time.Time) (bool, error) {
+// TouchCardUsed monotonically advances memory_card_stats.last_used_at for
+// (owner, scope_id, rel_path). On insert, created_at is seeded with createdAt
+// and retired columns rely on their schema defaults.
+func (s *V2Store) TouchCardUsed(o kernel.OwnerID, scopeID, relPath string, usedAt, createdAt time.Time) error {
 	if err := domain.ValidateRelPath(relPath); err != nil {
-		return false, fmt.Errorf("memory: record card read %q: %w", relPath, err)
-	}
-	if runID == "" || callID == "" {
-		return false, fmt.Errorf("memory: record card read: run_id and call_id are required")
+		return fmt.Errorf("memory: touch card used %q: %w", relPath, err)
 	}
 	sc := domain.NormalizeScopeID(scopeID)
-	res, err := s.q().Exec(`INSERT INTO memory_card_read_dedup (owner, scope_id, run_id, call_id, rel_path, recorded_at)
-VALUES (?, ?, ?, ?, ?, ?)
-ON CONFLICT (owner, scope_id, run_id, call_id) DO NOTHING`,
-		string(o), sc, string(runID), callID, relPath, at)
-	if err != nil {
-		return false, wrap("dedup card read", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, wrap("dedup card read rows", err)
-	}
-	if n == 0 {
-		return false, nil
-	}
-	if _, err := s.q().Exec(`INSERT INTO memory_card_stats
-(owner, scope_id, rel_path, read_count, cited_count, frontpage_hidden, last_used_at, created_at)
-VALUES (?, ?, ?, 1, 0, ?, ?, ?)
+	_, err := s.q().Exec(`INSERT INTO memory_card_stats
+(owner, scope_id, rel_path, last_used_at, created_at)
+VALUES (?, ?, ?, ?, ?)
 ON CONFLICT (owner, scope_id, rel_path) DO UPDATE SET
-	read_count = memory_card_stats.read_count + 1,
 	last_used_at = CASE
 		WHEN memory_card_stats.last_used_at IS NULL OR excluded.last_used_at > memory_card_stats.last_used_at
 		THEN excluded.last_used_at
 		ELSE memory_card_stats.last_used_at
 	END`,
-		string(o), sc, relPath, false, at, at); err != nil {
-		return false, wrap("increment card read count", err)
-	}
-	return true, nil
+		string(o), sc, relPath, usedAt, createdAt)
+	return wrap("touch card last_used_at", err)
 }
 
-// RecordCardCitation atomically increments cited_count and advances last_used_at.
-// When runID is non-empty, citations are deduplicated per (owner, scope_id,
-// run_id, rel_path) by reusing memory_card_read_dedup with call_id="cite:"+relPath
-// (the "cite:" namespace is disjoint from provider tool call IDs and shares the
-// same 30-day pruning window, avoiding a separate dedup table) so PostRun
-// retries never double-count.
-func (s *V2Store) RecordCardCitation(o kernel.OwnerID, scopeID, relPath string, runID kernel.RunID, at time.Time) error {
-	if err := domain.ValidateRelPath(relPath); err != nil {
-		return fmt.Errorf("memory: record card citation %q: %w", relPath, err)
+const statsBatchChunk = 100
+
+// SeedCardCreatedAt batch-inserts missing memory_card_stats rows with grounded
+// created_at timestamps and NULL last_used_at without touching existing rows.
+func (s *V2Store) SeedCardCreatedAt(o kernel.OwnerID, scopeID string, seeds map[string]time.Time) error {
+	if len(seeds) == 0 {
+		return nil
 	}
 	sc := domain.NormalizeScopeID(scopeID)
-	if runID != "" {
-		res, err := s.q().Exec(`INSERT INTO memory_card_read_dedup (owner, scope_id, run_id, call_id, rel_path, recorded_at)
-VALUES (?, ?, ?, ?, ?, ?)
-ON CONFLICT (owner, scope_id, run_id, call_id) DO NOTHING`,
-			string(o), sc, string(runID), "cite:"+relPath, relPath, at)
-		if err != nil {
-			return wrap("dedup card citation", err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return wrap("dedup card citation rows", err)
-		}
-		if n == 0 {
-			return nil
+	paths := slices.Sorted(maps.Keys(seeds))
+	for _, relPath := range paths {
+		if err := domain.ValidateRelPath(relPath); err != nil {
+			return fmt.Errorf("memory: seed card created_at %q: %w", relPath, err)
 		}
 	}
-	_, err := s.q().Exec(`INSERT INTO memory_card_stats
-(owner, scope_id, rel_path, read_count, cited_count, frontpage_hidden, last_used_at, created_at)
-VALUES (?, ?, ?, 0, 1, ?, ?, ?)
-ON CONFLICT (owner, scope_id, rel_path) DO UPDATE SET
-	cited_count = memory_card_stats.cited_count + 1,
-	last_used_at = CASE
-		WHEN memory_card_stats.last_used_at IS NULL OR excluded.last_used_at > memory_card_stats.last_used_at
-		THEN excluded.last_used_at
-		ELSE memory_card_stats.last_used_at
-	END`,
-		string(o), sc, relPath, false, at, at)
-	return wrap("increment card citation count", err)
+	for i := 0; i < len(paths); i += statsBatchChunk {
+		chunk := paths[i:min(i+statsBatchChunk, len(paths))]
+		var b strings.Builder
+		b.WriteString(`INSERT INTO memory_card_stats (owner, scope_id, rel_path, last_used_at, created_at) VALUES `)
+		args := make([]any, 0, len(chunk)*4)
+		for j, relPath := range chunk {
+			if j > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString("(?, ?, ?, NULL, ?)")
+			args = append(args, string(o), sc, relPath, seeds[relPath])
+		}
+		b.WriteString(` ON CONFLICT (owner, scope_id, rel_path) DO NOTHING`)
+		if _, err := s.q().Exec(b.String(), args...); err != nil {
+			return wrap("seed card created_at", err)
+		}
+	}
+	return nil
+}
+
+// DeleteCardStatsForPaths deletes memory_card_stats rows only for the
+// specified rel_paths within (owner, scope_id).
+func (s *V2Store) DeleteCardStatsForPaths(o kernel.OwnerID, scopeID string, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	sc := domain.NormalizeScopeID(scopeID)
+	sorted := slices.Clone(paths)
+	slices.Sort(sorted)
+	sorted = slices.Compact(sorted)
+	for i := 0; i < len(sorted); i += statsBatchChunk {
+		chunk := sorted[i:min(i+statsBatchChunk, len(sorted))]
+		args := make([]any, 0, len(chunk)+2)
+		args = append(args, string(o), sc)
+		for _, p := range chunk {
+			args = append(args, p)
+		}
+		stmt := `DELETE FROM memory_card_stats WHERE owner = ? AND scope_id = ? AND rel_path IN (` +
+			strings.Repeat("?,", len(chunk)-1) + `?)`
+		if _, err := s.q().Exec(stmt, args...); err != nil {
+			return wrap("delete card stats path", err)
+		}
+	}
+	return nil
 }
 
 // ListCardStats returns all card stats rows for (owner, scope_id) ordered by rel_path.
@@ -111,16 +117,13 @@ FROM memory_card_stats WHERE owner = ? AND scope_id = ? ORDER BY rel_path ASC`,
 	return out, wrap("list card stats", rows.Err())
 }
 
-// PruneReadDedup deletes card read deduplication records older than before.
-func (s *V2Store) PruneReadDedup(o kernel.OwnerID, scopeID string, before time.Time) (int64, error) {
-	sc := domain.NormalizeScopeID(scopeID)
-	res, err := s.q().Exec(
-		`DELETE FROM memory_card_read_dedup WHERE owner = ? AND scope_id = ? AND recorded_at < ?`,
-		string(o), sc, before,
-	)
-	if err != nil {
-		return 0, wrap("prune read dedup", err)
+// SettingsEnabled reports whether memory is currently enabled for o in
+// memory_settings (default true when absent, matching domain.NewSettings).
+func (s *V2Store) SettingsEnabled(_ context.Context, o kernel.OwnerID) (bool, error) {
+	var enabled bool
+	err := s.q().QueryRow(`SELECT enabled FROM memory_settings WHERE owner = ?`, string(o)).Scan(&enabled)
+	if errors.Is(err, store.ErrNotFound) {
+		return domain.NewSettings(o).Enabled(), nil
 	}
-	n, err := res.RowsAffected()
-	return n, wrap("prune read dedup rows", err)
+	return enabled, wrap("read memory_settings enabled", err)
 }

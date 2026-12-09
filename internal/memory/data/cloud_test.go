@@ -6,13 +6,13 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
-	"maps"
 	"sync"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/app"
 	memorydata "github.com/mochyai/mochy/internal/memory/data"
+	"github.com/mochyai/mochy/internal/memory/domain"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 	workdata "github.com/mochyai/mochy/internal/work/data"
@@ -58,7 +58,7 @@ func (c *clouds) of(o kernel.OwnerID) *cloud {
 
 func (c *clouds) LocalRoot() string { return "" }
 
-func (c *clouds) List(ctx context.Context, o kernel.OwnerID) (map[string]string, error) {
+func (c *clouds) List(ctx context.Context, o kernel.OwnerID) (map[string]domain.ListedFile, error) {
 	return c.of(o).List(ctx, o)
 }
 
@@ -95,13 +95,17 @@ func (c *cloud) check(op, p string) error {
 
 func (c *cloud) LocalRoot() string { return "" }
 
-func (c *cloud) List(context.Context, kernel.OwnerID) (map[string]string, error) {
+func (c *cloud) List(context.Context, kernel.OwnerID) (map[string]domain.ListedFile, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.check("list", ""); err != nil {
 		return nil, err
 	}
-	return maps.Clone(c.tokens), nil
+	out := make(map[string]domain.ListedFile, len(c.tokens))
+	for p, tok := range c.tokens {
+		out[p] = domain.ListedFile{Token: tok}
+	}
+	return out, nil
 }
 
 func (c *cloud) Read(_ context.Context, _ kernel.OwnerID, p string) ([]byte, string, error) {

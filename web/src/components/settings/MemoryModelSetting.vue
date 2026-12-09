@@ -84,11 +84,11 @@ const shown = computed(() =>
 )
 const description = computed(() =>
   defaultName.value
-    ? `不选时用服务端默认的记忆模型（${defaultName.value}）；服务端也未配置时，用各会话自己的模型。`
-    : '不选时用各会话自己的模型。'
+    ? `不选时用默认模型（${defaultName.value}）。`
+    : '不选时无可用默认模型，记忆整理将暂停。'
 )
 const emptyLabel = computed(() =>
-  defaultName.value ? `默认（${defaultName.value}）` : '跟随会话模型'
+  defaultName.value ? `默认（${defaultName.value}）` : '默认（未配置）'
 )
 const retryClock = computed(() => {
   if (veiled.value || !memoryRetryAt.value) return ''

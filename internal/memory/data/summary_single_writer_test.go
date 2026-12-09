@@ -126,7 +126,7 @@ func TestOwnerEditAtAllFourTimingsIsPreservedAndHanded(t *testing.T) {
 		run2 := fenceRun("t4")
 		ep2 := f.state().ResetEpoch
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			acq, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run2, domain.ActiveTarget{}, handed1, nil, ep2)
+			acq, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run2, domain.ActiveTarget{}, handed1, ep2)
 			if err == nil && !acq {
 				t.Fatal("t4 slot not acquired")
 			}
@@ -241,7 +241,7 @@ func TestHandedEditAdoptedOnlyOnSuccess(t *testing.T) {
 		// bytes), baseline unchanged, next absorb re-detects!
 		runFail := fenceRun("fail")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, runFail, domain.ActiveTarget{}, handed, nil, 0)
+			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, runFail, domain.ActiveTarget{}, handed, 0)
 			return err
 		})
 		must(t, "failed run end", fenceEnd(f, fenceLibrarian(f, runFail, false)))
@@ -257,7 +257,7 @@ func TestHandedEditAdoptedOnlyOnSuccess(t *testing.T) {
 		// bytes), baseline unchanged, next absorb re-detects!
 		runDead := fenceRun("dead")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, runDead, domain.ActiveTarget{}, handed, nil, 0)
+			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, runDead, domain.ActiveTarget{}, handed, 0)
 			return err
 		})
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
@@ -276,7 +276,7 @@ func TestHandedEditAdoptedOnlyOnSuccess(t *testing.T) {
 		// RunEnded Tx with Adopted=true until KindRefresh replaces summary.md.
 		runOK := fenceRun("ok")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, runOK, domain.ActiveTarget{}, handed, nil, 0)
+			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, runOK, domain.ActiveTarget{}, handed, 0)
 			return err
 		})
 		must(t, "succeeded run end", fenceEnd(f, fenceLibrarian(f, runOK, true)))
@@ -293,7 +293,7 @@ func TestHandedEditAdoptedOnlyOnSuccess(t *testing.T) {
 	})
 }
 
-// KindRefresh propagates RefreshSummaries / SyncVectors errors (returning
+// KindRefresh propagates refreshSummaries errors (returning OutcomeFailed so
 // Failed outcome for work-queue retry) and publishes updated summaries once
 // storage recovers.
 func TestRefreshWorkItemFailureIsRetriedAndSucceedsOnRecovery(t *testing.T) {
@@ -343,17 +343,17 @@ func TestRefreshWorkItemFailureIsRetriedAndSucceedsOnRecovery(t *testing.T) {
 	})
 }
 
-// A reserved active_run_id with a future dispatch_deadline is not stolen before
-// the deadline expires; once the deadline passes, Maintain releases the slot.
-func TestDispatchDeadlineProtectsReservedSlot(t *testing.T) {
+// An abandoned active_run_id whose run no longer exists in Runs is released
+// immediately by Maintain (dispatch_deadline recovery is retired after
+// single-Tx AdmitIn).
+func TestAbandonedSlotReleasedImmediately(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		f.enable(true)
-		run := fenceRun("reserved")
-		deadline := f.clock.Now().Add(30 * time.Second)
+		run := fenceRun("abandoned")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			acq, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run, domain.ActiveTarget{}, nil, &deadline, 0)
+			acq, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run, domain.ActiveTarget{}, nil, 0)
 			if err == nil && !acq {
 				t.Fatal("slot not acquired")
 			}
@@ -362,21 +362,11 @@ func TestDispatchDeadlineProtectsReservedSlot(t *testing.T) {
 		payload, err := json.Marshal(app.Task{Owner: f.owner, ScopeID: domain.DefaultScopeID, Epoch: 0})
 		must(t, "encode maintain", err)
 
-		// Before deadline: Maintain keeps the slot intact and schedules a retry at deadline.
 		if out := f.svc.Maintain(f.ctx(), workapp.AttemptInput{Payload: payload}); out.Kind != workdomain.OutcomeSucceeded {
-			t.Fatalf("Maintain before deadline = %+v", out)
+			t.Fatalf("Maintain on abandoned slot = %+v", out)
 		}
-		if st := f.state(); st.ActiveRunID != run {
-			t.Fatalf("slot stolen before dispatch_deadline: active=%q", st.ActiveRunID)
-		}
-
-		// After deadline: Maintain releases the abandoned reservation.
-		f.advance(31 * time.Second)
-		if out := f.svc.Maintain(f.ctx(), workapp.AttemptInput{Payload: payload}); out.Kind != workdomain.OutcomeSucceeded {
-			t.Fatalf("Maintain after deadline = %+v", out)
-		}
-		if st := f.state(); st.ActiveRunID != "" || st.DispatchDeadline != nil {
-			t.Fatalf("abandoned slot not released after deadline: %+v", st)
+		if st := f.state(); st.ActiveRunID != "" {
+			t.Fatalf("abandoned slot not released: %+v", st)
 		}
 	})
 }
@@ -977,7 +967,7 @@ func runAuthorshipTrace(t *testing.T, ops []byte, shaTokens bool) {
 				run := kernel.RunID(fmt.Sprintf("r-%d", step))
 				var acq bool
 				if err := db.InTx(ctx, func(_ context.Context, tx store.Tx) error {
-					acq, err = memorydata.Binder(db)(tx).V2.TryAcquireActiveRun(owner, domain.DefaultScopeID, run, domain.ActiveTarget{}, handed, nil, ep)
+					acq, err = memorydata.Binder(db)(tx).V2.TryAcquireActiveRun(owner, domain.DefaultScopeID, run, domain.ActiveTarget{}, handed, ep)
 					return err
 				}); err != nil {
 					t.Fatal(err)

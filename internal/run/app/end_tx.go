@@ -176,7 +176,6 @@ func (s Stores) endIn(ctx context.Context, l *actapp.Listing, p RunEndPlan) erro
 		Owner:            r.Owner,
 		Branch:           r.Branch,
 		Kind:             r.Kind,
-		Model:            string(cfg.Model),
 		Succeeded:        o.Status == execdomain.Completed,
 		Hidden:           props.Hidden,
 		Source:           props.Source,

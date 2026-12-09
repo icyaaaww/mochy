@@ -145,14 +145,8 @@ func TestSummarySelectionMarkerlessDiffAndBudgets(t *testing.T) {
 }
 
 func TestSchedulingCoarseningAndPreRecallHelpers(t *testing.T) {
-	if got := ComputeDueDelay(15_000); got != 0 {
-		t.Fatalf("ComputeDueDelay(15K) = %v, want 0", got)
-	}
-	if got := ComputeDueDelay(500); got != ShortChatIdleDelay {
-		t.Fatalf("ComputeDueDelay(500) = %v, want %v", got, ShortChatIdleDelay)
-	}
-	if got := ComputeDueDelay(5_000); got != MediumChatIdleDelay {
-		t.Fatalf("ComputeDueDelay(5K) = %v, want %v", got, MediumChatIdleDelay)
+	if IdleDelay != 15*time.Minute {
+		t.Fatalf("IdleDelay = %v, want 15m", IdleDelay)
 	}
 	if PickBatchOrder(1) || PickBatchOrder(2) || PickBatchOrder(3) || !PickBatchOrder(4) {
 		t.Fatal("PickBatchOrder anti-starvation cadence mismatch")

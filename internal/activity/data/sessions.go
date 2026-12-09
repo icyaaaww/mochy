@@ -44,6 +44,11 @@ func (s *Store) SessionEntries(sn store.Snapshot, p app.SessionPage) ([]app.Sess
 			}
 		}
 	default:
+		if p.ExcludeDelegated {
+			origin := query.Pick(s.db.Engine(), "COALESCE(e.body::jsonb ->> 'origin','')", "COALESCE(e.body ->> 'origin','')")
+			sql += " AND " + origin + " != ?"
+			args = append(args, string(domain.OriginDelegation))
+		}
 		if p.AfterID != "" {
 			key := p.Before.UTC().Format("2006-01-02T15:04:05.000000000")
 			key = key[:19] + key[20:]

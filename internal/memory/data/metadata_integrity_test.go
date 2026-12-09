@@ -123,64 +123,37 @@ func TestSummaryDenyWriteAndLenientCardRead(t *testing.T) {
 	})
 }
 
-// Citation tracking parses standard Markdown links [Title](rel/path.md),
-// verifies the target card exists in the store (rejecting hallucinated paths),
-// upserts card stats even when no prior read row existed, and deduplicates
-// citations per run so PostRun retries never double-count.
-func TestPostRunMarkdownLinkCitationUpsertAndDedup(t *testing.T) {
+// Rolling-upgrade KindPostRun compat handler does NOT scan conversation
+// history or write cited_count/memory_card_read_dedup; it simply enqueues an
+// idempotent KindRefresh (and sets durable FirstEnable backfill when requested).
+func TestPostRunCompatEnqueuesRefreshWithoutHistoryScan(t *testing.T) {
 	t.Parallel()
 	matrix.Run(t, libAllMigs, func(t *testing.T, db store.DB) {
 		l := newLibFx(t, db)
 		l.enable(true)
 
-		// Seed three real cards; third is referenced via a non-memory space:/ URI
-		// (outside .agents/memories/) which must NOT count as a memory citation.
 		l.putCard("global/cards/editor.md", domain.Card{
 			ID: "c-editor", Title: "Editor", Summary: "Uses Neovim", Origin: domain.OriginBackground, UpdatedAt: start, Body: "Neovim.",
 		})
-		l.putCard("sections/work/cards/deploy.md", domain.Card{
-			ID: "c-deploy", Title: "Deploy", Summary: "Deploys via Makefile", Origin: domain.OriginBackground, UpdatedAt: start, Body: "Makefile.",
-		})
-		l.putCard("global/cards/decoy.md", domain.Card{
-			ID: "c-decoy", Title: "Decoy", Summary: "Not cited", Origin: domain.OriginBackground, UpdatedAt: start, Body: "Decoy.",
-		})
-
-		// Record a foreground run whose assistant reply cites both real cards
-		// via Markdown links (with spaces in title & fragment anchor), one
-		// hallucinated card path, and one space:/ URI outside .agents/memories/.
 		runID := kernel.RunID("r-cite-" + uniq())
-		reply := "Based on [My Editor Preference](global/cards/editor.md) and [Deploy Guide](sections/work/cards/deploy.md#steps), " +
-			"plus [Ghost](global/cards/nonexistent.md) and [Other](space:/global/cards/decoy.md), here is your answer."
 		br, _ := l.seedBranch("cite", []wire.Entry{
 			wire.Node{ID: kernel.NodeID("u-" + uniq()), Role: wire.RoleUser, Origin: wire.Origin{Run: runID}, Parts: wire.Parts{wire.Text{Text: "How should I deploy?"}}},
-			wire.Node{ID: kernel.NodeID("a-" + uniq()), Role: wire.RoleAssistant, Origin: wire.Origin{Run: runID}, Parts: wire.Parts{wire.Text{Text: reply}}},
+			wire.Node{ID: kernel.NodeID("a-" + uniq()), Role: wire.RoleAssistant, Origin: wire.Origin{Run: runID}, Parts: wire.Parts{wire.Text{Text: "See [Editor](global/cards/editor.md)."}}},
 		})
-
 		payload, err := json.Marshal(app.Task{
 			Owner: l.owner, ScopeID: domain.DefaultScopeID, Epoch: l.state().ResetEpoch,
-			Branch: br, Run: runID, Model: "test-model", Succeeded: true,
+			Branch: br, Run: runID, Succeeded: true,
 		})
 		must(t, "encode postrun", err)
-
-		// Run PostRun twice (simulating a retry): cited_count must stay 1 for real cards
-		// and 0 (absent) for the hallucinated card.
-		for attempt := range 2 {
-			out := l.svc.PostRun(l.ctx(), workapp.AttemptInput{Payload: payload})
-			if out.Kind != workdomain.OutcomeSucceeded {
-				t.Fatalf("PostRun attempt %d = %+v", attempt+1, out)
-			}
+		out := l.svc.PostRun(l.ctx(), workapp.AttemptInput{Payload: payload})
+		if out.Kind != workdomain.OutcomeSucceeded {
+			t.Fatalf("PostRun = %+v, want succeeded", out)
 		}
-
-		for _, realPath := range []string{"global/cards/editor.md", "sections/work/cards/deploy.md"} {
-			st, found := cardStatsOf(l.fx, realPath)
-			if !found || st.CitedCount != 1 {
-				t.Fatalf("card %s stats = (%+v, found=%v), want cited_count=1", realPath, st, found)
-			}
+		if _, ok := l.claim(app.KindRefresh); !ok {
+			t.Fatal("PostRun compat handler did not enqueue KindRefresh")
 		}
-		for _, ignored := range []string{"global/cards/nonexistent.md", "global/cards/decoy.md"} {
-			if _, found := cardStatsOf(l.fx, ignored); found {
-				t.Fatalf("ignored/non-memory path %s unexpectedly created a stats row", ignored)
-			}
+		if st, found := cardStatsOf(l.fx, "global/cards/editor.md"); found && st.CitedCount != 0 {
+			t.Fatalf("PostRun unexpectedly wrote cited_count: %+v", st)
 		}
 	})
 }

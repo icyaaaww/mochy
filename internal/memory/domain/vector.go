@@ -39,21 +39,9 @@ type VectorHit struct {
 
 // VectorIndex abstracts optional semantic pre-recall behind a rebuildable index.
 // TODO: implement and wire a real semantic vector index when vector pre-recall
-// is built; deployments currently use NoopVectorIndex while preserving the
-// memory_vectors table for N-1 rollback compatibility.
+// is built; intentionally kept at zero implementations (unwired from runtime)
+// while preserving the memory_vectors table for rolling-upgrade compatibility.
 type VectorIndex interface {
 	ReplaceScope(ctx context.Context, owner kernel.OwnerID, scopeID string, expectedEpoch *int64, records []VectorRecord) error
 	Search(ctx context.Context, q VectorQuery) ([]VectorHit, error)
-}
-
-// NoopVectorIndex is the default disabled VectorIndex implementation.
-type NoopVectorIndex struct{}
-
-var _ VectorIndex = NoopVectorIndex{}
-
-func (NoopVectorIndex) ReplaceScope(context.Context, kernel.OwnerID, string, *int64, []VectorRecord) error {
-	return nil
-}
-func (NoopVectorIndex) Search(context.Context, VectorQuery) ([]VectorHit, error) {
-	return nil, nil
 }

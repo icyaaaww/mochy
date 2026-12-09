@@ -114,15 +114,23 @@ func librarianWrite(t *testing.T, path, content, episode string) []fakeoai.Reply
 		fakeoai.Text(episode)}
 }
 
-// longTurn is a user message past the immediate-extraction threshold, so the
-// chat's end makes its branch due at once.
-func longTurn(fact string) string {
-	return fact + "\n" + strings.Repeat("context line for the increment. ", memorydomain.ImmediateDueTokens/6)
+// makeCursorsDueNow backdates pending memory_cursors so the fixed-window
+// debounce is immediately elapsed in integration tests, then wakes maintenance
+// through PUT /api/memory/settings.
+func makeCursorsDueNow(t *testing.T, p *compatProc, db store.DB) {
+	t.Helper()
+	past := time.Now().UTC().Add(-time.Minute)
+	if err := db.InTx(context.Background(), func(_ context.Context, tx store.Tx) error {
+		_, err := query.Of(tx).Exec(`UPDATE memory_cursors SET due_at = ? WHERE due_at IS NOT NULL`, past)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p.call(http.MethodPut, "/api/memory/settings", map[string]any{"enabled": true}, http.StatusOK, nil)
 }
 
 type memoryProgress struct {
 	upTo, episodes, maintTrees, liveMaint int64
-	episode                               string
 }
 
 func readMemoryProgress(db store.DB) (memoryProgress, error) {
@@ -132,7 +140,7 @@ func readMemoryProgress(db store.DB) (memoryProgress, error) {
 		if err := q.QueryRow(`SELECT COALESCE(MAX(branch_up_to_seq), 0) FROM memory_cursors`).Scan(&m.upTo); err != nil {
 			return err
 		}
-		if err := q.QueryRow(`SELECT count(*), COALESCE(MAX(summary_text), '') FROM branch_episodes`).Scan(&m.episodes, &m.episode); err != nil {
+		if err := q.QueryRow(`SELECT count(*) FROM branch_episodes`).Scan(&m.episodes); err != nil {
 			return err
 		}
 		if err := q.QueryRow(`SELECT count(*) FROM activity_trees`).Scan(&m.maintTrees); err != nil {
@@ -143,35 +151,33 @@ func readMemoryProgress(db store.DB) (memoryProgress, error) {
 	return m, err
 }
 
-// A chat long enough to be due at once is extracted by one hidden librarian
-// run on the worker: the run gets the minimal pure-pull ReadSession coordinates
-// and the memory root's file tools (no question tool, sessions tools on top),
-// writes a card with Write straight into cloud space, and its final reply
-// becomes the source branch's episode. The cursor moves to the increment's end,
-// the global summary routes to the card, and the librarian's tree is listed
-// nowhere and deleted after the run.
+// Once a branch's fixed-window debounce elapses, it is extracted by one hidden
+// librarian run on the worker: the run gets the minimal pure-pull ReadSession
+// coordinates and the memory root's file tools (no question tool, sessions
+// tools on top), writes a card with Write straight into cloud space, and
+// advances the cursor without writing retired branch_episodes. The global
+// summary routes to the card, and the librarian's tree is listed nowhere and
+// deleted after the run.
 func TestMemoryLibrarianExtractsOnWorker(t *testing.T) {
 	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		cardPath := "space:/" + memorydomain.CloudRoot + "/" + memorydomain.GlobalCardsPrefix + "indent.md"
 		up := fakeoai.New(t, fakeoai.Text("noted"))
 		up.Enqueue(librarianWrite(t, cardPath, memoryCard(t, "c-indent", "Indentation", "The user indents with tabs."),
-			"The user stated an indentation preference.")...)
+			"Saved indentation preference card.")...)
 		p := newCompatProcWith(t, db, memoryOn())
 		p.start()
 		p.configure(up)
-		p.call(http.MethodPut, "/api/v1/preferences", map[string]any{"memory_enabled": true}, http.StatusOK, nil)
-		p.open(p.request(http.MethodPost, "/api/v1/chat", p.chat("run-mem", "", longTurn("I always indent with tabs.")))).rest()
+		p.call(http.MethodPut, "/api/memory/settings", map[string]any{"enabled": true, "model": p.model.ID}, http.StatusOK, nil)
+		p.open(p.request(http.MethodPost, "/api/v1/chat", p.chat("run-mem", "", "I always indent with tabs."))).rest()
+		makeCursorsDueNow(t, p, db)
 
 		testkit.EventuallyNoError(t, "the librarian run to settle", testkit.Patience, func() error {
 			m, err := readMemoryProgress(db)
 			if err != nil {
 				return err
 			}
-			if m.upTo < 2 || m.episodes != 1 || m.liveMaint != 1 {
-				return fmt.Errorf("progress %+v, want the cursor moved, one episode and only the user's branch left\n%s", m, memoryDiagnostics(db))
-			}
-			if m.maintTrees != 1 || !strings.Contains(m.episode, "indentation preference") {
-				return fmt.Errorf("progress %+v, want one listed tree and the final reply as the episode", m)
+			if m.upTo < 2 || m.episodes != 0 || m.liveMaint != 1 || m.maintTrees != 1 {
+				return fmt.Errorf("progress %+v, want cursor moved, 0 episodes, and only the user's branch left\n%s", m, memoryDiagnostics(db))
 			}
 			return nil
 		})
@@ -232,14 +238,15 @@ func TestMemoryModelChosenByNameRunsTheLibrarian(t *testing.T) {
 		if got.Model != "Fake" {
 			t.Fatalf("saved model = %q, want the name as chosen", got.Model)
 		}
-		p.open(p.request(http.MethodPost, "/api/v1/chat", p.chat("run-name", "", longTurn("I always indent with tabs.")))).rest()
+		p.open(p.request(http.MethodPost, "/api/v1/chat", p.chat("run-name", "", "I always indent with tabs."))).rest()
+		makeCursorsDueNow(t, p, db)
 		testkit.EventuallyNoError(t, "the librarian run to settle", testkit.Patience, func() error {
 			m, err := readMemoryProgress(db)
 			if err != nil {
 				return err
 			}
-			if m.upTo < 2 || m.episodes != 1 {
-				return fmt.Errorf("progress %+v, want the cursor moved and one episode\n%s", m, memoryDiagnostics(db))
+			if m.upTo < 2 || m.episodes != 0 {
+				return fmt.Errorf("progress %+v, want the cursor moved and 0 episodes\n%s", m, memoryDiagnostics(db))
 			}
 			return nil
 		})
@@ -264,9 +271,10 @@ func TestMemoryLocalDirWiringAndAuthGuard(t *testing.T) {
 		cardPath := filepath.Join(memDir, memorydomain.GlobalCardsPrefix+"indent.md")
 		cfg := memorydomain.DefaultConfig()
 		cfg.Enabled = true
+		cfg.ConsolidationModel = "Fake"
 		up := fakeoai.New(t, fakeoai.Text("local reply"))
 		up.Enqueue(librarianWrite(t, cardPath, memoryCard(t, "c-indent", "Indentation", "The user indents with tabs."),
-			"The user stated an indentation preference.")...)
+			"Saved indentation preference card.")...)
 		p := newCompatProcWith(t, db, Options{Memory: cfg, MemoryDir: memDir, DisableCloudSpace: true})
 		p.start()
 		p.configure(up)
@@ -274,9 +282,10 @@ func TestMemoryLocalDirWiringAndAuthGuard(t *testing.T) {
 		p.call(http.MethodPost, "/api/agents", map[string]any{"id": "no-files", "spec": map[string]any{"name": "no-files",
 			"instructions": "test", "model": p.model.ID, "mode": "agent", "tool_groups": []string{}, "skills": []string{}}},
 			http.StatusCreated, nil)
-		turn := p.chat("run-local-1", "", longTurn("I always indent with tabs."))
+		turn := p.chat("run-local-1", "", "I always indent with tabs.")
 		turn["forwardedProps"] = map[string]any{"agent": "no-files", "mode": "agent"}
 		p.open(p.request(http.MethodPost, "/api/v1/chat", turn)).rest()
+		makeCursorsDueNow(t, p, db)
 
 		// An agent run without file tools reads the summary and is told it
 		// cannot open the memory files.
@@ -295,8 +304,8 @@ func TestMemoryLocalDirWiringAndAuthGuard(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if m.upTo < 2 || m.episodes != 1 {
-				return fmt.Errorf("progress %+v, want the cursor moved and one episode", m)
+			if m.upTo < 2 || m.episodes != 0 {
+				return fmt.Errorf("progress %+v, want the cursor moved and 0 episodes", m)
 			}
 			var cloudRows int64
 			if err := db.Read(context.Background(), func(_ context.Context, h store.Snapshot) error {

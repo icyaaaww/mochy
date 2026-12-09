@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/app"
@@ -92,22 +93,29 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func hashFile(root *os.Root, rel string) (string, error) {
+func hashAndStatFile(root *os.Root, rel string) (string, time.Time, error) {
 	f, err := root.Open(rel)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	defer f.Close()
-	if info, err := f.Stat(); err != nil {
-		return "", err
-	} else if !info.Mode().IsRegular() {
-		return "", fs.ErrNotExist
+	info, err := f.Stat()
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return "", time.Time{}, fs.ErrNotExist
 	}
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hex.EncodeToString(h.Sum(nil)), info.ModTime(), nil
+}
+
+func hashFile(root *os.Root, rel string) (string, error) {
+	tok, _, err := hashAndStatFile(root, rel)
+	return tok, err
 }
 
 // walkParents verifies every parent directory of rel is a real directory
@@ -148,7 +156,7 @@ func walkParents(root *os.Root, rel string, create bool) error {
 
 // List walks every visible regular file under the root with its SHA-256 token.
 // A missing root directory is an empty listing.
-func (l *Local) List(ctx context.Context, _ kernel.OwnerID) (map[string]string, error) {
+func (l *Local) List(ctx context.Context, _ kernel.OwnerID) (map[string]domain.ListedFile, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -157,14 +165,14 @@ func (l *Local) List(ctx context.Context, _ kernel.OwnerID) (map[string]string, 
 
 	root, err := l.openRoot(false)
 	if errors.Is(err, fs.ErrNotExist) {
-		return map[string]string{}, nil
+		return map[string]domain.ListedFile{}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
 
-	out := map[string]string{}
+	out := map[string]domain.ListedFile{}
 	err = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			if errors.Is(walkErr, fs.ErrNotExist) {
@@ -187,14 +195,14 @@ func (l *Local) List(ctx context.Context, _ kernel.OwnerID) (map[string]string, 
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		tok, err := hashFile(root, p)
+		tok, modTime, err := hashAndStatFile(root, p)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		out[p] = tok
+		out[p] = domain.ListedFile{Token: tok, ModTime: modTime}
 		return nil
 	})
 	return out, err

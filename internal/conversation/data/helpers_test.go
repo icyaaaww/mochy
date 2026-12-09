@@ -60,7 +60,6 @@ func TestRepository(t *testing.T) {
 			{"CloseRunFailureOnly", testCloseRunFailureOnly},
 			{"CloseRunRejected", testCloseRunRejected},
 			{"LastActive", testLastActive},
-			{"RecentBranches", testRecentBranches},
 			{"NosIncrease", testNosIncrease},
 			{"GenesisFork", testGenesisFork},
 			{"HistoryRows", testHistoryRows},

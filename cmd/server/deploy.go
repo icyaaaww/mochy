@@ -62,11 +62,7 @@ type deployFile struct {
 	ConversationImport importSection         `yaml:"conversation_import"`
 	Machines           machinesSection       `yaml:"machines"`
 	Executions         executionsSection     `yaml:"executions"`
-	Memories           struct {
-		// disable_on_external_context was removed; keep accepting old files and
-		// warn at startup so existing configs do not fail to load.
-		DisableOnExternalContext yaml.Node `yaml:"disable_on_external_context"`
-	} `yaml:"memories"`
+	Memories           memoriesSection       `yaml:"memories"`
 }
 
 type channelFile struct {

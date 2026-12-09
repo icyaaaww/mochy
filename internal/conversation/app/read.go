@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -293,15 +292,4 @@ func SegmentOf(v wire.PathView) *domain.SegmentView {
 		}
 	}
 	return nil
-}
-
-// RecentBranches are an owner's sessions by their last activity: live user
-// branches of live trees active within [from, to], newest first, at most
-// limit, without except (the old sessions.updated_at read).
-type RecentBranches struct{ trees TreeRepo }
-
-func NewRecentBranches(t TreeRepo) RecentBranches { return RecentBranches{trees: t} }
-
-func (u RecentBranches) Do(ctx context.Context, owner kernel.OwnerID, except kernel.BranchID, from, to time.Time, limit int) ([]domain.BranchActivity, error) {
-	return u.trees.Recent(ctx, owner, except, from, to, limit)
 }

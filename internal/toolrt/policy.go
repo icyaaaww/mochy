@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -45,6 +46,22 @@ type PathRule struct {
 	FoldCase bool
 }
 
+// ReadEvent describes a file read that has passed path resolution and
+// PathPolicy.Check, before lockFile / opening the file body.
+type ReadEvent struct {
+	Space     PathSpace
+	WorldKey  string
+	Target    string
+	StartedAt time.Time
+}
+
+// WriteCommit describes a file write or delete at its commit point.
+type WriteCommit struct {
+	Space    PathSpace
+	WorldKey string
+	Target   string
+}
+
 // PathPolicy is a per-run path access policy carried on Scope.
 // A nil policy or an empty policy allows every path.
 //
@@ -58,17 +75,24 @@ type PathRule struct {
 // of resolving the branch's normal environment focus (for example, a confined
 // host root filesystem for local maintenance runs).
 //
-// Commit, when set, must pass for each write the policy allows, at the
-// moment the write is published: inside the transaction that publishes a
+// Commit, when set, runs for each write or delete the policy allows, at the
+// moment the mutation is published: inside the transaction that publishes a
 // cloud entry (tx set, publish nil), or around the step that puts a host
 // file in place (tx nil), which it runs only when the check passes and
 // while still holding what the check took. A refusal wraps ErrPathDenied
-// and the write does not land.
+// and the mutation does not land.
+//
+// BeginRead, when set, inspects (Space, WorldKey, Target) after path
+// resolution and PathPolicy.Check and before lockFile / opening the file body.
+// Returning nil skips post-read work for non-matching paths; a non-nil finish
+// callback is invoked after closing the reader, releasing lockFile, and
+// confirming non-empty file content was delivered.
 type PathPolicy struct {
 	AllowOnly []PathRule
 	DenyWrite []PathRule
 	World     execenv.World
-	Commit    func(ctx context.Context, tx store.Tx, publish func() error) error
+	Commit    func(ctx context.Context, tx store.Tx, ev WriteCommit, publish func() error) error
+	BeginRead func(ctx context.Context, ev ReadEvent) func(ctx context.Context, fileMtime time.Time)
 }
 
 // AllowsSpace reports whether space can satisfy p. A nil policy or one with no
@@ -87,20 +111,39 @@ func (p *PathPolicy) AllowsSpace(space PathSpace) bool {
 }
 
 // CheckCommit runs p's Commit check, if any, in tx, the transaction that
-// publishes the write.
-func (p *PathPolicy) CheckCommit(ctx context.Context, tx store.Tx) error {
+// publishes ev.
+func (p *PathPolicy) CheckCommit(ctx context.Context, tx store.Tx, ev WriteCommit) error {
 	if p == nil || p.Commit == nil {
 		return nil
 	}
-	return p.Commit(ctx, tx, nil)
+	return p.Commit(ctx, tx, ev, nil)
 }
 
-// CommitAround runs publish under p's Commit check, or alone without one.
-func (p *PathPolicy) CommitAround(ctx context.Context, publish func() error) error {
+// CheckCommitFunc binds ev into a transaction check callback for cloud space
+// writes/deletes, returning nil when p or p.Commit is nil.
+func (p *PathPolicy) CheckCommitFunc(ev WriteCommit) func(context.Context, store.Tx) error {
+	if p == nil || p.Commit == nil {
+		return nil
+	}
+	return func(ctx context.Context, tx store.Tx) error {
+		return p.Commit(ctx, tx, ev, nil)
+	}
+}
+
+// CommitAround runs publish under p's Commit check for ev, or alone without one.
+func (p *PathPolicy) CommitAround(ctx context.Context, ev WriteCommit, publish func() error) error {
 	if p == nil || p.Commit == nil {
 		return publish()
 	}
-	return p.Commit(ctx, nil, publish)
+	return p.Commit(ctx, nil, ev, publish)
+}
+
+// BeginReadCall invokes p.BeginRead when both p and p.BeginRead are non-nil.
+func (p *PathPolicy) BeginReadCall(ctx context.Context, ev ReadEvent) func(ctx context.Context, fileMtime time.Time) {
+	if p == nil || p.BeginRead == nil {
+		return nil
+	}
+	return p.BeginRead(ctx, ev)
 }
 
 // AllowOnlyPaths constructs a jail policy that permits reads and writes only

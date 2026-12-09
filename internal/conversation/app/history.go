@@ -185,36 +185,6 @@ func (s *Service) LastActiveBranch(ctx context.Context, owner kernel.OwnerID, tr
 	return b, err
 }
 
-// GetEpisode reads b's branch episode summary on one read snapshot.
-func (s *Service) GetEpisode(ctx context.Context, b kernel.BranchID) (ep domain.BranchEpisode, found bool, err error) {
-	err = s.view.View(ctx, func(ctx context.Context, r Reads) (err error) {
-		ep, found, err = r.Branches().GetEpisode(ctx, b)
-		return err
-	})
-	return ep, found, err
-}
-
-// UpsertEpisodeIn writes ep inside tx.
-func (s *Service) UpsertEpisodeIn(ctx context.Context, tx store.Tx, ep domain.BranchEpisode) error {
-	return s.bind(tx, nil).Branches().UpsertEpisode(ctx, ep)
-}
-
-// ReadPhysicalRangeIn reads contiguous physical entries [from, to] of owner's
-// branch b inside tx.
-func (s *Service) ReadPhysicalRangeIn(ctx context.Context, tx store.Tx, owner kernel.OwnerID, b kernel.BranchID, from, to kernel.Seq) (domain.PhysicalSlice, error) {
-	return s.bind(tx, nil).Branches().ReadPhysicalRange(ctx, owner, b, from, to)
-}
-
-// ReadPhysicalRange reads contiguous physical entries [from, to] of owner's
-// branch b on one read snapshot.
-func (s *Service) ReadPhysicalRange(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID, from, to kernel.Seq) (sl domain.PhysicalSlice, err error) {
-	err = s.view.View(ctx, func(ctx context.Context, r Reads) (err error) {
-		sl, err = r.Branches().ReadPhysicalRange(ctx, owner, b, from, to)
-		return err
-	})
-	return sl, err
-}
-
 func (s *Service) history(ctx context.Context, r Reads, b kernel.BranchID) (History, error) {
 	v, err := NewFoldBranch(r.Branches()).Do(ctx, b)
 	if err != nil {

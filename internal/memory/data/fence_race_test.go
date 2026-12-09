@@ -48,7 +48,7 @@ func TestFenceSlotAdmitsOneRacer(t *testing.T) {
 				fns[i] = func() error {
 					return db.InTx(f.ctx(), func(_ context.Context, tx store.Tx) (err error) {
 						v2 := memorydata.Binder(db)(tx).V2
-						won[i], err = v2.TryAcquireActiveRun(f.owner, fenceScope, runs[i], domain.ActiveTarget{Branch: "b-src", ToSeq: 3}, nil, nil, 0)
+						won[i], err = v2.TryAcquireActiveRun(f.owner, fenceScope, runs[i], domain.ActiveTarget{Branch: "b-src", ToSeq: 3}, nil, 0)
 						return err
 					})
 				}

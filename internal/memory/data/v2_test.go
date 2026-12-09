@@ -69,7 +69,7 @@ func TestV2DualSegmentForkCursorAndEpochFence(t *testing.T) {
 
 		// Advance parent cursor to seq 10.
 		v2Tx(t, db, func(v2 *memorydata.V2Store) error {
-			if _, err := v2.ScheduleBranchDue(o, scope, "parent", t1, "model-a"); err != nil {
+			if _, err := v2.ScheduleBranchDue(o, scope, "parent", t1); err != nil {
 				return err
 			}
 			_, err := v2.AdvanceCursor(o, scope, "parent", 10, nil, 0)
@@ -131,7 +131,7 @@ func TestV2DualSegmentForkCursorAndEpochFence(t *testing.T) {
 			if _, err := v2.MarkCursorClosed(o, scope, "parent"); err != nil {
 				return err
 			}
-			if _, err := v2.ScheduleBranchDue(o, scope, "parent", t1, "model-b"); err != nil {
+			if _, err := v2.ScheduleBranchDue(o, scope, "parent", t1); err != nil {
 				return err
 			}
 			got, _, err := v2.GetCursor(o, scope, "parent")
@@ -184,7 +184,7 @@ VALUES (?, ?, ?, ?, NULL, ?, ?, ?)`, string(o), scope, "hist-tainted", 7, true, 
 			if err != nil || !found || gotHist.Closed || gotHist.BranchUpToSeq != 0 || gotHist.DueAt != nil || gotHist.ResetEpoch != newEpoch {
 				t.Fatalf("hist-tainted after reset = (%+v, found=%v, err=%v)", gotHist, found, err)
 			}
-			if minDue, err := v2.ScheduleBranchDue(o, scope, "hist-tainted", t1, "model-c"); err != nil || minDue == nil {
+			if minDue, err := v2.ScheduleBranchDue(o, scope, "hist-tainted", t1); err != nil || minDue == nil {
 				t.Fatalf("ScheduleBranchDue on hist-tainted after reset = %v, %v, want scheduled", minDue, err)
 			}
 			return nil
@@ -214,45 +214,47 @@ func TestV2ScheduleDueMinDueAndOrdering(t *testing.T) {
 		base := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 
 		v2Tx(t, db, func(v2 *memorydata.V2Store) error {
-			min1, err := v2.ScheduleBranchDue(o, scope, "b1", base.Add(30*time.Minute), "m1")
+			min1, err := v2.ScheduleBranchDue(o, scope, "b1", base.Add(30*time.Minute))
 			if err != nil || min1 == nil || !min1.Equal(base.Add(30*time.Minute)) {
 				t.Fatalf("min1 = %v, %v", min1, err)
 			}
-			min2, err := v2.ScheduleBranchDue(o, scope, "b2", base.Add(5*time.Minute), "m2")
+			min2, err := v2.ScheduleBranchDue(o, scope, "b2", base.Add(5*time.Minute))
 			if err != nil || min2 == nil || !min2.Equal(base.Add(5*time.Minute)) {
 				t.Fatalf("min2 = %v, %v", min2, err)
 			}
-			// Re-scheduling b2 later moves it later: the latest activity sets the idle wait.
-			min3, err := v2.ScheduleBranchDue(o, scope, "b2", base.Add(20*time.Minute), "")
-			if err != nil || min3 == nil || !min3.Equal(base.Add(20*time.Minute)) {
+			// Fixed-window debounce: re-scheduling b2 while it already has a
+			// pending due_at keeps its earlier due_at (5m) rather than pushing
+			// it out to 20m.
+			min3, err := v2.ScheduleBranchDue(o, scope, "b2", base.Add(20*time.Minute))
+			if err != nil || min3 == nil || !min3.Equal(base.Add(5*time.Minute)) {
 				t.Fatalf("min3 = %v, %v", min3, err)
 			}
-			// Pulling b1 earlier updates min(due_at).
-			min4, err := v2.ScheduleBranchDue(o, scope, "b1", base.Add(time.Minute), "m1-new")
-			if err != nil || min4 == nil || !min4.Equal(base.Add(time.Minute)) {
+			// Same for b1: keeping its original 30m window; b2 (5m) remains earliest.
+			min4, err := v2.ScheduleBranchDue(o, scope, "b1", base.Add(time.Minute))
+			if err != nil || min4 == nil || !min4.Equal(base.Add(5*time.Minute)) {
 				t.Fatalf("min4 = %v, %v", min4, err)
 			}
-			if _, err := v2.ScheduleBranchDue(o, scope, "b3", base.Add(15*time.Minute), "m3"); err != nil {
+			if _, err := v2.ScheduleBranchDue(o, scope, "b3", base.Add(15*time.Minute)); err != nil {
 				return err
 			}
 
-			oldest, err := v2.ListDueCursors(o, scope, base.Add(25*time.Minute), true, 10)
+			oldest, err := v2.ListDueCursors(o, scope, base.Add(35*time.Minute), true, 10)
 			if err != nil {
 				return err
 			}
-			if len(oldest) != 3 || oldest[0].BranchID != "b1" || oldest[1].BranchID != "b3" || oldest[2].BranchID != "b2" {
+			if len(oldest) != 3 || oldest[0].BranchID != "b2" || oldest[1].BranchID != "b3" || oldest[2].BranchID != "b1" {
 				t.Fatalf("oldest due = %+v", oldest)
 			}
-			newest, err := v2.ListDueCursors(o, scope, base.Add(25*time.Minute), false, 10)
+			newest, err := v2.ListDueCursors(o, scope, base.Add(35*time.Minute), false, 10)
 			if err != nil {
 				return err
 			}
-			if len(newest) != 3 || newest[0].BranchID != "b2" || newest[1].BranchID != "b3" || newest[2].BranchID != "b1" {
+			if len(newest) != 3 || newest[0].BranchID != "b1" || newest[1].BranchID != "b3" || newest[2].BranchID != "b2" {
 				t.Fatalf("newest due = %+v", newest)
 			}
 
-			// Closing b1 removes it from min(due_at).
-			min5, err := v2.MarkCursorClosed(o, scope, "b1")
+			// Closing b2 removes it from min(due_at); b3 (15m) becomes earliest.
+			min5, err := v2.MarkCursorClosed(o, scope, "b2")
 			if err != nil || min5 == nil || !min5.Equal(base.Add(15*time.Minute)) {
 				t.Fatalf("min5 after close = %v, %v", min5, err)
 			}
@@ -271,28 +273,25 @@ func TestV2CardStatsDedupAndFrontpageHidden(t *testing.T) {
 		t2 := t1.Add(time.Minute)
 
 		v2Tx(t, db, func(v2 *memorydata.V2Store) error {
-			if _, err := v2.RecordCardRead(o, scope, "memory:/global/cards/go-rules.md", "r1", "c1", t1); !errors.Is(err, domain.ErrInvalidRelPath) {
+			if err := v2.TouchCardUsed(o, scope, "memory:/global/cards/go-rules.md", t1, t1); !errors.Is(err, domain.ErrInvalidRelPath) {
 				t.Fatalf("pseudo-URI err = %v, want ErrInvalidRelPath", err)
 			}
-			applied, err := v2.RecordCardRead(o, scope, card, "r1", "c1", t1)
-			if err != nil || !applied {
-				t.Fatalf("first read = %v, %v", applied, err)
-			}
-			// Duplicate (run_id, call_id) is idempotent.
-			applied, err = v2.RecordCardRead(o, scope, card, "r1", "c1", t2)
-			if err != nil || applied {
-				t.Fatalf("duplicate read = %v, %v", applied, err)
-			}
-			// Distinct call_id increments read_count.
-			applied, err = v2.RecordCardRead(o, scope, card, "r1", "c2", t2)
-			if err != nil || !applied {
-				t.Fatalf("second call read = %v, %v", applied, err)
-			}
-			if err := v2.RecordCardCitation(o, scope, card, "run-cite-1", t2); err != nil {
+			if err := v2.SeedCardCreatedAt(o, scope, map[string]time.Time{card: t1}); err != nil {
 				return err
 			}
-			// Subsequent read increments read_count and advances last_used_at.
-			if _, err := v2.RecordCardRead(o, scope, card, "r2", "c1", t2.Add(time.Minute)); err != nil {
+			// SeedCardCreatedAt is DO NOTHING on existing rows.
+			if err := v2.SeedCardCreatedAt(o, scope, map[string]time.Time{card: t2}); err != nil {
+				return err
+			}
+			if err := v2.TouchCardUsed(o, scope, card, t2, t2); err != nil {
+				return err
+			}
+			// Out-of-order older touch never regresses last_used_at.
+			if err := v2.TouchCardUsed(o, scope, card, t1, t1); err != nil {
+				return err
+			}
+			t3 := t2.Add(time.Minute)
+			if err := v2.TouchCardUsed(o, scope, card, t3, t3); err != nil {
 				return err
 			}
 
@@ -301,13 +300,15 @@ func TestV2CardStatsDedupAndFrontpageHidden(t *testing.T) {
 				t.Fatalf("ListCardStats = %+v, %v", list, err)
 			}
 			got := list[0]
-			if got.ReadCount != 3 || got.CitedCount != 1 || got.LastUsedAt == nil || !got.LastUsedAt.Equal(t2.Add(time.Minute)) {
+			if got.ReadCount != 0 || got.CitedCount != 0 || !got.CreatedAt.Equal(t1) || got.LastUsedAt == nil || !got.LastUsedAt.Equal(t3) {
 				t.Fatalf("unexpected stats: %+v", got)
 			}
-
-			pruned, err := v2.PruneReadDedup(o, scope, t2)
-			if err != nil || pruned != 1 {
-				t.Fatalf("PruneReadDedup = %d, %v, want 1", pruned, err)
+			if err := v2.DeleteCardStatsForPaths(o, scope, []string{card}); err != nil {
+				return err
+			}
+			list, err = v2.ListCardStats(o, scope)
+			if err != nil || len(list) != 0 {
+				t.Fatalf("ListCardStats after DeleteCardStatsForPaths = %+v, %v", list, err)
 			}
 			return nil
 		})
@@ -332,11 +333,11 @@ func TestV2MemoryStateBaselinesAndResetIsolation(t *testing.T) {
 				t.Fatalf("EnsureEnabledAt 2 overwrote first time: %v, %v", en2, err)
 			}
 
-			acq, err := v2.TryAcquireActiveRun(o, "s1", "run-1", domain.ActiveTarget{Branch: "b-1", ToSeq: 7}, nil, nil, 0)
+			acq, err := v2.TryAcquireActiveRun(o, "s1", "run-1", domain.ActiveTarget{Branch: "b-1", ToSeq: 7}, nil, 0)
 			if err != nil || !acq {
 				t.Fatalf("TryAcquireActiveRun 1 = %v, %v", acq, err)
 			}
-			acq2, err := v2.TryAcquireActiveRun(o, "s1", "run-2", domain.ActiveTarget{}, nil, nil, 0)
+			acq2, err := v2.TryAcquireActiveRun(o, "s1", "run-2", domain.ActiveTarget{}, nil, 0)
 			if err != nil || acq2 {
 				t.Fatalf("TryAcquireActiveRun concurrent = %v, %v, want false", acq2, err)
 			}
@@ -356,12 +357,6 @@ func TestV2MemoryStateBaselinesAndResetIsolation(t *testing.T) {
 				t.Fatalf("active after release = %q %+v, %v; want cleared", st.ActiveRunID, st.Active, err)
 			}
 
-			if err := v2.SetLastToolModel(o, "s1", "model-tool"); err != nil {
-				return err
-			}
-			if err := v2.SetLastToolModel(o, "s1", ""); err != nil {
-				return err
-			}
 			if err := v2.SaveSummaryBaselines(o, "s1", 0,
 				map[string]string{domain.GlobalSummaryRelPath: "tok-1"},
 				map[string]string{domain.GlobalSummaryRelPath: "# Global\n"},
@@ -383,7 +378,7 @@ func TestV2MemoryStateBaselinesAndResetIsolation(t *testing.T) {
 			if err != nil || !found {
 				t.Fatalf("GetState = %+v, %v, %v", st, found, err)
 			}
-			if st.LastToolModel != "model-tool" || st.FailCount != 1 || st.BackoffUntil == nil ||
+			if st.FailCount != 1 || st.BackoffUntil == nil ||
 				st.LastTokens[domain.GlobalSummaryRelPath] != "tok-1" ||
 				st.LastGeneratedSummaries[domain.GlobalSummaryRelPath] != "# Global\n" {
 				t.Fatalf("unexpected state: %+v", st)
@@ -393,13 +388,13 @@ func TestV2MemoryStateBaselinesAndResetIsolation(t *testing.T) {
 			}
 
 			// Seed sibling scope and another owner to verify ResetScope isolation.
-			if _, err := v2.ScheduleBranchDue(o, "s1", "b1", t2, "m"); err != nil {
+			if _, err := v2.ScheduleBranchDue(o, "s1", "b1", t2); err != nil {
 				return err
 			}
-			if _, err := v2.ScheduleBranchDue(o, "s2", "b2", t2, "m"); err != nil {
+			if _, err := v2.ScheduleBranchDue(o, "s2", "b2", t2); err != nil {
 				return err
 			}
-			if _, err := v2.ScheduleBranchDue(otherOwner, "s1", "b3", t2, "m"); err != nil {
+			if _, err := v2.ScheduleBranchDue(otherOwner, "s1", "b3", t2); err != nil {
 				return err
 			}
 
@@ -445,7 +440,7 @@ func TestV2ConcurrentMinDueActiveRunAndDedup(t *testing.T) {
 				branch := kernel.BranchID("br-" + string(rune('a'+idx)))
 				due := base.Add(time.Duration(workers-idx) * time.Minute)
 				err := db.InTx(ctx, func(_ context.Context, tx store.Tx) error {
-					_, err := memorydata.NewV2Store(tx, db.Engine()).ScheduleBranchDue(o, scope, branch, due, "m")
+					_, err := memorydata.NewV2Store(tx, db.Engine()).ScheduleBranchDue(o, scope, branch, due)
 					return err
 				})
 				errs <- err
@@ -478,7 +473,7 @@ func TestV2ConcurrentMinDueActiveRunAndDedup(t *testing.T) {
 				var ok bool
 				err := db.InTx(ctx, func(_ context.Context, tx store.Tx) error {
 					var err error
-					ok, err = memorydata.NewV2Store(tx, db.Engine()).TryAcquireActiveRun(o, scope, runID, domain.ActiveTarget{}, nil, nil, 0)
+					ok, err = memorydata.NewV2Store(tx, db.Engine()).TryAcquireActiveRun(o, scope, runID, domain.ActiveTarget{}, nil, 0)
 					return err
 				})
 				raceErrs <- err
@@ -501,43 +496,30 @@ func TestV2ConcurrentMinDueActiveRunAndDedup(t *testing.T) {
 			t.Fatalf("TryAcquireActiveRun winners = %d, want 1", winCount)
 		}
 
-		// 3. Concurrent duplicate RecordCardRead for the same (run_id, call_id):
-		// exactly one returns applied=true and read_count == 1.
-		appliedCh := make(chan bool, workers)
-		dedupErrs := make(chan error, workers)
-		for range workers {
+		// 3. Concurrent TouchCardUsed with distinct timestamps monotonically
+		// retains the maximum timestamp with zero SQL/race errors.
+		touchErrs := make(chan error, workers)
+		maxTouch := base.Add(time.Duration(workers-1) * time.Second)
+		for i := range workers {
 			wg.Add(1)
+			at := base.Add(time.Duration(i) * time.Second)
 			go func() {
 				defer wg.Done()
-				var applied bool
 				err := db.InTx(ctx, func(_ context.Context, tx store.Tx) error {
-					var err error
-					applied, err = memorydata.NewV2Store(tx, db.Engine()).RecordCardRead(o, scope, "global/cards/race.md", "run-x", "call-1", base)
-					return err
+					return memorydata.NewV2Store(tx, db.Engine()).TouchCardUsed(o, scope, "global/cards/race.md", at, base)
 				})
-				dedupErrs <- err
-				appliedCh <- applied
+				touchErrs <- err
 			}()
 		}
 		wg.Wait()
-		close(appliedCh)
-		close(dedupErrs)
-		for err := range dedupErrs {
-			must(t, "dedup race", err)
-		}
-		appliedCount := 0
-		for ok := range appliedCh {
-			if ok {
-				appliedCount++
-			}
-		}
-		if appliedCount != 1 {
-			t.Fatalf("RecordCardRead applied count = %d, want 1", appliedCount)
+		close(touchErrs)
+		for err := range touchErrs {
+			must(t, "touch race", err)
 		}
 		v2Tx(t, db, func(v2 *memorydata.V2Store) error {
 			list, err := v2.ListCardStats(o, scope)
-			if err != nil || len(list) != 1 || list[0].RelPath != "global/cards/race.md" || list[0].ReadCount != 1 {
-				t.Fatalf("race card stats = %+v, err=%v", list, err)
+			if err != nil || len(list) != 1 || list[0].RelPath != "global/cards/race.md" || list[0].LastUsedAt == nil || !list[0].LastUsedAt.Equal(maxTouch) {
+				t.Fatalf("race card stats = %+v, want max last_used_at=%v, err=%v", list, maxTouch, err)
 			}
 			return nil
 		})
@@ -558,7 +540,7 @@ func TestV2ConcurrentMinDueActiveRunAndDedup(t *testing.T) {
 			go func() {
 				tx1Done <- db.InTx(ctx, func(_ context.Context, tx store.Tx) error {
 					v2 := memorydata.NewV2Store(tx, db.Engine())
-					if _, err := v2.ScheduleBranchDue(oPG, scope, "pg-early", base.Add(time.Minute), "m1"); err != nil {
+					if _, err := v2.ScheduleBranchDue(oPG, scope, "pg-early", base.Add(time.Minute)); err != nil {
 						return err
 					}
 					close(tx1Locked)
@@ -577,7 +559,7 @@ func TestV2ConcurrentMinDueActiveRunAndDedup(t *testing.T) {
 			go func() {
 				tx2Done <- db.InTx(lw.Watch(ctx), func(_ context.Context, tx store.Tx) error {
 					var err error
-					tx2Min, err = memorydata.NewV2Store(tx, db.Engine()).ScheduleBranchDue(oPG, scope, "pg-late", base.Add(30*time.Minute), "m2")
+					tx2Min, err = memorydata.NewV2Store(tx, db.Engine()).ScheduleBranchDue(oPG, scope, "pg-late", base.Add(30*time.Minute))
 					return err
 				})
 			}()

@@ -7,7 +7,6 @@ import (
 
 	"github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/kernel"
-	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/query"
 )
@@ -99,28 +98,4 @@ func timeOrNil(t time.Time) *time.Time {
 		return nil
 	}
 	return &t
-}
-
-// Recent reads each branch's last log event through its head: one primary
-// key lookup a branch.
-func (r trees) Recent(_ context.Context, owner kernel.OwnerID, except kernel.BranchID, from, to time.Time, limit int) ([]domain.BranchActivity, error) {
-	rs, err := r.q.Query(`SELECT b.id, l.at FROM conv_trees t
-		JOIN conv_branches b ON b.tree = t.id
-		JOIN conv_log l ON l.key = b.id AND l.seq = b.head
-		WHERE t.owner = ? AND t.deleted_at IS NULL AND b.deleted = ? AND b.kind = ? AND b.id <> ? AND l.at >= ? AND l.at <= ?
-		ORDER BY l.at DESC, b.id DESC LIMIT ?`,
-		string(owner), false, string(wire.BranchUser), string(except), from, to, int64(limit))
-	if err != nil {
-		return nil, err
-	}
-	defer rs.Close()
-	var out []domain.BranchActivity
-	for rs.Next() {
-		var a domain.BranchActivity
-		if err := rs.Scan(&a.Branch, &a.At); err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rs.Err()
 }

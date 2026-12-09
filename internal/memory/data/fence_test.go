@@ -39,7 +39,7 @@ func (c *fenceCloud) Read(ctx context.Context, o kernel.OwnerID, p string) ([]by
 	return b, tok, err
 }
 
-func (c *fenceCloud) List(ctx context.Context, o kernel.OwnerID) (map[string]string, error) {
+func (c *fenceCloud) List(ctx context.Context, o kernel.OwnerID) (map[string]domain.ListedFile, error) {
 	if c.onList != nil {
 		c.onList()
 	}
@@ -71,7 +71,7 @@ func fenceEnd(f *fx, e rundomain.RunEnded) error {
 func fenceForeground(f *fx, b kernel.BranchID) {
 	f.t.Helper()
 	must(f.t, "foreground end", fenceEnd(f, rundomain.RunEnded{
-		Run: fenceRun("fg"), Owner: f.owner, Branch: b, Kind: rundomain.KindUser, Model: "m", Succeeded: true,
+		Run: fenceRun("fg"), Owner: f.owner, Branch: b, Kind: rundomain.KindUser, Succeeded: true,
 	}))
 }
 
@@ -89,7 +89,7 @@ func maintPolicyReq(owner kernel.OwnerID, b kernel.BranchID, run kernel.RunID) t
 func maintEnded(owner kernel.OwnerID, b kernel.BranchID, run kernel.RunID, model string, ok bool) rundomain.RunEnded {
 	return rundomain.RunEnded{
 		Run: run, Owner: owner, Branch: b,
-		Kind: rundomain.KindMemoryMaintenance, Model: model, Succeeded: ok,
+		Kind: rundomain.KindMemoryMaintenance, Succeeded: ok,
 		Hidden: true,
 		Source: agentdomain.PresetRef{Kind: agentdomain.RefBuiltin, ID: rundomain.MaintenancePresetID},
 	}
@@ -104,7 +104,7 @@ func fenceAcquire(f *fx, run kernel.RunID, target domain.ActiveTarget, epoch int
 	f.t.Helper()
 	var won bool
 	f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) (err error) {
-		won, err = r.V2.TryAcquireActiveRun(f.owner, fenceScope, run, target, nil, nil, epoch)
+		won, err = r.V2.TryAcquireActiveRun(f.owner, fenceScope, run, target, nil, epoch)
 		return err
 	})
 	return won
@@ -239,7 +239,7 @@ func TestFenceHolderFailureBacksOff(t *testing.T) {
 		f, _ := fenceFx(t, db)
 		src := fenceBranch("src")
 		fenceForeground(f, src)
-		f.advance(domain.MediumChatIdleDelay + time.Minute) // the cursor is overdue: only backoff delays the pass
+		f.advance(domain.IdleDelay + time.Minute) // the cursor is overdue: only backoff delays the pass
 		for i := int64(1); i <= 3; i++ {
 			run := fenceRun("lib")
 			if !fenceAcquire(f, run, domain.ActiveTarget{Branch: src, ToSeq: 5}, 0) {
@@ -334,11 +334,12 @@ func TestFenceCommitCheckFollowsTheRunsSlot(t *testing.T) {
 			pol, err := f.svc.ResolvePathPolicy(f.ctx(), maintPolicyReq(f.owner, "", run))
 			must(t, "resolve policy", err)
 			published := false
-			if err := pol.CommitAround(f.ctx(), func() error { published = true; return nil }); !errors.Is(err, want) || published != (want == nil) {
+			ev := toolrt.WriteCommit{Space: toolrt.PathSpaceCloud, Target: domain.CloudRoot + "/" + domain.GlobalCardsPrefix + "a.md"}
+			if err := pol.CommitAround(f.ctx(), ev, func() error { published = true; return nil }); !errors.Is(err, want) || published != (want == nil) {
 				t.Fatalf("host commit of %s = %v (published %v), want %v", run, err, published, want)
 			}
 			must(t, "tx", f.db.InTx(f.ctx(), func(ctx context.Context, tx store.Tx) error {
-				if err := pol.CheckCommit(ctx, tx); !errors.Is(err, want) {
+				if err := pol.CheckCommit(ctx, tx, ev); !errors.Is(err, want) {
 					t.Fatalf("in-Tx commit check of %s = %v, want %v", run, err, want)
 				}
 				return nil

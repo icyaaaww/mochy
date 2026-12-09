@@ -4,30 +4,36 @@ import (
 	"fmt"
 
 	memorydomain "github.com/mochyai/mochy/internal/memory/domain"
+	"gopkg.in/yaml.v3"
 )
 
-// memoriesSection is the deploy config's memories block, the old one.
-// state_dir is still accepted: the old phase-2 workspace lived there, and
-// consolidation now works on the memory root without a local directory.
+// memoriesSection is the single deploy-config decoder for the memories block,
+// shared by deployFile (startup warnings) and loadMemory (runtime Config).
+// Deprecated fields (state_dir, disable_on_external_context, and the seven
+// retired pipeline tuning knobs) remain accepted so existing deploy configs
+// continue to load cleanly.
 type memoriesSection struct {
-	Enabled                        *bool   `yaml:"enabled"`
-	GenerateMemories               *bool   `yaml:"generate_memories"`
-	UseMemories                    *bool   `yaml:"use_memories"`
-	DedicatedTools                 *bool   `yaml:"dedicated_tools"`
-	VectorPreRecall                *bool   `yaml:"vector_pre_recall"`
-	MaxRolloutsPerStartup          *int    `yaml:"max_rollouts_per_startup"`
-	MaxRolloutAgeDays              *int    `yaml:"max_rollout_age_days"`
-	MinRolloutIdleHours            *int    `yaml:"min_rollout_idle_hours"`
-	MinRateLimitRemainingPercent   *int    `yaml:"min_rate_limit_remaining_percent"`
-	MaxRawMemoriesForConsolidation *int    `yaml:"max_raw_memories_for_consolidation"`
-	MaxUnusedDays                  *int    `yaml:"max_unused_days"`
-	ExtractModel                   *string `yaml:"extract_model"`
-	ConsolidationModel             *string `yaml:"consolidation_model"`
-	StateDir                       string  `yaml:"state_dir"`
+	Enabled            *bool   `yaml:"enabled"`
+	GenerateMemories   *bool   `yaml:"generate_memories"`
+	UseMemories        *bool   `yaml:"use_memories"`
+	MaxRolloutAgeDays  *int    `yaml:"max_rollout_age_days"`
+	ExtractModel       *string `yaml:"extract_model"`
+	ConsolidationModel *string `yaml:"consolidation_model"`
+
+	// Deprecated compatibility fields accepted without failing config load.
+	DisableOnExternalContext       yaml.Node `yaml:"disable_on_external_context"`
+	DedicatedTools                 *bool     `yaml:"dedicated_tools"`
+	VectorPreRecall                *bool     `yaml:"vector_pre_recall"`
+	MaxRolloutsPerStartup          *int      `yaml:"max_rollouts_per_startup"`
+	MinRolloutIdleHours            *int      `yaml:"min_rollout_idle_hours"`
+	MinRateLimitRemainingPercent   *int      `yaml:"min_rate_limit_remaining_percent"`
+	MaxRawMemoriesForConsolidation *int      `yaml:"max_raw_memories_for_consolidation"`
+	MaxUnusedDays                  *int      `yaml:"max_unused_days"`
+	StateDir                       string    `yaml:"state_dir"`
 }
 
 // loadMemory is the memories block of the deploy config at path over
-// upstream's defaults, with its bounds applied; no file is memory off.
+// the defaults, with its bounds applied; no file is memory off.
 func loadMemory(path string) (memorydomain.Config, error) {
 	cfg := memorydomain.DefaultConfig()
 	if path == "" {
@@ -43,14 +49,7 @@ func loadMemory(path string) (memorydomain.Config, error) {
 	set(&cfg.Enabled, m.Enabled)
 	set(&cfg.GenerateMemories, m.GenerateMemories)
 	set(&cfg.UseMemories, m.UseMemories)
-	set(&cfg.DedicatedTools, m.DedicatedTools)
-	set(&cfg.VectorPreRecall, m.VectorPreRecall)
-	set(&cfg.MaxRolloutsPerStartup, m.MaxRolloutsPerStartup)
 	set(&cfg.MaxRolloutAgeDays, m.MaxRolloutAgeDays)
-	set(&cfg.MinRolloutIdleHours, m.MinRolloutIdleHours)
-	set(&cfg.MinRateLimitRemainingPercent, m.MinRateLimitRemainingPercent)
-	set(&cfg.MaxRawMemoriesForConsolidation, m.MaxRawMemoriesForConsolidation)
-	set(&cfg.MaxUnusedDays, m.MaxUnusedDays)
 	set(&cfg.ExtractModel, m.ExtractModel)
 	set(&cfg.ConsolidationModel, m.ConsolidationModel)
 	cfg.Normalize()

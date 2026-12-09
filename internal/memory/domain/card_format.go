@@ -44,7 +44,7 @@ func renderCardFormat(full bool) string {
 	}
 	fmt.Fprintf(&b, "Required: id (unique), title, summary; card body goes below ---. "+
 		"Optional: dimensions (topic list, kind: %s, period: YYYY-MM), links (paths relative to memory root), "+
-		"supersedes (replaced card ids), origin (%s|%s; default %s), updated_at (RFC3339).\n",
+		"origin (%s|%s; default %s), updated_at (RFC3339).\n",
 		strings.Join(slices.Sorted(maps.Keys(validCardKinds)), "|"), OriginBackground, OriginExplicit, OriginBackground)
 	if full {
 		b.WriteString("sources: list of {tree_id, branch_id, from_seq, to_seq, at} as above; keep only the ~5 most recent entries and merge adjacent ranges.\n")
@@ -77,7 +77,6 @@ func exampleCard(full bool) Card {
 		c.Summary = "Primary editor is Neovim with Go and TypeScript LSP, and prefers Vim keybindings across all tools. Commits use Conventional Commits in English. Open for plugin list and terminal shortcuts when setting up a machine."
 		c.Dimensions = CardDimensions{Topic: []string{"tools"}, Kind: "preference", Period: "2026-12"}
 		c.Sources = []CardSource{{TreeID: "t-8c1d", BranchID: "b-42e7", FromSeq: 12, ToSeq: 18, At: "2026-12-04T09:28:00Z"}}
-		c.Supersedes = []string{"c-0a1b2c3d4e5f"}
 		c.Origin = OriginBackground
 		c.Body = "Uses lazy.nvim with gopls and vtsls; terminal emulator is Ghostty with Vim navigation in tmux and browser.\n\n## Setup details\n- Leader key: Space; format on save enabled for Go and TypeScript.\n- Conventional Commit types: feat, fix, perf, refactor, test, docs, chore."
 	}

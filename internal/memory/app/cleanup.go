@@ -31,6 +31,11 @@ func (s *Service) Refresh(ctx context.Context, in workapp.AttemptInput) workdoma
 	} else if err != nil {
 		return s.failed(ctx, err)
 	}
+	if err := s.ensureLegacyMigrated(ctx, t.Owner, t.ScopeID, t.Epoch); errors.Is(err, domain.ErrEpochMismatch) {
+		return succeededOutcome
+	} else if err != nil {
+		return s.failed(ctx, err)
+	}
 	skippedOwnerEdit, err := s.refreshSummaries(ctx, t.Owner, t.ScopeID, t.Epoch)
 	if errors.Is(err, domain.ErrEpochMismatch) {
 		return succeededOutcome
@@ -50,9 +55,9 @@ func (s *Service) Refresh(ctx context.Context, in workapp.AttemptInput) workdoma
 }
 
 // Cleanup deletes the ephemeral hidden maintenance branch after a librarian
-// run completes, settles any legacy global directory layout, enqueues
+// run completes, settles any legacy global directory layout, and enqueues
 // KindRefresh for succeeded runs (preserving rolling-upgrade handoff for N-1
-// in-flight cleanup items), and prunes old read dedup entries.
+// in-flight cleanup items).
 func (s *Service) Cleanup(ctx context.Context, in workapp.AttemptInput) workdomain.Outcome {
 	t, err := ParseTask(in.Payload)
 	if err != nil {
@@ -80,13 +85,6 @@ func (s *Service) Cleanup(ctx context.Context, in workapp.AttemptInput) workdoma
 		}); err != nil {
 			return s.failed(ctx, err)
 		}
-	}
-	cutoff := s.d.Clock.Now().Add(-30 * 24 * time.Hour)
-	if err := s.tx.do(ctx, func(r Repos) error {
-		_, err := r.V2.PruneReadDedup(t.Owner, t.ScopeID, cutoff)
-		return err
-	}); err != nil {
-		s.d.Log.WarnContext(ctx, "memory: prune read dedup", "owner", t.Owner, "err", err)
 	}
 	return succeededOutcome
 }
@@ -122,7 +120,7 @@ func (s *Service) DrainLegacy(ctx context.Context, in workapp.AttemptInput) work
 					return err
 				}
 			} else {
-				minDue, err = repos.V2.ScheduleBranchDue(t.Owner, t.ScopeID, t.Branch, now, t.Model)
+				minDue, err = repos.V2.ScheduleBranchDue(t.Owner, t.ScopeID, t.Branch, now)
 				if err != nil {
 					return err
 				}

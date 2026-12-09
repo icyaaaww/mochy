@@ -66,13 +66,13 @@ func (s *V2Store) GetState(o kernel.OwnerID, scopeID string) (domain.MemoryState
 		handedJSON    string
 		pendingJSON   string
 	)
-	err := s.q().QueryRow(`SELECT enabled_at, reset_epoch, active_run_id, active_branch, active_to_seq, last_tool_model,
+	err := s.q().QueryRow(`SELECT enabled_at, reset_epoch, active_run_id, active_branch, active_to_seq,
 	last_tokens_json, last_generated_summaries_json, handed_edits_json, pending_publish_json,
-	dispatch_deadline, backoff_until, fail_count, last_run_at
+	backoff_until, fail_count, last_run_at
 FROM memory_state WHERE owner = ? AND scope_id = ?`, string(o), sc).Scan(
-		&st.EnabledAt, &st.ResetEpoch, &activeRun, &activeBranch, &st.Active.ToSeq, &st.LastToolModel,
+		&st.EnabledAt, &st.ResetEpoch, &activeRun, &activeBranch, &st.Active.ToSeq,
 		&tokensJSON, &summariesJSON, &handedJSON, &pendingJSON,
-		&st.DispatchDeadline, &st.BackoffUntil, &st.FailCount, &st.LastRunAt,
+		&st.BackoffUntil, &st.FailCount, &st.LastRunAt,
 	)
 	if errors.Is(err, store.ErrNotFound) {
 		return st, false, nil
@@ -132,12 +132,11 @@ func (s *V2Store) EnsureEnabledAt(o kernel.OwnerID, scopeID string, at time.Time
 	return enabledAt, nil
 }
 
-// TryAcquireActiveRun atomically claims active_run_id = runID with target,
-// handed manual summary edits, and optional dispatch_deadline when no
-// librarian run is active and reset_epoch matches expectedEpoch. Returns
-// acquired=false without error when another run holds the slot or the epoch
-// moved.
-func (s *V2Store) TryAcquireActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, target domain.ActiveTarget, handed map[string]domain.HandedEdit, dispatchDeadline *time.Time, expectedEpoch int64) (bool, error) {
+// TryAcquireActiveRun atomically claims active_run_id = runID with target and
+// handed manual summary edits when no librarian run is active and reset_epoch
+// matches expectedEpoch. Returns acquired=false without error when another run
+// holds the slot or the epoch moved.
+func (s *V2Store) TryAcquireActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, target domain.ActiveTarget, handed map[string]domain.HandedEdit, expectedEpoch int64) (bool, error) {
 	if runID == "" {
 		return false, fmt.Errorf("memory: acquire active run: empty run id")
 	}
@@ -198,9 +197,9 @@ func (s *V2Store) TryAcquireActiveRun(o kernel.OwnerID, scopeID string, runID ke
 		handedJSON = string(b)
 	}
 	return s.affected("acquire active run", `UPDATE memory_state
-SET active_run_id = ?, active_branch = ?, active_to_seq = ?, handed_edits_json = ?, dispatch_deadline = ?
+SET active_run_id = ?, active_branch = ?, active_to_seq = ?, handed_edits_json = ?, dispatch_deadline = NULL
 WHERE owner = ? AND scope_id = ? AND active_run_id = '' AND reset_epoch = ?`,
-		string(runID), string(target.Branch), int64(target.ToSeq), handedJSON, dispatchDeadline, string(o), sc, expectedEpoch)
+		string(runID), string(target.Branch), int64(target.ToSeq), handedJSON, string(o), sc, expectedEpoch)
 }
 
 func appendUniqueRef(dst []string, ref string) []string {
@@ -291,19 +290,6 @@ SET active_run_id = '', active_branch = '', active_to_seq = 0,
 	handed_edits_json = ?, dispatch_deadline = NULL, last_run_at = ?
 WHERE owner = ? AND scope_id = ? AND active_run_id = ?`,
 		keepJSON, at, string(o), sc, string(runID))
-}
-
-// SetLastToolModel records the most recent successful text+tool-capable model
-// for consolidation fallback. Empty model names are ignored.
-func (s *V2Store) SetLastToolModel(o kernel.OwnerID, scopeID, model string) error {
-	if model == "" {
-		return nil
-	}
-	sc := domain.NormalizeScopeID(scopeID)
-	_, err := s.q().Exec(`INSERT INTO memory_state (owner, scope_id, last_tool_model) VALUES (?, ?, ?)
-ON CONFLICT (owner, scope_id) DO UPDATE SET last_tool_model = excluded.last_tool_model`,
-		string(o), sc, model)
-	return wrap("set last tool model", err)
 }
 
 // SaveSummaryBaselines updates last_tokens_json and last_generated_summaries_json
@@ -617,6 +603,54 @@ func (s *V2Store) Migrated(o kernel.OwnerID, scopeID, key string) (bool, error) 
 		return false, nil
 	}
 	return err == nil, wrap("read migrated", err)
+}
+
+// UnmarkMigrated deletes a migration marker key from memory_migrated.
+func (s *V2Store) UnmarkMigrated(o kernel.OwnerID, scopeID, key string) error {
+	_, err := s.q().Exec(`DELETE FROM memory_migrated WHERE owner = ? AND scope_id = ? AND source_key = ?`,
+		string(o), domain.NormalizeScopeID(scopeID), key)
+	return wrap("unmark migrated", err)
+}
+
+// ListOpenCursors returns every non-closed branch_id tracked in memory_cursors
+// for (owner, scope_id) in ascending branch_id order.
+func (s *V2Store) ListOpenCursors(o kernel.OwnerID, scopeID string) ([]kernel.BranchID, error) {
+	rows, err := s.q().Query(`SELECT branch_id FROM memory_cursors WHERE owner = ? AND scope_id = ? AND closed = ? ORDER BY branch_id ASC`,
+		string(o), domain.NormalizeScopeID(scopeID), false)
+	if err != nil {
+		return nil, wrap("list open cursors", err)
+	}
+	defer rows.Close()
+	var out []kernel.BranchID
+	for rows.Next() {
+		var b string
+		if err := rows.Scan(&b); err != nil {
+			return nil, wrap("scan open cursor", err)
+		}
+		out = append(out, kernel.BranchID(b))
+	}
+	return out, wrap("list open cursors", rows.Err())
+}
+
+// GetResetEpoch reads only memory_state.reset_epoch (0 when absent) without
+// loading or decoding JSON summary/edit columns.
+func (s *V2Store) GetResetEpoch(o kernel.OwnerID, scopeID string) (int64, error) {
+	return s.currentEpoch(o, domain.NormalizeScopeID(scopeID))
+}
+
+// GetLegacyLastToolModel reads the historical memory_state.last_tool_model
+// column once during upgrade seeding so desktop users without custom presets
+// retain their previously learned maintenance model.
+func (s *V2Store) GetLegacyLastToolModel(o kernel.OwnerID, scopeID string) (string, error) {
+	var model string
+	err := s.q().QueryRow(
+		`SELECT last_tool_model FROM memory_state WHERE owner = ? AND scope_id = ?`,
+		string(o), domain.NormalizeScopeID(scopeID),
+	).Scan(&model)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", nil
+	}
+	return model, wrap("read legacy last_tool_model", err)
 }
 
 func (s *V2Store) currentEpoch(o kernel.OwnerID, scopeID string) (int64, error) {

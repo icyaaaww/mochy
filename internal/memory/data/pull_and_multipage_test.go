@@ -48,7 +48,7 @@ func TestManualEditMultiPageSingleLineDeletionAndMidRunFailure(t *testing.T) {
 			}
 			rID := fenceRun("seed-big")
 			f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-				_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rID, domain.ActiveTarget{}, handed, nil, 0)
+				_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rID, domain.ActiveTarget{}, handed, 0)
 				return err
 			})
 			must(t, "seed big end", fenceEnd(f, fenceLibrarian(f, rID, true)))
@@ -73,7 +73,7 @@ func TestManualEditMultiPageSingleLineDeletionAndMidRunFailure(t *testing.T) {
 		}
 		r1 := fenceRun("del-p1")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, r1, domain.ActiveTarget{}, p1Handed, nil, 0)
+			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, r1, domain.ActiveTarget{}, p1Handed, 0)
 			return err
 		})
 		must(t, "page 1 end", fenceEnd(f, fenceLibrarian(f, r1, true)))
@@ -101,7 +101,7 @@ func TestManualEditMultiPageSingleLineDeletionAndMidRunFailure(t *testing.T) {
 		}
 		r2Fail := fenceRun("del-p2-fail")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, r2Fail, domain.ActiveTarget{}, p2Handed, nil, 0)
+			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, r2Fail, domain.ActiveTarget{}, p2Handed, 0)
 			return err
 		})
 		must(t, "page 2 fail end", fenceEnd(f, fenceLibrarian(f, r2Fail, false)))
@@ -120,7 +120,7 @@ func TestManualEditMultiPageSingleLineDeletionAndMidRunFailure(t *testing.T) {
 		}
 		r2OK := fenceRun("del-p2-ok")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, r2OK, domain.ActiveTarget{}, p2RetryHanded, nil, 0)
+			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, r2OK, domain.ActiveTarget{}, p2RetryHanded, 0)
 			return err
 		})
 		must(t, "page 2 ok end", fenceEnd(f, fenceLibrarian(f, r2OK, true)))
@@ -180,7 +180,7 @@ func TestManualEditOver256KiBObservedRefLosslessAndCleanup(t *testing.T) {
 			}
 			rID := fenceRun("huge-p")
 			f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-				_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rID, domain.ActiveTarget{}, handed, nil, 0)
+				_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rID, domain.ActiveTarget{}, handed, 0)
 				return err
 			})
 			must(t, "huge page end", fenceEnd(f, fenceLibrarian(f, rID, true)))
@@ -210,7 +210,7 @@ func TestManualEditOver256KiBObservedRefLosslessAndCleanup(t *testing.T) {
 		}
 		rFollow := fenceRun("huge-follow")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rFollow, domain.ActiveTarget{}, nextHanded, nil, 0)
+			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rFollow, domain.ActiveTarget{}, nextHanded, 0)
 			return err
 		})
 		must(t, "follow-up end", fenceEnd(f, fenceLibrarian(f, rFollow, true)))
@@ -246,7 +246,7 @@ func TestManualEditReEditMidDeliveryRecomputesFromZero(t *testing.T) {
 		_, h1 := editAbsorbWithHanded(f)
 		r1 := fenceRun("reedit-p1")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, r1, domain.ActiveTarget{}, h1, nil, 0)
+			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, r1, domain.ActiveTarget{}, h1, 0)
 			return err
 		})
 		editPutCards(f, domain.GlobalCardsPrefix, "draft-x")
@@ -278,7 +278,7 @@ func TestManualEditReEditMidDeliveryRecomputesFromZero(t *testing.T) {
 			}
 			r2 := fenceRun("reedit-p2")
 			f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-				_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, r2, domain.ActiveTarget{}, handed2, nil, 0)
+				_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, r2, domain.ActiveTarget{}, handed2, 0)
 				return err
 			})
 			must(t, "p2 end", fenceEnd(f, fenceLibrarian(f, r2, true)))
@@ -340,7 +340,7 @@ func TestPullRangeCapsAtMaxMaintainSeqSpanAndReschedules(t *testing.T) {
 			t.Fatalf("cursor after pass 1 = (%+v, found=%v), want UpTo=%d DueAt!=nil", cur1, found, wantEnd1)
 		}
 
-		// Pass 2 dispatches [202..211] with prior episode summary.
+		// Pass 2 dispatches [202..211] without retired prior episode summary.
 		l.advance(time.Second)
 		req2, ok := l.scheduleAndMaintain(br)
 		if !ok {
@@ -349,8 +349,8 @@ func TestPullRangeCapsAtMaxMaintainSeqSpanAndReschedules(t *testing.T) {
 		if st := l.state(); st.Active.ToSeq != head {
 			t.Fatalf("pass 2 Active.ToSeq = %d, want %d", st.Active.ToSeq, head)
 		}
-		if !strings.Contains(req2.prompt, "from_seq: 202, to_seq: 211") || !strings.Contains(req2.prompt, "Covered turns 2..201.") {
-			t.Fatalf("pass 2 prompt missing range [202..211] or prior episode:\n%s", req2.prompt)
+		if !strings.Contains(req2.prompt, "from_seq: 202, to_seq: 211") || strings.Contains(req2.prompt, "Prior Branch Episode Summary") {
+			t.Fatalf("pass 2 prompt unexpected:\n%s", req2.prompt)
 		}
 		l.releaseSlot(req2.run.ID)
 	})
@@ -461,7 +461,7 @@ func TestManualEditOver256KiBRealLocalAndCloudBackends(t *testing.T) {
 					}
 					rID := fenceRun("real-huge")
 					f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-						_, terr := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rID, domain.ActiveTarget{}, handed, nil, 0)
+						_, terr := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rID, domain.ActiveTarget{}, handed, 0)
 						return terr
 					})
 					must(t, "real-huge end", fenceEnd(f, fenceLibrarian(f, rID, true)))
@@ -534,7 +534,7 @@ func TestManualEditOver256KiBRealLocalAndCloudBackends(t *testing.T) {
 					}
 					rID := fenceRun("redeliver-work")
 					f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-						_, terr := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rID, domain.ActiveTarget{}, handed, nil, 0)
+						_, terr := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rID, domain.ActiveTarget{}, handed, 0)
 						return terr
 					})
 					must(t, "redeliver end", fenceEnd(f, fenceLibrarian(f, rID, true)))
@@ -584,7 +584,7 @@ func TestManualEditMidPaginationRevertProtectedAndReconciled(t *testing.T) {
 		_, h1 := editAbsorbWithHanded(f)
 		r1 := fenceRun("revert-p1")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, r1, domain.ActiveTarget{}, h1, nil, 0)
+			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, r1, domain.ActiveTarget{}, h1, 0)
 			return err
 		})
 		must(t, "p1 end", fenceEnd(f, fenceLibrarian(f, r1, true)))
@@ -611,7 +611,7 @@ func TestManualEditMidPaginationRevertProtectedAndReconciled(t *testing.T) {
 		// re-edit while DeliveredBytes==0) still retains bigEdit as revert base.
 		rFail := fenceRun("revert-fail")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rFail, domain.ActiveTarget{}, revHanded, nil, 0)
+			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rFail, domain.ActiveTarget{}, revHanded, 0)
 			return err
 		})
 		must(t, "failed revert end", fenceEnd(f, fenceLibrarian(f, rFail, false)))
@@ -637,7 +637,7 @@ func TestManualEditMidPaginationRevertProtectedAndReconciled(t *testing.T) {
 			}
 			rOK := fenceRun("revert-ok")
 			f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-				_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rOK, domain.ActiveTarget{}, handed, nil, 0)
+				_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rOK, domain.ActiveTarget{}, handed, 0)
 				return err
 			})
 			must(t, "revert page end", fenceEnd(f, fenceLibrarian(f, rOK, true)))
@@ -679,7 +679,7 @@ func TestManualEditEmptyBodyRevertPaginatesAndSurvivesFailure(t *testing.T) {
 			}
 			rID := fenceRun("seed-32k")
 			f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-				_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rID, domain.ActiveTarget{}, handed, nil, 0)
+				_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rID, domain.ActiveTarget{}, handed, 0)
 				return err
 			})
 			must(t, "seed-32k end", fenceEnd(f, fenceLibrarian(f, rID, true)))
@@ -693,7 +693,7 @@ func TestManualEditEmptyBodyRevertPaginatesAndSurvivesFailure(t *testing.T) {
 		_, delH1 := editAbsorbWithHanded(f)
 		rDel1 := fenceRun("del-empty-p1")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rDel1, domain.ActiveTarget{}, delH1, nil, 0)
+			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rDel1, domain.ActiveTarget{}, delH1, 0)
 			return err
 		})
 		must(t, "del p1 end", fenceEnd(f, fenceLibrarian(f, rDel1, true)))
@@ -712,7 +712,7 @@ func TestManualEditEmptyBodyRevertPaginatesAndSurvivesFailure(t *testing.T) {
 		// Page 1 of revert FAILS -> ReleaseActiveRun MUST preserve HasRevertBase=true!
 		rRevFail := fenceRun("rev-empty-fail")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rRevFail, domain.ActiveTarget{}, revHanded1, nil, 0)
+			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rRevFail, domain.ActiveTarget{}, revHanded1, 0)
 			return err
 		})
 		must(t, "rev p1 fail", fenceEnd(f, fenceLibrarian(f, rRevFail, false)))
@@ -730,7 +730,7 @@ func TestManualEditEmptyBodyRevertPaginatesAndSurvivesFailure(t *testing.T) {
 			pages++
 			rOK := fenceRun("rev-empty-ok")
 			f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-				_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rOK, domain.ActiveTarget{}, handed, nil, 0)
+				_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rOK, domain.ActiveTarget{}, handed, 0)
 				return err
 			})
 			must(t, "rev ok end", fenceEnd(f, fenceLibrarian(f, rOK, true)))

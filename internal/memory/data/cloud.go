@@ -46,13 +46,14 @@ func cloudErr(p string, err error) error {
 	return err
 }
 
-// List walks the root's directories, returning every file with its token.
-func (c Cloud) List(ctx context.Context, o kernel.OwnerID) (map[string]string, error) {
+// List walks the root's directories, returning every file with its token and
+// modification time.
+func (c Cloud) List(ctx context.Context, o kernel.OwnerID) (map[string]domain.ListedFile, error) {
 	root, err := filesdomain.ParseDir(domain.CloudRoot)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]string{}
+	out := map[string]domain.ListedFile{}
 	pending := []filesdomain.Path{root}
 	for len(pending) > 0 {
 		dir := pending[len(pending)-1]
@@ -66,7 +67,10 @@ func (c Cloud) List(ctx context.Context, o kernel.OwnerID) (map[string]string, e
 				return nil, err
 			}
 			for _, e := range l.Entries {
-				out[strings.TrimPrefix(e.Path.String(), domain.CloudRoot+"/")] = string(e.Token)
+				out[strings.TrimPrefix(e.Path.String(), domain.CloudRoot+"/")] = domain.ListedFile{
+					Token:   string(e.Token),
+					ModTime: e.Modified,
+				}
 			}
 			pending = append(pending, l.Dirs...)
 			if cursor = l.Next; cursor == "" {

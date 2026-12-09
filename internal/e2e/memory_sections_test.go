@@ -66,6 +66,19 @@ func branchEpochs(c *client, branch string) []epochOnBranch {
 	return out
 }
 
+// isolateMemoryMaintenance routes background librarian runs to a dedicated
+// held fakeoai upstream so tests asserting foreground L0 memory snapshots and
+// directory migration never race with background extraction on the foreground
+// upstream script or summary rewrites.
+func isolateMemoryMaintenance(t *testing.T, d *proc) {
+	t.Helper()
+	hold := fakeoai.NewGate()
+	t.Cleanup(hold.Release)
+	memUp := fakeoai.New(t, fakeoai.Reply{Content: []string{"ok"}, Hold: hold})
+	memModel := configureModel(d.client, memUp, "mem-maintenance")
+	d.call(http.MethodPut, "/api/memory/settings", map[string]any{"enabled": true, "model": memModel}, http.StatusOK, nil)
+}
+
 // A preset's memory sections load when its conversation opens; another
 // preset with other sections on the same branch opens a new epoch for
 // them; a chat run of the branch, by override or by a chat preset, sends
@@ -87,7 +100,7 @@ func TestPresetMemorySectionsOverHTTP(t *testing.T) {
 	up := fakeoai.New(t, fakeoai.Text("work ready"), fakeoai.Text("home ready"),
 		fakeoai.Text("chat by override"), fakeoai.Text("chat by preset"))
 	d := startDesktop(t, filepath.Join(t.TempDir(), "state"))
-	d.call(http.MethodPut, "/api/v1/preferences", map[string]any{"memory_enabled": true}, http.StatusOK, nil)
+	isolateMemoryMaintenance(t, d)
 	memDir := filepath.Join(home, ".agents", "memories")
 	writeMemoryFile(t, memDir, "global/summary.md", "- "+globalFact+"\n")
 	writeMemoryFile(t, memDir, "sections/work/summary.md", "# Work\n- "+workFact+"\n")
@@ -216,7 +229,7 @@ func TestLegacyGlobalDirectoryMovesOverHTTP(t *testing.T) {
 
 	up := fakeoai.New(t, fakeoai.Text("first done"), fakeoai.Text("second done"))
 	d := startDesktop(t, filepath.Join(t.TempDir(), "state"))
-	d.call(http.MethodPut, "/api/v1/preferences", map[string]any{"memory_enabled": true}, http.StatusOK, nil)
+	isolateMemoryMaintenance(t, d)
 	modelID := configureModel(d.client, up, "legacy-global")
 	var preset struct {
 		ID string `json:"id"`

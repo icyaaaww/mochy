@@ -16,7 +16,6 @@ import (
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdata "github.com/mochyai/mochy/internal/conversation/data"
-	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	environmentdata "github.com/mochyai/mochy/internal/environment/data"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdata "github.com/mochyai/mochy/internal/execution/data"
@@ -33,6 +32,7 @@ import (
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/query"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 	"github.com/mochyai/mochy/internal/toolrt"
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
@@ -130,7 +130,7 @@ func newLibFx(t *testing.T, db store.DB) *libFx {
 		d.Admission = adm
 		d.Runs = runs
 		return d
-	})
+	}, func(c *domain.Config) { c.ConsolidationModel = "test-model" })
 	must(t, "register run.attempt", f.reg.Register(workapp.KindReg{
 		Name: runapp.KindAttempt,
 		Handler: workapp.HandlerFunc(func(context.Context, workapp.AttemptInput) workdomain.Outcome {
@@ -276,7 +276,7 @@ func (l *libFx) pullRangeJSON(br kernel.BranchID, from, to kernel.Seq, includeOu
 
 func (l *libFx) readLibrarianPrompt(br kernel.BranchID) string {
 	l.t.Helper()
-	sl, err := l.cs.ReadPhysicalRange(l.ctx(), l.owner, br, 2, 10)
+	sl, err := l.conv.ReadPhysicalRange(l.ctx(), l.owner, br, 2, 10)
 	must(l.t, "read librarian prompt", err)
 	for _, e := range sl.Entries {
 		if n, ok := e.Entry.(wire.Node); ok && n.Role == wire.RoleUser {
@@ -297,7 +297,7 @@ func (l *libFx) scheduleAndMaintain(br kernel.BranchID) (admittedLibReq, bool) {
 	l.t.Helper()
 	l.advance(time.Second)
 	l.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-		_, err := r.V2.ScheduleBranchDue(l.owner, domain.DefaultScopeID, br, l.clock.Now(), "test-model")
+		_, err := r.V2.ScheduleBranchDue(l.owner, domain.DefaultScopeID, br, l.clock.Now())
 		return err
 	})
 	payload, err := json.Marshal(app.Task{Owner: l.owner, ScopeID: domain.DefaultScopeID, Epoch: l.state().ResetEpoch})
@@ -640,14 +640,14 @@ func TestLibrarianOverlapAnchorCrossBoundaryAskAndEpisodeGuard(t *testing.T) {
 			_, err := r.V2.AdvanceCursor(l.owner, domain.DefaultScopeID, br, cursorSeq, nil, overlapEpoch)
 			return err
 		})
-		// Seed a STALE episode (CoveredUpToSeq = 80 > cursorSeq) to verify reset guard rejects it.
-		must(t, "upsert stale episode", l.db.InTx(l.ctx(), func(ctx context.Context, tx store.Tx) error {
-			return l.cs.UpsertEpisodeIn(ctx, tx, convdomain.BranchEpisode{
-				BranchID:       br,
-				CoveredUpToSeq: 80,
-				SummaryText:    "STALE_POST_RESET_EPISODE",
-				UpdatedAt:      l.clock.Now(),
-			})
+		// Seed a legacy branch_episodes row to verify Maintain ignores retired
+		// branch_episodes completely.
+		must(t, "seed legacy episode", l.db.InTx(l.ctx(), func(_ context.Context, tx store.Tx) error {
+			_, err := query.Of(tx).Exec(
+				`INSERT INTO branch_episodes (branch_id, covered_up_to_seq, summary_text, updated_at) VALUES (?, ?, ?, ?)`,
+				br, 80, "LEGACY_EPISODE_IGNORED", l.clock.Now(),
+			)
+			return err
 		}))
 
 		req, ok := l.scheduleAndMaintain(br)
@@ -667,32 +667,8 @@ func TestLibrarianOverlapAnchorCrossBoundaryAskAndEpisodeGuard(t *testing.T) {
 		if !strings.Contains(pulled, "Which editor do you prefer?") || !strings.Contains(pulled, "Neovim") {
 			t.Fatalf("cross-boundary AskUserQuestion pairing missing in ReadSession:\n%s", pulled)
 		}
-		// Stale episode (CoveredUpToSeq=80 > cursor) must be rejected from maintenance prompt.
-		if strings.Contains(req.prompt, "STALE_POST_RESET_EPISODE") {
-			t.Fatalf("stale post-reset episode leaked into prompt:\n%s", req.prompt)
-		}
-
-		// Inherited episode (CoveredUpToSeq == 0 <= cursor) IS accepted.
-		bInh, _ := l.seedBranch("inherited-ep", []wire.Entry{uNode("hello"), aNode("world")})
-		must(t, "upsert inherited episode", l.db.InTx(l.ctx(), func(ctx context.Context, tx store.Tx) error {
-			return l.cs.UpsertEpisodeIn(ctx, tx, convdomain.BranchEpisode{
-				BranchID:       bInh,
-				CoveredUpToSeq: 0,
-				SummaryText:    "INHERITED_EPISODE_OK",
-				UpdatedAt:      l.clock.Now(),
-			})
-		}))
-		l.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.MarkCursorClosed(l.owner, domain.DefaultScopeID, br)
-			return err
-		})
-		reqInh, ok := l.scheduleAndMaintain(bInh)
-		if !ok {
-			t.Fatal("expected librarian run for inherited-ep branch")
-		}
-		l.releaseSlot(reqInh.run.ID)
-		if !strings.Contains(reqInh.prompt, "INHERITED_EPISODE_OK") {
-			t.Fatalf("inherited episode (CoveredUpToSeq=0) missing from prompt:\n%s", reqInh.prompt)
+		if strings.Contains(req.prompt, "LEGACY_EPISODE_IGNORED") || strings.Contains(req.prompt, "Prior Branch Episode Summary") {
+			t.Fatalf("retired branch_episodes leaked into prompt:\n%s", req.prompt)
 		}
 	})
 }
@@ -746,11 +722,11 @@ func TestLibrarianMaintainDispatchPayloadAndSettle(t *testing.T) {
 
 		// 1. Foreground RunEnded + PostRun: external sources must NOT block memory.
 		must(t, "fg run ended", fenceEnd(l.fx, rundomain.RunEnded{
-			Run: fgRun, Owner: l.owner, Branch: br, Kind: rundomain.KindUser, Model: "gpt-test", Succeeded: true,
+			Run: fgRun, Owner: l.owner, Branch: br, Kind: rundomain.KindUser, Succeeded: true,
 		}))
 		postOut := settlePostRun(l.fx, app.Task{
 			Owner: l.owner, ScopeID: domain.DefaultScopeID, Epoch: l.state().ResetEpoch,
-			Branch: br, Run: fgRun, Model: "gpt-test", Succeeded: true,
+			Branch: br, Run: fgRun, Succeeded: true,
 		})
 		if postOut.Kind != workdomain.OutcomeSucceeded {
 			t.Fatalf("PostRun outcome = %+v", postOut)
@@ -760,7 +736,7 @@ func TestLibrarianMaintainDispatchPayloadAndSettle(t *testing.T) {
 		}
 
 		// 2. Advance clock past idle delay and run Maintain -> parse admitted librarian request.
-		l.advance(domain.ShortChatIdleDelay + time.Second)
+		l.advance(domain.IdleDelay + time.Second)
 		out, ran := l.run(app.KindMaintain)
 		if !ran || out.Kind != workdomain.OutcomeSucceeded {
 			t.Fatalf("Maintain = (%+v, ran=%v), want succeeded", out, ran)
@@ -851,10 +827,12 @@ func TestLibrarianMaintainDispatchPayloadAndSettle(t *testing.T) {
 		if st := l.state(); st.ActiveRunID != "" {
 			t.Fatalf("maintenance slot still held by %q", st.ActiveRunID)
 		}
-		ep, found, err := l.cs.GetEpisode(l.ctx(), br)
-		must(t, "get episode", err)
-		if !found || ep.CoveredUpToSeq != head || !strings.Contains(ep.SummaryText, "Go backend preference") {
-			t.Fatalf("episode = (%+v, found=%v), want covered=%d with summary", ep, found, head)
+		var epCount int
+		must(t, "check no episode written", l.db.Read(l.ctx(), func(_ context.Context, sn store.Snapshot) error {
+			return query.Of(sn).QueryRow(`SELECT COUNT(*) FROM branch_episodes WHERE branch_id = ?`, br).Scan(&epCount)
+		}))
+		if epCount != 0 {
+			t.Fatalf("branch_episodes count = %d, want 0 (episode writes retired)", epCount)
 		}
 		sum, ok := l.file(domain.GlobalSummaryRelPath)
 		if !ok || !strings.Contains(sum, domain.GlobalCardsPrefix+"go-pref.md") {
@@ -1124,22 +1102,21 @@ func TestControlOnlySettlePreservesConcurrentNewMessage(t *testing.T) {
 		// Arm the one-shot hook to fire right after buildSandwichSlice's Conv.View
 		// read returns (having seen only control delta up to ctrlHead) and before
 		// Maintain's control-only AdvanceCursor commits.
-		// Maintain's DB.Read order: 1) foregroundBusy, 2) closeIfLegacyDisabled,
-		// 3) buildSandwichSlice.
+		// Maintain's DB.Read order: 1) foregroundBusy, 2) planPullRange.
 		var readCount atomic.Int32
 		hook = nil
 		wrapped.afterRead = func() {
 			if !armed.Load() {
 				return
 			}
-			if readCount.Add(1) == 3 && fired.CompareAndSwap(false, true) {
+			if readCount.Add(1) == 2 && fired.CompareAndSwap(false, true) {
 				l.appendToBranch(br, ctrlHead, []wire.Entry{uNode("concurrent user message during control settle")})
 			}
 		}
 
 		l.advance(time.Second)
 		l.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.ScheduleBranchDue(l.owner, domain.DefaultScopeID, br, l.clock.Now(), "test-model")
+			_, err := r.V2.ScheduleBranchDue(l.owner, domain.DefaultScopeID, br, l.clock.Now())
 			return err
 		})
 		payload, err := json.Marshal(app.Task{Owner: l.owner, ScopeID: domain.DefaultScopeID, Epoch: l.state().ResetEpoch})

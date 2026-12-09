@@ -21,6 +21,13 @@ type handle struct {
 
 var errHandle = errors.New("machine: malformed world handle")
 
+// LocalWorldKeyPrefix is the trusted WorldKey prefix for every world served by
+// (owner, machine) on this provider. Callers matching local-host worlds share
+// this constructor with handle.ref() so path-escaping stays single-owner.
+func LocalWorldKeyPrefix(owner kernel.OwnerID, machine kernel.MachineID) string {
+	return ProviderID + ":" + url.PathEscape(string(owner)) + "/" + url.PathEscape(string(machine)) + "/"
+}
+
 func (h handle) ref() execenv.Ref {
 	parts := []string{string(h.Owner), string(h.Machine), h.Key, h.Inc}
 	for i, p := range parts {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
+	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	"github.com/mochyai/mochy/internal/execenv"
 	hostdomain "github.com/mochyai/mochy/internal/host/domain"
 	memoryapp "github.com/mochyai/mochy/internal/memory/app"
@@ -44,8 +45,6 @@ func (s *stack) buildMemory(plan hostdomain.DeploymentPlan, cfg memorydomain.Con
 	} else {
 		memRoot = s.memoryCloud()
 	}
-	// Vector pre-recall is intentionally deferred (TODO on memory/domain.VectorIndex).
-	var vectors memorydomain.VectorIndex = memorydomain.NoopVectorIndex{}
 	sessionReads := runapp.SessionReads{
 		DB:           s.DB,
 		Exec:         s.Exec,
@@ -54,20 +53,21 @@ func (s *stack) buildMemory(plan hostdomain.DeploymentPlan, cfg memorydomain.Con
 		Conversation: s.Conv,
 	}
 	s.Memory = memoryapp.New(cfg, memoryapp.Deps{
-		DB:           s.DB,
-		Bind:         memorydata.Binder(s.DB),
-		BindRead:     memorydata.ReadBinder(s.DB),
-		Work:         s.Queue,
-		Cloud:        memRoot,
-		LocalWorld:   localWorld,
-		Vectors:      vectors,
-		Conv:         s.Conv,
-		Models:       s.Model.Models,
-		Runs:         s.Runs,
-		Sessions:     &sessionReads,
-		Exec:         s.Exec,
-		DeleteBranch: &s.deleteBranch.Tx,
-		Clock:        s.Clock,
+		DB:            s.DB,
+		Bind:          memorydata.Binder(s.DB),
+		BindRead:      memorydata.ReadBinder(s.DB),
+		Work:          s.Queue,
+		Cloud:         memRoot,
+		LocalWorld:    localWorld,
+		Conv:          s.Conv,
+		Agents:        agentapp.NewListAgents(s.Agents),
+		Models:        s.Model.Models,
+		ModelDefaults: s.Model.Defaults,
+		Runs:          s.Runs,
+		Sessions:      &sessionReads,
+		Exec:          s.Exec,
+		DeleteBranch:  &s.deleteBranch.Tx,
+		Clock:         s.Clock,
 	})
 	for kind, h := range memoryworker.Terminal(s.Memory) {
 		terminal[kind] = h

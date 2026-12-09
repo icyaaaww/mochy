@@ -128,14 +128,6 @@ func receiptShow(r domain.ImportReceipt) string {
 		r.Key.Source(), r.Key.Key(), r.Key.ContentHash(), r.Owner, r.Tree, r.Branch, r.Nos)
 }
 
-func recentShow(as []domain.BranchActivity) string {
-	var b strings.Builder
-	for _, a := range as { // the fake has no clock; only the branches and order are compared
-		fmt.Fprintf(&b, "%s@%s ", a.Branch, convTS(a.At))
-	}
-	return b.String()
-}
-
 // convOp is one step of the oracle's script, run on a store's Repos in its
 // own Tx. It returns what it saw; the facts published in the step are
 // compared by the caller.
@@ -359,14 +351,9 @@ func convScript(seed uint64, n int) []convOp {
 				ops = append(ops, func(ctx context.Context, r app.Repos) (string, error) {
 					return "treemark", r.Trees().MarkDeleted(ctx, tr, convAt)
 				})
-			} else if rng.IntN(2) == 0 {
-				ops = append(ops, func(ctx context.Context, r app.Repos) (string, error) {
-					return "branchmark", r.Branches().MarkDeleted(ctx, b, 0, convAt)
-				})
 			} else {
 				ops = append(ops, func(ctx context.Context, r app.Repos) (string, error) {
-					as, err := r.Trees().Recent(ctx, "alice", "", convAt.Add(-24*time.Hour), convAt.AddDate(100, 0, 0), 10)
-					return "recent " + recentShow(as), err
+					return "branchmark", r.Branches().MarkDeleted(ctx, b, 0, convAt)
 				})
 			}
 		}

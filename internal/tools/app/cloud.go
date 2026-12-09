@@ -14,6 +14,7 @@ import (
 	filesapp "github.com/mochyai/mochy/internal/files/app"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/domain"
@@ -25,8 +26,10 @@ type Space interface {
 	Walk(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path, fn func(filesdomain.EntryView) error) error
 	Read(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path, offset, length int64) (filesdomain.EntryView, io.ReadCloser, error)
 	Stat(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path) (filesdomain.EntryView, error)
-	Put(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path, data []byte, mediaType string) (filesdomain.EntryView, error)
-	Delete(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path) error
+	Put(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path, data []byte, mediaType string,
+		check ...func(context.Context, store.Tx) error) (filesdomain.EntryView, error)
+	Delete(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path,
+		check ...func(context.Context, store.Tx) error) error
 	URL(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path) (filesapp.Signed, filesdomain.EntryView, error)
 }
 
@@ -318,7 +321,8 @@ func deleteObject(d CloudDeps) fn {
 			if err := sc.PathPolicy.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, p.String()); err != nil {
 				return "", err
 			}
-			if err := d.Space.Delete(ctx, sc.Owner, p); err != nil {
+			check := sc.PathPolicy.CheckCommitFunc(toolrt.WriteCommit{Space: toolrt.PathSpaceCloud, Target: p.String()})
+			if err := d.Space.Delete(ctx, sc.Owner, p, check); err != nil {
 				return "", fmt.Errorf("delete object: %w", err)
 			}
 			return `{"success":true}`, nil

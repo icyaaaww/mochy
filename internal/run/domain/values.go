@@ -165,15 +165,13 @@ func IsBudgetExhausted(o execdomain.Outcome) bool {
 
 // RunEnded is what run's "run ended" registration point hands on: the
 // identities a context above run needs, the run's kind, whether it completed
-// successfully, its derived generic properties (Hidden, Source), whether the
-// frozen config snapshot failed to decode (ConfigUnreadable), and the model
-// its config ran, empty when the config does not decode.
+// successfully, its derived generic properties (Hidden, Source), and whether
+// the frozen config snapshot failed to decode (ConfigUnreadable).
 type RunEnded struct {
 	Run              kernel.RunID
 	Owner            kernel.OwnerID
 	Branch           kernel.BranchID
 	Kind             RunKind
-	Model            string
 	Succeeded        bool
 	Hidden           bool
 	Source           agentdomain.PresetRef

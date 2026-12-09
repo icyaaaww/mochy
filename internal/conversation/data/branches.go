@@ -126,11 +126,6 @@ func (r branches) Genesis(_ context.Context, row domain.BranchRow, e wire.Entry,
 	if err != nil {
 		return false, err
 	}
-	if row.Parent != "" && row.ForkAt.Branch != "" && row.ForkAt.Seq > 1 {
-		if err := inheritBranchEpisode(tx, row.Branch, row.ForkAt.Branch, row.ForkAt.Seq); err != nil {
-			return false, err
-		}
-	}
 	return false, nil
 }
 

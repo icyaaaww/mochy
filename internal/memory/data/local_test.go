@@ -67,8 +67,8 @@ func TestLocalStorageContract(t *testing.T) {
 		t.Fatalf("Read = (%q, %q, %v)", body, tok1, err)
 	}
 	listed, err = local.List(ctx, owner)
-	if err != nil || listed[domain.SummaryFile] != tok1 {
-		t.Fatalf("List token = %q (all=%v, err=%v), want %q", listed[domain.SummaryFile], listed, err, tok1)
+	if err != nil || listed[domain.SummaryFile].Token != tok1 || listed[domain.SummaryFile].ModTime.IsZero() {
+		t.Fatalf("List entry = %+v (all=%v, err=%v), want token %q with non-zero ModTime", listed[domain.SummaryFile], listed, err, tok1)
 	}
 	if err := local.Write(ctx, owner, domain.SummaryFile, []byte("dup"), ""); !errors.Is(err, app.ErrConflict) {
 		t.Fatalf("duplicate create = %v, want ErrConflict", err)
@@ -128,7 +128,7 @@ func TestLocalStorageContract(t *testing.T) {
 		must(t, "write backslash dir file", os.WriteFile(filepath.Join(rootDir, `odd\dir`, "a.md"), []byte("x"), 0o600))
 	}
 	listed, err = local.List(ctx, owner)
-	if err != nil || len(listed) != 1 || listed[domain.SummaryFile] != tok2 {
+	if err != nil || len(listed) != 1 || listed[domain.SummaryFile].Token != tok2 {
 		t.Fatalf("List leaked hidden or backslash entries: %v, err=%v", listed, err)
 	}
 	for _, hidden := range []string{".git/HEAD", ".DS_Store", "sub/.hidden.md"} {

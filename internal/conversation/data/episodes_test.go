@@ -6,24 +6,24 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mochyai/mochy/internal/conversation/app"
 	conversationdata "github.com/mochyai/mochy/internal/conversation/data"
 	"github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/query"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 )
 
 func TestBranchEpisodesAndPhysicalRange(t *testing.T) {
 	matrix.Run(t, []store.Migrations{conversationdata.Migrations()}, func(t *testing.T, db store.DB) {
-		t.Run("UpsertMonotonicAndDeletedRefused", func(t *testing.T) {
-			testEpisodeUpsertAndDeleteCascade(t, newFixture(db, "ep-upsert"))
+		t.Run("DeleteCascadeDropsLegacyEpisodes", func(t *testing.T) {
+			testEpisodeDeleteCascade(t, newFixture(db, "ep-del"))
 		})
-		t.Run("ForkInheritanceUpToForkPoint", func(t *testing.T) {
-			testEpisodeForkInheritance(t, newFixture(db, "ep-fork"))
+		t.Run("ForkDoesNotInheritLegacyEpisode", func(t *testing.T) {
+			testForkDoesNotInheritEpisode(t, newFixture(db, "ep-fork"))
 		})
-		t.Run("PurgeDropsEpisodes", func(t *testing.T) {
+		t.Run("PurgeDropsLegacyEpisodes", func(t *testing.T) {
 			testEpisodePurgeCascade(t, newFixture(db, "ep-purge"))
 		})
 		t.Run("PhysicalRangeSlice", func(t *testing.T) {
@@ -32,15 +32,31 @@ func TestBranchEpisodesAndPhysicalRange(t *testing.T) {
 	})
 }
 
-func upsertEpisode(t *testing.T, f *fixture, ep domain.BranchEpisode) error {
+func seedEpisodeRow(t *testing.T, f *fixture, branch kernel.BranchID, seq kernel.Seq, text string, at time.Time) {
 	t.Helper()
-	return f.db.InTx(t.Context(), func(_ context.Context, tx store.Tx) error {
-		return f.st.UpsertEpisodeTx(tx, ep)
-	})
+	if err := f.db.InTx(t.Context(), func(_ context.Context, tx store.Tx) error {
+		_, err := query.Of(tx).Exec(
+			`INSERT INTO branch_episodes (branch_id, covered_up_to_seq, summary_text, updated_at) VALUES (?, ?, ?, ?)`,
+			branch, seq, text, at,
+		)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
-func testEpisodeUpsertAndDeleteCascade(t *testing.T, f *fixture) {
-	ctx := t.Context()
+func episodeRowExists(t *testing.T, f *fixture, branch kernel.BranchID) bool {
+	t.Helper()
+	var count int
+	if err := f.db.Read(t.Context(), func(_ context.Context, sn store.Snapshot) error {
+		return query.Of(sn).QueryRow(`SELECT COUNT(*) FROM branch_episodes WHERE branch_id = ?`, branch).Scan(&count)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return count > 0
+}
+
+func testEpisodeDeleteCascade(t *testing.T, f *fixture) {
 	tree, root, sibling := f.tree("t"), f.branch("root"), f.branch("sib")
 	f.openRoot(t, tree, root)
 	l := f.acquire(t, root)
@@ -57,127 +73,34 @@ func testEpisodeUpsertAndDeleteCascade(t *testing.T, f *fixture) {
 	f.release(t, ls)
 
 	at1 := t0.Add(time.Minute)
-	at2 := t0.Add(2 * time.Minute)
-	if err := upsertEpisode(t, f, domain.BranchEpisode{
-		BranchID: root, CoveredUpToSeq: 3, SummaryText: "summary v1", UpdatedAt: at1,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := upsertEpisode(t, f, domain.BranchEpisode{
-		BranchID: sibling, CoveredUpToSeq: 1, SummaryText: "sibling summary", UpdatedAt: at1,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	seedEpisodeRow(t, f, root, 3, "summary v1", at1)
+	seedEpisodeRow(t, f, sibling, 1, "sibling summary", at1)
 
-	// Stale lower covered_up_to_seq must not overwrite newer summary.
-	if err := upsertEpisode(t, f, domain.BranchEpisode{
-		BranchID: root, CoveredUpToSeq: 2, SummaryText: "stale", UpdatedAt: at2,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	got, found, err := f.st.GetEpisode(ctx, root)
-	if err != nil || !found || got.CoveredUpToSeq != 3 || got.SummaryText != "summary v1" {
-		t.Fatalf("after stale upsert = %+v, found=%v, err=%v", got, found, err)
-	}
-
-	// Same or higher covered_up_to_seq updates cleanly.
-	if err := upsertEpisode(t, f, domain.BranchEpisode{
-		BranchID: root, CoveredUpToSeq: 3, SummaryText: "summary v2", UpdatedAt: at2,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	got, found, err = f.st.GetEpisode(ctx, root)
-	if err != nil || !found || got.SummaryText != "summary v2" || !got.UpdatedAt.Equal(at2) {
-		t.Fatalf("after update = %+v, found=%v, err=%v", got, found, err)
-	}
-
-	// Soft-deleting root cascades immediately to root's branch_episodes, leaving sibling intact.
+	// Soft-deleting root cascades immediately to root's legacy branch_episodes row, leaving sibling intact.
 	f.deleteBranch(t, root)
-	if _, found, err := f.st.GetEpisode(ctx, root); err != nil || found {
-		t.Fatalf("deleted branch episode still present: found=%v err=%v", found, err)
+	if episodeRowExists(t, f, root) {
+		t.Fatal("deleted branch episode row still present")
 	}
-	if sib, found, err := f.st.GetEpisode(ctx, sibling); err != nil || !found || sib.SummaryText != "sibling summary" {
-		t.Fatalf("sibling episode affected by root delete: %+v found=%v err=%v", sib, found, err)
-	}
-
-	// Upserting an episode onto a deleted or unknown branch returns ErrBranchDeleted.
-	if err := upsertEpisode(t, f, domain.BranchEpisode{
-		BranchID: root, CoveredUpToSeq: 4, SummaryText: "resurrect", UpdatedAt: at2,
-	}); !errors.Is(err, domain.ErrBranchDeleted) {
-		t.Fatalf("upsert on deleted branch err = %v, want ErrBranchDeleted", err)
-	}
-	if err := upsertEpisode(t, f, domain.BranchEpisode{
-		BranchID: f.branch("missing"), CoveredUpToSeq: 2, SummaryText: "missing", UpdatedAt: at2,
-	}); !errors.Is(err, domain.ErrBranchDeleted) {
-		t.Fatalf("upsert on missing branch err = %v, want ErrBranchDeleted", err)
+	if !episodeRowExists(t, f, sibling) {
+		t.Fatal("sibling episode row affected by root delete")
 	}
 }
 
-func testEpisodeForkInheritance(t *testing.T, f *fixture) {
-	ctx := t.Context()
+func testForkDoesNotInheritEpisode(t *testing.T, f *fixture) {
 	tree, root := f.tree("t"), f.branch("root")
 	f.openRoot(t, tree, root)
 	l := f.acquire(t, root)
-	// Seqs: 1=genesis, 2=u1, 3=u2, 4=u3, 5=u4.
-	u1, u2, u3, u4 := f.node("u1"), f.node("u2"), f.node("u3"), f.node("u4")
-	if _, err := f.append(root, 1, &l, user(u1, "m1"), user(u2, "m2"), user(u3, "m3"), user(u4, "m4")); err != nil {
+	u1, u2, u3 := f.node("u1"), f.node("u2"), f.node("u3")
+	if _, err := f.append(root, 1, &l, user(u1, "m1"), user(u2, "m2"), user(u3, "m3")); err != nil {
 		t.Fatal(err)
 	}
 	f.release(t, l)
+	seedEpisodeRow(t, f, root, 3, "legacy summary", t0.Add(time.Minute))
 
-	// Parent episode covers up through seq 3 (u2).
-	epAt := t0.Add(time.Minute)
-	if err := upsertEpisode(t, f, domain.BranchEpisode{
-		BranchID: root, CoveredUpToSeq: 3, SummaryText: "covered u1 and u2", UpdatedAt: epAt,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Child A forks at u3 (seq 4 >= 3): inherits summary with CoveredUpToSeq=0.
-	childA := f.branch("childA")
-	f.fork(t, root, u3, childA)
-	epA, found, err := f.st.GetEpisode(ctx, childA)
-	if err != nil || !found {
-		t.Fatalf("childA episode = %+v, found=%v, err=%v", epA, found, err)
-	}
-	if epA.CoveredUpToSeq != 0 || epA.SummaryText != "covered u1 and u2" || !epA.UpdatedAt.Equal(epAt) {
-		t.Fatalf("unexpected childA inherited episode: %+v", epA)
-	}
-
-	// Child B forks at u1 (seq 2 < 3): must NOT inherit because parent summary covers seq 3 (post-fork).
-	childB := f.branch("childB")
-	f.fork(t, root, u1, childB)
-	if epB, found, err := f.st.GetEpisode(ctx, childB); err != nil || found {
-		t.Fatalf("childB leaked post-fork episode: %+v found=%v err=%v", epB, found, err)
-	}
-
-	// Child C forks from root genesis (FromRoot): must NOT inherit.
-	childC := f.branch("childC")
-	if err := f.db.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-		_, _, err := app.NewForkBranch().Do(ctx, f.st.Bind(tx, f.rec), app.ForkInput{
-			Owner: "owner", Parent: root, FromRoot: true, Kind: wire.BranchUser, Child: childC, Time: t0,
-		})
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if epC, found, err := f.st.GetEpisode(ctx, childC); err != nil || found {
-		t.Fatalf("root-edit fork leaked episode: %+v found=%v err=%v", epC, found, err)
-	}
-
-	// Grandchild D forks childA at childA's first message (seq 2) while childA still has CoveredUpToSeq=0:
-	// inherits childA's ancestor summary with CoveredUpToSeq=0.
-	lA := f.acquire(t, childA)
-	a1 := f.node("a1")
-	if _, err := f.append(childA, 1, &lA, user(a1, "child-msg")); err != nil {
-		t.Fatal(err)
-	}
-	f.release(t, lA)
-	grandD := f.branch("grandD")
-	f.fork(t, childA, a1, grandD)
-	epD, found, err := f.st.GetEpisode(ctx, grandD)
-	if err != nil || !found || epD.CoveredUpToSeq != 0 || epD.SummaryText != "covered u1 and u2" {
-		t.Fatalf("grandD inherited episode = %+v, found=%v, err=%v", epD, found, err)
+	child := f.branch("child")
+	f.fork(t, root, u3, child)
+	if episodeRowExists(t, f, child) {
+		t.Fatal("fork unexpectedly inherited retired branch_episodes row")
 	}
 }
 
@@ -191,18 +114,14 @@ func testEpisodePurgeCascade(t *testing.T, f *fixture) {
 	}
 	f.release(t, l)
 
-	if err := upsertEpisode(t, f, domain.BranchEpisode{
-		BranchID: root, CoveredUpToSeq: 2, SummaryText: "ephemeral", UpdatedAt: t0,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	seedEpisodeRow(t, f, root, 2, "ephemeral", t0)
 	if err := f.db.InTx(ctx, func(_ context.Context, tx store.Tx) error {
 		return f.st.Bind(tx, f.rec).Purges().Drop(ctx, tree, []kernel.BranchID{root})
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, found, err := f.st.GetEpisode(ctx, root); err != nil || found {
-		t.Fatalf("episode survived purge Drop: found=%v err=%v", found, err)
+	if episodeRowExists(t, f, root) {
+		t.Fatal("episode row survived purge Drop")
 	}
 }
 
@@ -280,20 +199,5 @@ func testPhysicalRangeSlice(t *testing.T, f *fixture) {
 	f.deleteBranch(t, child)
 	if _, err := f.st.ReadPhysicalRange(ctx, "owner", child, 2, 3); !errors.Is(err, domain.ErrBranchDeleted) {
 		t.Fatalf("deleted branch err = %v, want ErrBranchDeleted", err)
-	}
-
-	// DeleteEpisodeTx clears episode cleanly inside a Tx.
-	if err := upsertEpisode(t, f, domain.BranchEpisode{
-		BranchID: root, CoveredUpToSeq: 4, SummaryText: "to delete", UpdatedAt: t0,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.db.InTx(ctx, func(_ context.Context, tx store.Tx) error {
-		return f.st.DeleteEpisodeTx(tx, root)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, found, err := f.st.GetEpisode(ctx, root); err != nil || found {
-		t.Fatalf("after DeleteEpisodeTx: found=%v err=%v", found, err)
 	}
 }

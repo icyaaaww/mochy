@@ -129,7 +129,6 @@ func TestMemoryMaintenanceRunHiddenAndNoParentDelivery(t *testing.T) {
 			Owner:     owner,
 			Branch:    out.Branch,
 			Kind:      rundomain.KindMemoryMaintenance,
-			Model:     "mem-model",
 			Succeeded: true,
 			Hidden:    true,
 			Source:    agentdomain.PresetRef{Kind: agentdomain.RefBuiltin, ID: rundomain.MaintenancePresetID},

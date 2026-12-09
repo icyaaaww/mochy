@@ -1,8 +1,8 @@
 // Package app implements Memory v2 use cases: Epoch L0 summary assembly,
-// optional L1 vector pre-recall, per-run PathPolicy resolution, RunEnded
-// dual-segment cursor updates, single-owner background librarian dispatch,
-// markerless manual-edit absorption, reset epoch fencing, and idempotent
-// legacy migration / restore bridging.
+// per-run PathPolicy resolution, RunEnded dual-segment cursor updates,
+// single-owner background librarian dispatch, markerless manual-edit
+// absorption, reset epoch fencing, and idempotent legacy migration / restore
+// bridging.
 package app
 
 import (
@@ -89,11 +89,12 @@ type StateRepo interface {
 // one store.Tx. memory/data.V2Store is its production implementation.
 type V2Repo interface {
 	LockScope(o kernel.OwnerID, scopeID string) error
+	GetResetEpoch(o kernel.OwnerID, scopeID string) (int64, error)
+	GetLegacyLastToolModel(o kernel.OwnerID, scopeID string) (string, error)
 	GetState(o kernel.OwnerID, scopeID string) (domain.MemoryState, bool, error)
 	EnsureEnabledAt(o kernel.OwnerID, scopeID string, at time.Time) (time.Time, error)
-	TryAcquireActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, target domain.ActiveTarget, handed map[string]domain.HandedEdit, dispatchDeadline *time.Time, expectedEpoch int64) (bool, error)
+	TryAcquireActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, target domain.ActiveTarget, handed map[string]domain.HandedEdit, expectedEpoch int64) (bool, error)
 	ReleaseActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, at time.Time) (bool, error)
-	SetLastToolModel(o kernel.OwnerID, scopeID, model string) error
 	SaveSummaryBaselines(o kernel.OwnerID, scopeID string, expectedEpoch int64, tokens, summaries map[string]string) error
 	SavePendingPublish(o kernel.OwnerID, scopeID string, expectedEpoch int64, pending map[string]domain.PendingSummaryPublish) error
 	CommitSummaryPublish(o kernel.OwnerID, scopeID string, expectedEpoch int64, tokens, summaries map[string]string, pending map[string]domain.PendingSummaryPublish, handed map[string]domain.HandedEdit) error
@@ -103,22 +104,25 @@ type V2Repo interface {
 	ResetScope(o kernel.OwnerID, scopeID string) (int64, error)
 	GetCursor(o kernel.OwnerID, scopeID string, branchID kernel.BranchID) (domain.Cursor, bool, error)
 	InitForkCursor(o kernel.OwnerID, scopeID string, childBranch, forkBranch kernel.BranchID, forkSeq kernel.Seq) (domain.Cursor, error)
-	ScheduleBranchDue(o kernel.OwnerID, scopeID string, branchID kernel.BranchID, dueAt time.Time, lastRunModel string) (*time.Time, error)
+	ScheduleBranchDue(o kernel.OwnerID, scopeID string, branchID kernel.BranchID, dueAt time.Time) (*time.Time, error)
 	AdvanceCursor(o kernel.OwnerID, scopeID string, branchID kernel.BranchID, newBranchUpToSeq kernel.Seq, nextDueAt *time.Time, expectedEpoch int64) (*time.Time, error)
 	MarkCursorClosed(o kernel.OwnerID, scopeID string, branchID kernel.BranchID) (*time.Time, error)
 	MinDueAt(o kernel.OwnerID, scopeID string) (*time.Time, error)
 	ListDueCursors(o kernel.OwnerID, scopeID string, asOf time.Time, oldestFirst bool, limit int) ([]domain.Cursor, error)
-	RecordCardRead(o kernel.OwnerID, scopeID, relPath string, runID kernel.RunID, callID string, at time.Time) (bool, error)
-	RecordCardCitation(o kernel.OwnerID, scopeID, relPath string, runID kernel.RunID, at time.Time) error
+	ListOpenCursors(o kernel.OwnerID, scopeID string) ([]kernel.BranchID, error)
+	TouchCardUsed(o kernel.OwnerID, scopeID, relPath string, usedAt, createdAt time.Time) error
+	SeedCardCreatedAt(o kernel.OwnerID, scopeID string, seeds map[string]time.Time) error
+	DeleteCardStatsForPaths(o kernel.OwnerID, scopeID string, paths []string) error
 	ListCardStats(o kernel.OwnerID, scopeID string) ([]domain.CardStats, error)
+	SettingsEnabled(ctx context.Context, o kernel.OwnerID) (bool, error)
 	// MoveGlobalRows re-keys the scope's card stats, vectors and summary
 	// baselines from the old global directory to global/, and points the
 	// baseline summaries' links there, fenced by reset_epoch ==
 	// expectedEpoch. Where both paths have an entry, the new one stays.
 	MoveGlobalRows(o kernel.OwnerID, scopeID string, expectedEpoch int64) error
-	PruneReadDedup(o kernel.OwnerID, scopeID string, before time.Time) (int64, error)
 	Migrated(o kernel.OwnerID, scopeID, key string) (bool, error)
 	MarkMigrated(o kernel.OwnerID, scopeID, key string, at time.Time) (bool, error)
+	UnmarkMigrated(o kernel.OwnerID, scopeID, key string) error
 }
 
 // CloudWrite publishes prepared bytes inside the caller's fenced transaction.
@@ -134,7 +138,7 @@ type Cloud interface {
 	// filesystem adapter (LocalRoot != ""), preCheck and the atomic rename run
 	// serialized under Local.mu; preCheck must perform read-only checks only.
 	WriteIf(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string, preCheck func(context.Context) error) error
-	List(ctx context.Context, o kernel.OwnerID) (map[string]string, error)
+	List(ctx context.Context, o kernel.OwnerID) (map[string]domain.ListedFile, error)
 	Read(ctx context.Context, o kernel.OwnerID, p string) ([]byte, string, error)
 	Write(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) error
 	Delete(ctx context.Context, o kernel.OwnerID, p string, expected string) error

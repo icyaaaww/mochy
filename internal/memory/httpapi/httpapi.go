@@ -56,9 +56,10 @@ func Register(mux *http.ServeMux, s Services) {
 	}
 }
 
-// settingsResponse is the owner's switch and model, the deployment's default
-// model used when none is chosen ("" for the conversation's own), and when a
-// backing-off maintenance tries again, so the client can say memory is paused.
+// settingsResponse is the owner's switch and model, the effective default
+// model used when none is chosen ("" when neither deployment memory default
+// nor owner default model is configured), and when a backing-off maintenance
+// tries again, so the client can say memory is paused.
 type settingsResponse struct {
 	Enabled      bool       `json:"enabled"`
 	Model        string     `json:"model"`
@@ -71,8 +72,11 @@ func (h *handler) settingsView(r *http.Request, p kernel.Principal, st memorydom
 	if h.svc == nil {
 		return v, nil
 	}
-	v.DefaultModel = h.svc.DefaultModel()
 	var err error
+	v.DefaultModel, err = h.svc.DefaultModel(r.Context(), p.Owner)
+	if err != nil {
+		return v, err
+	}
 	v.RetryAt, err = h.svc.RetryAt(r.Context(), p.Owner)
 	return v, err
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	filesapp "github.com/mochyai/mochy/internal/files/app"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
@@ -35,37 +36,50 @@ type cloudFile struct {
 }
 
 // openCloudFile checks the space file ref names, resolves the owner's
-// persistent space ID, and takes the path's operation lock; the caller calls
-// unlock.
-func openCloudFile(ctx context.Context, space CloudSpace, sc toolrt.Scope, display string, ref resourceuri.Parsed, isRead bool) (cloudFile, func(), error) {
+// persistent space ID, runs BeginRead for reads before taking lockFile, and
+// takes the path's operation lock; the caller calls unlock.
+func openCloudFile(ctx context.Context, space CloudSpace, sc toolrt.Scope, display string, ref resourceuri.Parsed, isRead bool, clock kernel.Clock) (cloudFile, func(context.Context, time.Time), func(), error) {
 	if space == nil {
-		return cloudFile{}, nil, errCloudUnavailable
+		return cloudFile{}, nil, nil, errCloudUnavailable
 	}
 	if ref.Dir {
 		if isRead {
-			return cloudFile{}, nil, domain.SpaceDirError(display, ref.Path)
+			return cloudFile{}, nil, nil, domain.SpaceDirError(display, ref.Path)
 		}
-		return cloudFile{}, nil, domain.DirError(display)
+		return cloudFile{}, nil, nil, domain.DirError(display)
 	}
 	p, err := filesdomain.ParsePath(ref.Path)
 	if err != nil {
-		return cloudFile{}, nil, err
+		return cloudFile{}, nil, nil, err
 	}
 	opKind := toolrt.PathWrite
 	if isRead {
 		opKind = toolrt.PathRead
 	}
 	if err := sc.PathPolicy.Check(toolrt.PathSpaceCloud, opKind, p.String()); err != nil {
-		return cloudFile{}, nil, err
+		return cloudFile{}, nil, nil, err
 	}
 	spaceID, err := space.SpaceID(ctx, sc.Owner)
 	if err != nil {
-		return cloudFile{}, nil, err
+		return cloudFile{}, nil, nil, err
 	}
 	if spaceID == "" {
-		return cloudFile{}, nil, errCloudNoSpaceID
+		return cloudFile{}, nil, nil, errCloudNoSpaceID
 	}
 	world := cloudWorldKey(spaceID)
+	var finish func(context.Context, time.Time)
+	if isRead {
+		var startedAt time.Time
+		if clock != nil {
+			startedAt = clock.Now()
+		}
+		finish = sc.PathPolicy.BeginReadCall(ctx, toolrt.ReadEvent{
+			Space:     toolrt.PathSpaceCloud,
+			WorldKey:  world,
+			Target:    p.String(),
+			StartedAt: startedAt,
+		})
+	}
 	op, unlock := lockFile(world, p.String())
 	return cloudFile{
 		space:   space,
@@ -76,7 +90,7 @@ func openCloudFile(ctx context.Context, space CloudSpace, sc toolrt.Scope, displ
 		run:     sc.Run,
 		op:      op,
 		policy:  sc.PathPolicy,
-	}, unlock, nil
+	}, finish, unlock, nil
 }
 
 func (f cloudFile) state(tok filesdomain.EntryToken) *tool.FileState {
@@ -150,7 +164,8 @@ func cloudPutRefused(err error) bool {
 // FileState so every earlier baseline of the file is voided.
 func (f cloudFile) putExpected(ctx context.Context, data []byte, expected filesdomain.EntryToken, create bool) (*tool.FileState, error) {
 	mt := domain.UploadMediaType(f.path.Base(), data)
-	v, err := f.space.PutExpected(ctx, f.owner, f.path, data, mt, expected, f.policy.CheckCommit)
+	check := f.policy.CheckCommitFunc(toolrt.WriteCommit{Space: toolrt.PathSpaceCloud, Target: f.path.String()})
+	v, err := f.space.PutExpected(ctx, f.owner, f.path, data, mt, expected, check)
 	switch {
 	case err == nil:
 		f.saw(v.Token, domain.NormalizeText(string(data)))
@@ -164,21 +179,21 @@ func (f cloudFile) putExpected(ctx context.Context, data []byte, expected filesd
 }
 
 // readCloudSpace opens a cloud-space file and streams it through readOpened.
-func readCloudSpace(ctx context.Context, images ImageStore, space CloudSpace, sc toolrt.Scope, display string, ref resourceuri.Parsed, offset, limit int) (
-	fileOutput, *tool.FileState, error) {
-	f, unlock, err := openCloudFile(ctx, space, sc, display, ref, true)
+func readCloudSpace(ctx context.Context, images ImageStore, space CloudSpace, sc toolrt.Scope, display string, ref resourceuri.Parsed, offset, limit int, clock kernel.Clock) (
+	fileOutput, *tool.FileState, func(context.Context, time.Time), time.Time, bool, error) {
+	f, finish, unlock, err := openCloudFile(ctx, space, sc, display, ref, true, clock)
 	if err != nil {
-		return fileOutput{}, nil, err
+		return fileOutput{}, nil, nil, time.Time{}, false, err
 	}
 	defer unlock()
 	v, rc, err := f.space.Read(ctx, f.owner, f.path, 0, filesapp.WholeFile)
 	if errors.Is(err, filesdomain.ErrNotFound) {
-		return fileOutput{}, nil, f.notExist()
+		return fileOutput{}, nil, nil, time.Time{}, false, f.notExist()
 	}
 	if err != nil {
-		return fileOutput{}, nil, err
+		return fileOutput{}, nil, nil, time.Time{}, false, err
 	}
-	return readOpened(ctx, images, sc, readSource{
+	out, fs, delivered, err := readOpened(ctx, images, sc, readSource{
 		world:   f.world,
 		path:    f.path.String(),
 		display: f.display,
@@ -186,12 +201,13 @@ func readCloudSpace(ctx context.Context, images ImageStore, space CloudSpace, sc
 		size:    v.Size,
 		body:    rc,
 	}, offset, limit)
+	return out, fs, finish, v.Modified, delivered, err
 }
 
 // writeCloud creates a new cloud file (Expected == "") or replaces an existing
 // one guarded strictly by the model's Witness token, preserving CRLF endings.
 func writeCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, display string, ref resourceuri.Parsed, content string) (string, *tool.FileState, error) {
-	f, unlock, err := openCloudFile(ctx, space, sc, display, ref, false)
+	f, _, unlock, err := openCloudFile(ctx, space, sc, display, ref, false, nil)
 	if err != nil {
 		return "", nil, err
 	}
@@ -248,7 +264,7 @@ func writeCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, display 
 // world Edit's semantics: on external change it re-matches against the latest
 // content, reports the external diff, and commits with Expected = latest token.
 func editCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, a editArgs, ref resourceuri.Parsed) (string, *tool.FileState, error) {
-	f, unlock, err := openCloudFile(ctx, space, sc, a.FilePath, ref, false)
+	f, _, unlock, err := openCloudFile(ctx, space, sc, a.FilePath, ref, false, nil)
 	if err != nil {
 		return "", nil, err
 	}

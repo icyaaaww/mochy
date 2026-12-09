@@ -153,6 +153,15 @@ func TestImportServesOldHistory(t *testing.T) {
 		if records != 1 || input != 11 || threads != 1 || source != "src-main" || outputs != 1 {
 			t.Fatalf("usage %d/%d, memory threads %d (%s), outputs %d", records, input, threads, source, outputs)
 		}
+		var refreshItems int64
+		if err := db.Read(t.Context(), func(_ context.Context, s store.Snapshot) error {
+			return query.Of(s).QueryRow(`SELECT count(*) FROM work_items WHERE kind = 'memory.refresh'`).Scan(&refreshItems)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if refreshItems != 0 {
+			t.Fatalf("import with memory disabled enqueued %d memory.refresh items, want 0", refreshItems)
+		}
 		p := newCompatProcPlan(t, db, opt, plan)
 		p.start()
 		main := p.history("session_main").Messages

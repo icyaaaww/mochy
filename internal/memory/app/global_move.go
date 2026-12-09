@@ -105,7 +105,7 @@ func (s *Service) moveLegacyGlobal(ctx context.Context, o kernel.OwnerID, scopeI
 		if err := s.verifyEpoch(ctx, o, scopeID, epoch); err != nil {
 			return err
 		}
-		if err := s.d.Cloud.Delete(ctx, o, p, listed[p]); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := s.d.Cloud.Delete(ctx, o, p, listed[p].Token); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
@@ -114,7 +114,7 @@ func (s *Service) moveLegacyGlobal(ctx context.Context, o kernel.OwnerID, scopeI
 
 // relinkSections rewrites the links into the old global directory in the
 // section files of listed.
-func (s *Service) relinkSections(ctx context.Context, o kernel.OwnerID, scopeID string, epoch int64, listed map[string]string) error {
+func (s *Service) relinkSections(ctx context.Context, o kernel.OwnerID, scopeID string, epoch int64, listed map[string]domain.ListedFile) error {
 	var paths []string
 	for p := range listed {
 		if strings.HasPrefix(p, domain.SectionsPrefix) {

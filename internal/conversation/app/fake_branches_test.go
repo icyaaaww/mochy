@@ -214,12 +214,6 @@ func (r branches) LastNodeAt(_ context.Context, b kernel.BranchID, upTo kernel.S
 	return seq, no, seq > 0, nil
 }
 
-func (r branches) GetEpisode(_ context.Context, _ kernel.BranchID) (domain.BranchEpisode, bool, error) {
-	return domain.BranchEpisode{}, false, nil
-}
-
-func (r branches) UpsertEpisode(_ context.Context, _ domain.BranchEpisode) error { return nil }
-
 func (r branches) ReadPhysicalRange(_ context.Context, _ kernel.OwnerID, b kernel.BranchID, _, _ kernel.Seq) (domain.PhysicalSlice, error) {
 	return domain.PhysicalSlice{BranchID: b}, nil
 }

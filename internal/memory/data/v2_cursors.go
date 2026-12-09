@@ -10,7 +10,7 @@ import (
 )
 
 const cursorCols = `owner, scope_id, branch_id, inherited_parent_branch, inherited_up_to_seq,
-	branch_up_to_seq, last_run_model, due_at, closed, reset_epoch`
+	branch_up_to_seq, due_at, closed, reset_epoch`
 
 func scanCursor(sc interface{ Scan(...any) error }) (domain.Cursor, error) {
 	var (
@@ -21,7 +21,7 @@ func scanCursor(sc interface{ Scan(...any) error }) (domain.Cursor, error) {
 	)
 	err := sc.Scan(
 		&owner, &c.ScopeID, &branch, &parent, &c.InheritedUpToSeq,
-		&c.BranchUpToSeq, &c.LastRunModel, &c.DueAt, &c.Closed, &c.ResetEpoch,
+		&c.BranchUpToSeq, &c.DueAt, &c.Closed, &c.ResetEpoch,
 	)
 	if err != nil {
 		return domain.Cursor{}, err
@@ -71,8 +71,8 @@ func (s *V2Store) InitForkCursor(o kernel.OwnerID, scopeID string, childBranch, 
 	child := domain.ForkCursor(parentPtr, o, sc, childBranch, forkBranch, forkSeq, epoch)
 	if _, err := s.q().Exec(`INSERT INTO memory_cursors
 (owner, scope_id, branch_id, inherited_parent_branch, inherited_up_to_seq, branch_up_to_seq,
- last_run_model, due_at, closed, reset_epoch)
-VALUES (?, ?, ?, ?, ?, ?, '', NULL, ?, ?)
+ due_at, closed, reset_epoch)
+VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
 ON CONFLICT (owner, scope_id, branch_id) DO NOTHING`,
 		string(child.Owner), child.ScopeID, string(child.BranchID),
 		string(child.InheritedParentBranch), child.InheritedUpToSeq, child.BranchUpToSeq,
@@ -85,10 +85,10 @@ ON CONFLICT (owner, scope_id, branch_id) DO NOTHING`,
 }
 
 // ScheduleBranchDue serializes on (owner, scope_id) via LockScope, sets the
-// branch's due_at (the latest activity decides how long the branch idles;
-// closed branches stay unscheduled), updates last_run_model when non-empty,
-// and computes the scope-wide min(due_at) under the same lock.
-func (s *V2Store) ScheduleBranchDue(o kernel.OwnerID, scopeID string, branchID kernel.BranchID, dueAt time.Time, lastRunModel string) (*time.Time, error) {
+// branch's due_at using fixed-window debounce (keeping an existing pending
+// due_at while closed branches stay unscheduled), and computes the scope-wide
+// min(due_at) under the same lock.
+func (s *V2Store) ScheduleBranchDue(o kernel.OwnerID, scopeID string, branchID kernel.BranchID, dueAt time.Time) (*time.Time, error) {
 	sc := domain.NormalizeScopeID(scopeID)
 	if err := s.LockScope(o, sc); err != nil {
 		return nil, err
@@ -98,16 +98,15 @@ func (s *V2Store) ScheduleBranchDue(o kernel.OwnerID, scopeID string, branchID k
 		return nil, err
 	}
 	if _, err := s.q().Exec(`INSERT INTO memory_cursors
-(owner, scope_id, branch_id, last_run_model, due_at, closed, reset_epoch)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+(owner, scope_id, branch_id, due_at, closed, reset_epoch)
+VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT (owner, scope_id, branch_id) DO UPDATE SET
-	last_run_model = CASE WHEN excluded.last_run_model <> '' THEN excluded.last_run_model ELSE memory_cursors.last_run_model END,
 	due_at = CASE
-		WHEN memory_cursors.closed = ? THEN excluded.due_at
+		WHEN memory_cursors.closed = ? THEN COALESCE(memory_cursors.due_at, excluded.due_at)
 		ELSE NULL
 	END,
 	reset_epoch = excluded.reset_epoch`,
-		string(o), sc, string(branchID), lastRunModel, dueAt, false, epoch,
+		string(o), sc, string(branchID), dueAt, false, epoch,
 		false,
 	); err != nil {
 		return nil, wrap("schedule branch due", err)

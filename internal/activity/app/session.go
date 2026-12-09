@@ -10,15 +10,16 @@ import (
 
 // SessionPage selects actual branches, including the ones folded into a sidebar line.
 type SessionPage struct {
-	Owner        kernel.OwnerID
-	Branch       kernel.BranchID
-	Tree         kernel.TreeID
-	Pins, Recent bool
-	OnlyLive     bool
-	Live         []kernel.BranchID
-	Before       time.Time
-	AfterID      kernel.BranchID
-	Limit        int
+	Owner            kernel.OwnerID
+	Branch           kernel.BranchID
+	Tree             kernel.TreeID
+	Pins, Recent     bool
+	OnlyLive         bool
+	Live             []kernel.BranchID
+	Before           time.Time
+	AfterID          kernel.BranchID
+	Limit            int
+	ExcludeDelegated bool
 }
 
 // SessionEntry is the activity summary of one addressable branch.
@@ -51,6 +52,12 @@ func (u GetSessions) Branch(sn store.Snapshot, owner kernel.OwnerID, b kernel.Br
 
 func (u GetSessions) History(sn store.Snapshot, owner kernel.OwnerID, before time.Time, id kernel.BranchID, limit int) ([]SessionEntry, error) {
 	return u.page(sn, SessionPage{Owner: owner, Before: before, AfterID: id, Limit: limit})
+}
+
+// NonDelegatedHistory pages visible branches excluding sub-agent delegated
+// branches before applying Limit.
+func (u GetSessions) NonDelegatedHistory(sn store.Snapshot, owner kernel.OwnerID, before time.Time, id kernel.BranchID, limit int) ([]SessionEntry, error) {
+	return u.page(sn, SessionPage{Owner: owner, Before: before, AfterID: id, Limit: limit, ExcludeDelegated: true})
 }
 
 // Recent returns all pinned branches and a page of unpinned ones. Only the latter consume the limit.

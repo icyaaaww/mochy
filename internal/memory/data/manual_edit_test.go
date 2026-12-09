@@ -65,7 +65,7 @@ func editCompleteHandedPass(f *fx, handed map[string]domain.HandedEdit) {
 	epoch := f.state().ResetEpoch
 	var acq bool
 	f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) (err error) {
-		acq, err = r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run, domain.ActiveTarget{}, handed, nil, epoch)
+		acq, err = r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run, domain.ActiveTarget{}, handed, epoch)
 		return err
 	})
 	if !acq {

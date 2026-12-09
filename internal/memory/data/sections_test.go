@@ -163,26 +163,12 @@ func TestColdStartEpochCarriesTheGuide(t *testing.T) {
 	})
 }
 
-// countingVectors counts any vector searches performed during epoch or run settlement.
-type countingVectors struct {
-	domain.NoopVectorIndex
-	searches int
-}
-
-func (v *countingVectors) Search(context.Context, domain.VectorQuery) ([]domain.VectorHit, error) {
-	v.searches++
-	return nil, nil
-}
-
-// A chat run performs no vector pre-recall and is learned from as an agent run is.
+// A chat run contributes an opening epoch without error and is learned from as
+// an agent run is.
 func TestChatRunHasNoPreRecallAndIsLearned(t *testing.T) {
 	t.Parallel()
 	matrix.Run(t, []store.Migrations{memorydata.Migrations(), workdata.Migrations()}, func(t *testing.T, db store.DB) {
-		v := &countingVectors{}
-		f := newFxWith(t, db, func(d app.Deps) app.Deps {
-			d.Vectors = v
-			return d
-		})
+		f := newFx(t, db)
 		f.enable(true)
 
 		if _, err := f.svc.ContributeEpoch(f.ctx(), inject.EpochReq{Owner: f.owner, MemoryReadOnly: true}); err != nil {
@@ -191,11 +177,8 @@ func TestChatRunHasNoPreRecallAndIsLearned(t *testing.T) {
 		b := kernel.BranchID("b-chat-" + uniq())
 		must(t, "end", f.db.InTx(f.ctx(), func(ctx context.Context, tx store.Tx) error {
 			return f.svc.OnRunEnded(ctx, tx, rundomain.RunEnded{Run: kernel.RunID("r-" + uniq()), Owner: f.owner, Branch: b,
-				Kind: rundomain.KindUser, Model: "m", Succeeded: true})
+				Kind: rundomain.KindUser, Succeeded: true})
 		}))
-		if v.searches != 0 {
-			t.Fatalf("vector searches = %d, want 0", v.searches)
-		}
 		if len(f.live(app.KindMaintain)) != 1 {
 			t.Fatalf("chat run not queued for learning")
 		}

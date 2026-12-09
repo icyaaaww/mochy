@@ -300,10 +300,10 @@ func TestUpgradeMigrateClosesDisabledLegacyThreads(t *testing.T) {
 			app.Thread{Owner: f.owner, Branch: "b-off", Source: "s-off-" + uniq(), Mode: app.ModeDisabled},
 		)
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			if _, err := r.V2.ScheduleBranchDue(f.owner, domain.DefaultScopeID, "b-off", f.clock.Now(), ""); err != nil {
+			if _, err := r.V2.ScheduleBranchDue(f.owner, domain.DefaultScopeID, "b-off", f.clock.Now()); err != nil {
 				return err
 			}
-			_, err := r.V2.ScheduleBranchDue(f.owner, domain.DefaultScopeID, "b-bad", f.clock.Now(), "")
+			_, err := r.V2.ScheduleBranchDue(f.owner, domain.DefaultScopeID, "b-bad", f.clock.Now())
 			return err
 		})
 		upgradeMigrate(f)

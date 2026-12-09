@@ -6,12 +6,12 @@ import (
 	"strings"
 	"testing"
 
-	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/app"
 	"github.com/mochyai/mochy/internal/memory/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/query"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 )
 
@@ -177,18 +177,15 @@ func TestCommitIncrementEmptyTerminalReplyAndNoPreToolFallback(t *testing.T) {
 		if st := l.state(); st.FailCount != 0 {
 			t.Fatalf("FailCount = %d, want 0", st.FailCount)
 		}
-		var epFound bool
-		var epText string
-		must(t, "read episode", l.conv.View(l.ctx(), func(ctx context.Context, r convapp.Reads) error {
-			ep, ok, err := r.Branches().GetEpisode(ctx, br)
-			epFound, epText = ok, ep.SummaryText
-			return err
+		var epCount int
+		must(t, "count episodes", l.db.Read(l.ctx(), func(_ context.Context, sn store.Snapshot) error {
+			return query.Of(sn).QueryRow(`SELECT COUNT(*) FROM branch_episodes WHERE branch_id = ?`, br).Scan(&epCount)
 		}))
-		if epFound {
-			t.Fatalf("expected no episode on empty terminal reply, got %q", epText)
+		if epCount != 0 {
+			t.Fatalf("expected 0 episode rows, got %d", epCount)
 		}
 
-		// Append another turn, dispatch, and write a genuine terminal reply -> episode upserted.
+		// Append another turn, dispatch, and write a genuine terminal reply -> cursor advances without writing branch_episodes.
 		l.appendToBranch(br, head, []wire.Entry{uNode("Also use Go."), aNode("Nice!")})
 		req2, ok := l.scheduleAndMaintain(br)
 		if !ok {
@@ -196,13 +193,15 @@ func TestCommitIncrementEmptyTerminalReplyAndNoPreToolFallback(t *testing.T) {
 		}
 		l.appendToBranch(req2.run.Branch, 2, []wire.Entry{aNode("User works in Rust and Go.")})
 		must(t, "end valid reply", fenceEnd(l.fx, maintEnded(l.owner, req2.run.Branch, req2.run.ID, "test-model", true)))
-		must(t, "read episode 2", l.conv.View(l.ctx(), func(ctx context.Context, r convapp.Reads) error {
-			ep, ok, err := r.Branches().GetEpisode(ctx, br)
-			epFound, epText = ok, ep.SummaryText
-			return err
+		must(t, "count episodes 2", l.db.Read(l.ctx(), func(_ context.Context, sn store.Snapshot) error {
+			return query.Of(sn).QueryRow(`SELECT COUNT(*) FROM branch_episodes WHERE branch_id = ?`, br).Scan(&epCount)
 		}))
-		if !epFound || epText != "User works in Rust and Go." {
-			t.Fatalf("episode = (%q, found=%v), want updated summary", epText, epFound)
+		if epCount != 0 {
+			t.Fatalf("branch_episodes count = %d, want 0 (episode writes retired)", epCount)
+		}
+		cur2, found2 := fenceCursor(l.fx, br)
+		if !found2 || cur2.BranchUpToSeq != head+2 {
+			t.Fatalf("cursor after second pass = %+v (found=%v), want BranchUpToSeq=%d", cur2, found2, head+2)
 		}
 	})
 }

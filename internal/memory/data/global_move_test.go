@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/app"
@@ -102,11 +103,11 @@ func TestMoveGlobalRowsRekeysOneScope(t *testing.T) {
 					return err
 				}
 			}
-			if _, err := r.V2.RecordCardRead(f.owner, scope, moveOld+"cards/b.md", "run-1", "call-1", at); err != nil {
+			if err := r.V2.TouchCardUsed(f.owner, scope, moveOld+"cards/b.md", at, at); err != nil {
 				return err
 			}
-			// The new path of b already has a row: it stays.
-			if err := r.V2.RecordCardCitation(f.owner, scope, moveNew+"cards/b.md", "run-move-1", at); err != nil {
+			// The new path of b already has a row with a newer timestamp: it stays.
+			if err := r.V2.TouchCardUsed(f.owner, scope, moveNew+"cards/b.md", at.Add(time.Hour), at.Add(time.Hour)); err != nil {
 				return err
 			}
 			// "_" is a single-character wildcard in LIKE: a lookalike path must not move.
@@ -148,7 +149,7 @@ func TestMoveGlobalRowsRekeysOneScope(t *testing.T) {
 		if !stats[moveNew+"cards/a.md"].FrontpageHidden {
 			t.Fatal("the hidden flag did not move with its card")
 		}
-		if b := stats[moveNew+"cards/b.md"]; b.CitedCount != 1 || b.ReadCount != 0 {
+		if b := stats[moveNew+"cards/b.md"]; b.LastUsedAt == nil || !b.LastUsedAt.Equal(at.Add(time.Hour)) {
 			t.Fatalf("stats at the taken path = %+v, want the row already there", b)
 		}
 		if _, ok := moveStats(f, "other-scope")[moveOld+"cards/a.md"]; !ok {
@@ -237,7 +238,7 @@ func newMoveFx(t *testing.T, db store.DB, edit ...func(*domain.Config)) *moveFx 
 		if err := seedMoveHiddenStat(t, tx, f.owner, domain.DefaultScopeID, moveOld+"cards/hidden.md"); err != nil {
 			return err
 		}
-		if _, err := r.V2.RecordCardRead(f.owner, domain.DefaultScopeID, moveOld+"cards/a.md", "run-1", "call-1", start); err != nil {
+		if err := r.V2.TouchCardUsed(f.owner, domain.DefaultScopeID, moveOld+"cards/a.md", start, start); err != nil {
 			return err
 		}
 		return r.V2.SaveSummaryBaselines(f.owner, domain.DefaultScopeID, 0,
@@ -312,7 +313,7 @@ func (m *moveFx) wantMoved() {
 	}
 
 	stats := moveStats(m.fx, domain.DefaultScopeID)
-	if !stats[moveNew+"cards/hidden.md"].FrontpageHidden || stats[moveNew+"cards/a.md"].ReadCount != 1 {
+	if !stats[moveNew+"cards/hidden.md"].FrontpageHidden || stats[moveNew+"cards/a.md"].LastUsedAt == nil || !stats[moveNew+"cards/a.md"].LastUsedAt.Equal(start) {
 		t.Fatalf("stats did not move with their cards: %+v", stats)
 	}
 	for p := range stats {

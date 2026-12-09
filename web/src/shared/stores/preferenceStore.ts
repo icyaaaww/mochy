@@ -61,7 +61,7 @@ export const usePreferenceStore = defineStore('preference', () => {
   // whatever this says (externalLinks).
   const openLinksInNewTab = ref(true)
   const memoryEnabled = ref(false)
-  // '' takes memoryDefaultModel, and an empty one each conversation's own model.
+  // '' takes memoryDefaultModel (deployment memory default or owner default model).
   const memoryModel = ref('')
   const memoryDefaultModel = ref('')
   // RFC3339 time memory upkeep resumes after failures; '' while not paused.

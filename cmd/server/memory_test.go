@@ -7,15 +7,15 @@ import (
 	"testing"
 )
 
-// The memories block keeps upstream's defaults for what it leaves out,
-// applies the bounds, and still accepts the old state_dir; without a file
-// memory is off.
+// The memories block keeps defaults for what it leaves out, applies bounds, and
+// continues accepting deprecated compatibility fields without error; without a
+// file memory is off.
 func TestMemoryConfig(t *testing.T) {
-	if cfg, err := loadMemory(""); err != nil || cfg.Enabled || !cfg.GenerateMemories || cfg.MaxRolloutsPerStartup != 2 {
+	if cfg, err := loadMemory(""); err != nil || cfg.Enabled || !cfg.GenerateMemories || !cfg.UseMemories || cfg.MaxRolloutAgeDays != 10 {
 		t.Fatalf("no file: %+v %v", cfg, err)
 	}
 	path := filepath.Join(t.TempDir(), "deploy.yaml")
-	body := "memories:\n  enabled: true\n  state_dir: /data/memory-state\n  generate_memories: false\n  max_rollouts_per_startup: 500\n  extract_model: small\n"
+	body := "memories:\n  enabled: true\n  state_dir: /data/memory-state\n  generate_memories: false\n  max_rollout_age_days: 500\n  max_rollouts_per_startup: 500\n  dedicated_tools: true\n  vector_pre_recall: true\n  min_rollout_idle_hours: 12\n  min_rate_limit_remaining_percent: 50\n  max_raw_memories_for_consolidation: 100\n  max_unused_days: 60\n  extract_model: small\n"
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +23,7 @@ func TestMemoryConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Enabled || cfg.GenerateMemories || !cfg.UseMemories || cfg.MaxRolloutsPerStartup != 128 || cfg.ExtractModel != "small" || cfg.MaxUnusedDays != 30 {
+	if !cfg.Enabled || cfg.GenerateMemories || !cfg.UseMemories || cfg.MaxRolloutAgeDays != 90 || cfg.ExtractModel != "small" {
 		t.Fatalf("config %+v", cfg)
 	}
 	if err := os.WriteFile(path, []byte("memories: [1]\n"), 0o600); err != nil {

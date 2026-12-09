@@ -6,9 +6,12 @@ import (
 	"io/fs"
 	"log/slog"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	agentapp "github.com/mochyai/mochy/internal/agent/app"
+	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	"github.com/mochyai/mochy/internal/execenv"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
@@ -25,31 +28,34 @@ import (
 // Deps are what the Memory v2 use cases run on. Cross-context dependencies are
 // concrete exported app types (Red Line 5 & single_impl compliance).
 type Deps struct {
-	DB           store.DB
-	Bind         Binder
-	BindRead     ReadBinder
-	Work         *workapp.Queue
-	Cloud        Cloud
-	LocalWorld   execenv.World
-	Vectors      domain.VectorIndex
-	Conv         *convapp.Service
-	Models       *modelapp.Catalog
-	Admission    *runapp.Admission
-	Runs         *runapp.Runs
-	Sessions     *runapp.SessionReads
-	Exec         *execapp.Service
-	DeleteBranch *runapp.DeleteBranch
-	Clock        kernel.Clock
-	Log          *slog.Logger
+	DB            store.DB
+	Bind          Binder
+	BindRead      ReadBinder
+	Work          *workapp.Queue
+	Cloud         Cloud
+	LocalWorld    execenv.World
+	Conv          *convapp.Service
+	Agents        *agentapp.ListAgents
+	Models        *modelapp.Catalog
+	ModelDefaults *modelapp.Defaults
+	Admission     *runapp.Admission
+	Runs          *runapp.Runs
+	Sessions      *runapp.SessionReads
+	Exec          *execapp.Service
+	DeleteBranch  *runapp.DeleteBranch
+	Clock         kernel.Clock
+	Log           *slog.Logger
 }
 
 // Service is the Memory v2 service in one process. Every durable transition
 // lives in the shared database, so any instance can serve any owner.
 type Service struct {
-	cfg      domain.Config
-	d        Deps
-	tx       txRepos
-	batchSeq atomic.Int64
+	cfg              domain.Config
+	d                Deps
+	tx               txRepos
+	batchSeq         atomic.Int64
+	localWorldMu     sync.RWMutex
+	localWorldPrefix string
 }
 
 // New constructs the Memory v2 service for cfg.
@@ -57,17 +63,76 @@ func New(cfg domain.Config, d Deps) *Service {
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
-	if d.Vectors == nil {
-		d.Vectors = domain.NoopVectorIndex{}
-	}
 	return &Service{cfg: cfg, d: d, tx: txRepos{d.DB, d.Bind}}
 }
 
 // Config is the deployment's memory configuration.
 func (s *Service) Config() domain.Config { return s.cfg }
 
-// DefaultModel is the deployment's memory model for owners who chose none.
-func (s *Service) DefaultModel() string { return s.cfg.DefaultMemoryModel() }
+// DefaultModel is the effective fallback model for o when memory_settings.model
+// is unset: deployment DefaultMemoryModel(), else the first text-capable user
+// agent preset model, else o's deployment default agent model from
+// modelapp.Defaults. Returns "" when none is configured or text-capable.
+func (s *Service) DefaultModel(ctx context.Context, o kernel.OwnerID) (string, error) {
+	if m := s.cfg.DefaultMemoryModel(); m != "" {
+		ok, err := s.isTextToolModel(ctx, o, m)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			return m, nil
+		}
+	}
+	if s.d.Agents != nil {
+		agents, err := s.d.Agents.Do(ctx, kernel.Principal{Owner: o})
+		if err != nil {
+			return "", err
+		}
+		for _, ag := range agents {
+			if ag.Ref.Kind != agentdomain.RefUser || ag.Spec.Model == "" {
+				continue
+			}
+			modelName := string(ag.Spec.Model)
+			ok, err := s.isTextToolModel(ctx, o, modelName)
+			if err != nil {
+				return "", err
+			}
+			if ok {
+				return modelName, nil
+			}
+		}
+	}
+	if s.d.ModelDefaults == nil {
+		return "", nil
+	}
+	id, err := s.d.ModelDefaults.DefaultModel(ctx, o)
+	if errors.Is(err, modelapp.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if id == "" {
+		return "", nil
+	}
+	if s.d.Models == nil {
+		return string(id), nil
+	}
+	caps, err := s.d.Models.Capabilities(ctx, o, id)
+	if errors.Is(err, modelapp.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !capsWriteText(caps) {
+		return "", nil
+	}
+	if caps.Key != "" {
+		return caps.Key, nil
+	}
+	return string(id), nil
+}
 
 // FitsMemory reports whether name can run memory maintenance for o: a model
 // of o's catalog that writes text.
@@ -154,9 +219,18 @@ func (s *Service) Readiness(ctx context.Context, o kernel.OwnerID, minimum int) 
 	var legacyMax int
 	if err := s.tx.do(ctx, func(r Repos) error {
 		legacyMax = 0
-		var readErr error
-		legacyMax, readErr = r.State.MaxThreadCount(o)
-		return readErr
+		st, _, err := r.V2.GetState(o, domain.DefaultScopeID)
+		if err != nil {
+			return err
+		}
+		if st.ResetEpoch > 0 {
+			// After any reset, ignore legacy consolidation counts so rolling
+			// back from a release that stops clearing legacy tables cannot
+			// resurrect pre-reset readiness counts.
+			return nil
+		}
+		legacyMax, err = r.State.MaxThreadCount(o)
+		return err
 	}); err != nil {
 		return out, err
 	}
@@ -205,25 +279,16 @@ func (s *Service) readStateWithReset(ctx context.Context, o kernel.OwnerID, scop
 		if rerr != nil {
 			return rerr
 		}
-		if s.d.Work != nil {
-			items, werr := s.d.Work.LiveAt(ctx, sn, KindReset, string(o))
-			if werr != nil {
-				return werr
-			}
-			for _, it := range items {
-				if it.Key == ownerKey(o) {
-					busy = true
-					break
-				}
-			}
-		}
-		return nil
+		busy, rerr = s.resetBusyAt(ctx, sn, o)
+		return rerr
 	})
 	return st, found, busy, err
 }
 
 // inActiveScope runs fn inside a LockScope transaction after verifying that
 // reset_epoch still matches expectedEpoch and no KindReset item is live.
+// A different epoch returns ErrEpochMismatch; a live Reset at the same epoch
+// returns retryable ErrBusy.
 func (s *Service) inActiveScope(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64, fn func(context.Context, store.Tx, Repos, domain.MemoryState) error) error {
 	return s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
 		repos := s.d.Bind(tx)
@@ -240,7 +305,7 @@ func (s *Service) inActiveScope(ctx context.Context, o kernel.OwnerID, scopeID s
 		if busy, err := s.resetBusy(ctx, tx, o); err != nil {
 			return err
 		} else if busy {
-			return domain.ErrEpochMismatch
+			return ErrBusy
 		}
 		return fn(ctx, tx, repos, st)
 	})
@@ -264,8 +329,11 @@ func (s *Service) writeFenced(ctx context.Context, o kernel.OwnerID, scopeID, re
 			if err != nil {
 				return err
 			}
-			if st.ResetEpoch != expectedEpoch || busy {
+			if st.ResetEpoch != expectedEpoch {
 				return domain.ErrEpochMismatch
+			}
+			if busy {
+				return ErrBusy
 			}
 			return nil
 		}
@@ -282,45 +350,30 @@ func (s *Service) writeFenced(ctx context.Context, o kernel.OwnerID, scopeID, re
 	})
 }
 
-// modelFit is what the catalog says of a model for memory maintenance.
-type modelFit int
+func capsWriteText(caps modelapp.Capabilities) bool {
+	return len(caps.Out) == 0 || slices.Contains(caps.Out, modeldomain.ModalityText)
+}
 
-const (
-	modelUnknown modelFit = iota // not named, or no longer in the catalog
-	modelText                    // its outputs include text
-	modelNoText                  // it writes no text, like an image model
-)
-
-// fitOf asks the catalog about modelName; a catalog that cannot answer is an
-// error, for a retry.
-func (s *Service) fitOf(ctx context.Context, o kernel.OwnerID, modelName string) (modelFit, error) {
+// isTextToolModel reports whether modelName is in o's catalog and writes text.
+func (s *Service) isTextToolModel(ctx context.Context, o kernel.OwnerID, modelName string) (bool, error) {
 	if modelName == "" {
-		return modelUnknown, nil
+		return false, nil
 	}
 	if s.d.Models == nil {
-		return modelText, nil
+		return true, nil
 	}
 	id, err := s.resolveModelID(ctx, o, modelName)
 	if err != nil {
-		return modelUnknown, err
+		return false, err
 	}
 	caps, err := s.d.Models.Capabilities(ctx, o, id)
 	if errors.Is(err, modelapp.ErrNotFound) {
-		return modelUnknown, nil
+		return false, nil
 	}
 	if err != nil {
-		return modelUnknown, err
+		return false, err
 	}
-	if len(caps.Out) == 0 || slices.Contains(caps.Out, modeldomain.ModalityText) {
-		return modelText, nil
-	}
-	return modelNoText, nil
-}
-
-// isTextToolModel reports whether modelName may run memory maintenance.
-func (s *Service) isTextToolModel(ctx context.Context, o kernel.OwnerID, modelName string) (bool, error) {
-	fit, err := s.fitOf(ctx, o, modelName)
-	return fit == modelText, err
+	return capsWriteText(caps), nil
 }
 
 func (s *Service) resolveModelID(ctx context.Context, o kernel.OwnerID, name string) (modeldomain.ModelID, error) {
@@ -357,12 +410,12 @@ func (s *Service) emptyRoot(ctx context.Context, o kernel.OwnerID, scopeID strin
 	if err != nil {
 		return err
 	}
-	for p, token := range all {
+	for p, lf := range all {
 		err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
 			if err := s.assertResetOwnerTx(ctx, tx, o, scopeID, expectedEpoch, item, fromRequest, lease); err != nil {
 				return err
 			}
-			return s.d.Cloud.DeleteIn(ctx, tx, o, p, token)
+			return s.d.Cloud.DeleteIn(ctx, tx, o, p, lf.Token)
 		}, txOpts...)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, ErrConflict) {
 			return err

@@ -198,10 +198,10 @@ flowchart LR
 | 表名 | 主键与核心字段 | 归类与关键契约 |
 |---|---|---|
 | `memory_cursors` | PK `(owner, scope_id, branch_id)`；字段：`inherited_parent_branch`、`inherited_up_to_seq`、`branch_up_to_seq`、`last_run_model`、`due_at`、`tainted`（已停用，保留列与历史位供单发版回滚）、`closed`、`reset_epoch`；活跃索引 `memory_cursors_due_active`（`WHERE due_at IS NOT NULL AND NOT closed` / `closed = 0`） | **运行态（双段分叉游标）**：子分支物理 `seq` 从 1 重新编号，必须分开记录“继承自父分支的覆盖点”与“本分支自身处理进度（从 0 起算）”，绝不跳过子分支开头消息，也不重复提取共享前缀。更新 `due_at` 与计算 `min(due_at)` 必须在 `(owner, scope_id)` 行锁内串行执行（PG 并发安全）。`closed` 表达显式关闭记忆的分支（含 `memory_threads.mode = 'disabled'` 迁移及子分支继承）；读写路径不再读写 `tainted`。 |
-| `memory_card_stats` | PK `(owner, scope_id, rel_path)`；字段：`read_count`、`cited_count`、`frontpage_hidden`、`last_used_at`、`created_at`（配套按 `(run_id, call_id)` 去重机制） | **可重建 / 持久化偏好**：热度统计由异步 `work` 消费已提交的成功 `Read` 工具记录，按 `(run_id, call_id)` 幂等去重（L8 读下层日志，严守红线 4，且绝不在 `OnRunEnded` 事务内扫消息日志）；`frontpage_hidden` 持久化记录用户从首页删除路由链接的意图。 |
-| `memory_state` | PK `(owner, scope_id)`；字段：`enabled_at`、`reset_epoch`、`active_run_id`、`active_branch`、`active_to_seq`、`last_tool_model`、`last_tokens_json`、`last_generated_summaries_json`、`backoff_until`、`fail_count`、`last_run_at` | **运行态基线**：`active_run_id` 保证单 owner 单 scope 真并发为 1，`active_branch` / `active_to_seq` 与它一起记下这次派发要覆盖的源分支和终点序号（任一实例看到这个 run 结束都按同一目标提交，进程重启不丢）；`reset_epoch` 作为全局重置围栏；`last_tool_model` 仅由输出模态含 `text` 且支持工具协议的成功对话更新；`last_tokens_json` 与 `last_generated_summaries_json` 记录各 `summary.md` 的生成基线（基线丢失时必须先吸收现存正文再重写，绝不盲目覆盖）。 |
-| `memory_migrated` | PK `(owner, scope_id, source_key)`；字段：`migrated_at` | **迁移台账**：每个旧数据条目只迁成一次卡片（按卡片 id 记），用户删掉的迁移卡不会被下一轮迁移复活；Reset 一并清空。 |
-| `memory_vectors` | PK `(owner, scope_id, rel_path)`；字段：`content_token`、`section`、`embedding`（`bytea` / `BLOB`） | **纯可重建（可选）**：封装在 `memory/domain.VectorIndex` 接口后，默认使用 `Noop` 关闭；开启时将浮点向量存为原始 BLOB 并在进程内计算余弦相似度，确保 SQLite 与 PostgreSQL 行为完全一致。 |
+| `memory_card_stats` | PK `(owner, scope_id, rel_path)`；字段：`last_used_at`、`created_at`（旧列 `read_count`、`cited_count`、`frontpage_hidden` 已停写，保留列默认值兼容单发版回滚） | **可重建 / LRU 活跃度**：前台或委托 `Read` 工具经 L0 `toolrt.PathPolicy.BeginRead` 交付非空卡片正文并释放文件锁后，在 `LockScope` 内复核 `reset_epoch` 单调更新 `last_used_at`（非卡片读 0 SQL）；`Refresh` 补种缺失的 `created_at` 并按扫描前时间戳安全清理孤儿行。 |
+| `memory_state` | PK `(owner, scope_id)`；字段：`enabled_at`、`reset_epoch`、`active_run_id`、`active_branch`、`active_to_seq`、`last_tokens_json`、`last_generated_summaries_json`、`handed_edits_json`、`pending_publish_json`、`backoff_until`、`fail_count`、`last_run_at` | **运行态基线**：`active_run_id` 保证单 owner 单 scope 真并发为 1，`active_branch` / `active_to_seq` 与它一起记下这次派发要覆盖的源分支和终点序号（任一实例看到这个 run 结束都按同一目标提交，进程重启不丢）；`reset_epoch` 作为全局重置围栏；`last_tokens_json` 与 `last_generated_summaries_json` 记录各 `summary.md` 的生成基线（基线丢失时必须先吸收现存正文再重写，绝不盲目覆盖）。 |
+| `memory_migrated` | PK `(owner, scope_id, source_key)`；字段：`migrated_at` | **迁移与回填台账**：每个旧数据条目只迁成一次卡片（按卡片 id 记），用户删掉的迁移卡不会被下一轮迁移复活；同时承载一次性迁移完成标记、导入待迁标记与冷启动待回填标记；Reset 一并清空。 |
+| `memory_vectors` | PK `(owner, scope_id, rel_path)`；字段：`content_token`、`section`、`embedding`（`bytea` / `BLOB`） | **纯可重建（已撤线占位）**：领域层仅保留纯 `VectorIndex` 接口与值类型，运行时不接线；表结构保留至回滚窗口结束。 |
 
 ---
 
@@ -220,10 +220,9 @@ flowchart LR
   - 维护 `run` 与普通 agent task 一样用 `agent` 模式，工具选择为 `fs` 组加 `internal` 组（受限切片读取工具只在 `internal` 组里，客户端看不到这个组）；隐藏 run 没有用户可问、没有后台任务可管、也没有进程环境，所以不带 EveryRun 工具和需要 World 的工具（Grep、cloud_pull/push）。
   - 维护 `run` 与客户端 run 一样按 admit key 派生 run id，memory 在 admission 之前就用真实 run id 占槽；图书管理员的每次写入在提交时（云端在文件元数据事务内，桌面在 rename 前）校验“发起写入的 run 仍持有槽位”，被 Reset 超越的写入不会落地。
   - 切片按预算取：从游标后逐条累加，装不下的留给下一轮，`active_to_seq` 取最后装进去的那条，绝不跳过未提取的消息。
-  - 维护 `run` 的最终回复就是源分支的前情提要，在它自己的 `RunEnded` 事务里与游标推进一起写入 `branch_episodes`。
   - `memory.OnRunEnded` 严守 `run/app/runended.go` 契约（仅在传入事务内写 DB 与入队，**严禁做文件 I/O 或开新事务**），按 `RunKind` 分流：
-    - **普通前台 `run`**：在传入事务内锁定 `(owner, scope_id)`，更新本分支 `memory_cursors`（含 `due_at`、`last_run_model`），若 `RunEnded.Succeeded` 为真且模型具备文本工具能力则更新 `last_tool_model` 并唤醒退避中的调度；同时入队一条轻量异步 `work` 项（供异步完成热度统计与显式写路由刷新），绝不因非关键统计异常回滚前台 `run`。
-    - **图书管理员 `run`**：在自身 `RunEnded` 事务内校验 `reset_epoch`；若未过期且成功，原子提交 `branch_up_to_seq`（与 `branch_episodes` 对应进度）、清空 `active_run_id`，按剩余待处理分支的 `min(due_at)` 重新调度下一次 `work`，并入队清理临时分支；若失败则累加 `fail_count`、计算指数退避 `backoff_until`、清空 `active_run_id`。
+    - **普通前台 `run`**：在传入事务内锁定 `(owner, scope_id)`，以固定窗口防抖更新本分支 `memory_cursors.due_at`（首次启用写入待回填标记并立即调度），若 `RunEnded.Succeeded` 为真则唤醒退避中的调度；前台写卡经 `toolrt.PathPolicy.Commit` 直接排入 `memory.refresh`，前台读卡经 `BeginRead` 直接单调更新 `last_used_at`。
+    - **图书管理员 `run`**：在自身 `RunEnded` 事务内校验 `reset_epoch`；若未过期且成功，原子提交 `branch_up_to_seq`、采纳已交付手改基线、清空 `active_run_id`，排入 `memory.refresh` 并按剩余待处理分支的 `min(due_at)` 重新调度下一次 `work`，同时入队清理临时分支；若失败则累加 `fail_count`、计算指数退避 `backoff_until`、清空 `active_run_id`。
 
 ```mermaid
 sequenceDiagram
@@ -276,18 +275,17 @@ sequenceDiagram
 
 全局设置仅提供一个「记忆模型」选择器（提取与整理共用，不设双模式开关）：
 
-- **能力判据**：依据目录真实能力（`model/domain/catalog.go`）判定——**输出模态包含 `text` 且支持工具协议的模型**（自动排除纯生图等非文本工具模型）。
-- **已指定记忆模型**：用户在设置页“记忆模型”（`memory_settings.model`，`GET/PUT /memory/settings`）里选；没选时用部署的默认记忆模型（沿用上一版配置的 `consolidation_model`，其次 `extract_model`，`GET` 以 `default_model` 返回，界面据此如实说明）。提取与整理统一使用该模型；它若已不在目录里或输出不含文本，按留空处理。渠道暂不可用时按退避曲线休眠，`GET` 返回 `retry_at`，界面提示“记忆整理暂停，稍后自动重试”。
+- **能力判据**：依据目录真实能力（`model/domain/catalog.go`）判定——**输出模态包含 `text` 的模型**（自动排除纯生图等非文本模型）。
+- **已指定记忆模型**：用户在设置页“记忆模型”（`memory_settings.model`，`GET/PUT /memory/settings`）里选；升级自上一版且未手动选过记忆模型的存量用户，若历史上记录过 `memory_state.last_tool_model`，会在一次性升级通道里将其固化到 `memory_settings.model`（绝不覆盖已有选择，之后不再跟踪）；没选时用部署的默认记忆模型（沿用上一版配置的 `consolidation_model`，其次 `extract_model`，`GET` 以 `default_model` 返回，界面据此如实说明）。提取与整理统一使用该模型；它若已不在目录里或输出不含文本，按留空处理。渠道暂不可用时按退避曲线休眠，`GET` 返回 `retry_at`，界面提示“记忆整理暂停，稍后自动重试”。
 - **留空（未指定）**：
-  - **提取**：采用该未处理区间记录的会话模型（`memory_cursors.last_run_model`）；若该模型输出不含文本（纯生图）或已不在目录里，改用 `last_tool_model`（区间末尾一次生图不会让前面的文字对话被跳过）；只有从未出现过文本模型时，纯生图区间才干净跳过。
-  - **整理**：采用 `memory_state.last_tool_model`（仅由成功完成的文本工具对话更新，纯生图等模型绝不覆写）；若历史上从未出现合格模型，记忆整理保持**静默暂停**并保留未处理游标，待用户指定记忆模型或完成一次合格对话后自动恢复。
+  - 依次回落至部署默认记忆模型（`DefaultMemoryModel()`）→ 用户首个具备文本能力的自定义 Agent 预设模型（`Spec.Model`）→ 部署默认模型（`modelapp.Defaults.DefaultModel`）；若均未配置或不可输出文本，记忆整理保持**静默暂停**并保留未处理游标，待用户指定记忆模型或配置可用默认模型后自动恢复。
 
-### 6.2 三明治增量输入与 `ΔL × T_idle` 调度
+### 6.2 三明治增量输入与固定窗口防抖调度
 
-- **三明治输入**：每次后台提取任务向图书管理员提供四层上下文——`conversation.branch_episodes`（前情提要，仅在 `CoveredUpToSeq <= branch_up_to_seq` 时采用）+ 源对话背景（`<source-system-prompt>` 与 `<source-leading-context>`，与前台 `FoldContext` 对齐折叠并排除 `MemoryFragments`、经 `RedactSecrets` 脱敏与闭合标签转义，单块默认上限 8K / 按模型窗口放宽至 `min(window/4, 16K)`、合并上限 `min(window/4, 24K)` 并守住 `header + slice <= window/2`）+ 当前记忆目录概览 + 游标前 1–2 轮重叠上下文与新增物理区间 `(from_seq, to_seq]`（含区间内 `[source system prompt updated]` / 规则变更标记及带 `"name"` / `"sources"` 且保持有效 JSON 的工具输出）。
-- **每分支 `due_at` 与串行计算 `min(due_at)`**：
-  - 普通前台 `run` 结束时，在锁定的 `(owner, scope_id)` 事务内按本分支未处理新增 token 量 $\Delta L$ 计算本分支 `due_at`：$\Delta L \ge 12\text{K}$ 立即到期；短聊（$< 2\text{K}$）延后约 30 分钟；中等对话延后约 10–15 分钟。
-  - 同事务内查询该 `(owner, scope_id)` 下所有待处理分支的 `min(due_at)`，据此调用 `RescheduleTx` 调度维护项，避免并发前台 `run` 互相覆盖更早的到期时间。
+- **三明治输入**：每次后台提取任务向图书管理员提供三层上下文——源对话背景（`<source-system-prompt>` 与 `<source-leading-context>`，与前台 `FoldContext` 对齐折叠并排除 `MemoryFragments`、经 `RedactSecrets` 脱敏与闭合标签转义，单块默认上限 8K / 按模型窗口放宽至 `min(window/4, 16K)`、合并上限 `min(window/4, 24K)` 并守住 `header + slice <= window/2`）+ 当前记忆目录概览 + 游标前 1–2 轮重叠上下文与新增物理区间 `(from_seq, to_seq]`（含区间内 `[source system prompt updated]` / 规则变更标记及带 `"name"` / `"sources"` 且保持有效 JSON 的工具输出）。
+- **每分支固定窗口 `due_at` 与串行计算 `min(due_at)`**：
+  - 普通前台 `run` 结束时，在锁定的 `(owner, scope_id)` 事务内以固定窗口 `IdleDelay`（10 分钟）设置本分支 `due_at`（已有待到期时间时保持不后推，追平清空后再开启下一窗口）。
+  - 同事务内查询该 `(owner, scope_id)` 下所有待处理分支的 `min(due_at)`，据此调度维护项，不打断退避或首次启用立即任务。
 
 ### 6.3 首次开启冷启动与弱渠道无截断追赶
 

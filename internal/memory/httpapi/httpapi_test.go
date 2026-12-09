@@ -51,15 +51,15 @@ func (c *fakeCloud) put(o kernel.OwnerID, p string, data []byte) {
 	c.files[o][p] = append([]byte(nil), data...)
 }
 
-func (c *fakeCloud) List(_ context.Context, o kernel.OwnerID) (map[string]string, error) {
+func (c *fakeCloud) List(_ context.Context, o kernel.OwnerID) (map[string]memorydomain.ListedFile, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.listErr != nil {
 		return nil, c.listErr
 	}
-	out := map[string]string{}
+	out := map[string]memorydomain.ListedFile{}
 	for p := range c.files[o] {
-		out[p] = "tok"
+		out[p] = memorydomain.ListedFile{Token: "tok"}
 	}
 	return out, nil
 }

@@ -150,7 +150,6 @@ type Cursor struct {
 	InheritedParentBranch kernel.BranchID
 	InheritedUpToSeq      kernel.Seq
 	BranchUpToSeq         kernel.Seq
-	LastRunModel          string
 	DueAt                 *time.Time
 	Closed                bool
 	ResetEpoch            int64
@@ -179,8 +178,27 @@ func ForkCursor(parent *Cursor, owner kernel.OwnerID, scopeID string, child, for
 	return c
 }
 
-// CardStats tracks rebuildable usage counters and persisted frontpage visibility
-// for one card relative to the memory root (zero pseudo-URIs).
+// ListedFile is one entry returned by Cloud.List: its content/entry token and
+// last modification time (zero when unavailable).
+type ListedFile struct {
+	Token   string
+	ModTime time.Time
+}
+
+// InitCreatedAt chooses a grounded initial created_at timestamp for a card
+// stats row without writing year 0001 on zero ModTime or allowing future file
+// modification times to exceed fallback.
+func InitCreatedAt(fallback, mtime time.Time) time.Time {
+	if !mtime.IsZero() && mtime.Before(fallback) {
+		return mtime
+	}
+	return fallback
+}
+
+// CardStats tracks rebuildable usage timestamps for one card relative to the
+// memory root (zero pseudo-URIs). ReadCount, CitedCount, and FrontpageHidden
+// remain readable during rolling upgrade from the previous release and are no
+// longer written.
 type CardStats struct {
 	Owner           kernel.OwnerID
 	ScopeID         string
@@ -271,9 +289,8 @@ func (h HandedEdit) EffectiveAdoptedRef() string {
 
 // MemoryState is the per-(owner, scope_id) runtime baseline stored in
 // memory_state: single-writer active_run_id lock with its target, reset_epoch
-// fence, last text+tool model fallback, generated summary baselines, handed
-// manual edits, in-flight desktop pending publishes, dispatch deadline, and
-// failure backoff.
+// fence, generated summary baselines, handed manual edits, in-flight desktop
+// pending publishes, and failure backoff.
 type MemoryState struct {
 	Owner                  kernel.OwnerID
 	ScopeID                string
@@ -281,12 +298,10 @@ type MemoryState struct {
 	ResetEpoch             int64
 	ActiveRunID            kernel.RunID
 	Active                 ActiveTarget
-	LastToolModel          string
 	LastTokens             map[string]string
 	LastGeneratedSummaries map[string]string
 	HandedEdits            map[string]HandedEdit
 	PendingPublish         map[string]PendingSummaryPublish
-	DispatchDeadline       *time.Time
 	BackoffUntil           *time.Time
 	FailCount              int64
 	LastRunAt              *time.Time

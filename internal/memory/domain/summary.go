@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -20,15 +19,11 @@ const (
 	MaxRenderedCardSummaryTokens = 110
 	MaxRenderedCardTitleTokens   = 32
 	SectionsListMaxToks          = 300
-	EpisodeMaxTokens             = 800
 
 	ActiveCardsHeading       = "## Active Cards"
 	AvailableSectionsHeading = "## Available Sections"
 
-	maxPinnedSlots   = 8
-	recentCardWindow = 7 * 24 * time.Hour
-	recentCardSlots  = 2
-	decayHalfLifeDay = 14.0
+	maxPinnedSlots = 8
 )
 
 // CardEntry pairs a parsed Card with its memory-root relative path.
@@ -82,25 +77,24 @@ func Superseded(cards []CardEntry) map[string]bool {
 }
 
 // SelectActiveCards deterministically chooses up to maxCards visible cards for
-// the ## Active Cards section:
-//   - Skips any card marked FrontpageHidden in frontmatter or stats, and any
-//     card another card supersedes.
-//   - Pinned cards come first (sorted by heat*decay DESC, id ASC).
-//   - Reserves up to recentCardSlots slots for recently created/updated cards
-//     (within 7 days) so brand-new cards are not starved.
-//   - Ranks remaining cards by heat * time_decay, breaking ties by Card.ID then RelPath.
+// the ## Active Cards section using lightweight last_used_at LRU ordering:
+//   - Skips any card marked FrontpageHidden in frontmatter, and any card
+//     another card supersedes.
+//   - Pinned cards occupy up to maxPinnedSlots (8) leading slots; overflow
+//     pinned cards compete with non-pinned cards in the remaining slots.
+//   - Within each tier, ranks by activity_at DESC -> id ASC -> relPath ASC,
+//     where effectiveUpdated falls back to max(clamped(last_used_at),
+//     clamped(created_at)) when card.updated_at is zero or > now, and
+//     activity_at = max(clamped(effectiveUpdated, <= now), clamped(last_used_at, <= now)).
 func SelectActiveCards(cards []CardEntry, stats map[string]CardStats, now time.Time, maxCards int) []CardEntry {
 	if maxCards <= 0 || len(cards) == 0 {
 		return nil
 	}
-	type scored struct {
-		entry   CardEntry
-		score   float64
-		recent  bool
-		pinned  bool
-		recency time.Time
+	type ranked struct {
+		entry      CardEntry
+		activityAt time.Time
 	}
-	var pinnedList, rest []scored
+	var pinnedList, rest []ranked
 	superseded := Superseded(cards)
 	clampNow := func(t time.Time) time.Time {
 		if !t.IsZero() && t.After(now) {
@@ -108,141 +102,67 @@ func SelectActiveCards(cards []CardEntry, stats map[string]CardStats, now time.T
 		}
 		return t
 	}
+	laterTime := func(a, b time.Time) time.Time {
+		if b.After(a) {
+			return b
+		}
+		return a
+	}
 	for _, c := range cards {
-		st := stats[c.RelPath]
 		if c.Card.FrontpageHidden || superseded[c.Card.ID] {
 			continue
 		}
-		heat := float64(st.ReadCount) + 2.0*float64(st.CitedCount) + 1.0
-		// Future card timestamps never gain decay immunity: when stored stats
-		// carry a grounded timestamp, prefer it over a future UpdatedAt, and
-		// clamp all effective timestamps to <= now.
-		cardUpdated := c.Card.UpdatedAt
-		if cardUpdated.After(now) {
-			if st.LastUsedAt != nil {
-				cardUpdated = clampNow(*st.LastUsedAt)
-			} else if !st.CreatedAt.IsZero() {
-				cardUpdated = clampNow(st.CreatedAt)
-			} else {
-				cardUpdated = now
-			}
-		}
-		refTime := cardUpdated
+		st := stats[c.RelPath]
+		var lastUsed time.Time
 		if st.LastUsedAt != nil {
-			lu := clampNow(*st.LastUsedAt)
-			if lu.After(refTime) {
-				refTime = lu
-			}
+			lastUsed = clampNow(*st.LastUsedAt)
 		}
-		if refTime.IsZero() && !st.CreatedAt.IsZero() {
-			refTime = clampNow(st.CreatedAt)
+		created := clampNow(st.CreatedAt)
+
+		// Future or zero card timestamps never gain LRU immunity: fall back to
+		// grounded stats timestamps clamped to <= now.
+		effectiveUpdated := c.Card.UpdatedAt
+		if effectiveUpdated.IsZero() || effectiveUpdated.After(now) {
+			effectiveUpdated = laterTime(lastUsed, created)
+		} else {
+			effectiveUpdated = clampNow(effectiveUpdated)
 		}
-		refTime = clampNow(refTime)
-		ageDays := 0.0
-		if !refTime.IsZero() && now.After(refTime) {
-			ageDays = now.Sub(refTime).Hours() / 24.0
-		}
-		decay := 1.0 / (1.0 + ageDays/decayHalfLifeDay)
-		sc := heat * decay
-		if math.IsNaN(sc) || math.IsInf(sc, 0) {
-			sc = 0
-		}
-		created := cardUpdated
-		if !st.CreatedAt.IsZero() {
-			created = clampNow(st.CreatedAt)
-		}
-		created = clampNow(created)
-		isRecent := !created.IsZero() && now.Sub(created) <= recentCardWindow && now.Sub(created) >= 0
-		item := scored{entry: c, score: sc, recent: isRecent, pinned: c.Card.Pinned, recency: created}
+		activityAt := laterTime(effectiveUpdated, lastUsed)
+		item := ranked{entry: c, activityAt: activityAt}
 		if c.Card.Pinned {
 			pinnedList = append(pinnedList, item)
 		} else {
 			rest = append(rest, item)
 		}
 	}
-	cmpScored := func(a, b scored) int {
-		if a.score != b.score {
-			if a.score > b.score {
+	cmpRanked := func(a, b ranked) int {
+		if !a.activityAt.Equal(b.activityAt) {
+			if a.activityAt.After(b.activityAt) {
 				return -1
 			}
 			return 1
 		}
 		return cmp.Or(strings.Compare(a.entry.Card.ID, b.entry.Card.ID), strings.Compare(a.entry.RelPath, b.entry.RelPath))
 	}
-	slices.SortFunc(pinnedList, cmpScored)
+	slices.SortFunc(pinnedList, cmpRanked)
 	if len(pinnedList) > maxPinnedSlots {
-		// Guardrail: at most maxPinnedSlots cards occupy the guaranteed pinned
-		// zone so excessive pinning cannot starve active/recent rotation.
-		// Overflow pinned cards compete fairly by heat * time_decay in the
-		// remaining pool alongside non-pinned cards.
 		rest = append(rest, pinnedList[maxPinnedSlots:]...)
 		pinnedList = pinnedList[:maxPinnedSlots]
 	}
-	slices.SortFunc(rest, cmpScored)
+	slices.SortFunc(rest, cmpRanked)
 
 	out := make([]CardEntry, 0, min(maxCards, len(pinnedList)+len(rest)))
-	used := map[string]bool{}
-	for _, p := range pinnedList {
+	for _, item := range pinnedList {
 		if len(out) >= maxCards {
 			return out
 		}
-		out = append(out, p.entry)
-		used[p.entry.RelPath] = true
+		out = append(out, item.entry)
 	}
-
-	// Reserve guaranteed slots for recent new cards before filling remaining slots by heat.
-	remSlots := maxCards - len(out)
-	if remSlots <= 0 {
-		return out
-	}
-	var recentCandidates []scored
-	for _, r := range rest {
-		if r.recent {
-			recentCandidates = append(recentCandidates, r)
-		}
-	}
-	slices.SortFunc(recentCandidates, func(a, b scored) int {
-		if !a.recency.Equal(b.recency) {
-			if a.recency.After(b.recency) {
-				return -1
-			}
-			return 1
-		}
-		return cmpScored(a, b)
-	})
-	wantRecent := min(recentCardSlots, len(recentCandidates), remSlots)
-	hotSlots := remSlots - wantRecent
-
-	for _, r := range rest {
-		if hotSlots <= 0 {
-			break
-		}
-		if used[r.entry.RelPath] {
-			continue
-		}
-		out = append(out, r.entry)
-		used[r.entry.RelPath] = true
-		hotSlots--
-	}
-	for _, r := range recentCandidates {
+	for _, item := range rest {
 		if len(out) >= maxCards {
-			break
+			return out
 		}
-		if used[r.entry.RelPath] {
-			continue
-		}
-		out = append(out, r.entry)
-		used[r.entry.RelPath] = true
-	}
-	for _, r := range rest {
-		if len(out) >= maxCards {
-			break
-		}
-		if used[r.entry.RelPath] {
-			continue
-		}
-		out = append(out, r.entry)
-		used[r.entry.RelPath] = true
+		out = append(out, item.entry)
 	}
 	return out
 }

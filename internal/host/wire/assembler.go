@@ -12,6 +12,8 @@ import (
 	identityapp "github.com/mochyai/mochy/internal/identity/app"
 	identitydata "github.com/mochyai/mochy/internal/identity/data"
 	"github.com/mochyai/mochy/internal/identity/httpmw"
+	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
+	machineexec "github.com/mochyai/mochy/internal/machine/execenv"
 	"github.com/mochyai/mochy/internal/store"
 	workapp "github.com/mochyai/mochy/internal/work/app"
 	workworker "github.com/mochyai/mochy/internal/work/worker"
@@ -128,6 +130,10 @@ func (a *Assembler) localMachineStep(l *loops, s *stack, ids *identityapp.Servic
 			install, err := a.inst.InstallID()
 			if err != nil {
 				return nil, err
+			}
+			if s.Memory != nil {
+				mid := machinedomain.LocalMachineID(p.Owner, machinedomain.InstallID(install))
+				s.Memory.SetLocalWorldPrefix(machineexec.LocalWorldKeyPrefix(p.Owner, mid))
 			}
 			return a.opt.LocalMachine(ctx, s.Machine.Service, p.Owner, install)
 		})

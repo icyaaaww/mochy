@@ -1,7 +1,6 @@
 package domain
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -86,18 +85,6 @@ func TestForkCursorDualSegment(t *testing.T) {
 	c4 := ForkCursor(nil, owner, "s1", "child4", "parent", 8, 4)
 	if c4.InheritedUpToSeq != 0 || c4.BranchUpToSeq != 0 || c4.InheritedParentBranch != "parent" {
 		t.Fatalf("unexpected child4 cursor: %+v", c4)
-	}
-}
-
-func TestNoopVectorIndex(t *testing.T) {
-	var noop NoopVectorIndex
-	ctx := context.Background()
-	if err := noop.ReplaceScope(ctx, "u1", DefaultScopeID, nil, []VectorRecord{{}}); err != nil {
-		t.Fatal(err)
-	}
-	hits, err := noop.Search(ctx, VectorQuery{QueryText: "golang", TopK: 5})
-	if err != nil || len(hits) != 0 {
-		t.Fatalf("noop.Search = %v, %v", hits, err)
 	}
 }
 

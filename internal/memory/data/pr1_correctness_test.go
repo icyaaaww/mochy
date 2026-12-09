@@ -217,7 +217,7 @@ func TestDesktopResetConcurrentWithRefreshNoDeadlock(t *testing.T) {
 			defer wg.Done()
 			for range 5 {
 				if err := f.svc.RefreshSummary(f.ctx(), f.owner, domain.DefaultScopeID, domain.GlobalSectionID, 0); err != nil &&
-					!errors.Is(err, domain.ErrEpochMismatch) && !errors.Is(err, app.ErrConflict) {
+					!errors.Is(err, domain.ErrEpochMismatch) && !errors.Is(err, app.ErrBusy) && !errors.Is(err, app.ErrConflict) {
 					errCh <- err
 				}
 			}
@@ -275,7 +275,7 @@ func TestDesktopResetConcurrentWithWriteFencedMigrationNoDeadlock(t *testing.T) 
 		go func() {
 			defer wg.Done()
 			if err := f.svc.MigrateLegacy(f.ctx(), f.owner, domain.DefaultScopeID, 0); err != nil &&
-				!errors.Is(err, domain.ErrEpochMismatch) && !errors.Is(err, app.ErrConflict) && !errors.Is(err, fs.ErrNotExist) {
+				!errors.Is(err, domain.ErrEpochMismatch) && !errors.Is(err, app.ErrBusy) && !errors.Is(err, app.ErrConflict) && !errors.Is(err, fs.ErrNotExist) {
 				errCh <- err
 			}
 		}()
@@ -305,7 +305,7 @@ type afterListHookCloud struct {
 	onAfterList func()
 }
 
-func (c *afterListHookCloud) List(ctx context.Context, o kernel.OwnerID) (map[string]string, error) {
+func (c *afterListHookCloud) List(ctx context.Context, o kernel.OwnerID) (map[string]domain.ListedFile, error) {
 	out, err := c.Cloud.List(ctx, o)
 	if err != nil {
 		return nil, err
@@ -350,8 +350,8 @@ func TestDesktopResetBlocksMigrateLegacyAfterEmptyRootList(t *testing.T) {
 		hook.mu.Unlock()
 
 		must(t, "desktop reset", f.svc.Reset(f.ctx(), f.owner))
-		if !errors.Is(migErr, domain.ErrEpochMismatch) {
-			t.Fatalf("MigrateLegacy during active Reset (after emptyRoot List) = %v, want ErrEpochMismatch", migErr)
+		if !errors.Is(migErr, app.ErrBusy) {
+			t.Fatalf("MigrateLegacy during active Reset (after emptyRoot List) = %v, want ErrBusy", migErr)
 		}
 		if listed, err := local.List(f.ctx(), f.owner); err != nil || len(listed) != 0 {
 			t.Fatalf("desktop root not empty after Reset: listed=%v err=%v", listed, err)
@@ -509,7 +509,7 @@ func TestCrossRunManualEditDualReadAndOversizeDeferral(t *testing.T) {
 		}
 		okRun := fenceRun("pr1-complete")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, okRun, domain.ActiveTarget{}, handed, nil, 0)
+			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, okRun, domain.ActiveTarget{}, handed, 0)
 			return err
 		})
 		must(t, "complete PR 1 run end", fenceEnd(f, fenceLibrarian(f, okRun, true)))
@@ -538,7 +538,7 @@ func TestCrossRunManualEditDualReadAndOversizeDeferral(t *testing.T) {
 		}
 		p1Run := fenceRun("over-p1")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, p1Run, domain.ActiveTarget{}, p1Handed, nil, 0)
+			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, p1Run, domain.ActiveTarget{}, p1Handed, 0)
 			return err
 		})
 		must(t, "page 1 end", fenceEnd(f, fenceLibrarian(f, p1Run, true)))
@@ -562,7 +562,7 @@ func TestCrossRunManualEditDualReadAndOversizeDeferral(t *testing.T) {
 			}
 			rID := fenceRun("over-p")
 			f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-				_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rID, domain.ActiveTarget{}, pHanded, nil, 0)
+				_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, rID, domain.ActiveTarget{}, pHanded, 0)
 				return err
 			})
 			must(t, "page end", fenceEnd(f, fenceLibrarian(f, rID, true)))
@@ -586,7 +586,7 @@ func TestCrossRunManualEditDualReadAndOversizeDeferral(t *testing.T) {
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
 			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, multiRun, domain.ActiveTarget{}, map[string]domain.HandedEdit{
 				domain.SummaryRelPathOfSection("notes"): decoded,
-			}, nil, 0)
+			}, 0)
 			return err
 		})
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
@@ -615,7 +615,7 @@ func TestCrossRunManualEditDualReadAndOversizeDeferral(t *testing.T) {
 					DeliveredBytes: 100,
 					TotalBytes:     100,
 				},
-			}, nil, 0)
+			}, 0)
 			return err
 		})
 		must(t, "obs-ref run end", fenceEnd(f, fenceLibrarian(f, refRun, true)))
@@ -647,7 +647,7 @@ func TestTitlelessAdoptedSummaryClearedAndRunFailsPreservesClear(t *testing.T) {
 		}
 		run1 := fenceRun("adopt-titleless")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run1, domain.ActiveTarget{}, handed1, nil, 0)
+			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run1, domain.ActiveTarget{}, handed1, 0)
 			return err
 		})
 		must(t, "adopt A run end", fenceEnd(f, fenceLibrarian(f, run1, true)))
@@ -666,7 +666,7 @@ func TestTitlelessAdoptedSummaryClearedAndRunFailsPreservesClear(t *testing.T) {
 		// Run starts (preserving AdoptedToken=tokA) and FAILS.
 		run2 := fenceRun("clear-fail")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run2, domain.ActiveTarget{}, handed2, nil, 0)
+			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run2, domain.ActiveTarget{}, handed2, 0)
 			return err
 		})
 		must(t, "failed clear run end", fenceEnd(f, fenceLibrarian(f, run2, false)))
@@ -690,7 +690,7 @@ func TestTitlelessAdoptedSummaryClearedAndRunFailsPreservesClear(t *testing.T) {
 		// and retires the Adopted marker.
 		run3 := fenceRun("clear-ok")
 		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run3, domain.ActiveTarget{}, handed3, nil, 0)
+			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run3, domain.ActiveTarget{}, handed3, 0)
 			return err
 		})
 		must(t, "succeeded clear run end", fenceEnd(f, fenceLibrarian(f, run3, true)))

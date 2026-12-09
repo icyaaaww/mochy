@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -129,76 +128,6 @@ func (s *Service) Sections(ctx context.Context, o kernel.OwnerID) ([]domain.Sect
 	return out, nil
 }
 
-// ResolvePathPolicy returns the per-run toolrt.PathPolicy:
-//   - All runs (foreground and maintenance): summary.md paths under the memory
-//     root are declaratively denied via DenyWrite (case-folded and with a
-//     single-segment wildcard for sections/*/summary.md) so summaries keep a
-//     single system writer while human users edit them via UI / local editor.
-//   - Maintenance runs (identified by the trusted built-in preset source)
-//     additionally add a fail-closed AllowOnly jail to <mem_root>, bind
-//     LocalWorld when configured (desktop), and attach a slot commit fence.
-func (s *Service) ResolvePathPolicy(_ context.Context, req toolrt.PathPolicyReq) (*toolrt.PathPolicy, error) {
-	root := s.memRootRule()
-	deny := memoryDenyWriteRules(root)
-	if !isMaintenanceSource(req.SourceKind, req.SourceID) {
-		return &toolrt.PathPolicy{DenyWrite: deny}, nil
-	}
-	p := toolrt.AllowOnlyPaths(root)
-	p.DenyWrite = deny
-	p.World = s.d.LocalWorld
-	p.Commit = s.slotCheck(req.Owner, req.Run)
-	return p, nil
-}
-
-func memoryDenyWriteRules(root toolrt.PathRule) []toolrt.PathRule {
-	prefix := strings.TrimRight(filepath.ToSlash(root.Prefix), "/")
-	join := func(rel string) string {
-		if prefix == "" {
-			return rel
-		}
-		return prefix + "/" + rel
-	}
-	return []toolrt.PathRule{
-		{Space: root.Space, Prefix: join(domain.GlobalSummaryRelPath), FoldCase: true},
-		{Space: root.Space, Prefix: join(domain.LegacyGlobalPrefix + domain.V2SummaryFilename), FoldCase: true},
-		{Space: root.Space, Prefix: join(domain.SectionsPrefix + "*/" + domain.V2SummaryFilename), FoldCase: true},
-		{Space: root.Space, Prefix: join(strings.TrimRight(domain.ManualEditSnapshotPrefix, "/")), FoldCase: true},
-	}
-}
-
-// slotCheck is the commit check of a librarian run's writes: run must still
-// hold its owner's maintenance slot. Reset frees the slot in the Tx that
-// advances reset_epoch, so a write the reset overtook does not land. Inside a
-// cloud entry's Tx the scope lock orders the check against a concurrent reset.
-func (s *Service) slotCheck(o kernel.OwnerID, run kernel.RunID) func(context.Context, store.Tx, func() error) error {
-	check := func(r Repos) error {
-		if err := r.V2.LockScope(o, domain.DefaultScopeID); err != nil {
-			return err
-		}
-		st, _, err := r.V2.GetState(o, domain.DefaultScopeID)
-		if err != nil {
-			return err
-		}
-		if !holdsSlot(st, run) {
-			return fmt.Errorf("%w: run %s no longer holds the memory maintenance slot", toolrt.ErrPathDenied, run)
-		}
-		return nil
-	}
-	return func(ctx context.Context, tx store.Tx, publish func() error) error {
-		if tx != nil {
-			return check(s.d.Bind(tx))
-		}
-		// The host file is put in place under the scope lock, so a reset
-		// either comes first and refuses it or comes after and removes it.
-		return s.tx.do(ctx, func(r Repos) error {
-			if err := check(r); err != nil || publish == nil {
-				return err
-			}
-			return publish()
-		})
-	}
-}
-
 // holdsSlot reports whether run holds st's slot.
 func holdsSlot(st domain.MemoryState, run kernel.RunID) bool {
 	return run != "" && st.ActiveRunID == run
@@ -208,13 +137,6 @@ func holdsSlot(st domain.MemoryState, run kernel.RunID) bool {
 // marked disabled stays out of automatic extraction.
 func legacyClosed(th Thread) bool { return th.Mode == ModeDisabled }
 
-func (s *Service) memRootRule() toolrt.PathRule {
-	if local := s.d.Cloud.LocalRoot(); local != "" {
-		return toolrt.PathRule{Space: toolrt.PathSpaceWorld, Prefix: local}
-	}
-	return toolrt.PathRule{Space: toolrt.PathSpaceCloud, Prefix: domain.CloudRoot}
-}
-
 // OnRunEnded reacts strictly inside tx (ZERO file I/O, ZERO nested transactions):
 //   - Maintenance runs (trusted built-in preset source): verify reset_epoch,
 //     commit cursor progress, clear active_run_id, reschedule next work, and
@@ -222,8 +144,8 @@ func (s *Service) memRootRule() toolrt.PathRule {
 //   - Unreadable config snapshots: release the maintenance slot and clean up if
 //     e.Run matches active_run_id; otherwise skip foreground learning.
 //   - Other hidden runs and manual compactions: no-op.
-//   - Foreground runs: update memory_cursors (due_at + last_run_model), wake
-//     backoff on Succeeded, schedule KindMaintain, and enqueue KindPostRun.
+//   - Foreground runs: update memory_cursors (fixed-window due_at), wake
+//     backoff on Succeeded, and schedule KindMaintain.
 func (s *Service) OnRunEnded(ctx context.Context, tx store.Tx, e rundomain.RunEnded) error {
 	if e.ConfigUnreadable {
 		return s.onUnreadableRunEnded(ctx, tx, e)
@@ -251,7 +173,7 @@ func (s *Service) onUnreadableRunEnded(ctx context.Context, tx store.Tx, e rundo
 		return nil
 	}
 	e.Succeeded = false
-	return s.onMaintenanceEndedLocked(ctx, tx, repos, st, e, "")
+	return s.onMaintenanceEndedLocked(ctx, tx, repos, st, e)
 }
 
 func (s *Service) onForegroundEnded(ctx context.Context, tx store.Tx, e rundomain.RunEnded) error {
@@ -283,58 +205,52 @@ func (s *Service) onForegroundEnded(ctx context.Context, tx store.Tx, e rundomai
 		return err
 	}
 	// Wake backoff immediately when any foreground run completes successfully.
-	if e.Succeeded && (prevState.FailCount > 0 || prevState.BackoffUntil != nil) {
+	wokeBackoff := e.Succeeded && (prevState.FailCount > 0 || prevState.BackoffUntil != nil)
+	if wokeBackoff {
 		if err := repos.V2.RecordRunSuccess(e.Owner, scope, now); err != nil {
 			return err
 		}
 	}
-	// The longest idle wait until PostRun has measured the increment.
-	minDue, err := repos.V2.ScheduleBranchDue(e.Owner, scope, e.Branch, now.Add(domain.ShortChatIdleDelay), e.Model)
-	if err != nil {
-		return err
-	}
-	if minDue != nil {
-		if err := s.scheduleMaintainTx(ctx, tx, e.Owner, scope, prevState.ResetEpoch, *minDue); err != nil {
+	// On first enable, persist a durable backfill flag and schedule Maintain
+	// immediately; otherwise schedule this branch with fixed-window debounce.
+	dueAt := now.Add(domain.IdleDelay)
+	if firstEnable {
+		if _, err := repos.V2.MarkMigrated(e.Owner, scope, pendingBackfillKey, now); err != nil {
 			return err
 		}
 	}
-	return s.enqueue(ctx, tx, KindPostRun, workdomain.DedupeKey(e.Run), Task{
-		Owner:       e.Owner,
-		ScopeID:     scope,
-		Epoch:       prevState.ResetEpoch,
-		Branch:      e.Branch,
-		Run:         e.Run,
-		Model:       e.Model,
-		Succeeded:   e.Succeeded,
-		FirstEnable: firstEnable,
-	}, now)
+	minDue, err := repos.V2.ScheduleBranchDue(e.Owner, scope, e.Branch, dueAt)
+	if err != nil {
+		return err
+	}
+	if firstEnable {
+		return s.enqueueMaintainTx(ctx, tx, e.Owner, scope, prevState.ResetEpoch, now)
+	}
+	if minDue == nil {
+		return nil
+	}
+	if wokeBackoff {
+		return s.scheduleMaintainTx(ctx, tx, e.Owner, scope, prevState.ResetEpoch, *minDue)
+	}
+	if !e.Succeeded && prevState.BackoffUntil != nil && prevState.BackoffUntil.After(now) {
+		return s.enqueueMaintainTx(ctx, tx, e.Owner, scope, prevState.ResetEpoch, later(*minDue, *prevState.BackoffUntil))
+	}
+	if !minDue.After(now) {
+		live, err := s.hasLiveWorkTx(ctx, tx, KindMaintain, maintainKey(e.Owner, scope))
+		if err != nil || live {
+			return err
+		}
+	}
+	return s.enqueueMaintainTx(ctx, tx, e.Owner, scope, prevState.ResetEpoch, *minDue)
 }
 
 // onMaintenanceEnded settles the librarian run e inside its RunEnded Tx. Only
 // the run still holding the slot under the current reset_epoch commits: a
 // reset clears the slot, so an overtaken run moves no cursor. On success the
-// source cursor advances to the slot's target and the run's final reply
-// becomes that branch's episode; on failure the owner backs off.
+// source cursor advances to the slot's target; on failure the owner backs off.
 func (s *Service) onMaintenanceEnded(ctx context.Context, tx store.Tx, e rundomain.RunEnded) error {
 	const scope = domain.DefaultScopeID
 	repos := s.d.Bind(tx)
-	// When a succeeded maintenance run targets a source branch, acquire the
-	// source branch row lock BEFORE memory_state (LockScope) so UpsertEpisodeIn
-	// follows the exact same conv_branches -> memory_state lock order as
-	// foreground EndRun on PostgreSQL.
-	var lockedBranch kernel.BranchID
-	if e.Succeeded && s.d.Conv != nil {
-		preSt, _, err := repos.V2.GetState(e.Owner, scope)
-		if err != nil {
-			return err
-		}
-		if holdsSlot(preSt, e.Run) && preSt.Active.Branch != "" && preSt.Active.ToSeq > 0 {
-			if err := s.d.Conv.Bind(tx, nil).Branches().LockBranch(ctx, preSt.Active.Branch); err != nil {
-				return err
-			}
-			lockedBranch = preSt.Active.Branch
-		}
-	}
 	if err := repos.V2.LockScope(e.Owner, scope); err != nil {
 		return err
 	}
@@ -342,16 +258,16 @@ func (s *Service) onMaintenanceEnded(ctx context.Context, tx store.Tx, e rundoma
 	if err != nil {
 		return err
 	}
-	return s.onMaintenanceEndedLocked(ctx, tx, repos, st, e, lockedBranch)
+	return s.onMaintenanceEndedLocked(ctx, tx, repos, st, e)
 }
 
-func (s *Service) onMaintenanceEndedLocked(ctx context.Context, tx store.Tx, repos Repos, st domain.MemoryState, e rundomain.RunEnded, lockedBranch kernel.BranchID) error {
+func (s *Service) onMaintenanceEndedLocked(ctx context.Context, tx store.Tx, repos Repos, st domain.MemoryState, e rundomain.RunEnded) error {
 	const scope = domain.DefaultScopeID
 	now := s.d.Clock.Now()
 	holder := holdsSlot(st, e.Run)
 	switch {
 	case holder && e.Succeeded:
-		if err := s.commitIncrement(ctx, tx, repos.V2, e, st, lockedBranch); err != nil {
+		if err := s.commitIncrement(ctx, tx, repos.V2, e, st); err != nil {
 			return err
 		}
 		if err := repos.V2.RecordRunSuccess(e.Owner, scope, now); err != nil {
@@ -500,9 +416,8 @@ func adoptHandedEditsIn(v2 V2Repo, o kernel.OwnerID, scope string, st domain.Mem
 }
 
 // commitIncrement advances the slot's source cursor to its target, due again
-// at once when the branch has more past it, and stores the run's final reply
-// as the source branch's episode. A summary-only pass has no source.
-func (s *Service) commitIncrement(ctx context.Context, tx store.Tx, v2 V2Repo, e rundomain.RunEnded, st domain.MemoryState, lockedBranch kernel.BranchID) error {
+// at once when the branch has more past it. A summary-only pass has no source.
+func (s *Service) commitIncrement(ctx context.Context, tx store.Tx, v2 V2Repo, e rundomain.RunEnded, st domain.MemoryState) error {
 	target := st.Active
 	if target.Branch == "" || target.ToSeq <= 0 {
 		return nil
@@ -518,65 +433,32 @@ func (s *Service) commitIncrement(ctx context.Context, tx store.Tx, v2 V2Repo, e
 			next = &now
 		}
 	}
-	if _, err := v2.AdvanceCursor(e.Owner, st.ScopeID, target.Branch, target.ToSeq, next, st.ResetEpoch); err != nil {
-		return err
-	}
-	if s.d.Conv == nil || lockedBranch != target.Branch {
-		return nil
-	}
-	reply, err := s.finalReplyIn(ctx, tx, e.Owner, e.Branch)
-	if err != nil || reply == "" {
-		return err
-	}
-	err = s.d.Conv.UpsertEpisodeIn(ctx, tx, convdomain.BranchEpisode{
-		BranchID: target.Branch, CoveredUpToSeq: target.ToSeq,
-		SummaryText: domain.TruncateTokens(reply, domain.EpisodeMaxTokens), UpdatedAt: s.d.Clock.Now(),
-	})
-	if errors.Is(err, convdomain.ErrBranchDeleted) {
-		return nil
-	}
+	_, err := v2.AdvanceCursor(e.Owner, st.ScopeID, target.Branch, target.ToSeq, next, st.ResetEpoch)
 	return err
 }
 
-// finalReplyIn is the text of the last assistant message on the librarian's
-// branch b, read inside tx.
-func (s *Service) finalReplyIn(ctx context.Context, tx store.Tx, o kernel.OwnerID, b kernel.BranchID) (string, error) {
-	sl, err := s.d.Conv.ReadPhysicalRangeIn(ctx, tx, o, b, 2, toHead)
-	if err != nil {
-		return "", err
-	}
-	for i := len(sl.Entries) - 1; i >= 0; i-- {
-		n, ok := sl.Entries[i].Entry.(wire.Node)
-		if !ok || n.Superseded || n.Role != wire.RoleAssistant {
-			continue
-		}
-		var parts []string
-		for _, p := range n.Parts {
-			if t, ok := p.(wire.Text); ok && strings.TrimSpace(t.Text) != "" {
-				parts = append(parts, t.Text)
-			}
-		}
-		return strings.TrimSpace(strings.Join(parts, "\n")), nil
-	}
-	return "", nil
+// ensureCursorIn starts b's cursor inside tx when it has none: a fork inherits
+// its parent's coverage up to the fork point, a branch whose physical parent
+// chain or message path the previous release marked disabled anywhere starts
+// closed, and a sub-agent's branch, or any branch with generate_memories off,
+// is never due.
+func (s *Service) ensureCursorIn(ctx context.Context, tx store.Tx, repos Repos, o kernel.OwnerID, scope string, b kernel.BranchID) error {
+	return s.ensureCursorInWithCache(ctx, tx, repos, o, scope, b, nil)
 }
 
-// ensureCursorIn starts b's cursor inside tx when it has none: a fork inherits
-// its parent's coverage up to the fork point, a branch whose fork path the
-// previous release marked disabled anywhere starts closed, and a sub-agent's
-// branch, or any branch with generate_memories off, is never due.
-func (s *Service) ensureCursorIn(ctx context.Context, tx store.Tx, repos Repos, o kernel.OwnerID, scope string, b kernel.BranchID) error {
+func (s *Service) ensureCursorInWithCache(ctx context.Context, tx store.Tx, repos Repos, o kernel.OwnerID, scope string, b kernel.BranchID, treeCache map[kernel.TreeID]convdomain.TreeMap) error {
 	if _, found, err := repos.V2.GetCursor(o, scope, b); err != nil || found {
 		return err
 	}
 	var (
-		parent   kernel.BranchID
-		forkAt   kernel.Seq
-		delegate bool
-		path     = []kernel.BranchID{b}
+		parent    kernel.BranchID
+		forkAt    kernel.Seq
+		delegate  bool
+		ancestors = []kernel.BranchID{b}
 	)
 	if s.d.Conv != nil {
-		v, err := s.d.Conv.Bind(tx, nil).Branches().ReadView(ctx, b)
+		br := s.d.Conv.Bind(tx, nil).Branches()
+		v, err := br.ReadView(ctx, b)
 		if isGone(err) {
 			return nil
 		}
@@ -587,9 +469,21 @@ func (s *Service) ensureCursorIn(ctx context.Context, tx store.Tx, repos Repos, 
 		if len(v.Path) >= 2 {
 			parent, forkAt = v.Path[len(v.Path)-2].Branch, v.Path[len(v.Path)-2].UpTo
 		}
+		phys, err := physicalAncestors(ctx, br, v.Tree, b, treeCache)
+		if err != nil {
+			return err
+		}
+		seen := map[kernel.BranchID]bool{b: true}
+		for _, anc := range phys {
+			if !seen[anc] {
+				seen[anc] = true
+				ancestors = append(ancestors, anc)
+			}
+		}
 		for _, seg := range v.Path {
-			if seg.Branch != b {
-				path = append(path, seg.Branch)
+			if !seen[seg.Branch] {
+				seen[seg.Branch] = true
+				ancestors = append(ancestors, seg.Branch)
 			}
 		}
 	}
@@ -603,7 +497,7 @@ func (s *Service) ensureCursorIn(ctx context.Context, tx store.Tx, repos Repos, 
 			return err
 		}
 	}
-	for _, br := range path {
+	for _, br := range ancestors {
 		th, ok, err := repos.State.Thread(o, br)
 		if err != nil {
 			return err

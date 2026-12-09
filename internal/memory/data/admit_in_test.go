@@ -49,14 +49,14 @@ type v2AcquireHook struct {
 	hits        *atomic.Int64
 }
 
-func (v v2AcquireHook) TryAcquireActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, target domain.ActiveTarget, handed map[string]domain.HandedEdit, dispatchDeadline *time.Time, expectedEpoch int64) (bool, error) {
+func (v v2AcquireHook) TryAcquireActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, target domain.ActiveTarget, handed map[string]domain.HandedEdit, expectedEpoch int64) (bool, error) {
 	if v.hits != nil {
 		v.hits.Add(1)
 	}
 	if v.failAcquire != nil && v.failAcquire.Load() {
 		return false, nil
 	}
-	return v.V2Repo.TryAcquireActiveRun(o, scopeID, runID, target, handed, dispatchDeadline, expectedEpoch)
+	return v.V2Repo.TryAcquireActiveRun(o, scopeID, runID, target, handed, expectedEpoch)
 }
 
 func countTableRows(t *testing.T, db store.DB, table string) int64 {
@@ -129,7 +129,7 @@ func TestDispatchLibrarianAdmitInNoDispatchDeadlineAndRollback(t *testing.T) {
 			d.Admission = runapp.NewAdmission(runs, cs, nil, stores, nil, nil)
 			d.Runs = runs
 			return d
-		})
+		}, func(c *domain.Config) { c.ConsolidationModel = "test-model" })
 		must(t, "register run.attempt", f.reg.Register(workapp.KindReg{
 			Name: runapp.KindAttempt,
 			Handler: workapp.HandlerFunc(func(context.Context, workapp.AttemptInput) workdomain.Outcome {
@@ -158,7 +158,7 @@ func TestDispatchLibrarianAdmitInNoDispatchDeadlineAndRollback(t *testing.T) {
 
 		br, _ := l.seedBranch("admitin", []wire.Entry{uNode("Prefer short commits."), aNode("Noted.")})
 		l.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, serr := r.V2.ScheduleBranchDue(l.owner, domain.DefaultScopeID, br, l.clock.Now(), "test-model")
+			_, serr := r.V2.ScheduleBranchDue(l.owner, domain.DefaultScopeID, br, l.clock.Now())
 			return serr
 		})
 
@@ -216,7 +216,7 @@ func TestDispatchLibrarianAdmitInNoDispatchDeadlineAndRollback(t *testing.T) {
 			t.Fatalf("execution_runs grew from %d to %d on lost lease", runsBefore, got)
 		}
 
-		// 3. Normal dispatch succeeds with DispatchDeadline == nil.
+		// 3. Normal dispatch succeeds and claims the active run slot atomically.
 		req, ok := l.scheduleAndMaintain(br)
 		if !ok {
 			t.Fatal("expected librarian run to be dispatched")
@@ -224,9 +224,6 @@ func TestDispatchLibrarianAdmitInNoDispatchDeadlineAndRollback(t *testing.T) {
 		st := l.state()
 		if st.ActiveRunID != req.run.ID {
 			t.Fatalf("ActiveRunID = %q, want %q", st.ActiveRunID, req.run.ID)
-		}
-		if st.DispatchDeadline != nil {
-			t.Fatalf("DispatchDeadline = %v, want nil for single-Tx AdmitIn", st.DispatchDeadline)
 		}
 	})
 }
@@ -282,7 +279,7 @@ func TestOnRunEndedUnreadableConfigSlotRelease(t *testing.T) {
 			d.Admission = runapp.NewAdmission(runs, cs, nil, stores, nil, nil)
 			d.Runs = runs
 			return d
-		})
+		}, func(c *domain.Config) { c.ConsolidationModel = "test-model" })
 		svcRef = f.svc
 		must(t, "register run.attempt", f.reg.Register(workapp.KindReg{
 			Name: runapp.KindAttempt,
@@ -472,7 +469,7 @@ func TestLockOrderChainsConcurrent(t *testing.T) {
 			d.Admission = runapp.NewAdmission(runs, cs, nil, stores, nil, nil)
 			d.Runs = runs
 			return d
-		})
+		}, func(c *domain.Config) { c.ConsolidationModel = "test-model" })
 		svcRef = f.svc
 		for _, k := range filesworker.Kinds(nil) {
 			must(t, "register files kind", f.reg.Register(k))
@@ -557,16 +554,8 @@ func TestLockOrderChainsConcurrent(t *testing.T) {
 		}
 
 		// Phase 1: Deterministically overlap a foreground Stores.EndRun on br with
-		// a maintenance Stores.EndRun whose non-empty reply persists an episode on br,
-		// proving both follow the same conv_branches -> memory_state lock order.
-		must(t, "schedule overlap maint", l.db.InTx(ctx, func(_ context.Context, tx store.Tx) error {
-			r := memBind(tx)
-			if err := r.V2.LockScope(f.owner, domain.DefaultScopeID); err != nil {
-				return err
-			}
-			_, serr := r.V2.ScheduleBranchDue(f.owner, domain.DefaultScopeID, br, f.clock.Now(), "test-model")
-			return serr
-		}))
+		// a maintenance Stores.EndRun, proving concurrent completion stays deadlock-free.
+		f.advance(domain.IdleDelay + time.Second)
 		overlapPayload, err := json.Marshal(app.Task{Owner: f.owner, ScopeID: domain.DefaultScopeID, Epoch: 0})
 		must(t, "marshal overlap", err)
 		if out := f.svc.Maintain(ctx, workapp.AttemptInput{Payload: overlapPayload}); out.Kind != workdomain.OutcomeSucceeded {
@@ -619,12 +608,12 @@ func TestLockOrderChainsConcurrent(t *testing.T) {
 				t.Fatalf("overlapping foreground/maintenance EndRun failed: %v", eerr)
 			}
 		}
-		var epText string
-		must(t, "read persisted episode", l.db.Read(ctx, func(_ context.Context, sn store.Snapshot) error {
-			return query.Of(sn).QueryRow(`SELECT summary_text FROM branch_episodes WHERE branch_id = ?`, string(br)).Scan(&epText)
+		var epCount int
+		must(t, "check no episode written", l.db.Read(ctx, func(_ context.Context, sn store.Snapshot) error {
+			return query.Of(sn).QueryRow(`SELECT COUNT(*) FROM branch_episodes WHERE branch_id = ?`, string(br)).Scan(&epCount)
 		}))
-		if epText != "Concurrent episode summary persisted." {
-			t.Fatalf("persisted episode = %q, want non-empty summary", epText)
+		if epCount != 0 {
+			t.Fatalf("branch_episodes count = %d, want 0 (episode writes retired)", epCount)
 		}
 
 		// Phase 2: Full 4-chain chaos across Maintain, foreground/maintenance EndRun,
@@ -652,7 +641,7 @@ func TestLockOrderChainsConcurrent(t *testing.T) {
 					if err := r.V2.LockScope(f.owner, domain.DefaultScopeID); err != nil {
 						return err
 					}
-					_, serr := r.V2.ScheduleBranchDue(f.owner, domain.DefaultScopeID, br, f.clock.Now(), "test-model")
+					_, serr := r.V2.ScheduleBranchDue(f.owner, domain.DefaultScopeID, br, f.clock.Now())
 					return serr
 				}); err != nil {
 					recordErr("schedule", err)
@@ -748,7 +737,7 @@ func TestLockOrderChainsConcurrent(t *testing.T) {
 					Path:      cardPath,
 					Data:      alphaRaw,
 					MediaType: "text/markdown; charset=utf-8",
-					Check:     pol.CheckCommit,
+					Check:     pol.CheckCommitFunc(toolrt.WriteCommit{Space: toolrt.PathSpaceCloud, Target: cardPath.String()}),
 				})
 				recordErr("files-write-slotcheck", werr)
 			}
