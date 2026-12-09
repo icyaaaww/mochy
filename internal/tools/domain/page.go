@@ -188,15 +188,24 @@ func (p *streamPager) finish() Page {
 }
 
 func (p *streamPager) processChunk(chunk []byte) (done bool, err error) {
+	nextLF := bytes.IndexByte(chunk, '\n')
 	for len(chunk) > 0 {
 		if p.pendingCR {
 			p.pendingCR = false
 			if chunk[0] == '\n' {
 				chunk = chunk[1:]
+				nextLF = bytes.IndexByte(chunk, '\n')
 				continue
 			}
 		}
-		idx := nextLineBreak(chunk)
+		head := chunk
+		if nextLF >= 0 {
+			head = chunk[:nextLF]
+		}
+		idx := bytes.IndexByte(head, '\r')
+		if idx < 0 {
+			idx = nextLF
+		}
 		seg := chunk
 		if idx >= 0 {
 			seg = chunk[:idx]
@@ -221,6 +230,12 @@ func (p *streamPager) processChunk(chunk []byte) (done bool, err error) {
 			p.pendingCR = true
 		}
 		chunk = chunk[idx+1:]
+		switch {
+		case nextLF == idx:
+			nextLF = bytes.IndexByte(chunk, '\n')
+		case nextLF > idx:
+			nextLF -= idx + 1
+		}
 		if p.lineNum >= p.offset {
 			if p.selectedBytes+linePrefixBytes(p.lineNum)+len(p.curLine)+1 > MaxReadContent {
 				if p.collected == 0 {
@@ -258,14 +273,4 @@ func linePrefixBytes(lineNum int) int {
 		n++
 	}
 	return n
-}
-
-// nextLineBreak returns the index of the first '\n' or '\r' in b, or -1.
-func nextLineBreak(b []byte) int {
-	for i, c := range b {
-		if c == '\n' || c == '\r' {
-			return i
-		}
-	}
-	return -1
 }

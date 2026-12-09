@@ -8,9 +8,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/mochyai/mochy/internal/execenv"
 )
@@ -64,21 +66,59 @@ func resolve(root, p string) (execenv.Target, error) {
 	return execenv.Target{Path: full, DisplayPath: filepath.ToSlash(full)}, nil
 }
 
+// contentHashMax is the size ceiling for SHA-256 content versions, matching
+// machine/hostexec. Regular files up to 256 KiB are hashed in full so
+// same-size overwrites with restored mtime change version; larger files use
+// an O(1) stat metadata version ("m:...") so Stat, guards, and sought Reads
+// never scan the whole file. The "m:" prefix keeps the two version spaces
+// disjoint.
+const contentHashMax = 256 << 10
+
 func versionOf(b []byte) execenv.Version {
 	sum := sha256.Sum256(b)
 	return execenv.Version(hex.EncodeToString(sum[:16]))
 }
 
+// metaVersion identifies a large regular file from its stat metadata without
+// reading its bytes. Including ctime catches in-place same-size overwrites
+// even when mtime is restored.
+func metaVersion(fi fs.FileInfo) execenv.Version {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st != nil {
+		return execenv.Version(fmt.Sprintf("m:%d:%d:%d:%d:%d",
+			st.Dev, st.Ino, fi.Size(), fi.ModTime().UnixNano(), statCtimeNano(st)))
+	}
+	return execenv.Version(fmt.Sprintf("m:%d:%d", fi.Size(), fi.ModTime().UnixNano()))
+}
+
+// fileVersion returns the version of the file at path described by fi.
+func fileVersion(path string, fi fs.FileInfo) (execenv.Version, error) {
+	if fi.Mode().IsRegular() && fi.Size() > contentHashMax {
+		return metaVersion(fi), nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return versionOf(b), nil
+}
+
 // current returns the version of the file at path, or exists=false.
 func current(path string) (execenv.Version, bool, error) {
-	b, err := os.ReadFile(path)
+	fi, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", false, nil
 	}
 	if err != nil {
 		return "", false, err
 	}
-	return versionOf(b), true, nil
+	v, err := fileVersion(path, fi)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return v, true, nil
 }
 
 func infoOf(fi fs.FileInfo) execenv.Info {
@@ -95,7 +135,7 @@ func (f fsys) Stat(ctx context.Context, t execenv.Target) (execenv.Info, error) 
 	}
 	info := infoOf(fi)
 	if fi.Mode().IsRegular() {
-		v, _, err := current(t.Path)
+		v, err := fileVersion(t.Path, fi)
 		if err != nil {
 			return execenv.Info{}, err
 		}
@@ -111,13 +151,51 @@ func (f fsys) Read(ctx context.Context, t execenv.Target, off, max int64) ([]byt
 	if _, err := f.root(); err != nil {
 		return nil, "", err
 	}
-	b, err := os.ReadFile(t.Path)
+	file, err := os.Open(t.Path)
+	if err != nil {
+		return nil, "", err
+	}
+	defer file.Close()
+	fi, err := file.Stat()
+	if err != nil {
+		return nil, "", err
+	}
+	if fi.Mode().IsRegular() && fi.Size() > contentHashMax {
+		return readLarge(file, fi, off, min(max, readChunk))
+	}
+	b, err := io.ReadAll(file)
 	if err != nil {
 		return nil, "", err
 	}
 	v := versionOf(b)
 	off = min(off, int64(len(b)))
 	return b[off : off+min(max, readChunk, int64(len(b))-off)], v, nil
+}
+
+// readLarge serves a single bounded slice of a regular file over contentHashMax
+// by reading directly at off and checking stat metadata before and after the
+// read. If the file changes while the slice is read, it returns
+// ErrVersionConflict rather than torn bytes.
+func readLarge(f *os.File, fi fs.FileInfo, off, limit int64) ([]byte, execenv.Version, error) {
+	v1 := metaVersion(fi)
+	if off >= fi.Size() {
+		return nil, v1, nil
+	}
+	want := min(limit, fi.Size()-off)
+	buf := make([]byte, want)
+	got, err := f.ReadAt(buf, off)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, "", err
+	}
+	fi2, err := f.Stat()
+	if err != nil {
+		return nil, "", err
+	}
+	v2 := metaVersion(fi2)
+	if v2 != v1 || int64(got) != want {
+		return nil, "", execenv.ErrVersionConflict
+	}
+	return buf[:got], v2, nil
 }
 
 // readChunk is the most one Read returns, as the machine provider's
@@ -137,13 +215,39 @@ func (f fsys) Write(ctx context.Context, t execenv.Target, data []byte, g execen
 	if err := os.MkdirAll(filepath.Dir(t.Path), 0o755); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(t.Path, data, 0o644); err != nil {
+	return writeFile(t.Path, data)
+}
+
+func writeFile(path string, data []byte) (execenv.Version, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
 		return "", err
 	}
-	return versionOf(data), nil
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return "", err
+	}
+	var ver execenv.Version
+	if int64(len(data)) <= contentHashMax {
+		ver = versionOf(data)
+	} else {
+		fi, err := f.Stat()
+		if err != nil {
+			f.Close()
+			return "", err
+		}
+		ver = metaVersion(fi)
+	}
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	return ver, nil
 }
 
 func checkGuard(path string, g execenv.Guard) error {
+	if g == execenv.Any() {
+		return nil
+	}
 	cur, exists, err := current(path)
 	if err != nil {
 		return err
