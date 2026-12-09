@@ -252,6 +252,13 @@ func (h *handler) events(w http.ResponseWriter, r *http.Request) {
 	stopKeepalive := out.keepalive(ctx)
 	runErr := h.streamRun(ctx, out, p, rv.Exec, meta, plan, remnant, follow)
 	stopKeepalive()
+	if errors.Is(context.Cause(r.Context()), identity.ErrStreamDeadline) &&
+		errors.Is(runErr, context.Canceled) && !errors.Is(runErr, errWrite) {
+		if err := out.event("", runevent.Event{Type: runevent.Custom, Name: StreamResetName}); err != nil {
+			h.log.DebugContext(r.Context(), "run/sse: stream reset write failed", "branch", b, "err", err)
+		}
+		return
+	}
 	if lost(r.Context(), runErr) {
 		panic(http.ErrAbortHandler)
 	}

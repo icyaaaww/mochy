@@ -16,7 +16,7 @@ vi.mock('@/shared/api/request', () => ({
 vi.mock('@/shared/api/sse', () => ({
   createAgUiStreamAdapter: vi.fn(() => ({ handleMessage: vi.fn(), ensureCompleted: vi.fn() })),
   streamSse: vi.fn(async () => {}),
-  NON_RECOVERABLE_CHAT_STREAM_MESSAGE: 'non-recoverable',
+  CHAT_STREAM_INTERRUPTED_MESSAGE: 'interrupted',
 }))
 
 import { chatApiClient } from '@/shared/api/base'

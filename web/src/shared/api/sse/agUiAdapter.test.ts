@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  CHAT_STREAM_INCOMPLETE_CODE,
+  CHAT_STREAM_INTERRUPTED_MESSAGE,
+  CHAT_STREAM_RESET_CODE,
   createAgUiStreamAdapter,
-  NON_RECOVERABLE_CHAT_STREAM_MESSAGE,
 } from '@/shared/api/sse/agUiAdapter'
 
 describe('createAgUiStreamAdapter', () => {
@@ -12,7 +14,7 @@ describe('createAgUiStreamAdapter', () => {
 
     adapter.handleMessage({ data: '[DONE]' })
     expect(onDone).not.toHaveBeenCalled()
-    expect(() => adapter.ensureCompleted()).toThrow(NON_RECOVERABLE_CHAT_STREAM_MESSAGE)
+    expect(() => adapter.ensureCompleted()).toThrow(CHAT_STREAM_INTERRUPTED_MESSAGE)
     adapter.handleMessage({ data: finished })
     adapter.handleMessage({ data: finished })
 
@@ -81,9 +83,36 @@ describe('createAgUiStreamAdapter', () => {
     expect(onDone).toHaveBeenCalledTimes(1)
   })
 
-  it('未结束时 ensureCompleted 抛出不可恢复错误提示', () => {
+  it('未结束时 ensureCompleted 抛出可重连的 STREAM_INCOMPLETE 错误', () => {
     const adapter = createAgUiStreamAdapter({})
 
-    expect(() => adapter.ensureCompleted()).toThrowError(NON_RECOVERABLE_CHAT_STREAM_MESSAGE)
+    expect(() => adapter.ensureCompleted()).toThrowError(
+      expect.objectContaining({
+        kind: 'network',
+        code: CHAT_STREAM_INCOMPLETE_CODE,
+        message: CHAT_STREAM_INTERRUPTED_MESSAGE,
+        retryable: true,
+      })
+    )
+  })
+
+  it('收到 mochy.stream_reset 时不透传事件，并在流结束时抛出 STREAM_RESET', () => {
+    const onEvent = vi.fn()
+    const onDone = vi.fn()
+    const adapter = createAgUiStreamAdapter({ onEvent, onDone })
+
+    adapter.handleMessage({
+      data: JSON.stringify({ type: 'CUSTOM', name: 'stream_reset' }),
+    })
+
+    expect(onEvent).not.toHaveBeenCalled()
+    expect(onDone).not.toHaveBeenCalled()
+    expect(() => adapter.ensureCompleted()).toThrowError(
+      expect.objectContaining({
+        kind: 'network',
+        code: CHAT_STREAM_RESET_CODE,
+        retryable: true,
+      })
+    )
   })
 })

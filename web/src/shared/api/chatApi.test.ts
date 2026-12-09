@@ -29,7 +29,7 @@ vi.mock('@/shared/api/sse', () => ({
     ensureCompleted: vi.fn(),
   })),
   streamSse: mockStreamSse,
-  NON_RECOVERABLE_CHAT_STREAM_MESSAGE: 'non-recoverable',
+  CHAT_STREAM_INTERRUPTED_MESSAGE: 'interrupted',
 }))
 
 import {

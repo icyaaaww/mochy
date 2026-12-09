@@ -4,7 +4,7 @@
 
 ## 依赖的后端行为
 
-- 运行流以 `RUN_STARTED` 开头，以 `RUN_FINISHED` 或 `RUN_ERROR` 结尾，用户停止是 `RUN_ERROR code=cancelled`。没有结尾事件就正常关闭的流，前端当作不可恢复（`src/shared/api/sse/agUiAdapter.ts` 的 `ensureCompleted`）。
+- 运行流以 `RUN_STARTED` 开头，以 `RUN_FINISHED` 或 `RUN_ERROR` 结尾，用户停止是 `RUN_ERROR code=cancelled`。服务端因连接期限主动结束流时先发 `CUSTOM mochy.stream_reset` 再关闭，前端静默按游标续接；没有结尾事件就提前关闭的流（`src/shared/api/sse/agUiAdapter.ts` 的 `ensureCompleted`）同样按可恢复断流走有界游标重连，连续无进展达到上限后先查后端运行状态：已结束则从库重载收敛，仍在运行或查询失败才报错。
 - 同一个 `runId` 加同样的请求体重发只跑一次。所以拿到 `RUN_STARTED` 前遇到网络、超时、502/503/504 就原样重发（`src/shared/api/chatApi.ts` 的 `isServiceRecovering`；测试 `src/shared/api/chatApi.admission.test.ts`「retries a lost response before RUN_STARTED, but never after it」）。
 - `RUN_ERROR` 不落库，刷新后只剩历史里截断回复的 `_incomplete` 和会话列表里失败运行的 `stop` 字段。分支正忙时流里先回 `RUN_ACTIVE`（早于 `RUN_STARTED`），停机期间普通发送回 202 排队回执。
 - 收件箱用 `submission_id` 去重，409 表示已有终态。提问截止只由服务端判，在场租约 30 秒。

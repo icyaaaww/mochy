@@ -126,6 +126,17 @@ describe('run admission retries', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('bounds repeated empty HTTP 200 EOFs before RUN_STARTED instead of retrying forever', async () => {
+    const post = vi.mocked(chatApiClient.post).mockResolvedValueOnce(admitted)
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => sseResponse())
+    const done = streamChatMessage(operation(), {})
+    const rejection = expect(done).rejects.toThrow('流式连接中断')
+    await vi.advanceTimersByTimeAsync(15_000)
+    await rejection
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(fetch).toHaveBeenCalledTimes(3)
+  })
+
   it('recovers a lost ordinary-send response as the original queued receipt', async () => {
     const nativeQueued = {
       tree: 'tree-queued',

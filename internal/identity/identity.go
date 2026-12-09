@@ -21,6 +21,11 @@ var (
 	// ErrUndetermined: the provider cannot decide right now, e.g. the IdP,
 	// JWKS or store is unreachable (503 with Retry-After).
 	ErrUndetermined = errors.New("identity: undetermined")
+	// ErrStreamDeadline is the context cancellation cause StreamMiddleware
+	// sets when a long-lived stream reaches its connection deadline or its
+	// session is revoked, so stream handlers can distinguish a server-ended
+	// stream from a client disconnect.
+	ErrStreamDeadline = errors.New("identity: stream deadline reached")
 )
 
 // ProfileClaims are what a provider reported about the subject at login.

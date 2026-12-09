@@ -1,6 +1,7 @@
 import type { WorkMode } from '@/features/agent/types'
 import type { ImageAttachment, LocalRunTiming, Message, QueuedInput } from '@/features/chat/types'
 import { isApiClientError } from '@/shared/api/errors'
+import { CHAT_STREAM_INCOMPLETE_CODE, CHAT_STREAM_RESET_CODE } from '@/shared/api/sse/agUiAdapter'
 import { isPureImageModel, type ModelCapabilityLike } from '@/shared/models/imageCapabilities'
 import type { ContextStart, NativeAgentSelection, TurnInputContentPart } from '@/shared/types'
 
@@ -11,6 +12,28 @@ export const isAbortLikeError = (error: unknown): boolean =>
 // A dropped stream worth reconnecting: not a user abort, not a definitive server reply.
 export const isRetryableDrop = (error: unknown): boolean =>
   !isAbortLikeError(error) && (isApiClientError(error) ? error.retryable : true)
+
+// Planned server-side stream close (e.g. connection lifetime reset); resume silently.
+export const isStreamResetError = (error: unknown): boolean =>
+  isApiClientError(error) && error.code === CHAT_STREAM_RESET_CODE
+
+// Stream ended cleanly without RUN_FINISHED/RUN_ERROR (either planned reset or unexpected EOF).
+export const isCleanStreamEndError = (error: unknown): boolean =>
+  isApiClientError(error) &&
+  (error.code === CHAT_STREAM_INCOMPLETE_CODE || error.code === CHAT_STREAM_RESET_CODE)
+
+// Detaches in-progress assistant bubbles when the local SSE stream stops without
+// proving the run failed (e.g. still running in background): empty placeholders are
+// dropped, partial replies stay visible as non-error messages.
+export const detachStreamingAssistants = (list: Message[] | undefined): void => {
+  if (!list) return
+  for (let i = list.length - 1; i >= 0; i--) {
+    const m = list[i]!
+    if (m.role !== 'assistant' || m.status !== 'streaming') continue
+    if (!m.content && !m.tool_calls?.length) list.splice(i, 1)
+    else m.status = 'sent'
+  }
+}
 
 export const createCompactionHooks = (
   store: {

@@ -20,6 +20,7 @@ import (
 const (
 	ReplayEndName    = "replay_end"
 	RoundDiscardName = "round_discard"
+	StreamResetName  = "stream_reset"
 	toolProgressName = "tool_progress"
 	toolOutputName   = "tool_output"
 )

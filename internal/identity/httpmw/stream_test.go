@@ -1,6 +1,8 @@
 package httpmw_test
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"testing/synctest"
@@ -35,21 +37,24 @@ func TestStreamMiddleware(t *testing.T) {
 }
 
 // open starts a stream request whose handler blocks until its ctx ends and
-// returns a channel closed when the handler has returned. It runs in a
-// synctest bubble: it returns once the handler is running and the request is
-// waiting on its watcher.
-func open(t *testing.T, e env, target, auth string) <-chan struct{} {
+// returns a channel closed once the handler returns, along with a pointer to
+// context.Cause(r.Context()) (safe to read after the channel closes). It runs
+// in a synctest bubble: it returns once the handler is running and the
+// request is waiting on its watcher.
+func open(t *testing.T, e env, target, auth string) (<-chan struct{}, *error) {
 	t.Helper()
 	ended := make(chan struct{})
+	var cause error
 	h := httpmw.StreamMiddleware(provider{}, e.svc)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
+		cause = context.Cause(r.Context())
 	}))
 	go func() {
 		defer close(ended)
 		serve(h, http.MethodGet, target, auth)
 	}()
 	synctest.Wait()
-	return ended
+	return ended, &cause
 }
 
 func isClosed(ch <-chan struct{}) bool {
@@ -62,7 +67,7 @@ func isClosed(ch <-chan struct{}) bool {
 }
 
 // The stream ends at the session's expiry or the handshake bound, whichever
-// is first, and not a moment before.
+// is first, and not a moment before, with ErrStreamDeadline as cause.
 func TestStreamClosedAtDeadline(t *testing.T) {
 	for _, c := range []struct {
 		name, auth string
@@ -74,7 +79,7 @@ func TestStreamClosedAtDeadline(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				e := newEnv(t)
-				ended := open(t, e, "/events", c.auth)
+				ended, cause := open(t, e, "/events", c.auth)
 				e.clock.AdvanceTo(start.Add(c.after - time.Nanosecond))
 				synctest.Wait()
 				if isClosed(ended) {
@@ -85,17 +90,21 @@ func TestStreamClosedAtDeadline(t *testing.T) {
 				if !isClosed(ended) {
 					t.Fatal("stream still open at its deadline")
 				}
+				if !errors.Is(*cause, identity.ErrStreamDeadline) {
+					t.Fatalf("cause = %v, want ErrStreamDeadline", *cause)
+				}
 			})
 		})
 	}
 }
 
 // Logout (or an operator deleting the row) publishes RevokedHint with the
-// session's id; the open stream of that session ends, another one stays.
+// session's id; the open stream of that session ends with ErrStreamDeadline,
+// another one stays.
 func TestStreamClosedOnRevocation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newEnv(t)
-		ended := open(t, e, "/events", "Bearer good")
+		ended, cause := open(t, e, "/events", "Bearer good")
 		e.feed.in <- store.Hint{Topic: identity.RevokedHint, Payload: []byte("sess-other")}
 		synctest.Wait()
 		if isClosed(ended) {
@@ -105,6 +114,9 @@ func TestStreamClosedOnRevocation(t *testing.T) {
 		synctest.Wait()
 		if !isClosed(ended) {
 			t.Fatal("stream still open after its session was revoked")
+		}
+		if !errors.Is(*cause, identity.ErrStreamDeadline) {
+			t.Fatalf("cause = %v, want ErrStreamDeadline", *cause)
 		}
 	})
 }

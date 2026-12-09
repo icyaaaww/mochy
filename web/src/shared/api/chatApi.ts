@@ -25,11 +25,13 @@ import {
   isAuthEnabled,
   notifyUnauthorized,
 } from '@/shared/api/base'
-import { normalizeApiError, type ApiClientError } from '@/shared/api/errors'
+import { isApiClientError, normalizeApiError, type ApiClientError } from '@/shared/api/errors'
 import { requestWithPolicy } from '@/shared/api/request'
 import {
+  CHAT_STREAM_INCOMPLETE_CODE,
+  CHAT_STREAM_INTERRUPTED_MESSAGE,
+  CHAT_STREAM_RESET_CODE,
   createAgUiStreamAdapter,
-  NON_RECOVERABLE_CHAT_STREAM_MESSAGE,
   streamSse,
 } from '@/shared/api/sse'
 import { PROFILE } from '@/shared/api/sse/mochyProfile'
@@ -426,7 +428,7 @@ export const streamChatMessage = async (
         abortSignal
       )
     } catch (error) {
-      const apiError = normalizeApiError(error, NON_RECOVERABLE_CHAT_STREAM_MESSAGE)
+      const apiError = normalizeApiError(error, CHAT_STREAM_INTERRUPTED_MESSAGE)
       const conflict =
         apiError.status === 409 ? ADMISSION_CONFLICTS[errorCodeOf(apiError) ?? ''] : undefined
       if (conflict) {
@@ -453,6 +455,7 @@ export const streamChatMessage = async (
       `/api/branches/${encodeURIComponent(branch)}/events?${query}`
     )
     let started = false
+    let cleanEofs = 0
 
     await requestWithPolicy(
       async (signal) => {
@@ -489,15 +492,23 @@ export const streamChatMessage = async (
         retryMaxDelayMs: 5000,
         timeoutMs: 0,
         // After RUN_STARTED the caller resumes the durable event stream; never re-POST Step 1.
-        shouldRetry: (error) =>
-          !started &&
-          (isServiceRecovering(error) || error.message === NON_RECOVERABLE_CHAT_STREAM_MESSAGE),
+        // Bound repeated clean EOFs before RUN_STARTED so an empty HTTP 200 loop cannot spin forever.
+        shouldRetry: (error) => {
+          if (started || !isServiceRecovering(error)) return false
+          if (
+            isApiClientError(error) &&
+            (error.code === CHAT_STREAM_INCOMPLETE_CODE || error.code === CHAT_STREAM_RESET_CODE)
+          ) {
+            return ++cleanEofs <= 2
+          }
+          return true
+        },
         onRetry: callbacks.onRetry,
       },
       abortSignal
     )
   } catch (error) {
-    const apiError = normalizeApiError(error, NON_RECOVERABLE_CHAT_STREAM_MESSAGE)
+    const apiError = normalizeApiError(error, CHAT_STREAM_INTERRUPTED_MESSAGE)
     console.error('Error streaming chat message:', apiError)
     callbacks.onError?.(apiError.message)
     throw apiError
@@ -546,7 +557,7 @@ export const streamSessionEvents = async (
     )
     adapter.ensureCompleted()
   } catch (error) {
-    const apiError = normalizeApiError(error, NON_RECOVERABLE_CHAT_STREAM_MESSAGE)
+    const apiError = normalizeApiError(error, CHAT_STREAM_INTERRUPTED_MESSAGE)
     callbacks.onError?.(apiError.message)
     throw apiError
   }

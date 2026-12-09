@@ -5,8 +5,10 @@ import {
   buildRunInputContent,
   createCompactionHooks,
   createOptimisticUserMessage,
+  detachStreamingAssistants,
   isAbortLikeError,
   isRetryableDrop,
+  isStreamResetError,
   runActivityKindForModel,
   selectionMode,
   selectionModel,
@@ -22,7 +24,6 @@ import { watch, onScopeDispose } from 'vue'
 import { storeToRefs } from 'pinia'
 import {
   streamChatMessage,
-  streamSessionEvents,
   fetchBranchLeaf,
   setSessionPinned,
   deleteSession,
@@ -59,10 +60,7 @@ import {
 } from '@/features/chat/lastConversationCache'
 import { applyAskUserState, parseAskUserEvent } from '@/features/chat/mappers/displayMetadata'
 import { forgetSettledQuestion } from '@/features/chat/questionRecoveryStorage'
-import { announceQuestion } from '@/features/chat/attentionNotification'
 import { normalizeApiError, isApiClientError } from '@/shared/api/errors'
-import { sleep } from '@/shared/api/request'
-import { MAX_RECONNECT_DELAY_MS } from './useConversationActivity'
 import {
   readConversationListCache,
   writeConversationListCache,
@@ -70,24 +68,14 @@ import {
 import { debounce } from '@/shared/lib/debounce'
 import { extractConversationAvatars } from '@/features/chat/utils/responders'
 import { lastTextPreview, previewMessage } from '@/features/chat/utils/conversationPreview'
-import type { ActivityRun, AguiEvent, NativeAgentSelection, TurnInput } from '@/shared/types'
-import { mochyName, runInfo } from '@/shared/api/sse/mochyProfile'
+import type { ActivityRun, NativeAgentSelection, TurnInput } from '@/shared/types'
+import { runInfo } from '@/shared/api/sse/mochyProfile'
 import { attachRunStop } from '@/features/chat/utils/runStop'
 import {
   createAgUiStreamHandler,
   type StreamHandler,
 } from '@/features/chat/composables/agUiStreamHandler'
-import {
-  createStreamCursor,
-  cursorSignature,
-  hasCursorGap,
-  hasLiveBacklog,
-  hasRoundGap,
-  nextResumeFrom,
-  recordStreamCursor,
-  resetStreamCursor,
-  type ResumeFrom,
-} from '@/features/chat/composables/streamCursor'
+import { createRunFollower as makeRunFollower } from '@/features/chat/composables/runFollower'
 import { useSessionInbox } from '@/features/chat/composables/sessionInbox'
 import {
   createLocalDemoConversations,
@@ -100,11 +88,6 @@ export type { Conversation, ImageAttachment, Message, ToolCallState, User }
 // `unreachable` failed in transport, a retry may succeed; `discarded` does not apply
 // (superseded, the entry deleted or refused), a retry changes nothing.
 type HistoryLoad = 'loaded' | 'unreachable' | 'discarded'
-
-// Resolves after ms, or as soon as signal aborts (so a stale reconnect loop exits
-// immediately when the user leaves instead of finalizing late over a newer stream),
-// or as soon as the browser is back online: the next attempt need not wait it out.
-const reconnectDelay = (ms: number, signal: AbortSignal) => sleep(ms, signal).catch(() => {})
 
 // Re-exported for existing callers; the definition is shared so other features
 // can use it without importing chat.
@@ -441,191 +424,40 @@ export function useChat() {
     tagRunError(conversationId, message, false)
   }
 
-  // Follows one run's SSE stream across connection drops — shared by a live send and a
-  // page-load resume, so both keep the screen continuous through an outage.
+  const checkRunStatus = async (
+    conversationId: string
+  ): Promise<'ended' | 'running' | 'unknown'> => {
+    try {
+      const base = chatStore.treeVersions()
+      const snapshot = await fetchActivity()
+      chatStore.applySnapshot(snapshot, base)
+      const entry = chatStore.activities[conversationId]
+      if (!entry) return 'unknown'
+      return entry.running || entry.latest_run?.status === 'running' ? 'running' : 'ended'
+    } catch {
+      return 'unknown'
+    }
+  }
+
   const createRunFollower = (
     handler: StreamHandler,
     getConversationId: () => string,
-    // The streaming request it follows for; null until one owns the run.
     getRequestId: () => number | null,
     onApply?: () => void
-  ) => {
-    // Resume cursor: opaque native "gen.offset" (Last-Event-ID, exclusive).
-    const cursor = createStreamCursor()
-    let bound = false
-    let boundRunId: string | undefined
-    let dbHoldsEarlierRounds = false
-    const applyEvent = (event: AguiEvent, id?: string) => {
-      onApply?.()
-      if (event.type === 'RUN_STARTED') {
-        bound = true
-        boundRunId ??= event.runId
-        const requestId = getRequestId()
-        const startedAt = Date.parse(runInfo(event).startedAt ?? '')
-        if (requestId !== null) chatStore.setRunStartedAt(requestId, startedAt)
-        if (requestId !== null && boundRunId) chatStore.bindRunId(requestId, boundRunId)
-      }
-      handler.handleEvent(event)
-      announceQuestion(getConversationId(), event, handler)
-      // The server ends the stream only once the run is over; the feed says so later.
-      if ((event.type === 'RUN_FINISHED' || event.type === 'RUN_ERROR') && boundRunId)
-        chatStore.endRun(getConversationId(), boundRunId)
-      recordStreamCursor(cursor, id)
-    }
-
-    const setReconnecting = (on: boolean) => {
-      const requestId = getRequestId()
-      if (requestId !== null) chatStore.setRunReconnecting(requestId, on)
-    }
-
-    let replayHold: symbol | undefined
-    const holdReplay = () => {
-      replayHold = chatStore.holdReplay(getConversationId())
-    }
-    const releaseReplay = () => {
-      chatStore.releaseReplay(replayHold)
-      replayHold = undefined
-    }
-
-    const resumeOnce = async (
-      threadId: string,
-      signal: AbortSignal,
-      from: ResumeFrom,
-      onOpen?: () => void
-    ): Promise<'done' | 'gap' | 'ended'> => {
-      const attempt = new AbortController()
-      const abortAttempt = () => {
-        handler.setStreamConnected(false)
-        attempt.abort()
-      }
-      signal.addEventListener('abort', abortAttempt, { once: true })
-      const replay = from === 'round'
-      if (replay) dbHoldsEarlierRounds = true
-      holdReplay()
-      let gap = false
-      let ended = false
-      try {
-        await streamSessionEvents(
-          threadId,
-          {
-            onOpen: () => {
-              handler.setStreamConnected(true)
-              setReconnecting(false)
-              void inbox.reconcile(getConversationId())
-              onOpen?.()
-            },
-            onEvent: (event, id) => {
-              // Abort cannot retract events already parsed from the same read.
-              if (attempt.signal.aborted) return
-              if (event.type === 'CUSTOM' && mochyName(event) === 'replay_end') {
-                releaseReplay()
-                return
-              }
-              if (event.type === 'RUN_STARTED') {
-                if (boundRunId && event.runId && event.runId !== boundRunId) {
-                  ended = true
-                  attempt.abort()
-                  return
-                }
-                const run = runInfo(event)
-                const held = messages.value[getConversationId()]
-                if (hasRoundGap(from, run, held) || hasCursorGap(bound, from, run)) {
-                  gap = true
-                  attempt.abort()
-                  return
-                }
-                if (!hasLiveBacklog(run)) releaseReplay()
-                if (bound) {
-                  if (run.runKind === 'compact') {
-                    const reqId = getRequestId()
-                    if (reqId !== null) chatStore.setRunPhase(reqId, 'compacting')
-                  }
-                  return
-                }
-              }
-              applyEvent(event, id)
-            },
-            onDone: () => {
-              if (!attempt.signal.aborted) handler.handleDone()
-            },
-          },
-          attempt.signal,
-          from
-        )
-      } catch (err) {
-        if (!gap && !ended) throw err
-      } finally {
-        handler.setStreamConnected(false)
-        signal.removeEventListener('abort', abortAttempt)
-        if (!gap) releaseReplay()
-      }
-      return gap ? 'gap' : ended ? 'ended' : 'done'
-    }
-
-    type ReconnectOutcome = 'reconnected' | 'reloaded' | 'aborted' | 'failed'
-
-    const reconnect = async (threadId: string, signal: AbortSignal): Promise<ReconnectOutcome> => {
-      setReconnecting(true)
-      try {
-        return await follow(threadId, signal)
-      } finally {
-        setReconnecting(false)
-        releaseReplay()
-      }
-    }
-    const follow = async (threadId: string, signal: AbortSignal): Promise<ReconnectOutcome> => {
-      let failures = 0
-      while (!signal.aborted) {
-        const from = nextResumeFrom(cursor, dbHoldsEarlierRounds)
-        const before = cursorSignature(cursor)
-        try {
-          const result = await resumeOnce(threadId, signal, from)
-          if (result === 'done') return 'reconnected'
-          if (result === 'ended') break
-          const load = await loadSessionMessages(getConversationId(), {
-            force: true,
-            streamSignal: signal,
-          })
-          if (load !== 'loaded') {
-            releaseReplay()
-            throw new Error('DB resync after stream gap failed')
-          }
-          const reqId = getRequestId()
-          if (reqId !== null) chatStore.setRunPhase(reqId, undefined)
-          handler.resetForNewStream('')
-          resetStreamCursor(cursor)
-          dbHoldsEarlierRounds = true
-        } catch (retryError) {
-          if (isAbortLikeError(retryError)) {
-            handler.settleTrouble(false)
-            return 'aborted'
-          }
-          if (!isRetryableDrop(retryError)) break
-          setReconnecting(true)
-          failures = before === cursorSignature(cursor) ? failures + 1 : 1
-          console.warn(`SSE reconnect attempt ${failures} failed:`, retryError)
-          await reconnectDelay(Math.min(500 * 2 ** (failures - 1), MAX_RECONNECT_DELAY_MS), signal)
-        }
-      }
-      if (signal.aborted) {
-        handler.settleTrouble(false)
-        return 'aborted'
-      }
-      // loadSessionMessages reconciles in place and keeps the displayed list when it
-      // fails, so the screen never blanks.
-      const load = await loadSessionMessages(getConversationId(), {
-        force: true,
-        streamSignal: signal,
-      })
-      // The run ended without its last events: it finished unless the feed says otherwise.
-      const run = chatStore.activities[getConversationId()]?.latest_run
-      const failed = !!run && ['failed', 'cancelled', 'interrupted'].includes(run.status)
-      handler.settleTrouble(load === 'loaded' && !failed)
-      return load === 'loaded' ? 'reloaded' : 'failed'
-    }
-
-    return { applyEvent, resumeOnce, reconnect }
-  }
+  ) =>
+    makeRunFollower(
+      {
+        chatStore,
+        messages,
+        reconcileInbox: (id) => inbox.reconcile(id),
+        loadSessionMessages: (id, opts) => loadSessionMessages(id, opts),
+        checkRunStatus,
+      },
+      handler,
+      getConversationId,
+      getRequestId,
+      onApply
+    )
 
   // 尝试续接仍在运行的 SSE 流（页面刷新后恢复）
   // Follows the run an entry's branch is writing. Each entry follows its own: an
@@ -738,7 +570,12 @@ export function useChat() {
         }
       } catch (err) {
         if (requestId === null || handler.state.runClosed || !isRetryableDrop(err)) throw err
-        if ((await follower.reconnect(conversationId, controller.signal)) === 'failed') throw err
+        if (
+          (await follower.reconnect(conversationId, controller.signal, {
+            silent: isStreamResetError(err),
+          })) === 'failed'
+        )
+          throw err
       }
     }
 
@@ -750,18 +587,7 @@ export function useChat() {
       // abort 由这个条目的新请求或删除触发，新的流会接管消息，跳过清理
       if (!isAbortLikeError(err)) {
         console.warn('resumeSessionStream: no active run or network error', err)
-        const list = messages.value[conversationId]
-        if (list) {
-          for (let i = list.length - 1; i >= 0; i--) {
-            const m = list[i]!
-            if (m.role !== 'assistant' || m.status !== 'streaming') continue
-            if (!m.content && !m.tool_calls?.length) {
-              list.splice(i, 1)
-            } else {
-              m.status = 'sent'
-            }
-          }
-        }
+        detachStreamingAssistants(messages.value[conversationId])
       }
     } finally {
       if (resumeControllers.get(conversationId) === controller)
@@ -1342,16 +1168,18 @@ export function useChat() {
         !handler.state.runClosed &&
         !abortController.signal.aborted
       ) {
-        const outcome = await follower.reconnect(reconnectThreadId, abortController.signal)
+        const outcome = await follower.reconnect(reconnectThreadId, abortController.signal, {
+          silent: isStreamResetError(error),
+        })
         if (outcome === 'reconnected') {
           await refreshPersistedBranch()
           return
         }
-        // The run is gone but the DB already holds the authoritative answer, or the
-        // user switched away (a newer stream owns the messages). Either way the state is
-        // resolved — finalize quietly instead of falling through to append an error bubble
-        // on top of the restored answer.
-        if (outcome === 'reloaded' || outcome === 'aborted') {
+        if (outcome === 'reloaded' || outcome === 'aborted' || outcome === 'still_running') {
+          if (outcome === 'still_running') {
+            detachStreamingAssistants(turnList())
+            handler.forceClose()
+          }
           markUserSent()
           finalizeStreamRequest()
           return

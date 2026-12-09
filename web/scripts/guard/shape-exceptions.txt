@@ -10,7 +10,7 @@ src/components/chat/MessageBubble.vue 1588
 src/components/chat/toolCallFriendly.ts 1689
 src/features/chat/composables/agUiStreamHandler.test.ts 3252
 src/features/chat/composables/useChat.test.ts 3510
-src/features/chat/composables/useChat.ts 1933
+src/features/chat/composables/useChat.ts 1751
 src/layout/ChatLayout.vue 1080
 src/pages/DevStreamDebug.vue 1354
 src/pages/ScreenshotLab.vue 1444

@@ -2,10 +2,11 @@ import type { AguiEvent } from '@/shared/types'
 import { ApiClientError } from '@/shared/api/errors'
 import type { SseMessage } from '@/shared/api/sse/types'
 import { parseAgUiEventPayload } from '@/shared/api/sse/guards'
-import { createWireReader } from '@/shared/api/sse/mochyProfile'
+import { createWireReader, mochyName } from '@/shared/api/sse/mochyProfile'
 
-export const NON_RECOVERABLE_CHAT_STREAM_MESSAGE =
-  '流式连接中断，当前请求无法自动恢复，请重新发送。'
+export const CHAT_STREAM_RESET_CODE = 'STREAM_RESET'
+export const CHAT_STREAM_INCOMPLETE_CODE = 'STREAM_INCOMPLETE'
+export const CHAT_STREAM_INTERRUPTED_MESSAGE = '流式连接中断，请重新发送。'
 
 interface AgUiStreamCallbacks {
   /** One AG-UI 1.0 event; `id` is the SSE event id (the server stream offset), when present. */
@@ -18,6 +19,7 @@ interface AgUiStreamCallbacks {
 export const createAgUiStreamAdapter = (callbacks: AgUiStreamCallbacks) => {
   const read = createWireReader()
   let doneNotified = false
+  let streamReset = false
   let invalidPayloadWarned = false
 
   const notifyDone = () => {
@@ -52,6 +54,11 @@ export const createAgUiStreamAdapter = (callbacks: AgUiStreamCallbacks) => {
       return
     }
 
+    if (event.type === 'CUSTOM' && mochyName(event) === 'stream_reset') {
+      streamReset = true
+      return
+    }
+
     callbacks.onEvent?.(event, message.id)
     if (event.type === 'RUN_FINISHED' || event.type === 'RUN_ERROR') {
       notifyDone()
@@ -61,9 +68,10 @@ export const createAgUiStreamAdapter = (callbacks: AgUiStreamCallbacks) => {
   const ensureCompleted = (): void => {
     if (doneNotified) return
     throw new ApiClientError({
-      kind: 'unknown',
-      message: NON_RECOVERABLE_CHAT_STREAM_MESSAGE,
-      retryable: false,
+      kind: 'network',
+      code: streamReset ? CHAT_STREAM_RESET_CODE : CHAT_STREAM_INCOMPLETE_CODE,
+      message: CHAT_STREAM_INTERRUPTED_MESSAGE,
+      retryable: true,
     })
   }
 

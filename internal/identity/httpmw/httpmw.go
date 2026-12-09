@@ -79,12 +79,12 @@ func StreamMiddleware(p identity.Provider, s *app.Service) func(http.Handler) ht
 				fail(w, err)
 				return
 			}
-			ctx, cancel := context.WithCancel(ctx)
-			defer cancel()
+			ctx, cancel := context.WithCancelCause(ctx)
+			defer cancel(nil)
 			done := s.WatchSession(ctx, ext.SessionID, ext.Expires)
 			go func() {
 				<-done
-				cancel()
+				cancel(identity.ErrStreamDeadline)
 			}()
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
