@@ -262,9 +262,9 @@ domain 错误由 app 映射到这两类。domain 不知道 HTTP 状态码。
   - ResetBuiltin 能读到启动时的 env，说明执行者有主机权限，所以 `oldOK` 传 true。
   - 新密码和当前哈希相同时只打一条警告日志。这样 env 没删就重启，也不会反复踢掉会话。
 - **WatchSession**（盯住长连接背后的会话）：
-  - 连接的截止时间取 `min(sessionExpires, Now + StreamMaxAge)`，`StreamMaxAge` 为 15 分钟。
-  - Hint 可能丢，这个截止时间就是兜底。
-  - 收到 Resync（要求整体重新同步的信号）时，不逐条重新校验。
+  - 连接不再受 15 分钟固定握手上限（原 `StreamMaxAge`）硬掐，按会话本身到期时间 `sessionExpires` 定时（零值则不设定时上限），并在收到 `RevokedHint` 或 `Resync` 核对发现会话失效时关闭。
+  - `StreamMiddleware` 同步注册完 watcher 后再复核一次凭据，堵住 `Authenticate` 与 `WatchSession` 之间的吊销空窗。
+  - 收到 `Resync` 时，通过 `SessionStore.Live` 按主键前缀范围批量查库核对所有在看会话（PG 与 SQLite 共用，遇瞬态库错按退避重试）。
 - **SetAvatar**：
   - 先 CheckAvatar，再检查 Authority。
   - 通过后在 `.profile/` 下写一个随机名的新键，保存 Account。
@@ -329,7 +329,7 @@ type Tickets interface {
 }
 
 // 逐字取 store.Hints 的方法子集，由 store.DB.Hints() 直接满足。
-// 每个进程只订阅一次。Hint 可能丢失、合并或重复，正确性由 StreamMaxAge 兜底。
+// 每个进程只订阅一次。Hint 可能丢失、合并或重复；收到 Resync 时经 SessionStore.Live 批量查库兜底。
 type RevocationFeed interface {
 	Subscribe(ctx context.Context, topics ...string) <-chan store.Hint
 }

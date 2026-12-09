@@ -2,8 +2,10 @@ package data
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/mochyai/mochy/internal/identity"
@@ -86,4 +88,94 @@ func (k *Sessions) Delete(ctx context.Context, hash [32]byte) error {
 		return fmt.Errorf("identity/data: delete session: %w", err)
 	}
 	return nil
+}
+
+// liveBatchSize caps how many prefix ranges one Live query binds so parameter
+// counts stay well under SQLite's bind limit.
+const liveBatchSize = 64
+
+type sessionKeyRange struct {
+	lo, hi [32]byte
+}
+
+// Live returns the subset of sessionIDs that still have a non-expired row at
+// now. Each valid 16-byte hex SessionID is queried via an indexed primary-key
+// prefix range [prefix||00.., prefix||ff..] on both SQLite and PostgreSQL.
+func (k *Sessions) Live(ctx context.Context, sessionIDs []string, now time.Time) (map[string]bool, error) {
+	seen := make(map[string]struct{}, len(sessionIDs))
+	ranges := make([]sessionKeyRange, 0, len(sessionIDs))
+	for _, id := range sessionIDs {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		if len(id) != 32 {
+			continue
+		}
+		prefix, err := hex.DecodeString(id)
+		if err != nil || len(prefix) != 16 {
+			continue
+		}
+		var r sessionKeyRange
+		copy(r.lo[:16], prefix)
+		copy(r.hi[:16], prefix)
+		for i := 16; i < 32; i++ {
+			r.hi[i] = 0xff
+		}
+		ranges = append(ranges, r)
+	}
+	live := make(map[string]bool, len(ranges))
+	if len(ranges) == 0 {
+		return live, nil
+	}
+	idleCutoff := now.Add(-domain.SessionIdle)
+	maxCutoff := now.Add(-domain.SessionMax)
+	err := k.db.Read(ctx, func(_ context.Context, rh store.Snapshot) error {
+		clear(live)
+		q := query.Of(rh)
+		for start := 0; start < len(ranges); start += liveBatchSize {
+			batch := ranges[start:min(start+liveBatchSize, len(ranges))]
+			if err := scanLiveBatch(q, batch, idleCutoff, maxCutoff, live); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("identity/data: live sessions: %w", err)
+	}
+	return live, nil
+}
+
+func scanLiveBatch(q query.Q, batch []sessionKeyRange, idleCutoff, maxCutoff time.Time, live map[string]bool) error {
+	// UNION ALL ensures SQLite without ANALYZE uses the primary-key prefix
+	// range index for every branch instead of degrading to scanning
+	// identity_sessions_renewed when an OR clause exceeds ~14 terms; PostgreSQL
+	// likewise executes an Index Scan per branch.
+	var b strings.Builder
+	args := make([]any, 0, 4*len(batch))
+	for i, r := range batch {
+		if i > 0 {
+			b.WriteString(` UNION ALL `)
+		}
+		b.WriteString(`SELECT hash FROM identity_sessions WHERE hash >= ? AND hash <= ? AND renewed_at > ? AND created_at > ?`)
+		args = append(args, r.lo[:], r.hi[:], idleCutoff, maxCutoff)
+	}
+	rows, err := q.Query(b.String(), args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return err
+		}
+		if len(raw) == 32 {
+			var h [32]byte
+			copy(h[:], raw)
+			live[app.SessionID(h)] = true
+		}
+	}
+	return rows.Err()
 }

@@ -68,8 +68,13 @@ func (a *Assembler) Assemble(ctx context.Context, plan hostdomain.DeploymentPlan
 		s.releaseBlob()
 		return nil, err
 	}
-	ids := identityapp.NewService(identityapp.Config{Accounts: identitydata.NewAccounts(db),
-		Feed: db.Hints(), Clock: s.Clock, Admins: idp.Admins})
+	ids := identityapp.NewService(identityapp.Config{
+		Accounts: identitydata.NewAccounts(db),
+		Sessions: identitydata.NewSessions(db),
+		Feed:     db.Hints(),
+		Clock:    s.Clock,
+		Admins:   idp.Admins,
+	})
 	l := &loops{work: s.worker(db), stack: s, watch: ids.WatchRevocations}
 	caps := hostdomain.DeriveCapabilities(plan, hostdomain.Optional{
 		WebSearch:  a.opt.Web.Search != nil,

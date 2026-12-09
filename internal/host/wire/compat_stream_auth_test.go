@@ -24,6 +24,7 @@ import (
 	"github.com/mochyai/mochy/internal/identity"
 	identityapp "github.com/mochyai/mochy/internal/identity/app"
 	identitydata "github.com/mochyai/mochy/internal/identity/data"
+	identitydomain "github.com/mochyai/mochy/internal/identity/domain"
 	"github.com/mochyai/mochy/internal/identity/httpmw"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/logicalclock"
@@ -68,9 +69,20 @@ func TestCompatStreamsCloseOnSessionRevocationAndExpiry(t *testing.T) {
 				for _, rt := range routes {
 					t.Run(rt.method+" "+rt.path, func(t *testing.T) {
 						clk := logicalclock.New(base)
-						idp := sessionBearer{sessionID: "sess-1", expires: base.Add(10 * time.Minute)}
+						sessions := identitydata.NewSessions(db)
+						sessHash := sha256.Sum256([]byte("sess-1-" + mode + "-" + rt.method + "-" + rt.path))
+						sessID := identityapp.SessionID(sessHash)
+						if err := sessions.Create(t.Context(), sessHash, identitydomain.Session{
+							Ref:     identitydomain.SubjectRef{Issuer: "single", Subject: "user"},
+							Created: base,
+							Renewed: base,
+						}); err != nil {
+							t.Fatal(err)
+						}
+						idp := sessionBearer{sessionID: sessID, expires: base.Add(10 * time.Minute)}
 						ids := identityapp.NewService(identityapp.Config{
 							Accounts: identitydata.NewAccounts(db),
+							Sessions: sessions,
 							Feed:     db.Hints(),
 							Clock:    clk,
 						})
@@ -113,19 +125,16 @@ func TestCompatStreamsCloseOnSessionRevocationAndExpiry(t *testing.T) {
 								t.Fatal("unrelated session revocation closed the stream")
 							case <-time.After(40 * time.Millisecond):
 							}
-							publishRevocation(t, db, "sess-1")
+							publishRevocation(t, db, sessID)
 						} else {
 							// Advancing before the watcher arms its timer can move
-							// the clock between its Now and NewTimer calls.
-							var deadline time.Time
+							// the clock between its Now and NewTimer calls;
+							// WatchRevocations also arms its 15m sweep timer on clk,
+							// so wait for the earlier session expiry deadline.
 							testkit.Eventually(t, "the session expiry timer to arm", testkit.Patience, func() bool {
-								var armed bool
-								deadline, armed = clk.NextDeadline()
-								return armed
+								deadline, armed := clk.NextDeadline()
+								return armed && deadline.Equal(idp.expires)
 							})
-							if !deadline.Equal(idp.expires) {
-								t.Fatalf("session deadline = %v, want %v", deadline, idp.expires)
-							}
 							clk.AdvanceTo(idp.expires)
 						}
 						select {
@@ -153,7 +162,17 @@ func TestAssembledCompatSSEAndTerminalCloseOnRevocation(t *testing.T) {
 		)
 
 		b := fake.NewBackend(t.TempDir())
-		idp := sessionBearer{sessionID: "sess-live", expires: time.Now().Add(time.Hour)}
+		sessHash := sha256.Sum256([]byte("sess-live"))
+		sessID := identityapp.SessionID(sessHash)
+		now := time.Now()
+		if err := identitydata.NewSessions(db).Create(t.Context(), sessHash, identitydomain.Session{
+			Ref:     identitydomain.SubjectRef{Issuer: "single", Subject: "user"},
+			Created: now,
+			Renewed: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		idp := sessionBearer{sessionID: sessID, expires: now.Add(time.Hour)}
 		cat := app.ProviderCatalog{
 			Blob: testBlobKinds,
 			Identity: map[hostdomain.IdentityKind]func(hostdomain.RawConfig, identity.BuiltinDeps) (app.IdentityProvider, error){
@@ -204,7 +223,7 @@ func TestAssembledCompatSSEAndTerminalCloseOnRevocation(t *testing.T) {
 		}
 		termDone := openRawTerminalWS(t, p.srv.URL, containers[0].ID)
 
-		publishRevocation(t, db, "sess-live")
+		publishRevocation(t, db, sessID)
 
 		for name, ch := range map[string]<-chan struct{}{
 			"reconnect": reconnect,

@@ -171,6 +171,26 @@ func (f *fakeSessions) Delete(_ context.Context, hash [32]byte) error {
 	return nil
 }
 
+func (f *fakeSessions) Live(_ context.Context, sessionIDs []string, now time.Time) (map[string]bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail != nil {
+		return nil, f.fail
+	}
+	want := make(map[string]struct{}, len(sessionIDs))
+	for _, id := range sessionIDs {
+		want[id] = struct{}{}
+	}
+	live := make(map[string]bool, len(want))
+	for hash, s := range f.rows {
+		id := SessionID(hash)
+		if _, ok := want[id]; ok && s.Check(now) == nil {
+			live[id] = true
+		}
+	}
+	return live, nil
+}
+
 // fakeFeed forwards hints sent on in; the subscription closes when ctx ends.
 type fakeFeed struct {
 	in     chan store.Hint

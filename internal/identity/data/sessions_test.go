@@ -124,3 +124,90 @@ func testSessionAdminDelete(t *testing.T, db store.DB) {
 		t.Fatalf("after the row was deleted: %v; want ErrRejected", err)
 	}
 }
+
+// Live returns only non-expired existing sessions across both SQLite and PG,
+// handling extreme byte prefixes (0x00.., 0xff..), duplicates, invalid IDs,
+// and batches spanning > 64 sessions.
+func testSessionLive(t *testing.T, db store.DB) {
+	ctx := context.Background()
+	repo := identitydata.NewSessions(db)
+	ref, err := domain.NewSubjectRef("https://idp.example", "live-"+uniq())
+	must(t, "ref", err)
+
+	// Extreme 16-byte prefixes (all-0x00 and all-0xff) with unique trailing
+	// bytes so prefix-range boundary math is exercised without colliding across
+	// runs on a shared database.
+	var lowHash, highHash [32]byte
+	for i := range 16 {
+		highHash[i] = 0xff
+	}
+	lowSalt := sha256.Sum256([]byte("low-" + uniq()))
+	highSalt := sha256.Sum256([]byte("high-" + uniq()))
+	copy(lowHash[16:], lowSalt[:16])
+	copy(highHash[16:], highSalt[:16])
+	sLive, _ := domain.NewSession(ref, now)
+	must(t, "create low", repo.Create(ctx, lowHash, sLive))
+	must(t, "create high", repo.Create(ctx, highHash, sLive))
+
+	// Expired idle and expired max sessions still sitting in the table must not
+	// be reported live at checkAt (2 minutes after creation).
+	checkAt := now.Add(2 * time.Minute)
+	idleHash, sIdle := newSession(t, now.Add(-domain.SessionIdle+time.Minute))
+	must(t, "create idle", repo.Create(ctx, idleHash, sIdle))
+	maxHash, sMax := newSession(t, now.Add(-domain.SessionMax+time.Minute))
+	sMax.Renewed = now // renewed recently, but crosses absolute SessionMax at checkAt
+	must(t, "create max", repo.Create(ctx, maxHash, sMax))
+
+	// Deleted session must not be reported live.
+	delHash, sDel := newSession(t, now)
+	must(t, "create del", repo.Create(ctx, delHash, sDel))
+	must(t, "delete del", repo.Delete(ctx, delHash))
+
+	// 70 additional live sessions to cross the 64-ID batch boundary.
+	ids := []string{
+		app.SessionID(lowHash),
+		app.SessionID(lowHash), // duplicate
+		app.SessionID(highHash),
+		app.SessionID(idleHash),
+		app.SessionID(maxHash),
+		app.SessionID(delHash),
+		"not-hex",
+		"",
+	}
+	wantLive := map[string]bool{
+		app.SessionID(lowHash):  true,
+		app.SessionID(highHash): true,
+	}
+	for range 70 {
+		h, s := newSession(t, now)
+		must(t, "create batch", repo.Create(ctx, h, s))
+		id := app.SessionID(h)
+		ids = append(ids, id)
+		wantLive[id] = true
+	}
+
+	// Confirm the expired rows are still physically present in identity_sessions
+	// before calling Live, so the test proves Live's SQL filters them out.
+	if _, err := repo.Get(ctx, idleHash); err != nil {
+		t.Fatalf("idle row was pruned prematurely: %v", err)
+	}
+	if _, err := repo.Get(ctx, maxHash); err != nil {
+		t.Fatalf("max row was pruned prematurely: %v", err)
+	}
+
+	got, err := repo.Live(ctx, ids, checkAt)
+	must(t, "Live", err)
+	if len(got) != len(wantLive) {
+		t.Fatalf("Live count = %d, want %d", len(got), len(wantLive))
+	}
+	for id := range wantLive {
+		if !got[id] {
+			t.Fatalf("Live missing expected session %s", id)
+		}
+	}
+	for _, dead := range []string{app.SessionID(idleHash), app.SessionID(maxHash), app.SessionID(delHash), "not-hex", ""} {
+		if got[dead] {
+			t.Fatalf("Live unexpectedly included dead/invalid session %q", dead)
+		}
+	}
+}

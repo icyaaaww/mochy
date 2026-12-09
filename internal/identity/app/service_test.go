@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -16,13 +18,26 @@ const idp = "https://idp.example"
 type env struct {
 	svc      *Service
 	accounts *fakeAccounts
+	sessions *fakeSessions
 	feed     *fakeFeed
 	clock    *logicalclock.Clock
 }
 
 func newEnv(admins ...domain.SubjectRef) env {
-	e := env{accounts: newFakeAccounts(), feed: newFakeFeed(), clock: logicalclock.New(time.Unix(1_000_000, 0))}
-	e.svc = NewService(Config{Accounts: e.accounts, Feed: e.feed, Clock: e.clock, Admins: admins})
+	e := env{
+		accounts: newFakeAccounts(),
+		sessions: newFakeSessions(),
+		feed:     newFakeFeed(),
+		clock:    logicalclock.New(time.Unix(1_000_000, 0)),
+	}
+	e.svc = NewService(Config{
+		Accounts: e.accounts,
+		Sessions: e.sessions,
+		Feed:     e.feed,
+		Clock:    e.clock,
+		Admins:   admins,
+		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
 	return e
 }
 

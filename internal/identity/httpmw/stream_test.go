@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/mochyai/mochy/internal/identity"
-	"github.com/mochyai/mochy/internal/identity/app"
 	"github.com/mochyai/mochy/internal/identity/httpmw"
 	"github.com/mochyai/mochy/internal/store"
 )
@@ -29,6 +29,7 @@ func TestStreamMiddleware(t *testing.T) {
 		{"bad credential", "/events", "Bearer nope", http.StatusUnauthorized},
 		{"provider undetermined", "/events", "Bearer down", http.StatusServiceUnavailable},
 		{"valid", "/events", "Bearer good", http.StatusOK},
+		{"local no session no expiry", "/events", "Bearer local", http.StatusOK},
 	} {
 		if w := serve(h, http.MethodGet, c.target, c.auth); w.Code != c.code {
 			t.Fatalf("%s: %d; want %d", c.name, w.Code, c.code)
@@ -66,15 +67,15 @@ func isClosed(ch <-chan struct{}) bool {
 	}
 }
 
-// The stream ends at the session's expiry or the handshake bound, whichever
-// is first, and not a moment before, with ErrStreamDeadline as cause.
+// The stream ends at the session's expiry (not capped at 15m), and not a
+// moment before, with ErrStreamDeadline as cause.
 func TestStreamClosedAtDeadline(t *testing.T) {
 	for _, c := range []struct {
 		name, auth string
 		after      time.Duration
 	}{
-		{"handshake bound", "Bearer good", app.StreamMaxAge},
-		{"session expiry", "Bearer short", shortSession},
+		{"long session expiry", "Bearer good", time.Hour},
+		{"short session expiry", "Bearer short", shortSession},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -94,6 +95,59 @@ func TestStreamClosedAtDeadline(t *testing.T) {
 					t.Fatalf("cause = %v, want ErrStreamDeadline", *cause)
 				}
 			})
+		})
+	}
+}
+
+type racingProvider struct {
+	calls     atomic.Int32
+	secondErr error
+}
+
+func (p *racingProvider) ID() string           { return "racing" }
+func (p *racingProvider) Routes() http.Handler { return nil }
+func (p *racingProvider) Authenticate(_ context.Context, _ *http.Request) (identity.External, error) {
+	if p.calls.Add(1) == 1 {
+		return identity.External{
+			Issuer:    "single",
+			Subject:   "owner",
+			SessionID: "sess-race",
+			Profile:   identity.ProfileClaims{DisplayName: "Ann"},
+			Expires:   start.Add(time.Hour),
+		}, nil
+	}
+	return identity.External{}, p.secondErr
+}
+
+// A session revoked in the window between initial Authenticate and
+// WatchSession registration is caught by the post-register re-check and
+// rejected before the stream handler runs.
+func TestStreamReverifiesAfterWatchRegistration(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		wantCode int
+	}{
+		{"revoked in race window", identity.ErrRejected, http.StatusUnauthorized},
+		{"store down in race window", identity.ErrUndetermined, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			p := &racingProvider{secondErr: tc.err}
+			var ran atomic.Bool
+			h := httpmw.StreamMiddleware(p, e.svc)(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+				ran.Store(true)
+			}))
+			w := serve(h, http.MethodGet, "/events", "Bearer good")
+			if w.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d", w.Code, tc.wantCode)
+			}
+			if ran.Load() {
+				t.Fatal("stream handler ran despite post-register check failing")
+			}
+			if p.calls.Load() != 2 {
+				t.Fatalf("Authenticate calls = %d, want 2", p.calls.Load())
+			}
 		})
 	}
 }

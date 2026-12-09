@@ -69,8 +69,10 @@ func Middleware(p identity.Provider, s *app.Service) func(http.Handler) http.Han
 }
 
 // StreamMiddleware authenticates SSE and WS handshakes as Middleware does.
-// The connection's ctx is cancelled at the session's stream deadline or
-// when its session is revoked (logout, or its row deleted).
+// The connection's ctx is cancelled when its session expires or is revoked
+// (logout, or its row deleted). After registering the session watcher, a
+// session-backed credential is re-verified once so a revocation in the window
+// between Authenticate and WatchSession cannot be missed.
 func StreamMiddleware(p identity.Provider, s *app.Service) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -79,9 +81,19 @@ func StreamMiddleware(p identity.Provider, s *app.Service) func(http.Handler) ht
 				fail(w, err)
 				return
 			}
+			if ext.SessionID == "" && ext.Expires.IsZero() {
+				next.ServeHTTP(w, r.WithContext(ctx))
+				return
+			}
 			ctx, cancel := context.WithCancelCause(ctx)
 			defer cancel(nil)
 			done := s.WatchSession(ctx, ext.SessionID, ext.Expires)
+			if ext.SessionID != "" {
+				if _, err := p.Authenticate(r.Context(), r); err != nil {
+					fail(w, err)
+					return
+				}
+			}
 			go func() {
 				<-done
 				cancel(identity.ErrStreamDeadline)

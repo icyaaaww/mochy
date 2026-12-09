@@ -468,3 +468,13 @@
 - **没选什么**：为 `Glob` 另开 `fs.glob` 或塞进 `Searcher`；保留老版守护进程的逐目录 `ReadDir` 慢路径回退；把 AI 工具名沿协议透传给守护进程。
 - **为什么**：此前 `Glob` 扫描大型目录树会按目录串行发数千次 WAN RPC，把单次查找拖到十多分钟并在用户终端刷屏 `fs.resolve`/`fs.readdir`。子树元数据枚举加正则/哈希下推是文件系统的通用原语，统一为 `FS.Walk` 后，`Glob` 与云同步在所有世界都缩成常数次往返且不把工具语义泄漏进执行器；两级动词日志让终端诚实呈现本机动作，清晰可读且零跨层耦合。
 - **何时重新考虑**：若后续需要支持 `.gitignore` 感知或超大规模树的流式分页遍历，再在 `WalkSpec` 上扩展，而不是为单个工具另建遍历协议。
+
+## 取消长连接 15 分钟硬掐（移除 `StreamMaxAge`），改由注册后复核与 `Resync` 批量查库兜底吊销
+
+- **选了什么**：撤销旧决策 D-id-26 中的 `StreamMaxAge = 15m` 握手上限，保护所有挂在 `StreamMiddleware` 下的长连接（包括交互式容器终端 WebSocket、SSE 事件流和活动流）不再每 15 分钟被服务端无故切断，同时堵住去掉上限后暴露的两处吊销缺口：
+  1. **移除固定 15 分钟上限（`identity/app/watch.go`、`service.go`）**：`WatchSession` 仅在非零 `sessionExpires` 到期、收到 `RevokedHint`、`Resync` 核对失效或连接自身结束时关闭；无过期时间的本地凭据不再挂定时器。
+  2. **堵住注册空窗（`identity/httpmw/httpmw.go`）**：`StreamMiddleware` 在 `WatchSession` 同步完成 `sessionID` 注册之后，对带 `SessionID` 的凭据立即复核一次 `p.Authenticate`，若会话在初次鉴权到注册之间的窗口内被删/吊销，直接在进入流处理前按 401/503 闭环拒绝。
+  3. **全引擎启动 / `Resync` / 低频周期批量索引核对（`identity/app/watch.go`、`identity/data/sessions.go`）**：在 `SessionStore` 增加 `Live(ctx, sessionIDs, now)`，把 16 字节十六进制 `SessionID` 展开为 32 字节主键前缀区间 `[prefix||00.., prefix||ff..]`，每批 64 条以 `UNION ALL` 在单个只读快照内稳定命中 `identity_sessions` 主键 B-tree 索引查验存活与未过期（SQLite 无 `ANALYZE` 也不会退化扫 `renewed_at` 索引，PostgreSQL 共用同一 SQL、零新表零迁移、完全兼容 N-1 回滚）。`WatchRevocations` 在订阅建立后立即核对一次（堵住 HTTP 先启动的启动窗口），并在收到 `store.ResyncTopic`（云端 NOTIFY/Redis 断线重连、单机/桌面队列溢出）或每 15 分钟周期巡检（兜底不发 `RevokedHint` 的管理员手工 SQL 删行，且无活跃连接时零查库）时调用 `Live` 仅踢掉已失效会话、绝不切断健康连接；若查库遇瞬态故障则记警告日志并复用 `kernel.ReadRetryDelay` 指数退避重试。`Config.Sessions` 为必填依赖，无会话且无过期时间的本地凭据在 `StreamMiddleware` 与 `WatchSession` 直接透传，零多余 watcher goroutine。
+- **没选什么**：保留 15 分钟硬掐仅靠客户端重连（交互式容器终端 WebSocket 断了无法无感续接，会直接打断用户正在操作的 shell）；只给多实例 PG 做 `Resync` 核对而忽略单机/桌面 SQLite（SQLite 同样会因订阅缓冲满或未知提交发出 `Resync`）；为 `SessionID` 新增列和二级索引（`SessionID` 本就是主键 `hash` 的前 16 字节，前缀范围查询直接命中主键索引，零迁移代价）。
+- **为什么**：SSE 流虽然在 PR 1 已支持带内重置和游标无感续接，但 `StreamMiddleware` 同时覆盖交互式终端 WebSocket 与各类事件流，15 分钟一刀切对长时交互是纯粹破坏；改用“同步注册 + 注册后复核 + `Resync` 批量主键范围查库”后，既消除了定时断连，又把退出登录或管理员删会话的吊销保障从“最多拖延 15 分钟”提升到全形态即时/断线重连即刻收敛。
+- **何时重新考虑**：若单进程同时在线的会话数增长到数万级且 `Resync` 频繁触发，再评估按活跃连接分页/限速核对或引入会话撤销版本号水位线。

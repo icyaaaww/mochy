@@ -31,6 +31,7 @@ func TestRepository(t *testing.T) {
 			{"SessionRenew", testSessionRenew},
 			{"SessionDeleteHint", testSessionDeleteHint},
 			{"SessionAdminDelete", testSessionAdminDelete},
+			{"SessionLive", testSessionLive},
 			{"SessionPruneMatchesLiveness", testSessionPruneMatchesLiveness},
 			{"SessionRenewNeverMovesBack", testSessionRenewNeverMovesBack},
 			{"SessionVerifyAtAbsoluteEnd", testSessionVerifyAtAbsoluteEnd},

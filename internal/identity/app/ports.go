@@ -48,6 +48,9 @@ type SessionStore interface {
 	// Delete removes the session and publishes identity.RevokedHint with
 	// SessionID(hash) in the same Tx; a missing row is not an error.
 	Delete(ctx context.Context, hash [32]byte) error
+	// Live returns the subset of sessionIDs that still have a non-expired row
+	// at now, queried via indexed prefix ranges on the primary key hash.
+	Live(ctx context.Context, sessionIDs []string, now time.Time) (map[string]bool, error)
 }
 
 // RevocationFeed is the method subset of store.Hints; store.DB.Hints()

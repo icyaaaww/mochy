@@ -137,6 +137,18 @@ type noFeed struct{}
 
 func (noFeed) Subscribe(context.Context, ...string) <-chan store.Hint { return make(chan store.Hint) }
 
+type noSessions struct{}
+
+func (noSessions) Create(context.Context, [32]byte, domain.Session) error { return nil }
+func (noSessions) Get(context.Context, [32]byte) (domain.Session, error) {
+	return domain.Session{}, app.ErrNotFound
+}
+func (noSessions) Renew(context.Context, [32]byte, time.Time) error { return nil }
+func (noSessions) Delete(context.Context, [32]byte) error           { return nil }
+func (noSessions) Live(context.Context, []string, time.Time) (map[string]bool, error) {
+	return map[string]bool{}, nil
+}
+
 // env serves the account routes behind the real middleware, as host does
 // (prefix already stripped). "boss" is the admin.
 func env(t *testing.T) (http.Handler, *accounts) {
@@ -159,7 +171,7 @@ func services(t *testing.T) (func(http.Handler) http.Handler, *app.Profiles, *ac
 		}
 		accts.Create(context.Background(), acc, ev)
 	}
-	svc := app.NewService(app.Config{Accounts: accts, Feed: noFeed{}, Clock: logicalclock.New(time.Unix(0, 0)),
+	svc := app.NewService(app.Config{Accounts: accts, Sessions: noSessions{}, Feed: noFeed{}, Clock: logicalclock.New(time.Unix(0, 0)),
 		Admins: []domain.SubjectRef{{Issuer: issuer, Subject: "boss"}}})
 	profiles := app.NewProfiles(accts, &files{objs: map[domain.FileKey]file{}}, slog.Default())
 	return httpmw.Middleware(provider{}, svc), profiles, accts

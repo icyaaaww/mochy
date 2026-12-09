@@ -6,47 +6,53 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
-	"time"
 
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/identity/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 )
 
-// StreamMaxAge is the handshake-relative part of the Conn deadline
-// min(Expires, handshake+15m): it bounds a long-lived connection whose
-// RevokedHint was lost.
-const StreamMaxAge = 15 * time.Minute
-
 // Config is the Service's dependency list.
 type Config struct {
 	Accounts Accounts
+	// Sessions checks session liveness when the revocation feed emits Resync.
+	Sessions SessionStore
 	Feed     RevocationFeed
 	Clock    kernel.Clock
 	// Admins is the operator-configured allowlist used for oidc subjects;
 	// single-user subjects are always admin.
 	Admins []domain.SubjectRef
+	Log    *slog.Logger
 }
 
 // Service is the authentication hot path.
 type Service struct {
 	accounts Accounts
+	sessions SessionStore
 	feed     RevocationFeed
 	clock    kernel.Clock
 	admins   domain.AdminRule
+	log      *slog.Logger
 
 	mu       sync.Mutex
 	watchers map[string]map[*watcher]struct{} // by SessionID
 }
 
-// NewService returns a Service; every Config field but Admins is required.
+// NewService returns a Service; every Config field but Admins and Log is required.
 func NewService(c Config) *Service {
+	log := c.Log
+	if log == nil {
+		log = slog.Default()
+	}
 	return &Service{
 		accounts: c.Accounts,
+		sessions: c.Sessions,
 		feed:     c.Feed,
 		clock:    c.Clock,
 		admins:   domain.Allowlist(c.Admins...),
+		log:      log,
 		watchers: make(map[string]map[*watcher]struct{}),
 	}
 }

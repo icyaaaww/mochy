@@ -38,6 +38,9 @@ func (provider) Authenticate(_ context.Context, r *http.Request) (identity.Exter
 	case "Bearer short":
 		return identity.External{Issuer: "single", Subject: "owner", SessionID: "sess-short",
 			Profile: identity.ProfileClaims{DisplayName: "Ann"}, Expires: start.Add(shortSession)}, nil
+	case "Bearer local":
+		return identity.External{Issuer: "single", Subject: "owner",
+			Profile: identity.ProfileClaims{DisplayName: "Ann"}}, nil
 	case "Bearer down":
 		return identity.External{}, fmt.Errorf("fake: %w", identity.ErrUndetermined)
 	}
@@ -56,7 +59,7 @@ func newEnv(t *testing.T) env {
 	accts := &accounts{rows: make(map[domain.SubjectRef]domain.Account)}
 	clock := logicalclock.New(start)
 	f := feed{in: make(chan store.Hint)}
-	svc := app.NewService(app.Config{Accounts: accts, Feed: f, Clock: clock})
+	svc := app.NewService(app.Config{Accounts: accts, Sessions: liveSessions{}, Feed: f, Clock: clock})
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go svc.WatchRevocations(ctx)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/mochyai/mochy/internal/identity/app"
 	"github.com/mochyai/mochy/internal/identity/domain"
@@ -74,4 +75,20 @@ func (f feed) Subscribe(ctx context.Context, _ ...string) <-chan store.Hint {
 		}
 	}()
 	return out
+}
+
+type liveSessions struct{}
+
+func (liveSessions) Create(context.Context, [32]byte, domain.Session) error { return nil }
+func (liveSessions) Get(context.Context, [32]byte) (domain.Session, error) {
+	return domain.Session{}, app.ErrNotFound
+}
+func (liveSessions) Renew(context.Context, [32]byte, time.Time) error { return nil }
+func (liveSessions) Delete(context.Context, [32]byte) error           { return nil }
+func (liveSessions) Live(_ context.Context, ids []string, _ time.Time) (map[string]bool, error) {
+	out := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, nil
 }
