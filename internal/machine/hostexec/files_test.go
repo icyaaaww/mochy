@@ -744,3 +744,33 @@ func TestLargeFileStatNoOpenAndSeekRead(t *testing.T) {
 		}
 	}
 }
+
+func TestFSGetRejectsFIFOAndUnreadable(t *testing.T) {
+	h := newHost(t, t.TempDir(), "boot")
+	w, root := h.world()
+
+	fifoPath := filepath.Join(root, "pipe")
+	if err := syscall.Mkfifo(fifoPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	end, body := h.getRaw(hostexec.FSGetReq{World: w, Paths: []string{"pipe"}})
+	head, _ := decodeFSGet(t, body)
+	if end.Outcome != proto.OutcomeCompleted || head.Err == nil || head.Err.Code != hostexec.CodeInvalid {
+		t.Fatalf("fifo fs.get: end=%+v head=%+v, want %s", end, head, hostexec.CodeInvalid)
+	}
+
+	if os.Geteuid() != 0 {
+		noRead := filepath.Join(root, "secret.txt")
+		if err := os.WriteFile(noRead, []byte("nope"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(noRead, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(noRead, 0o644) })
+		end, _ := h.getRaw(hostexec.FSGetReq{World: w, Paths: []string{"secret.txt"}})
+		if end.Outcome != proto.OutcomeFailed {
+			t.Fatalf("unreadable fs.get: end=%+v, want failed", end)
+		}
+	}
+}

@@ -94,3 +94,72 @@ func writeSegmentAt(f *os.File, data []byte, off int64) error {
 	}
 	return f.Close()
 }
+
+// getFiles reads a batch of small regular files by their world paths and
+// packs them into a raw single-layer response (<FSGetHead JSON>\n<concat raw>).
+// It stops at file boundaries once the concatenated bytes would exceed
+// maxLargeRead (1 MiB) so no reply monopolizes the connection.
+func (e *Executor) getFiles(ctx context.Context, r FSGetReq) (rawBody, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(r.Paths) == 0 {
+		return nil, refuse(CodeInvalid, "get requires at least one path")
+	}
+
+	const budget = int64(maxLargeRead)
+	var (
+		used int64
+		lens = make([]int64, 0, len(r.Paths))
+		raw  []byte
+	)
+	for _, p := range r.Paths {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		_, full, err := e.target(r.World, p)
+		if err != nil {
+			return nil, err
+		}
+		f, fi, err := openRegular(full, p)
+		if err != nil {
+			return nil, fsErr(err)
+		}
+		sz := fi.Size()
+		if sz > budget {
+			f.Close()
+			if len(lens) > 0 {
+				break
+			}
+			return nil, refuse(CodeConflict, "%s exceeds batch read limit", p)
+		}
+		if len(lens) > 0 && sz > budget-used {
+			f.Close()
+			break
+		}
+		if e.afterGetOpen != nil {
+			e.afterGetOpen(p)
+		}
+		res, err := readLarge(ctx, f, fi, 0, sz)
+		f.Close()
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(res.Data)) != sz {
+			return nil, refuse(CodeConflict, "version changed")
+		}
+		lens = append(lens, sz)
+		raw = append(raw, res.Data...)
+		used += sz
+	}
+
+	head, err := json.Marshal(FSGetHead{Lens: lens})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, len(head)+1+len(raw))
+	copy(out, head)
+	out[len(head)] = '\n'
+	copy(out[len(head)+1:], raw)
+	return rawBody(out), nil
+}

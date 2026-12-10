@@ -20,3 +20,15 @@ type Trees interface {
 	// the tar stream r into it, entry names relative to t.
 	Extract(ctx context.Context, t Target, r io.Reader) error
 }
+
+// BatchReader is an optional FS capability that reads a batch of small
+// regular files in fewer round-trips than per-file Read. A consumer
+// type-asserts FS; worlds without it read files individually.
+//
+// On success, ReadFiles returns a slice out with len(out) == len(ts) where
+// out[i] holds the contents of ts[i] in the exact same order.
+// Providers may cap a single response size; if an individual file exceeds
+// that cap or changes while being read, ReadFiles returns ErrVersionConflict.
+type BatchReader interface {
+	ReadFiles(ctx context.Context, ts []Target) ([][]byte, error)
+}

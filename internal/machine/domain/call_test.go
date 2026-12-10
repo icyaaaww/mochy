@@ -13,7 +13,7 @@ var allCaps = Capabilities{Exec: true, FS: true, Process: true, HTTPRelay: true}
 func capableMachine() *Machine {
 	m := NewLocalMachine("alice", "i", Metadata{})
 	m.caps = allCaps
-	m.proto = ProtoPut
+	m.proto = ProtoGet
 	return m
 }
 
@@ -25,6 +25,8 @@ func connectedView(m *Machine, epoch Epoch) HolderView {
 
 func TestNewCallValidates(t *testing.T) {
 	m := capableMachine()
+	putProto := capableMachine()
+	putProto.proto = ProtoPut
 	walkProto := capableMachine()
 	walkProto.proto = ProtoWalk
 	oldProto := capableMachine()
@@ -42,11 +44,17 @@ func TestNewCallValidates(t *testing.T) {
 	}{
 		{"exec", m, "exec.run", kernel.LeaseRef{}, local, nil},
 		{"walk on 1.1", walkProto, OpFSWalk, kernel.LeaseRef{}, local, nil},
-		{"walk on 1.2", m, OpFSWalk, kernel.LeaseRef{}, local, nil},
+		{"walk on 1.2", putProto, OpFSWalk, kernel.LeaseRef{}, local, nil},
+		{"walk on 1.3", m, OpFSWalk, kernel.LeaseRef{}, local, nil},
 		{"walk rejected on 1.0", oldProto, OpFSWalk, kernel.LeaseRef{}, local, ErrCapabilityMissing},
-		{"put on 1.2", m, OpFSPut, kernel.LeaseRef{}, local, nil},
+		{"put on 1.2", putProto, OpFSPut, kernel.LeaseRef{}, local, nil},
+		{"put on 1.3", m, OpFSPut, kernel.LeaseRef{}, local, nil},
 		{"put rejected on 1.1", walkProto, OpFSPut, kernel.LeaseRef{}, local, ErrCapabilityMissing},
 		{"put rejected on 1.0", oldProto, OpFSPut, kernel.LeaseRef{}, local, ErrCapabilityMissing},
+		{"get on 1.3", m, OpFSGet, kernel.LeaseRef{}, local, nil},
+		{"get rejected on 1.2", putProto, OpFSGet, kernel.LeaseRef{}, local, ErrCapabilityMissing},
+		{"get rejected on 1.1", walkProto, OpFSGet, kernel.LeaseRef{}, local, ErrCapabilityMissing},
+		{"get rejected on 1.0", oldProto, OpFSGet, kernel.LeaseRef{}, local, ErrCapabilityMissing},
 		{"relay with caller", m, "httprelay.request", relayCaller, local, nil},
 		{"relay without caller (a probe)", m, "httprelay.request", kernel.LeaseRef{}, local, nil},
 		{"relay with a half caller", m, "httprelay.request", kernel.LeaseRef{Key: "egress/req1"}, local, ErrCallerInvalid},

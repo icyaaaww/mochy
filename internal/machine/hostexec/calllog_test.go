@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -274,4 +276,40 @@ func TestLogCallsFSPutLevelsAndArgs(t *testing.T) {
 			t.Fatalf("fs.put log leaked raw payload: %q", l)
 		}
 	}
+}
+
+func TestLogCallsFSGetVerbAndArgs(t *testing.T) {
+	h, buf := newLoggedHost(t, true)
+	w, root := h.world()
+	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	end, _ := h.getRaw(hostexec.FSGetReq{World: w, Paths: []string{"a.txt"}})
+	if end.Outcome != proto.OutcomeCompleted {
+		t.Fatalf("single fs.get end = %+v", end)
+	}
+	testkit.Eventually(t, "single-path fs.get log", testkit.Patience, func() bool {
+		for _, l := range buf.lines() {
+			if strings.Contains(l, "msg=read ") && strings.Contains(l, "level=INFO") && strings.Contains(l, "args=a.txt") {
+				return true
+			}
+		}
+		return false
+	})
+
+	end, _ = h.getRaw(hostexec.FSGetReq{World: w, Paths: []string{"a.txt", "b.txt", "c.txt"}})
+	if end.Outcome != proto.OutcomeCompleted {
+		t.Fatalf("multi-path fs.get end = %+v", end)
+	}
+	testkit.Eventually(t, "multi-path fs.get log", testkit.Patience, func() bool {
+		for _, l := range buf.lines() {
+			if strings.Contains(l, "msg=read ") && strings.Contains(l, "level=INFO") && strings.Contains(l, `args="a.txt (+2)"`) {
+				return true
+			}
+		}
+		return false
+	})
 }

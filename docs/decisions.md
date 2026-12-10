@@ -497,3 +497,12 @@
 - **没选什么**：在守护进程维护有状态的流式写入会话（需要处理断线恢复、超时回收与多段去重，复杂度高）；在协议层传 tar 流或把文件正文塞进 JSON 字段（会引入双重 base64 膨胀）；对多段大文件改用同目录临时文件再 `rename`（会破坏既有 inode、硬链接、符号链接跟随与只读目录内覆写语义）；让 `machine_calls` 继续长期留存非持久大载荷。
 - **为什么**：此前 `cloud_pull` 同步到用户电脑只能逐文件发 `fs.write`，数百个小文件要串行或小并发走数百次 WAN 往返。引入无状态单层 `fs.put` 并仅在 `>= 1.2` 暴露 `Trees.Extract` 后，小文件合并成极少数 RPC、大文件平滑分片适配 1 MiB 与 32 MiB 两种 WS 帧上限，同时老版守护进程零破坏平滑回退；派发清空 `op_payload` 保证单机 SQLite 与多实例 PG 都不因大批量写入而数据库膨胀。
 - **何时重新考虑**：若后续需要面向跨广域网断线恢复的断点续传，或明确要求多段大文件具备写入原子性（且可接受改变符号链接/硬链接覆写语义），再评估显式分阶段上传与原子切换协议。
+
+## 远端小文件批量读取协议 `fs.get`（协议 1.3）与 L0 `execenv.BatchReader`
+
+- **选了什么**：
+  1. **协议升级到 `1.3` 与无状态 `fs.get`（`machine/proto`、`machine/hostexec`、`machine/execenv`）**：`proto.Current` 升至 `1.3`（`ProtoGet = 1.3`），新增无状态 `fs.get`（请求为 JSON 路径列表，成功响应为单层原始帧 `<FSGetHead JSON>\n<concat raw>`，拒绝仍走 `Reply{Err}`）。守护进程按路径顺序打开常规文件并统一经 `readLarge` 做读前后 `metaVersion` 校验（中途变长、变短或覆写一律以 `CodeConflict` 拒绝，绝不返回拼接字节），在文件边界上把单次响应原始字节严格封顶在 `1 MiB`（`maxLargeRead`），防止大响应阻塞共享 WebSocket 出队导致 `httprelay` 队头阻塞。
+  2. **L0 `execenv.BatchReader` 接缝与 `cloud_push` 小文件合批（`execenv`、`machine/execenv`、`tools/app`）**：在 L0 `internal/execenv/trees.go` 新增可选能力接口 `BatchReader`（仅含 `ReadFiles(ctx, ts) ([][]byte, error)`，契约保证成功时返回切片长度与顺序与 `ts` 一一对应，单文件超响应上限或读中变更返回 `ErrVersionConflict`）。`machine/execenv` 仅在协商协议 `>= 1.3` 时经 `bulkFS` 实现该接口，按真实 `json.Marshal` 长度切分请求并在服务端截断响应时用游标循环补齐剩余路径（对缺换行、空/越界/负值/溢出长度等畸形回包一律报错防死循环与越界）。`cloud_push` 在每批内将 `<= 512 KiB` 且至少 2 个的小文件走 `BatchReader.ReadFiles` 合并读取，大文件继续走并发 `readLocal`；老客户端或不支持 `BatchReader` 的世界自动保持逐文件并发读。
+- **没选什么**：在协议层返回 tar 归档（复用 `Trees.Archive` 需要流式 tar 编码、大文件会阻塞共享 WS 队列且难以在路径清单层面与 Walk 哈希去重配合）；把单个 `fs.get` 响应上限抬到多兆字节（会在慢链路上卡住同连接的 `httprelay` 与交互命令）；把大文件也塞进批量接口。
+- **为什么**：`cloud_push` 推送大量源码或配置小文件到云空间时，逐文件 `fs.read` 即使并发也会产生数百次 WAN 往返与 JSON+base64 双重编码开销；通过无状态 `1 MiB` 封顶的 `fs.get` 与窄 L0 接缝 `BatchReader`，既把数百个小文件压成极少数往返、又保住共享连接的 `httprelay` 延迟和大文件并发读吞吐，同时对 `< 1.3` 客户端完全向后兼容。
+- **何时重新考虑**：若实测发现中等大小文件（256–512 KiB）因串行 `ReadFiles` 出现吞吐瓶颈，可将合批阈值降到 `256 KiB` 或将 `ReadFiles` 纳入批次 `errgroup` 与大文件 `readLocal` 并行，或在遇到 `ErrVersionConflict`（文件在 Walk 后涨过 `1 MiB`）时自动退回单文件 `readLocal`。

@@ -403,3 +403,204 @@ func TestFSPutMidBatchPartialWriteAndOffsets(t *testing.T) {
 		t.Fatalf("sparse.bin = %x (%v), want %x", got, err, wantSparse)
 	}
 }
+
+func (h *host) getRaw(req hostexec.FSGetReq) (proto.End, []byte) {
+	h.t.Helper()
+	id := callID()
+	b, err := json.Marshal(req)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.x.Call(proto.Call{ID: id, Kind: hostexec.OpFSGet, Payload: b, Epoch: 1, TimeoutMS: (20 * time.Second).Milliseconds()})
+	cs := h.sink.ended(h.t, id)
+	var body []byte
+	for i, c := range cs {
+		if c.Seq != int64(i+1) {
+			h.t.Fatalf("chunk %d has seq %d", i, c.Seq)
+		}
+		body = append(body, c.Data...)
+	}
+	return *cs[len(cs)-1].End, body
+}
+
+func decodeFSGet(t *testing.T, body []byte) (hostexec.FSGetHead, [][]byte) {
+	t.Helper()
+	headBytes, raw, hasNL := bytes.Cut(body, []byte{'\n'})
+	var head hostexec.FSGetHead
+	if err := json.Unmarshal(headBytes, &head); err != nil {
+		t.Fatalf("decode fs.get head %q: %v", headBytes, err)
+	}
+	if head.Err != nil {
+		return head, nil
+	}
+	if !hasNL {
+		t.Fatalf("fs.get response missing newline: %q", body)
+	}
+	var out [][]byte
+	var pos int64
+	for _, n := range head.Lens {
+		out = append(out, raw[pos:pos+n:pos+n])
+		pos += n
+	}
+	if pos != int64(len(raw)) {
+		t.Fatalf("fs.get lens sum %d != raw %d", pos, len(raw))
+	}
+	return head, out
+}
+
+func TestFSGetMultiFileAndBoundaryCutoff(t *testing.T) {
+	h := newHost(t, t.TempDir(), "boot")
+	w, root := h.world()
+
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "empty.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sub", "b.bin"), []byte{0, 1, 2, 255}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	end, body := h.getRaw(hostexec.FSGetReq{
+		World: w,
+		Paths: []string{"a.txt", "empty.txt", "sub/b.bin"},
+	})
+	if end.Outcome != proto.OutcomeCompleted {
+		t.Fatalf("fs.get end = %+v, want completed", end)
+	}
+	head, files := decodeFSGet(t, body)
+	if head.Err != nil || len(files) != 3 {
+		t.Fatalf("fs.get head=%+v files=%d", head, len(files))
+	}
+	if string(files[0]) != "hello" || len(files[1]) != 0 || !bytes.Equal(files[2], []byte{0, 1, 2, 255}) {
+		t.Fatalf("fs.get contents mismatch: %q %q %x", files[0], files[1], files[2])
+	}
+
+	// Over 1 MiB total: stops cleanly at file boundary returning already-packed prefix.
+	half := bytes.Repeat([]byte("A"), 400<<10)
+	for _, name := range []string{"p1.bin", "p2.bin", "p3.bin"} {
+		if err := os.WriteFile(filepath.Join(root, name), half, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	end, body = h.getRaw(hostexec.FSGetReq{
+		World: w,
+		Paths: []string{"p1.bin", "p2.bin", "p3.bin"},
+	})
+	if end.Outcome != proto.OutcomeCompleted {
+		t.Fatalf("boundary fs.get end = %+v", end)
+	}
+	head, files = decodeFSGet(t, body)
+	if head.Err != nil || len(head.Lens) != 2 || len(files) != 2 {
+		t.Fatalf("boundary cutoff: lens=%v err=%v, want 2 files (800 KiB <= 1 MiB)", head.Lens, head.Err)
+	}
+	if !bytes.Equal(files[0], half) || !bytes.Equal(files[1], half) {
+		t.Fatal("boundary cutoff corrupted file bytes")
+	}
+
+	// Follow-up request for remaining file succeeds.
+	end, body = h.getRaw(hostexec.FSGetReq{World: w, Paths: []string{"p3.bin"}})
+	if end.Outcome != proto.OutcomeCompleted {
+		t.Fatalf("remaining fs.get end = %+v", end)
+	}
+	head, files = decodeFSGet(t, body)
+	if head.Err != nil || len(files) != 1 || !bytes.Equal(files[0], half) {
+		t.Fatalf("remaining fs.get head=%+v len=%d", head, len(files))
+	}
+}
+
+func TestFSGetRefusalsAndPaths(t *testing.T) {
+	h := newHost(t, t.TempDir(), "boot")
+	w, root := h.world()
+
+	if err := os.WriteFile(filepath.Join(root, "ok.txt"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "oversize.bin"), bytes.Repeat([]byte("Z"), hostexec.MaxLargeRead+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "adir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty paths -> CodeInvalid.
+	end, body := h.getRaw(hostexec.FSGetReq{World: w})
+	head, _ := decodeFSGet(t, body)
+	if end.Outcome != proto.OutcomeCompleted || head.Err == nil || head.Err.Code != hostexec.CodeInvalid {
+		t.Fatalf("empty paths: end=%+v head=%+v, want %s", end, head, hostexec.CodeInvalid)
+	}
+
+	// 0th file > 1 MiB -> CodeConflict.
+	end, body = h.getRaw(hostexec.FSGetReq{World: w, Paths: []string{"oversize.bin"}})
+	head, _ = decodeFSGet(t, body)
+	if end.Outcome != proto.OutcomeCompleted || head.Err == nil || head.Err.Code != hostexec.CodeConflict {
+		t.Fatalf("0th oversize: end=%+v head=%+v, want %s", end, head, hostexec.CodeConflict)
+	}
+
+	// Oversize file after a small file returns the small file prefix first.
+	end, body = h.getRaw(hostexec.FSGetReq{World: w, Paths: []string{"ok.txt", "oversize.bin"}})
+	head, files := decodeFSGet(t, body)
+	if end.Outcome != proto.OutcomeCompleted || head.Err != nil || len(files) != 1 || string(files[0]) != "ok" {
+		t.Fatalf("small then oversize: end=%+v head=%+v files=%d", end, head, len(files))
+	}
+
+	// Missing file -> CodeNotExist.
+	end, body = h.getRaw(hostexec.FSGetReq{World: w, Paths: []string{"ok.txt", "missing.txt"}})
+	head, _ = decodeFSGet(t, body)
+	if end.Outcome != proto.OutcomeCompleted || head.Err == nil || head.Err.Code != hostexec.CodeNotExist {
+		t.Fatalf("missing file: end=%+v head=%+v, want %s", end, head, hostexec.CodeNotExist)
+	}
+
+	// Directory -> CodeInvalid.
+	end, body = h.getRaw(hostexec.FSGetReq{World: w, Paths: []string{"adir"}})
+	head, _ = decodeFSGet(t, body)
+	if end.Outcome != proto.OutcomeCompleted || head.Err == nil || head.Err.Code != hostexec.CodeInvalid {
+		t.Fatalf("directory: end=%+v head=%+v, want %s", end, head, hostexec.CodeInvalid)
+	}
+
+	// Unknown world -> CodeWorldGone.
+	end, body = h.getRaw(hostexec.FSGetReq{World: hostexec.World{Key: "gone", Inc: "bad"}, Paths: []string{"ok.txt"}})
+	head, _ = decodeFSGet(t, body)
+	if end.Outcome != proto.OutcomeCompleted || head.Err == nil || head.Err.Code != hostexec.CodeWorldGone {
+		t.Fatalf("world gone: end=%+v head=%+v, want %s", end, head, hostexec.CodeWorldGone)
+	}
+
+	// Absolute path outside root works just like fs.read.
+	outside := filepath.Join(t.TempDir(), "abs.txt")
+	if err := os.WriteFile(outside, []byte("abs-body"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	end, body = h.getRaw(hostexec.FSGetReq{World: w, Paths: []string{filepath.ToSlash(outside)}})
+	head, files = decodeFSGet(t, body)
+	if end.Outcome != proto.OutcomeCompleted || head.Err != nil || len(files) != 1 || string(files[0]) != "abs-body" {
+		t.Fatalf("abs path: end=%+v head=%+v files=%q", end, head, files)
+	}
+
+	// Unix filename containing backslash and colon is read verbatim without path splitting.
+	if runtime.GOOS != "windows" {
+		weird := `a\b:c.txt`
+		if err := os.WriteFile(filepath.Join(root, weird), []byte("unix-get"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		end, body = h.getRaw(hostexec.FSGetReq{World: w, Paths: []string{"./" + weird}})
+		head, files = decodeFSGet(t, body)
+		if end.Outcome != proto.OutcomeCompleted || head.Err != nil || len(files) != 1 || string(files[0]) != "unix-get" {
+			t.Fatalf("unix backslash: end=%+v head=%+v files=%q", end, head, files)
+		}
+	}
+
+	// Honors context cancel.
+	payload, err := json.Marshal(hostexec.FSGetReq{World: w, Paths: []string{"ok.txt"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := h.x.DispatchForTest(canceled, hostexec.OpFSGet, payload); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled get err = %v, want context.Canceled", err)
+	}
+}

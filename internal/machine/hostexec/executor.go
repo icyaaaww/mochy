@@ -79,8 +79,9 @@ type Executor struct {
 	imu sync.Mutex   // one input frame at a time on a terminal's fifo
 	cmu sync.Mutex
 	// changed is closed and replaced whenever process state may have moved.
-	changed chan struct{}
-	live    map[string]*live
+	changed      chan struct{}
+	live         map[string]*live
+	afterGetOpen func(path string) // test seam invoked between openRegular and readLarge in getFiles
 }
 
 type call struct {

@@ -20,6 +20,7 @@ const (
 	opFSReadDir      = "fs.readdir"
 	opFSWalk         = "fs.walk"
 	opFSPut          = "fs.put"
+	opFSGet          = "fs.get"
 	opFSGrep         = "fs.grep"
 	opProcessStart   = "process.start"
 	opProcessRead    = "process.read"
@@ -141,6 +142,14 @@ type (
 		Path string `json:"path"`
 		Off  int64  `json:"off,omitempty"`
 		Len  int64  `json:"len"`
+	}
+	fsGetReq struct {
+		World worldRef `json:"world"`
+		Paths []string `json:"paths"`
+	}
+	fsGetHead struct {
+		Lens []int64   `json:"lens,omitempty"`
+		Err  *replyErr `json:"err,omitempty"`
 	}
 	grepReq struct {
 		World       worldRef `json:"world"`

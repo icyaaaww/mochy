@@ -46,6 +46,56 @@ func (w memWorld) FS() execenv.FS {
 func (w memWorld) Process() execenv.Process { return nil }
 func (w memWorld) Ref() execenv.Ref         { return execenv.Ref{Provider: "mem", Handle: "w"} }
 
+// batchReaderWorld exposes batchReaderFS (FS + BatchReader, without Trees) so
+// tests can exercise batchPush's small-file batched read path directly.
+type batchReaderWorld struct{ fs *batchReaderFS }
+
+func (w batchReaderWorld) Capabilities() execenv.Capabilities {
+	return execenv.Capabilities{FS: true, Process: true}
+}
+func (w batchReaderWorld) FS() execenv.FS           { return w.fs }
+func (w batchReaderWorld) Process() execenv.Process { return nil }
+func (w batchReaderWorld) Ref() execenv.Ref         { return execenv.Ref{Provider: "mem", Handle: "wb"} }
+
+type batchReaderFS struct {
+	*memFS
+	batchReads atomic.Int32
+	batchFiles atomic.Int32
+	batchErr   error
+	onBatch    func(ctx context.Context, ts []execenv.Target) ([][]byte, error)
+}
+
+var _ execenv.BatchReader = (*batchReaderFS)(nil)
+
+func newBatchReaderFS(files map[string]string) *batchReaderFS {
+	return &batchReaderFS{memFS: newMemFS(false, files)}
+}
+
+func (f *batchReaderFS) ReadFiles(ctx context.Context, ts []execenv.Target) ([][]byte, error) {
+	f.batchReads.Add(1)
+	f.batchFiles.Add(int32(len(ts)))
+	if f.onBatch != nil {
+		return f.onBatch(ctx, ts)
+	}
+	if f.batchErr != nil {
+		return nil, f.batchErr
+	}
+	out := make([][]byte, len(ts))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i, t := range ts {
+		if err := f.readErr[t.Path]; err != nil {
+			return nil, err
+		}
+		b, ok := f.files[t.Path]
+		if !ok {
+			return nil, fmt.Errorf("%s: %w", t.Path, fs.ErrNotExist)
+		}
+		out[i] = bytes.Clone(b)
+	}
+	return out, nil
+}
+
 type memFS struct {
 	trees bool
 	mu    sync.Mutex

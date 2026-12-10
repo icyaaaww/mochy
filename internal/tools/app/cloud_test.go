@@ -946,3 +946,104 @@ func TestBatchPush_ConcurrentReadAndCancel(t *testing.T) {
 		}
 	})
 }
+
+// When the world's FS implements execenv.BatchReader, batchPush batches small
+// files (<= 512 KiB, >= 2 in the batch) through ReadFiles while keeping large
+// files (> 512 KiB) and single small files on concurrent Read, re-checking
+// MaxFileSize after ReadFiles and propagating errors cleanly.
+func TestBatchPush_BatchReader(t *testing.T) {
+	t.Run("mixed_small_batched_large_concurrent", func(t *testing.T) {
+		files := map[string]string{
+			"/root/proj/s1.txt": "small-1",
+			"/root/proj/s2.txt": "small-2",
+			"/root/proj/s3.txt": "small-3",
+			"/root/proj/l1.bin": strings.Repeat("A", 600<<10),
+			"/root/proj/l2.bin": strings.Repeat("B", 600<<10),
+		}
+		br := newBatchReaderFS(files)
+		var arrived atomic.Int32
+		bothLarge := make(chan struct{})
+		br.onRead = func(ctx context.Context, _ string) error {
+			if arrived.Add(1) == 2 {
+				close(bothLarge)
+			}
+			select {
+			case <-bothLarge:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		space := newMemSpace()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		o, err := cloudCatalog(t, space, 2<<20, false).Execute(ctx,
+			cloudCall(domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, batchReaderWorld{br}, nil, nil))
+		if err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+		out := decodeOut[app.PushOutput](t, o)
+		if out.New != 5 || br.batchReads.Load() != 1 || br.batchFiles.Load() != 3 || br.reads.Load() != 2 {
+			t.Fatalf("mixed push = %+v, batchReads=%d batchFiles=%d reads=%d",
+				out, br.batchReads.Load(), br.batchFiles.Load(), br.reads.Load())
+		}
+		if got, _ := space.contentOf("proj/l2.bin"); len(got) != 600<<10 {
+			t.Fatalf("l2.bin len = %d, want %d", len(got), 600<<10)
+		}
+	})
+
+	t.Run("single_small_file_skips_batch_reader", func(t *testing.T) {
+		br := newBatchReaderFS(map[string]string{"/root/proj/only.txt": "one"})
+		space := newMemSpace()
+		out := decodeOut[app.PushOutput](t, runCloud(t, cloudCatalog(t, space, 1<<20, false),
+			domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, batchReaderWorld{br}, nil))
+		if out.New != 1 || br.batchReads.Load() != 0 || br.reads.Load() != 1 {
+			t.Fatalf("single small = %+v, batchReads=%d reads=%d", out, br.batchReads.Load(), br.reads.Load())
+		}
+	})
+
+	t.Run("grown_past_max_file_size_after_walk", func(t *testing.T) {
+		const maxFile = 100 << 10
+		br := newBatchReaderFS(map[string]string{
+			"/root/proj/a.txt": "small",
+			"/root/proj/b.txt": "small",
+		})
+		br.onBatch = func(_ context.Context, ts []execenv.Target) ([][]byte, error) {
+			return [][]byte{[]byte("small"), bytes.Repeat([]byte("G"), maxFile+1)}, nil
+		}
+		space := newMemSpace()
+		o := runCloud(t, cloudCatalog(t, space, maxFile, false),
+			domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, batchReaderWorld{br}, nil)
+		if !o.IsError || !strings.Contains(text(o), "file too large") {
+			t.Fatalf("grown file got %q, want file too large", text(o))
+		}
+	})
+
+	t.Run("version_conflict_fails_push", func(t *testing.T) {
+		br := newBatchReaderFS(map[string]string{
+			"/root/proj/a.txt": "a",
+			"/root/proj/b.txt": "b",
+		})
+		br.batchErr = execenv.ErrVersionConflict
+		space := newMemSpace()
+		o := runCloud(t, cloudCatalog(t, space, 1<<20, false),
+			domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, batchReaderWorld{br}, nil)
+		if !o.IsError || !errors.Is(o.Err, execenv.ErrVersionConflict) || space.puts.Load() != 0 {
+			t.Fatalf("conflict got %+v, puts=%d; want ErrVersionConflict", o, space.puts.Load())
+		}
+	})
+
+	t.Run("batch_read_error_fails_cleanly", func(t *testing.T) {
+		br := newBatchReaderFS(map[string]string{
+			"/root/proj/a.txt": "a",
+			"/root/proj/b.txt": "b",
+		})
+		br.readErr = map[string]error{"/root/proj/b.txt": errors.New("permission denied")}
+		space := newMemSpace()
+		o := runCloud(t, cloudCatalog(t, space, 1<<20, false),
+			domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, batchReaderWorld{br}, nil)
+		if !o.IsError || !strings.Contains(text(o), "permission denied") || space.puts.Load() != 0 {
+			t.Fatalf("read err got %q, puts=%d; want permission denied", text(o), space.puts.Load())
+		}
+	})
+}

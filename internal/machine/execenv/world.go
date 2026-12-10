@@ -28,6 +28,9 @@ func (w *world) FS() execenv.FS {
 		return unsupportedFS{}
 	}
 	f := fsys{w}
+	if w.proto.AtLeast(domain.ProtoGet) {
+		return bulkFS{treeFS{f}}
+	}
 	if w.proto.AtLeast(domain.ProtoPut) {
 		return treeFS{f}
 	}

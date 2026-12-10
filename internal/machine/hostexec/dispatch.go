@@ -8,6 +8,10 @@ import (
 	"fmt"
 )
 
+// rawBody returned from a handler is sent directly as the call body without
+// wrapping in Reply. Refusals still return *Error and encode as Reply{Err}.
+type rawBody []byte
+
 // handler runs one op on its decoded request. An *Error result is the
 // op's refusal; context errors end the call TimedOut or Cancelled; any other
 // error fails the call.
@@ -24,6 +28,7 @@ var handlers = map[string]handler{
 	OpFSReadDir:        decode(func(e *Executor, _ context.Context, r PathReq) (any, error) { return e.readDir(r) }),
 	OpFSWalk:           decode(func(e *Executor, ctx context.Context, r WalkReq) (any, error) { return e.walk(ctx, r) }),
 	OpFSPut:            func(e *Executor, ctx context.Context, p []byte) (any, error) { return nil, e.putFiles(ctx, p) },
+	OpFSGet:            decode(func(e *Executor, ctx context.Context, r FSGetReq) (any, error) { return e.getFiles(ctx, r) }),
 	OpFSGrep:           decode(func(e *Executor, ctx context.Context, r GrepReq) (any, error) { return e.grep(ctx, r) }),
 	OpExecRun:          decode(func(e *Executor, ctx context.Context, r ExecReq) (any, error) { return e.execRun(ctx, r) }),
 	OpProcessStart:     decode(func(e *Executor, _ context.Context, r StartReq) (any, error) { return nil, e.start(r) }),
@@ -46,17 +51,22 @@ func decode[R any](fn func(*Executor, context.Context, R) (any, error)) handler 
 	}
 }
 
-// dispatch runs the op and encodes its result.
-func (e *Executor) dispatch(ctx context.Context, kind string, payload []byte) (json.RawMessage, error) {
+// dispatch runs the op and encodes its result. When a handler returns a
+// rawBody, isRaw is true and body holds the raw response bytes directly.
+func (e *Executor) dispatch(ctx context.Context, kind string, payload []byte) (body []byte, isRaw bool, err error) {
 	h, ok := handlers[kind]
 	if !ok {
-		return nil, fmt.Errorf("hostexec: unknown op %q", kind)
+		return nil, false, fmt.Errorf("hostexec: unknown op %q", kind)
 	}
 	res, err := h(e, ctx, payload)
 	if err != nil || res == nil {
-		return nil, err
+		return nil, false, err
 	}
-	return json.Marshal(res)
+	if raw, ok := res.(rawBody); ok {
+		return []byte(raw), true, nil
+	}
+	b, err := json.Marshal(res)
+	return b, false, err
 }
 
 func refuse(code, format string, args ...any) *Error {

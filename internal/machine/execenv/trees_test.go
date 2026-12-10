@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -35,6 +37,7 @@ type treeHarness struct {
 	root  string
 	world execenv.World
 	puts  *atomic.Int64
+	gets  *atomic.Int64
 }
 
 type protoOverrideMachines struct {
@@ -78,12 +81,15 @@ func startInprocTreeEnv(t *testing.T, maxMsg int64, protoOverride *domain.Protoc
 		x.Close()
 		cancel()
 	})
-	var puts atomic.Int64
+	var puts, gets atomic.Int64
 	var m machineenv.Machines = &interceptMachines{
 		m: svc,
 		onInvoke: func(req app.InvokeRequest) (app.InvokeRequest, func()) {
-			if req.Op.Kind == domain.OpFSPut {
+			switch req.Op.Kind {
+			case domain.OpFSPut:
 				puts.Add(1)
+			case domain.OpFSGet:
+				gets.Add(1)
 			}
 			return req, nil
 		},
@@ -102,7 +108,7 @@ func startInprocTreeEnv(t *testing.T, maxMsg int64, protoOverride *domain.Protoc
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &treeHarness{owner: owner, id: link.Machine(), root: root, world: w, puts: &puts}
+	return &treeHarness{owner: owner, id: link.Machine(), root: root, world: w, puts: &puts, gets: &gets}
 }
 
 func buildTar(t *testing.T, fn func(tw *tar.Writer)) *bytes.Reader {
@@ -364,4 +370,158 @@ func TestExtractEdgeCasesAndProtocolGating(t *testing.T) {
 			t.Fatalf("%q: 1.1=%q 1.2=%q want=%q", rel, got11, got12, want)
 		}
 	}
+}
+
+func TestBulkFSReadFilesAndProtocolGating(t *testing.T) {
+	// 1.1 daemon gets neither Trees nor BatchReader; 1.2 gets Trees only; 1.3 gets both.
+	v11 := domain.ProtoWalk
+	env11 := startInprocTreeEnv(t, 32<<20, &v11)
+	if _, ok := env11.world.FS().(execenv.BatchReader); ok {
+		t.Fatal("1.1 world FS unexpectedly implements execenv.BatchReader")
+	}
+	v12 := domain.ProtoPut
+	env12 := startInprocTreeEnv(t, 32<<20, &v12)
+	if _, ok := env12.world.FS().(execenv.Trees); !ok {
+		t.Fatal("1.2 world FS does not implement execenv.Trees")
+	}
+	if _, ok := env12.world.FS().(execenv.BatchReader); ok {
+		t.Fatal("1.2 world FS unexpectedly implements execenv.BatchReader")
+	}
+
+	env := startInprocTreeEnv(t, 32<<20, nil)
+	if _, ok := env.world.FS().(execenv.Trees); !ok {
+		t.Fatal("1.3 world FS does not implement execenv.Trees")
+	}
+	br, ok := env.world.FS().(execenv.BatchReader)
+	if !ok {
+		t.Fatal("1.3 world FS does not implement execenv.BatchReader")
+	}
+
+	// Empty slice returns nil without any RPC.
+	if got, err := br.ReadFiles(t.Context(), nil); err != nil || got != nil || env.gets.Load() != 0 {
+		t.Fatalf("empty ReadFiles = (%v, %v), gets=%d", got, err, env.gets.Load())
+	}
+
+	// 500 x 2 KiB files (~1 MiB) complete in <= 2 fs.get RPCs with exact contents.
+	const n = 500
+	targets := make([]execenv.Target, n)
+	want := make([][]byte, n)
+	for i := range n {
+		rel := fmt.Sprintf("d%d/f%03d.bin", i%10, i)
+		full := filepath.Join(env.root, filepath.FromSlash(rel))
+		mustMkdir(t, filepath.Dir(full))
+		body := bytes.Repeat([]byte{byte(i % 251)}, 2048)
+		if err := os.WriteFile(full, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		targets[i] = execenv.Target{Path: rel, DisplayPath: rel}
+		want[i] = body
+	}
+	env.gets.Store(0)
+	got, err := br.ReadFiles(t.Context(), targets)
+	if err != nil {
+		t.Fatalf("ReadFiles 500 small files: %v", err)
+	}
+	if len(got) != n {
+		t.Fatalf("ReadFiles len = %d, want %d", len(got), n)
+	}
+	for i := range n {
+		if !bytes.Equal(got[i], want[i]) {
+			t.Fatalf("file %d content mismatch", i)
+		}
+	}
+	if calls := env.gets.Load(); calls == 0 || calls > 2 {
+		t.Fatalf("fs.get RPC count = %d, want 1..2 for 500 x 2 KiB files", calls)
+	}
+
+	// Single file > 1 MiB returns ErrVersionConflict.
+	bigPath := filepath.Join(env.root, "over1m.bin")
+	if err := os.WriteFile(bigPath, bytes.Repeat([]byte("X"), (1<<20)+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := br.ReadFiles(t.Context(), []execenv.Target{{Path: "over1m.bin"}}); !errors.Is(err, execenv.ErrVersionConflict) {
+		t.Fatalf("oversize ReadFiles err = %v, want ErrVersionConflict", err)
+	}
+
+	// Missing file returns fs.ErrNotExist.
+	if _, err := br.ReadFiles(t.Context(), []execenv.Target{{Path: "d0/f000.bin"}, {Path: "no-such-file.txt"}}); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing ReadFiles err = %v, want fs.ErrNotExist", err)
+	}
+
+	// Absolute path and Unix '\' / ':' filename pass through without splitting.
+	outside := filepath.Join(t.TempDir(), "abs-get.txt")
+	if err := os.WriteFile(outside, []byte("abs-ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	special := []execenv.Target{{Path: filepath.ToSlash(outside)}}
+	specialWant := []string{"abs-ok"}
+	if runtime.GOOS != "windows" {
+		weird := `a\b:c.txt`
+		if err := os.WriteFile(filepath.Join(env.root, weird), []byte("weird-ok"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		special = append(special, execenv.Target{Path: "./" + weird})
+		specialWant = append(specialWant, "weird-ok")
+	}
+	gotSpecial, err := br.ReadFiles(t.Context(), special)
+	if err != nil || len(gotSpecial) != len(specialWant) {
+		t.Fatalf("special ReadFiles = (%q, %v)", gotSpecial, err)
+	}
+	for i, w := range specialWant {
+		if string(gotSpecial[i]) != w {
+			t.Fatalf("special[%d] = %q, want %q", i, gotSpecial[i], w)
+		}
+	}
+}
+
+func TestBulkFSReadFilesMalformedReplies(t *testing.T) {
+	targets := []execenv.Target{
+		{Path: "a.txt", DisplayPath: "a.txt"},
+		{Path: "b.txt", DisplayPath: "b.txt"},
+	}
+
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"missing_newline", `{"lens":[3]}`},
+		{"invalid_json_header", "{not-json\nabc"},
+		{"empty_lens", "{\"lens\":[]}\n"},
+		{"null_lens", "{}\n"},
+		{"too_many_lens", "{\"lens\":[1,1,1]}\nabc"},
+		{"negative_length", "{\"lens\":[-1,2]}\na"},
+		{"length_sum_exceeds_raw", "{\"lens\":[4]}\nabc"},
+		{"length_sum_short_of_raw", "{\"lens\":[2]}\nabc"},
+		{"length_sum_overflow", fmt.Sprintf("{\"lens\":[%d,1]}\na", int64(math.MaxInt64))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newScripted()
+			s.proto = domain.ProtoGet
+			s.once(domain.OpFSGet, body(tc.raw))
+			w := s.world(t)
+			br, ok := w.FS().(execenv.BatchReader)
+			if !ok {
+				t.Fatal("1.3 scripted world FS does not implement execenv.BatchReader")
+			}
+			got, err := br.ReadFiles(t.Context(), targets)
+			if err == nil || got != nil {
+				t.Fatalf("ReadFiles(%s) = (%v, %v), want error", tc.name, got, err)
+			}
+			if !strings.Contains(err.Error(), string(domain.OpFSGet)) {
+				t.Fatalf("ReadFiles(%s) err = %v, want op name %q", tc.name, err, domain.OpFSGet)
+			}
+		})
+	}
+
+	// Refusal JSON without a trailing newline still decodes head.Err cleanly.
+	t.Run("refusal_without_newline", func(t *testing.T) {
+		s := newScripted()
+		s.proto = domain.ProtoGet
+		s.once(domain.OpFSGet, body(`{"err":{"code":"not_exist","msg":"missing"}}`))
+		w := s.world(t)
+		br := w.FS().(execenv.BatchReader)
+		if _, err := br.ReadFiles(t.Context(), targets); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("refusal without newline err = %v, want fs.ErrNotExist", err)
+		}
+	})
 }

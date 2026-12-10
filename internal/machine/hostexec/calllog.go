@@ -68,6 +68,8 @@ func callVerbAndLevel(c proto.Call) (string, slog.Level) {
 			return "read", slog.LevelDebug
 		}
 		return "read", slog.LevelInfo
+	case OpFSGet:
+		return "read", slog.LevelInfo
 	case OpFSWrite:
 		return "write", slog.LevelInfo
 	case OpFSPut:
@@ -161,6 +163,17 @@ func callArgs(c proto.Call) string {
 				return r.Segs[0].Path
 			default:
 				return fmt.Sprintf("%s (%d files)", r.Root, len(r.Segs))
+			}
+		})
+	case OpFSGet:
+		return describe(p, func(r FSGetReq) string {
+			switch len(r.Paths) {
+			case 0:
+				return ""
+			case 1:
+				return r.Paths[0]
+			default:
+				return fmt.Sprintf("%s (+%d)", r.Paths[0], len(r.Paths)-1)
 			}
 		})
 	}

@@ -44,7 +44,8 @@ func MetaVersionForTest(fi fs.FileInfo) string {
 
 // DispatchForTest runs one op directly under the given ctx.
 func (e *Executor) DispatchForTest(ctx context.Context, kind string, payload []byte) (json.RawMessage, error) {
-	return e.dispatch(ctx, kind, payload)
+	body, _, err := e.dispatch(ctx, kind, payload)
+	return json.RawMessage(body), err
 }
 
 // RelayForTest runs relay directly with the given ctx.

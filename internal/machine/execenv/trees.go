@@ -2,6 +2,7 @@ package execenv
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,11 @@ const (
 	putHeadBudget int64 = 64 << 10
 	// putWait bounds how long one fs.put call may run on the daemon.
 	putWait = 2 * time.Minute
+	// maxGetReqBytes bounds the JSON request payload of one fs.get RPC,
+	// comfortably below RelayBodyBudget(MinMessageBytes) = 704 KiB.
+	maxGetReqBytes int64 = 256 << 10
+	// getWait bounds how long one fs.get call may run on the daemon.
+	getWait = 2 * time.Minute
 )
 
 // treeFS adds execenv.Trees to fsys when the daemon speaks protocol >= 1.2.
@@ -155,4 +161,82 @@ func (f treeFS) sendPut(ctx context.Context, root string, segs []fsPutSeg, raw [
 
 func joinChildPath(root, rel string) string {
 	return strings.TrimRight(root, "/") + "/" + rel
+}
+
+// bulkFS adds execenv.BatchReader to treeFS when the daemon speaks protocol >= 1.3.
+type bulkFS struct{ treeFS }
+
+var _ execenv.BatchReader = bulkFS{}
+
+// ReadFiles fetches regular files in batches over fs.get, chunking request
+// payloads under maxGetReqBytes and looping when the daemon truncates a reply
+// at its 1 MiB response cap.
+func (f bulkFS) ReadFiles(ctx context.Context, ts []execenv.Target) ([][]byte, error) {
+	if len(ts) == 0 {
+		return nil, nil
+	}
+	baseReq, err := json.Marshal(fsGetReq{World: f.w.h.world(), Paths: []string{}})
+	if err != nil {
+		return nil, err
+	}
+	baseBytes := int64(len(baseReq))
+	out := make([][]byte, 0, len(ts))
+
+	for i := 0; i < len(ts); {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var paths []string
+		reqBytes := baseBytes
+		for j := i; j < len(ts); j++ {
+			p := ts[j].Path
+			pJSON, err := json.Marshal(p)
+			if err != nil {
+				return nil, err
+			}
+			pBytes := int64(len(pJSON)) + 1
+			if len(paths) > 0 && reqBytes+pBytes > maxGetReqBytes {
+				break
+			}
+			paths = append(paths, p)
+			reqBytes += pBytes
+		}
+		payload, err := json.Marshal(fsGetReq{World: f.w.h.world(), Paths: paths})
+		if err != nil {
+			return nil, err
+		}
+		body, err := f.w.p.invokeRaw(ctx, f.w.h, opFSGet, payload, getWait)
+		if err != nil {
+			return nil, err
+		}
+		headBytes, raw, hasNL := bytes.Cut(body, []byte{'\n'})
+		var head fsGetHead
+		if err := json.Unmarshal(headBytes, &head); err != nil {
+			return nil, fmt.Errorf("machine: %s reply: %w", opFSGet, err)
+		}
+		if head.Err != nil {
+			return nil, replyError(opFSGet, head.Err)
+		}
+		if !hasNL || len(head.Lens) == 0 || len(head.Lens) > len(paths) {
+			return nil, fmt.Errorf("machine: %s malformed reply (hasNL=%v lens=%d paths=%d)", opFSGet, hasNL, len(head.Lens), len(paths))
+		}
+		rawLen := int64(len(raw))
+		var pos int64
+		for _, l := range head.Lens {
+			if l < 0 || l > rawLen-pos {
+				return nil, fmt.Errorf("machine: %s malformed reply length %d (remaining %d)", opFSGet, l, rawLen-pos)
+			}
+			pos += l
+		}
+		if pos != rawLen {
+			return nil, fmt.Errorf("machine: %s reply length sum %d does not match body %d", opFSGet, pos, rawLen)
+		}
+		pos = 0
+		for _, l := range head.Lens {
+			out = append(out, raw[pos:pos+l:pos+l])
+			pos += l
+		}
+		i += len(head.Lens)
+	}
+	return out, nil
 }

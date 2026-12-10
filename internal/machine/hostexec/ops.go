@@ -21,6 +21,7 @@ const (
 	OpFSReadDir      = "fs.readdir"
 	OpFSWalk         = "fs.walk"
 	OpFSPut          = "fs.put"
+	OpFSGet          = "fs.get"
 	OpProcessStart   = "process.start"
 	OpProcessRead    = "process.read"
 	OpProcessWait    = "process.wait"
@@ -166,6 +167,20 @@ type FSPutSeg struct {
 	Path string `json:"path"`
 	Off  int64  `json:"off,omitempty"`
 	Len  int64  `json:"len"`
+}
+
+// FSGetReq reads a batch of small regular files by their full world paths
+// (resolved like fs.read), returning a raw <FSGetHead JSON>\n<concat raw>
+// response truncated at file boundaries under the daemon's read cap.
+type FSGetReq struct {
+	World World    `json:"world"`
+	Paths []string `json:"paths"`
+}
+
+// FSGetHead is the JSON header line of an fs.get response.
+type FSGetHead struct {
+	Lens []int64 `json:"lens,omitempty"`
+	Err  *Error  `json:"err,omitempty"`
 }
 
 // StartReq claims Key and starts Argv (not through a shell) or Script (in

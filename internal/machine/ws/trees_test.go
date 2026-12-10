@@ -11,8 +11,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"iter"
 	"log/slog"
 	"net/http"
@@ -45,6 +47,7 @@ import (
 type countingMachines struct {
 	m    machineenv.Machines
 	puts *atomic.Int64
+	gets *atomic.Int64
 }
 
 func (c countingMachines) GetStatus(ctx context.Context, o kernel.OwnerID, id kernel.MachineID) (domain.StatusView, error) {
@@ -56,8 +59,11 @@ func (c countingMachines) Defer(ctx context.Context, o kernel.OwnerID, m kernel.
 }
 
 func (c countingMachines) Invoke(ctx context.Context, req app.InvokeRequest) iter.Seq2[domain.BodyChunk, error] {
-	if req.Op.Kind == domain.OpFSPut {
+	switch req.Op.Kind {
+	case domain.OpFSPut:
 		c.puts.Add(1)
+	case domain.OpFSGet:
+		c.gets.Add(1)
 	}
 	return c.m.Invoke(ctx, req)
 }
@@ -66,6 +72,7 @@ type wsTreeEnv struct {
 	root  string
 	world execenv.World
 	puts  *atomic.Int64
+	gets  *atomic.Int64
 }
 
 func wsTestShell() string {
@@ -288,8 +295,8 @@ func startWSTreeEnv(t *testing.T, maxMsg int64, daemonVer proto.Version) *wsTree
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	var puts atomic.Int64
-	p := machineenv.New(countingMachines{m: svc, puts: &puts}, wallclock.Clock{}, 0, maxMsg)
+	var puts, gets atomic.Int64
+	p := machineenv.New(countingMachines{m: svc, puts: &puts, gets: &gets}, wallclock.Clock{}, 0, maxMsg)
 	ref, err := p.Ensure(t.Context(), machineenv.WorldKey(id, "m-"+randHexWS(4)), execenv.Spec{Owner: owner, Root: root})
 	if err != nil {
 		t.Fatal(err)
@@ -298,7 +305,7 @@ func startWSTreeEnv(t *testing.T, maxMsg int64, daemonVer proto.Version) *wsTree
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &wsTreeEnv{root: root, world: w, puts: &puts}
+	return &wsTreeEnv{root: root, world: w, puts: &puts, gets: &gets}
 }
 
 func buildWSTar(t *testing.T, fn func(tw *tar.Writer)) *bytes.Reader {
@@ -563,5 +570,104 @@ func TestWSProtocol11FallbackAndUnixBackslashParity(t *testing.T) {
 		if string(got11) != want || string(got12) != want {
 			t.Fatalf("%q: 1.1=%q 1.2=%q want=%q", rel, got11, got12, want)
 		}
+	}
+}
+
+func TestWSBulkFSReadFilesAndProtocolGating(t *testing.T) {
+	// A 1.2 WS daemon exposes Trees but NOT BatchReader.
+	env12 := startWSTreeEnv(t, 32<<20, proto.Version{Major: 1, Minor: 2})
+	if _, ok := env12.world.FS().(execenv.Trees); !ok {
+		t.Fatal("1.2 WS daemon world FS does not implement execenv.Trees")
+	}
+	if _, ok := env12.world.FS().(execenv.BatchReader); ok {
+		t.Fatal("1.2 WS daemon world FS unexpectedly implements execenv.BatchReader")
+	}
+
+	// Both 1 MiB and 32 MiB MaxMessageBytes pass 500 x 2 KiB small files in <= 2 fs.get RPCs.
+	for _, maxMsg := range []int64{1 << 20, 32 << 20} {
+		t.Run(fmt.Sprintf("maxMsg=%dMiB", maxMsg>>20), func(t *testing.T) {
+			env := startWSTreeEnv(t, maxMsg, proto.Current)
+			br, ok := env.world.FS().(execenv.BatchReader)
+			if !ok {
+				t.Fatal("1.3 WS daemon world FS does not implement execenv.BatchReader")
+			}
+
+			const n = 500
+			targets := make([]execenv.Target, n)
+			want := make([][]byte, n)
+			for i := range n {
+				rel := fmt.Sprintf("pkg%d/file-%03d.txt", i%12, i)
+				full := filepath.Join(env.root, filepath.FromSlash(rel))
+				if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				body := bytes.Repeat([]byte{byte('a' + (i % 26))}, 2048)
+				if err := os.WriteFile(full, body, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				targets[i] = execenv.Target{Path: rel, DisplayPath: rel}
+				want[i] = body
+			}
+			env.gets.Store(0)
+			got, err := br.ReadFiles(t.Context(), targets)
+			if err != nil {
+				t.Fatalf("WS ReadFiles 500 files: %v", err)
+			}
+			if len(got) != n {
+				t.Fatalf("WS ReadFiles len = %d, want %d", len(got), n)
+			}
+			for i := range n {
+				if !bytes.Equal(got[i], want[i]) {
+					t.Fatalf("file %d mismatch", i)
+				}
+			}
+			if calls := env.gets.Load(); calls == 0 || calls > 2 {
+				t.Fatalf("WS fs.get RPC count = %d, want 1..2", calls)
+			}
+		})
+	}
+
+	// 2000 paths with '<', '>', '&' (each expands to 6-byte JSON escape) at 1 MiB WS
+	// must split cleanly under maxGetReqBytes without exceeding SetReadLimit.
+	if runtime.GOOS != "windows" {
+		t.Run("escaped_paths_chunk_under_1MiB_WS", func(t *testing.T) {
+			env := startWSTreeEnv(t, 1<<20, proto.Current)
+			br := env.world.FS().(execenv.BatchReader)
+			const n = 2000
+			targets := make([]execenv.Target, n)
+			sub := filepath.Join(env.root, "esc")
+			if err := os.MkdirAll(sub, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for i := range n {
+				// ~30 chars with 20 JSON-escaped chars => ~130 JSON bytes each => ~260 KiB total (> 256 KiB).
+				name := fmt.Sprintf("f%04d_%s.txt", i, strings.Repeat("<>&", 8))
+				rel := "esc/" + name
+				if err := os.WriteFile(filepath.Join(sub, name), []byte{byte(i % 251)}, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				targets[i] = execenv.Target{Path: rel, DisplayPath: rel}
+			}
+			env.gets.Store(0)
+			got, err := br.ReadFiles(t.Context(), targets)
+			if err != nil {
+				t.Fatalf("WS escaped ReadFiles: %v", err)
+			}
+			if len(got) != n {
+				t.Fatalf("got %d files, want %d", len(got), n)
+			}
+			for i := range n {
+				if len(got[i]) != 1 || got[i][0] != byte(i%251) {
+					t.Fatalf("file %d = %x, want %x", i, got[i], byte(i%251))
+				}
+			}
+			if calls := env.gets.Load(); calls < 2 {
+				t.Fatalf("expected request chunking (>= 2 fs.get RPCs), got %d", calls)
+			}
+			// Missing file surfaces fs.ErrNotExist over WS.
+			if _, err := br.ReadFiles(t.Context(), []execenv.Target{{Path: "esc/does-not-exist"}}); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("missing err = %v, want fs.ErrNotExist", err)
+			}
+		})
 	}
 }

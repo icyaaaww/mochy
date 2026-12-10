@@ -240,6 +240,11 @@ type uploadItem struct {
 
 func uploadSize(it uploadItem) int64 { return it.local.size }
 
+// batchReadMaxFile caps the file size batched through execenv.BatchReader.
+// Larger files fit at most one per 1 MiB daemon reply and stay on the
+// concurrent per-file readLocal path.
+const batchReadMaxFile = 512 << 10
+
 // batchPush reads the world's files a batch at a time and uploads those
 // whose content differs. A file over the size limit, or any failure, fails
 // the push.
@@ -290,22 +295,64 @@ func (x *transfer) batchPush(t execenv.Target, st execenv.Info, dest string, rem
 	if len(items) == 0 {
 		return nil
 	}
+	uploadData := func(ctx context.Context, it uploadItem, data []byte) error {
+		if x.tooLarge(int64(len(data))) {
+			return domain.FileTooLargeTransfer(it.local.t.DisplayPath, int64(len(data)), x.d.MaxFileSize)
+		}
+		remote, exists := remotes[it.path.String()]
+		if exists && remote.Size == int64(len(data)) && remote.Hash == filesdomain.HashOf(data) {
+			x.stats.same()
+			x.progress.add(1, int64(len(data)))
+			return nil
+		}
+		return x.put(ctx, it.path, path.Base(it.local.t.Path), data, exists)
+	}
+	br, hasBatch := x.fs.(execenv.BatchReader)
 	return runBatches(x.ctx, domain.SplitBatches(items, uploadSize), uploadSize, func(ctx context.Context, batch []uploadItem) error {
+		var (
+			small []uploadItem
+			rest  []uploadItem
+		)
+		if hasBatch {
+			for _, it := range batch {
+				if it.local.size <= batchReadMaxFile {
+					small = append(small, it)
+				} else {
+					rest = append(rest, it)
+				}
+			}
+			if len(small) < 2 {
+				rest = batch
+				small = nil
+			}
+		} else {
+			rest = batch
+		}
+		var smallData [][]byte
+		if len(small) > 0 {
+			targets := make([]execenv.Target, len(small))
+			for i, it := range small {
+				targets[i] = it.local.t
+			}
+			var err error
+			smallData, err = br.ReadFiles(ctx, targets)
+			if err != nil {
+				return fmt.Errorf("read local files: %w", err)
+			}
+		}
 		g, gctx := errgroup.WithContext(ctx)
 		g.SetLimit(domain.BulkConcurrency / domain.BatchConcurrency)
-		for _, it := range batch {
+		for i, it := range small {
+			data := smallData[i]
+			g.Go(func() error { return uploadData(gctx, it, data) })
+		}
+		for _, it := range rest {
 			g.Go(func() error {
 				data, err := x.readLocal(gctx, it.local.t)
 				if err != nil {
 					return err
 				}
-				remote, exists := remotes[it.path.String()]
-				if exists && remote.Size == int64(len(data)) && remote.Hash == filesdomain.HashOf(data) {
-					x.stats.same()
-					x.progress.add(1, int64(len(data)))
-					return nil
-				}
-				return x.put(gctx, it.path, path.Base(it.local.t.Path), data, exists)
+				return uploadData(gctx, it, data)
 			})
 		}
 		return g.Wait()

@@ -66,6 +66,7 @@ func silent() reply {
 
 type scripted struct {
 	clock kernel.Clock
+	proto domain.ProtocolVersion
 	mu    sync.Mutex
 	ops   map[domain.OpKind]func(n int) reply
 	reqs  map[domain.OpKind][]app.InvokeRequest
@@ -87,7 +88,8 @@ func (s *scripted) once(kind domain.OpKind, r reply) { s.on(kind, func(int) repl
 
 func (s *scripted) GetStatus(_ context.Context, owner kernel.OwnerID, id kernel.MachineID) (domain.StatusView, error) {
 	return domain.StatusView{ID: id, Owner: owner, Presence: domain.PresenceOnline,
-		Capabilities: domain.Capabilities{FS: true, Process: true}}, nil
+		ProtocolVersion: s.proto,
+		Capabilities:    domain.Capabilities{FS: true, Process: true}}, nil
 }
 
 func (s *scripted) Defer(_ context.Context, _ kernel.OwnerID, _ kernel.MachineID, _ domain.CallID, op domain.Op) error {

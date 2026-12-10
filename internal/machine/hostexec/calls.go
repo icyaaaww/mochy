@@ -91,13 +91,15 @@ func (e *Executor) run(ctx context.Context, c proto.Call) {
 			ctx = withWalkSoftCtx(ctx, softCtx)
 		}
 	}
-	res, err := e.dispatch(ctx, c.Kind, c.Payload)
+	res, isRaw, err := e.dispatch(ctx, c.Kind, c.Payload)
 	var body []byte
 	end := proto.End{Outcome: proto.OutcomeCompleted}
 	var re *Error
 	switch {
+	case err == nil && isRaw:
+		body = res
 	case err == nil:
-		body, err = json.Marshal(Reply{Result: res})
+		body, err = json.Marshal(Reply{Result: json.RawMessage(res)})
 	case errors.As(err, &re):
 		body, err = json.Marshal(Reply{Err: re})
 	}
