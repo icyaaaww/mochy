@@ -1,9 +1,17 @@
+import axios, { type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiClientError } from '@/shared/api/errors'
-import { fetchWithPolicy, requestWithPolicy } from '@/shared/api/request'
+import { fetchWithPolicy, requestWithPolicy, touchRequestProgress } from '@/shared/api/request'
+import {
+  nativeTransport,
+  setTransport,
+  transportAdapter,
+  transportFetch,
+} from '@/shared/api/transport'
 
 describe('api request policy', () => {
   afterEach(() => {
+    setTransport()
     vi.restoreAllMocks()
     vi.useRealTimers()
   })
@@ -170,5 +178,170 @@ describe('api request policy', () => {
 
     expect(fetchSpy).toHaveBeenCalledTimes(2)
     await expect(response.text()).resolves.toBe('ok')
+  })
+
+  it('keeps an active request alive past timeoutMs when progress resets the idle timer', async () => {
+    vi.useFakeTimers()
+    let activeSignal: AbortSignal | undefined
+    let finishTask: ((value: string) => void) | undefined
+
+    const pending = requestWithPolicy(
+      (signal) => {
+        activeSignal = signal
+        return new Promise<string>((resolve, reject) => {
+          finishTask = resolve
+          signal.addEventListener(
+            'abort',
+            () => reject(new DOMException('The operation was aborted.', 'AbortError')),
+            { once: true }
+          )
+        })
+      },
+      { retryCount: 0, timeoutMs: 10000 }
+    )
+
+    // Total elapsed 12s exceeds the 10s idle timeout, but each chunk arrives within 4s.
+    for (let i = 0; i < 3; i++) {
+      await vi.advanceTimersByTimeAsync(4000)
+      touchRequestProgress(activeSignal)
+    }
+    expect(activeSignal?.aborted).toBe(false)
+
+    finishTask?.('done')
+    await expect(pending).resolves.toBe('done')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('aborts with timeout after an idle gap following earlier progress', async () => {
+    vi.useFakeTimers()
+    let activeSignal: AbortSignal | undefined
+
+    const pending = requestWithPolicy(
+      (signal) => {
+        activeSignal = signal
+        return new Promise<string>((_, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => reject(new DOMException('The operation was aborted.', 'AbortError')),
+            { once: true }
+          )
+        })
+      },
+      { retryCount: 0, timeoutMs: 10000 }
+    )
+    const assertion = expect(pending).rejects.toMatchObject({ kind: 'timeout' })
+
+    await vi.advanceTimersByTimeAsync(6000)
+    touchRequestProgress(activeSignal)
+    await vi.advanceTimersByTimeAsync(9999)
+    expect(activeSignal?.aborted).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(1)
+    await assertion
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('transportAdapter chains onDownloadProgress to reset idle timeout and preserves caller callback', async () => {
+    vi.useFakeTimers()
+    let capturedConfig: InternalAxiosRequestConfig | undefined
+    let resolveAdapter:
+      | ((value: {
+          data: string
+          status: number
+          statusText: string
+          headers: Record<string, string>
+          config: InternalAxiosRequestConfig
+        }) => void)
+      | undefined
+
+    const mockAdapter: AxiosAdapter = (config) => {
+      capturedConfig = config
+      return new Promise((resolve, reject) => {
+        resolveAdapter = resolve
+        ;(config.signal as AbortSignal | undefined)?.addEventListener(
+          'abort',
+          () => reject(new DOMException('The operation was aborted.', 'AbortError')),
+          { once: true }
+        )
+      })
+    }
+    setTransport({ fetch: nativeTransport.fetch, adapter: mockAdapter })
+
+    const callerProgress = vi.fn()
+    const pending = requestWithPolicy(
+      async (signal) => {
+        const res = await axios.get<string>('http://test/stream-json', {
+          adapter: transportAdapter,
+          signal,
+          onDownloadProgress: callerProgress,
+        })
+        return res.data
+      },
+      { retryCount: 0, timeoutMs: 10000 }
+    )
+
+    await vi.advanceTimersByTimeAsync(5000)
+    capturedConfig?.onDownloadProgress?.({ loaded: 100, bytes: 100, lengthComputable: false })
+    await vi.advanceTimersByTimeAsync(5000)
+    capturedConfig?.onDownloadProgress?.({ loaded: 200, bytes: 100, lengthComputable: false })
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(callerProgress).toHaveBeenCalledTimes(2)
+    expect((capturedConfig?.signal as AbortSignal | undefined)?.aborted).toBe(false)
+
+    if (!capturedConfig) throw new Error('expected adapter config')
+    resolveAdapter?.({
+      data: 'payload',
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config: capturedConfig,
+    })
+    await expect(pending).resolves.toBe('payload')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('transportFetch resets idle timeout when response headers resolve', async () => {
+    vi.useFakeTimers()
+    let resolveHeaders: ((response: Response) => void) | undefined
+    let finishBody: (() => void) | undefined
+
+    setTransport({
+      fetch: (_input, init) =>
+        new Promise<Response>((resolve, reject) => {
+          resolveHeaders = resolve
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('The operation was aborted.', 'AbortError')),
+            { once: true }
+          )
+        }),
+      adapter: nativeTransport.adapter,
+    })
+
+    const pending = requestWithPolicy(
+      async (signal) => {
+        const response = await transportFetch('http://test/data', { signal })
+        await new Promise<void>((resolve, reject) => {
+          finishBody = resolve
+          signal.addEventListener(
+            'abort',
+            () => reject(new DOMException('The operation was aborted.', 'AbortError')),
+            { once: true }
+          )
+        })
+        return response.status
+      },
+      { retryCount: 0, timeoutMs: 10000 }
+    )
+
+    // Headers arrive at 7s, resetting the 10s idle timer so a 7s body read still succeeds (14s total).
+    await vi.advanceTimersByTimeAsync(7000)
+    resolveHeaders?.(new Response('ok', { status: 200 }))
+    await vi.advanceTimersByTimeAsync(7000)
+    finishBody?.()
+
+    await expect(pending).resolves.toBe(200)
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

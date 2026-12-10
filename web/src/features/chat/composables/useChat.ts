@@ -28,7 +28,6 @@ import {
   setSessionPinned,
   deleteSession,
   fetchSessionMessages,
-  fetchPendingQuestions,
   cancelRun,
   cancelRunAdmission,
 } from '@/features/chat/api/chatApi'
@@ -51,21 +50,18 @@ import type {
 } from '@/features/chat/types'
 import { mapBranchHistoryMessages } from '@/features/chat/mappers/sessionMappers'
 import { startsTurn } from '@/features/chat/utils/turns'
-import { reconcileMessageList, sameValue } from '../utils/reconcileMessages'
-import { fetchActivity, setConversationRead } from '@/features/chat/api/activityApi'
+import { MESSAGE_PAGE_LIMIT, mergeTailMessages } from '../utils/messagePagination'
+import { createChatPagination } from '@/features/chat/composables/useChatPagination'
+import { fetchActivityTree, setConversationRead } from '@/features/chat/api/activityApi'
 import { readFollowedEntries, writeFollowedEntries } from '@/features/chat/followedEntriesStorage'
 import {
   readLastConversationMessages,
   writeLastConversationMessages,
 } from '@/features/chat/lastConversationCache'
-import { applyAskUserState, parseAskUserEvent } from '@/features/chat/mappers/displayMetadata'
+import { restorePendingQuestionsFor } from '@/features/chat/composables/restorePendingQuestions'
 import { forgetSettledQuestion } from '@/features/chat/questionRecoveryStorage'
 import { normalizeApiError, isApiClientError } from '@/shared/api/errors'
-import {
-  readConversationListCache,
-  writeConversationListCache,
-} from '@/features/chat/conversationListCache'
-import { debounce } from '@/shared/lib/debounce'
+import { useConversationListCache } from '@/features/chat/composables/useConversationListCache'
 import { extractConversationAvatars } from '@/features/chat/utils/responders'
 import { lastTextPreview, previewMessage } from '@/features/chat/utils/conversationPreview'
 import type { ActivityRun, NativeAgentSelection, TurnInput } from '@/shared/types'
@@ -77,10 +73,7 @@ import {
 } from '@/features/chat/composables/agUiStreamHandler'
 import { createRunFollower as makeRunFollower } from '@/features/chat/composables/runFollower'
 import { useSessionInbox } from '@/features/chat/composables/sessionInbox'
-import {
-  createLocalDemoConversations,
-  createLocalDemoMessages,
-} from '@/features/chat/demoConversation'
+import { createLocalDemoConversations } from '@/features/chat/demoConversation'
 
 export type { Conversation, ImageAttachment, Message, ToolCallState, User }
 
@@ -97,13 +90,6 @@ const currentUser: User = {
   id: 'u1',
   name: 'Me',
   avatar: 'https://api.dicebear.com/7.x/avataaars/svg?seed=Felix',
-}
-
-// Seed the list from the last-known backend sessions so a cold start renders the
-// real list instantly instead of flashing empty until the network responds.
-const seedConversationsFromCache = (): Conversation[] => {
-  const cached = readConversationListCache()
-  return cached ? [...cached, ...createLocalDemoConversations()] : []
 }
 
 export function useChat() {
@@ -153,25 +139,7 @@ export function useChat() {
     }, true)
   }
 
-  // Seed the conversation list from cache (stale-while-revalidate) so a cold start
-  // shows the real list immediately; loadSessions then revalidates against the backend.
-  const seededConversations = seedConversationsFromCache()
-  chatStore.hydrate(
-    seededConversations.length ? seededConversations : createLocalDemoConversations(),
-    createLocalDemoMessages()
-  )
-
-  // Mirror every backend-session change back to the cache so the next load starts warm.
-  // Debounced + deep so all mutations (title/lastMessage/reorder) funnel through one place.
-  const persistConversations = debounce((next: Conversation[]) => {
-    writeConversationListCache(next)
-  }, 300)
-  watch(conversations, persistConversations, { deep: true })
-  // Cancel any queued write on teardown so a logout (which clears the cache) can't be
-  // undone by a pending debounce firing afterwards and re-seeding the next user's list.
-  // failSilently: useChat runs inside component setup in production, but several
-  // unit tests call it bare (no active scope) — don't warn there.
-  onScopeDispose(() => persistConversations.cancel(), true)
+  const { flushConversationCache } = useConversationListCache(chatStore)
 
   // Resume probes per entry: each entry follows its own run.
   const resumeControllers = new Map<string, AbortController>()
@@ -215,8 +183,7 @@ export function useChat() {
     cancelResume(id)
     chatStore.removeConversation(id)
     // Persist immediately so a reload cannot resurrect the deleted row from cache.
-    persistConversations.cancel()
-    writeConversationListCache(conversations.value)
+    flushConversationCache()
   }
 
   // 从后端加载条目列表：一次 activity 快照，按树带出全部条目。它与 activity feed 走同一条
@@ -239,27 +206,33 @@ export function useChat() {
     }
   }
 
-  // The account's activity snapshot in flight, if any: an entry opened before it lands
-  // learns from it whether its run may be going (see selectConversation).
-  let activitySnapshot: Promise<unknown> = Promise.resolve()
-  const loadSessions = async () => {
-    isLoadingSessions.value = true
-    const base = chatStore.treeVersions()
-    try {
-      const applied = fetchActivity().then((snapshot) => chatStore.applySnapshot(snapshot, base))
-      activitySnapshot = applied.catch(() => {})
-      await applied
-      resumeFollowed()
-      const remote = conversations.value.filter((c) => !isEphemeralConversationId(c.id))
-      remote.sort((a, b) => b.updatedAt - a.updatedAt)
-      conversations.value = [...remote, ...createLocalDemoConversations()]
-      // One opened by the URL (a cold start, a link) was selected before its activity was known.
-      if (activeConversationId.value) void readOpened(activeConversationId.value)
-    } catch (error) {
-      console.error('Failed to load sessions:', error)
-    } finally {
-      isLoadingSessions.value = false
+  const { loadMoreSessions, loadOlderMessages, hydrateTree } = createChatPagination(
+    chatStore,
+    () => disposed
+  )
+  const ensureLocalDemos = () => {
+    const existingIds = new Set(conversations.value.map((c) => c.id))
+    const missing = createLocalDemoConversations().filter((c) => !existingIds.has(c.id))
+    if (missing.length) conversations.value.push(...missing)
+  }
+  const onActivityReady = () => {
+    resumeFollowed()
+    ensureLocalDemos()
+    // One opened by the URL (a cold start, a link) was selected before its activity was known.
+    const active = activeConversationId.value
+    if (active && !historyLoadsInFlight.get(active) && !needsHistoryReload.has(active)) {
+      void readOpened(active)
     }
+  }
+  watch(
+    () => chatStore.activityPageCount,
+    (count, prev) => {
+      if (count > 0 && !prev) onActivityReady()
+    }
+  )
+  // The activity SSE stream delivers the first page (50 trees); avoid a redundant cold-start GET.
+  const loadSessions = async () => {
+    ensureLocalDemos()
   }
 
   const historyVersions = new Map<string, number>()
@@ -329,7 +302,7 @@ export function useChat() {
     const hydrating = !opts.streamSignal
     if (hydrating) countHistoryLoad(conversationId, 1)
     try {
-      const response = await fetchSessionMessages(sessionId)
+      const response = await fetchSessionMessages(sessionId, { limit: MESSAGE_PAGE_LIMIT })
       if (!isCurrent()) return 'discarded'
       needsHistoryReload.delete(conversationId)
       if (response.tree_id) {
@@ -346,15 +319,24 @@ export function useChat() {
       // reconcile changes: a reload equal to the shown list changes nothing.
       for (const tc of loaded.flatMap((m) => m.tool_calls ?? []))
         forgetSettledQuestion(conversationId, tc.id, tc.meta?.askUser?.status)
-      // A view over the entry is its own: the canonical history loads beneath it.
-      // Reconcile against what's already displayed so unchanged bubbles keep their DOM
-      // node (no remount → no markdown re-parse / scroll jump). A force-refresh of the
-      // same DB state becomes a no-op diff instead of a full-list flash.
-      messages.value[conversationId] = reconcileMessageList(
+      // Merge only the tail suffix when response.more is true and loaded[0] is already present;
+      // complete history (!response.more) reconciles the whole list so stale local prefixes drop.
+      const hasMore = Boolean(response.more)
+      const merged = mergeTailMessages(
         messages.value[conversationId] || [],
         loaded,
-        sessionId
+        sessionId,
+        hasMore,
+        response.context_start
       )
+      messages.value[conversationId] = merged.messages
+      if (
+        merged.replacedAll ||
+        merged.anchorIndex === 0 ||
+        chatStore.hasMoreMessages[conversationId] === undefined
+      ) {
+        chatStore.hasMoreMessages[conversationId] = hasMore
+      }
       if (activeConversationId.value === conversationId) activitySignature = signature
       // While a run streams here the feed's last run is an earlier one.
       if (!chatStore.isConversationStreaming(conversationId))
@@ -370,8 +352,6 @@ export function useChat() {
         // The kept error follows the branch the reload resolved to.
         const kept = messages.value[conversationId]?.at(-1)?.runError
         if (kept) kept.sessionId = conv.sessionId
-        const avatars = extractConversationAvatars(loaded)
-        if (!sameValue(conv.avatars, avatars)) conv.avatars = avatars
       }
       // What a cold start reopens shows from here before its own history load returns.
       if (activeConversationId.value === conversationId)
@@ -427,10 +407,11 @@ export function useChat() {
   const checkRunStatus = async (
     conversationId: string
   ): Promise<'ended' | 'running' | 'unknown'> => {
+    const treeId = chatStore.treeIdOf(conversationId)
+    if (!treeId) return 'unknown'
     try {
-      const base = chatStore.treeVersions()
-      const snapshot = await fetchActivity()
-      chatStore.applySnapshot(snapshot, base)
+      const snapshot = await fetchActivityTree(treeId)
+      chatStore.applyActivities(snapshot)
       const entry = chatStore.activities[conversationId]
       if (!entry) return 'unknown'
       return entry.running || entry.latest_run?.status === 'running' ? 'running' : 'ended'
@@ -493,9 +474,6 @@ export function useChat() {
       if (handler.findMsg()) {
         conv.lastMessage = (list && lastTextPreview(list)) ?? conv.lastMessage
         conv.updatedAt = Date.now()
-      }
-      if (list) {
-        conv.avatars = extractConversationAvatars(list)
       }
     }
 
@@ -598,31 +576,12 @@ export function useChat() {
     return unopened
   }
 
-  // Questions still waiting on the user live only in the server's registry, so a
-  // reopened conversation asks for them instead of trusting what it last showed
-  // (a closed stream marks open cards cancelled).
-  const restorePendingQuestions = async (conversationId: string) => {
-    if (isEphemeralConversationId(conversationId)) return
-    const toolCalls = () =>
-      (messages.value[conversationId] ?? []).flatMap((m) => m.tool_calls ?? [])
-    // A card the stream updated while the request was in flight is newer; keep it.
-    const before = new Map(toolCalls().map((tc) => [tc.id, tc.meta?.askUser]))
-    let payloads: unknown[]
-    try {
-      payloads = await fetchPendingQuestions(conversationId)
-    } catch (error) {
-      console.warn(`Failed to restore questions for ${conversationId}:`, error)
-      return
-    }
-    if (disposed || deletedConversationIds.has(conversationId)) return
-    const byId = new Map(toolCalls().map((tc) => [tc.id, tc]))
-    for (const payload of payloads) {
-      const parsed = parseAskUserEvent(payload)
-      const tc = parsed && byId.get(parsed.toolCallId)
-      if (!tc || tc.meta?.askUser !== before.get(tc.id)) continue
-      applyAskUserState(tc, parsed.meta)
-    }
-  }
+  const restorePendingQuestions = (conversationId: string) =>
+    restorePendingQuestionsFor(
+      conversationId,
+      (id) => messages.value[id],
+      () => disposed || deletedConversationIds.has(conversationId)
+    )
 
   // Shows the entry for sessionId, creating its row from the entry it was reached
   // from until the activity feed fills it in.
@@ -671,6 +630,8 @@ export function useChat() {
       writeLastConversationMessages(id, conv?.sessionId || id, displayed)
     }
     if (!chatStore.isConversationStreaming(id)) {
+      const knownTree = chatStore.treeIdOf(id)
+      const treeHydration = !chatStore.activities[id] && knownTree ? hydrateTree(knownTree) : null
       if (!messages.value[id] || needsHistoryReload.has(id)) {
         // A cold start shows the last loaded history while it reloads.
         if (!messages.value[id]) {
@@ -683,15 +644,19 @@ export function useChat() {
         }
         const load = await loadSessionMessages(id, { force: true })
         if (load !== 'loaded' || activeConversationId.value !== id) return
-        // A run is probed only while it may be going: an entry the activity feed knows
-        // to be idle has no stream (the probe would be a 404), and the run it starts
-        // later is followed by the activity sync. A cold start opens the entry before
-        // the snapshot lands, so wait for the one in flight (loaded alongside history).
-        if (!chatStore.activities[id]) await activitySnapshot
+        // Hydrate an entry opened by URL / search whose tree is not yet in the window.
+        if (!chatStore.activities[id]) {
+          if (treeHydration) await treeHydration
+          else await hydrateTree(chatStore.treeIdOf(id))
+        }
         if (activeConversationId.value !== id) return
         if (chatStore.activities[id]?.running !== false) void resumeSessionStream(id)
         void restorePendingQuestions(id)
       } else {
+        if (treeHydration) {
+          await treeHydration
+          if (activeConversationId.value !== id) return
+        }
         void restorePendingQuestions(id)
       }
     }
@@ -957,8 +922,9 @@ export function useChat() {
         conv.updatedAt = Date.now()
       }
 
-      if (msgList) {
-        conv.avatars = extractConversationAvatars(msgList)
+      if (msgList && !conv.avatars?.length) {
+        const extracted = extractConversationAvatars(msgList)
+        if (extracted.length) conv.avatars = extracted
       }
 
       if (conv.title === 'New Chat' && titleSeed) {
@@ -1729,10 +1695,12 @@ export function useChat() {
     selectConversation,
     syncActiveActivity,
     loadSessions,
+    loadMoreSessions,
     pinConversation,
     markConversationRead,
     deleteConversation,
     loadSessionMessages,
+    loadOlderMessages,
     isStreaming,
     // Per-conversation streaming flag: the stop button must reflect what the user is
     // *viewing* (a conversation, or a draft by its key), not whichever one last

@@ -4,10 +4,14 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useChat } from './useChat'
 import { useChatStore } from '../stores/chatStore'
 import { deleteSession, fetchSessionMessages, setSessionPinned } from '../api/chatApi'
-import { fetchActivity, setConversationRead } from '../api/activityApi'
+import { fetchActivityPage, setConversationRead } from '../api/activityApi'
 import type { ActivitySnapshot } from '../api/activityApi'
 
-vi.mock('../api/activityApi', () => ({ fetchActivity: vi.fn(), setConversationRead: vi.fn() }))
+vi.mock('../api/activityApi', () => ({
+  fetchActivityPage: vi.fn(),
+  fetchActivityTree: vi.fn(async () => ({})),
+  setConversationRead: vi.fn(),
+}))
 vi.mock('../api/chatApi', () => ({
   setSessionPinned: vi.fn(),
   deleteSession: vi.fn(),
@@ -49,34 +53,38 @@ beforeEach(() => {
   setActivePinia(createPinia())
   localStorage.clear()
   version = 1
-  vi.mocked(fetchActivity).mockImplementation(async () => snapshot(newer, older))
+  vi.mocked(fetchActivityPage).mockReset()
+  vi.mocked(setConversationRead).mockReset()
 })
 const setup = () => {
   const scope = effectScope()
   const chat = scope.run(() => useChat())
   if (!chat) throw new Error('chat scope was not initialized')
-  return { chat, scope, store: useChatStore() }
+  const store = useChatStore()
+  const seed = (...entries: (typeof older)[]) =>
+    store.applySnapshot(snapshot(...(entries.length ? entries : [newer, older])))
+  return { chat, scope, store, seed }
 }
 describe('conversation mutations', () => {
   it('reads a conversation opened by the URL once the list shows it marked unread', async () => {
-    const { chat, scope } = setup()
+    const { chat, scope, store } = setup()
     vi.mocked(fetchSessionMessages).mockResolvedValue({ messages: [] })
     // Opened before the activity was known (a cold start, a link): nothing to read yet.
     await chat.selectConversation(older.id)
     expect(setConversationRead).not.toHaveBeenCalled()
 
     const unread = { ...older, branch: { ...older.branch, marked_unread: true, read_up_to: 4 } }
-    vi.mocked(fetchActivity).mockResolvedValueOnce(snapshot(newer, unread))
     vi.mocked(setConversationRead).mockResolvedValueOnce(undefined)
-    await chat.loadSessions()
-    expect(setConversationRead).toHaveBeenCalledTimes(1)
+    store.applyActivityPage(snapshot(newer, unread), { isHead: true })
+    await vi.waitFor(() => expect(setConversationRead).toHaveBeenCalledTimes(1))
     expect(setConversationRead).toHaveBeenCalledWith(older.id, true, 4)
+    expect(fetchActivityPage).not.toHaveBeenCalled()
     scope.stop()
   })
 
   it('applies persisted read status, keeps it on refresh and preserves it after a failed save', async () => {
-    const { chat, scope, store } = setup()
-    await chat.loadSessions()
+    const { chat, scope, store, seed } = setup()
+    seed()
     const unread = {
       ...older,
       branch: { ...older.branch, marked_unread: true, has_unread: true },
@@ -87,8 +95,7 @@ describe('conversation mutations', () => {
     expect(store.activities[older.id]?.marked_unread).toBe(true)
     expect(store.activities[newer.id]?.has_unread).toBe(false)
     version = 2
-    vi.mocked(fetchActivity).mockResolvedValueOnce(snapshot(unread, newer))
-    await chat.loadSessions()
+    seed(unread, newer)
     expect(store.activities[older.id]?.has_unread).toBe(true)
     vi.mocked(setConversationRead).mockRejectedValueOnce(new Error('offline'))
     await expect(chat.markConversationRead(older.id, true)).rejects.toThrow('offline')
@@ -107,8 +114,8 @@ describe('conversation mutations', () => {
   })
 
   it('clears a manual unread mark when its conversation is opened, after history loads', async () => {
-    const { chat, scope, store } = setup()
-    await chat.loadSessions()
+    const { chat, scope, store, seed } = setup()
+    seed()
     store.applyActivities({
       [older.tree]: {
         version: 2,
@@ -129,8 +136,8 @@ describe('conversation mutations', () => {
   })
 
   it('updates pin and unpin immediately while persistence is pending', async () => {
-    const { chat, scope } = setup()
-    await chat.loadSessions()
+    const { chat, scope, seed } = setup()
+    seed()
     for (const pinned of [true, false]) {
       let resolve!: () => void
       vi.mocked(setSessionPinned).mockReturnValueOnce(
@@ -151,8 +158,8 @@ describe('conversation mutations', () => {
   it.each([false, true])(
     'restores the previous pin state (%s) when saving fails',
     async (previousPinned) => {
-      const { chat, scope } = setup()
-      await chat.loadSessions()
+      const { chat, scope, seed } = setup()
+      seed()
       chat.conversations.value.find((c) => c.id === older.id)!.pinned = previousPinned
       let reject!: (error: Error) => void
       vi.mocked(setSessionPinned).mockReturnValueOnce(
@@ -171,8 +178,8 @@ describe('conversation mutations', () => {
   )
 
   it('keeps optimistic state across refreshes and ignores stale responses after saving', async () => {
-    const { chat, scope } = setup()
-    await chat.loadSessions()
+    const { chat, scope, seed } = setup()
+    seed()
     let resolveSave!: () => void
     vi.mocked(setSessionPinned).mockReturnValueOnce(
       new Promise((r) => {
@@ -180,32 +187,24 @@ describe('conversation mutations', () => {
       })
     )
     const saving = chat.pinConversation(older.id, true)
-    await chat.loadSessions()
+    seed()
     expect(chat.conversations.value.find((c) => c.id === older.id)?.pinned).toBe(true)
     // A newer tree state that still has the old pin arrives while saving.
     version = 2
-    let resolveList!: (value: ActivitySnapshot) => void
-    vi.mocked(fetchActivity).mockReturnValueOnce(
-      new Promise((r) => {
-        resolveList = r
-      })
-    )
-    const loading = chat.loadSessions()
-    resolveList(snapshot(newer, older))
-    await loading
+    seed(newer, older)
     expect(chat.conversations.value.find((c) => c.id === older.id)?.pinned).toBe(true)
     resolveSave()
     await saving
     // Once settled, a fresh response can reflect changes from another client.
     version = 3
-    await chat.loadSessions()
+    seed()
     expect(chat.conversations.value.find((c) => c.id === older.id)?.pinned).toBe(false)
     scope.stop()
   })
 
   it('keeps failed deletions; successful deletion clears selection, messages and draft', async () => {
-    const { chat, scope, store } = setup()
-    await chat.loadSessions()
+    const { chat, scope, store, seed } = setup()
+    seed()
     store.setActiveConversation(older.id)
     store.setDraft(older.id, 'draft')
     store.setConversationMessages(older.id, [])
@@ -223,8 +222,8 @@ describe('conversation mutations', () => {
     scope.stop()
   })
   it('does not restore message cache from an in-flight history request after deletion', async () => {
-    const { chat, scope, store } = setup()
-    await chat.loadSessions()
+    const { chat, scope, store, seed } = setup()
+    seed()
     let resolve!: (value: { messages: [] }) => void
     vi.mocked(fetchSessionMessages).mockReturnValueOnce(
       new Promise((r) => {
@@ -243,24 +242,16 @@ describe('conversation mutations', () => {
   })
 
   it('ignores a stale list response after deletion and removes sessions deleted elsewhere', async () => {
-    const { chat, scope } = setup()
-    await chat.loadSessions()
-    let resolve!: (value: ActivitySnapshot) => void
-    vi.mocked(fetchActivity).mockReturnValueOnce(
-      new Promise((r) => {
-        resolve = r
-      })
-    )
-    const loading = chat.loadSessions()
+    const { chat, scope, store, seed } = setup()
+    seed()
+    const base = store.treeVersions()
     vi.mocked(deleteSession).mockResolvedValueOnce()
     await chat.deleteConversation(older.id)
     // Taken before the deletion, though newer than what the page had.
     version = 2
-    resolve(snapshot(newer, older))
-    await loading
+    store.applySnapshot(snapshot(newer, older), base)
     expect(chat.conversations.value.some((c) => c.id === older.id)).toBe(false)
-    vi.mocked(fetchActivity).mockResolvedValueOnce({})
-    await chat.loadSessions()
+    store.applySnapshot({})
     expect(chat.conversations.value.some((c) => c.id === newer.id)).toBe(false)
     scope.stop()
   })

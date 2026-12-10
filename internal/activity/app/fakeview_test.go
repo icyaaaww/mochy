@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"slices"
@@ -52,6 +53,78 @@ func (s *fakeStore) All(_ context.Context, o kernel.OwnerID) (domain.Snapshot, e
 	return snap, nil
 }
 
+func (s *fakeStore) Page(_ context.Context, o kernel.OwnerID, after *domain.TreeCursor, limit int) (domain.Snapshot, error) {
+	if err := s.read("page"); err != nil {
+		return domain.Snapshot{}, err
+	}
+	if limit <= 0 {
+		return domain.Snapshot{}, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	type keyed struct {
+		v domain.TreeView
+		k domain.TreeCursor
+	}
+	var all []keyed
+	for k := range s.trees {
+		if k.o != o {
+			continue
+		}
+		v := s.view(o, k.t)
+		if len(v.Items) == 0 {
+			continue
+		}
+		tk := treeKeyOf(v)
+		if after != nil && compareTreeCursors(tk, *after) <= 0 {
+			continue
+		}
+		all = append(all, keyed{v: v, k: tk})
+	}
+	slices.SortFunc(all, func(a, b keyed) int { return compareTreeCursors(a.k, b.k) })
+	var next *domain.TreeCursor
+	if len(all) > limit {
+		c := all[limit-1].k
+		next = &c
+		all = all[:limit]
+	}
+	out := make([]domain.TreeView, len(all))
+	for i, a := range all {
+		out[i] = a.v
+	}
+	return domain.Snapshot{Trees: out, NextCursor: next}, nil
+}
+
+func treeKeyOf(v domain.TreeView) domain.TreeCursor {
+	k := domain.TreeCursor{Tree: v.Tree}
+	for i, it := range v.Items {
+		if it.Pinned {
+			k.Pinned = true
+		}
+		at := it.LastActivityAt.UTC()
+		if i == 0 || at.After(k.LastActivityAt) {
+			k.LastActivityAt = at
+		}
+	}
+	return k
+}
+
+func compareTreeCursors(a, b domain.TreeCursor) int {
+	if a.Pinned != b.Pinned {
+		if a.Pinned {
+			return -1
+		}
+		return 1
+	}
+	if !a.LastActivityAt.Equal(b.LastActivityAt) {
+		if a.LastActivityAt.After(b.LastActivityAt) {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Compare(b.Tree, a.Tree)
+}
+
 func (s *fakeStore) Trees(_ context.Context, o kernel.OwnerID, ts []kernel.TreeID) ([]domain.TreeView, error) {
 	if err := s.read("trees"); err != nil {
 		return nil, err
@@ -83,6 +156,9 @@ func (s *fakeStore) Stamps(_ context.Context, o kernel.OwnerID) ([]domain.TreeSt
 }
 
 func (s *fakeStore) Search(_ context.Context, o kernel.OwnerID, q string, limit int) ([]domain.ListItem, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	q = strings.ToLower(q)
@@ -92,14 +168,14 @@ func (s *fakeStore) Search(_ context.Context, o kernel.OwnerID, q string, limit 
 			continue
 		}
 		for _, it := range s.view(o, k.t).Items {
-			if strings.Contains(strings.ToLower(it.Title), q) || strings.Contains(strings.ToLower(it.Preview.Text), q) {
+			if strings.Contains(strings.ToLower(it.Title), q) ||
+				strings.Contains(strings.ToLower(it.Preview.Text), q) ||
+				strings.Contains(strings.ToLower(it.LineTitle), q) {
 				out = append(out, it)
 			}
 		}
 	}
-	// The SQL read orders by branch before it cuts at limit, so which rows a
-	// small limit keeps must not depend on map order.
-	slices.SortFunc(out, func(a, b domain.ListItem) int { return strings.Compare(string(a.Branch), string(b.Branch)) })
+	slices.SortFunc(out, domain.CompareItems)
 	return out[:min(limit, len(out))], nil
 }
 

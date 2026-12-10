@@ -24,7 +24,8 @@ vi.mock('@/features/chat/api/chatApi', () => ({
 }))
 
 vi.mock('@/features/chat/api/activityApi', () => ({
-  fetchActivity: vi.fn(async () => ({})),
+  fetchActivityPage: vi.fn(async () => ({ activities: {} })),
+  fetchActivityTree: vi.fn(async () => ({})),
   setConversationRead: vi.fn(),
 }))
 
@@ -33,7 +34,7 @@ const activityApi = await import('@/features/chat/api/activityApi')
 const streamChat = vi.mocked(api.streamChatMessage)
 const streamSession = vi.mocked(api.streamSessionEvents)
 const fetchMessages = vi.mocked(api.fetchSessionMessages)
-const fetchActivity = vi.mocked(activityApi.fetchActivity)
+const fetchActivityTree = vi.mocked(activityApi.fetchActivityTree)
 
 const THREAD = 'session_stream_reset'
 const RUN_STARTED: WireEvent = { type: 'RUN_STARTED', threadId: THREAD, runId: 'run_1' }
@@ -60,6 +61,7 @@ const setup = () => {
   const chat = useChat()
   chat.conversations.value.unshift({
     id: THREAD,
+    treeId: 'tree_1',
     sessionId: 'sess_reset',
     title: 'Reset',
     updatedAt: Date.now(),
@@ -73,6 +75,7 @@ const setup = () => {
 describe('SSE stream_reset and clean-EOF recovery', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    localStorage.clear()
     vi.useFakeTimers()
     vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -80,8 +83,8 @@ describe('SSE stream_reset and clean-EOF recovery', () => {
     streamSession.mockReset()
     fetchMessages.mockReset()
     fetchMessages.mockRejectedValue(new Error('end refresh unavailable'))
-    fetchActivity.mockReset()
-    fetchActivity.mockResolvedValue({})
+    fetchActivityTree.mockReset()
+    fetchActivityTree.mockResolvedValue({})
   })
 
   afterEach(() => {
@@ -225,7 +228,7 @@ describe('SSE stream_reset and clean-EOF recovery', () => {
       throw streamIncompleteErr()
     })
 
-    fetchActivity.mockResolvedValueOnce({
+    fetchActivityTree.mockResolvedValueOnce({
       tree_1: {
         version: 1,
         branches: [
@@ -257,7 +260,8 @@ describe('SSE stream_reset and clean-EOF recovery', () => {
     await done
 
     expect(streamSession).toHaveBeenCalledTimes(3)
-    expect(fetchActivity).toHaveBeenCalledTimes(1)
+    expect(fetchActivityTree).toHaveBeenCalledTimes(1)
+    expect(fetchActivityTree).toHaveBeenCalledWith('tree_1')
     const assistant = chat.messages.value[THREAD]!.find((m) => m.role === 'assistant')
     expect(assistant?.content).toBe('Final answer')
     expect(assistant?.status).toBe('sent')
@@ -292,7 +296,7 @@ describe('SSE stream_reset and clean-EOF recovery', () => {
   it('bounds repeated 6-second empty EOFs without cursor progress and keeps non-error state when backend reports still running', async () => {
     const chat = setup()
     const store = useChatStore()
-    const applySpy = vi.spyOn(store, 'applySnapshot')
+    const applySpy = vi.spyOn(store, 'applyActivities')
 
     streamChat.mockImplementationOnce(async (_req, cbs: StreamChatCallbacks) => {
       profile2(cbs)(RUN_STARTED)
@@ -308,8 +312,8 @@ describe('SSE stream_reset and clean-EOF recovery', () => {
       throw streamIncompleteErr()
     })
 
-    // Simulate a concurrent new tree arriving while fetchActivity is in flight.
-    fetchActivity.mockImplementationOnce(async () => {
+    // Simulate a concurrent new tree arriving while fetchActivityTree is in flight.
+    fetchActivityTree.mockImplementationOnce(async () => {
       store.applyActivities({
         tree_concurrent: {
           version: 1,
@@ -354,9 +358,10 @@ describe('SSE stream_reset and clean-EOF recovery', () => {
     await done
 
     expect(streamSession).toHaveBeenCalledTimes(3)
-    expect(fetchActivity).toHaveBeenCalledTimes(1)
-    // Snapshot applied with pre-fetch base so concurrent new tree is NOT marked deleted.
-    expect(applySpy).toHaveBeenCalledWith(expect.anything(), expect.any(Map))
+    expect(fetchActivityTree).toHaveBeenCalledTimes(1)
+    expect(fetchActivityTree).toHaveBeenCalledWith('tree_1')
+    // Single-tree delta leaves unrelated concurrent trees untouched.
+    expect(applySpy).toHaveBeenCalled()
     expect(store.treeVersions().get('tree_concurrent')).toBe(1)
     expect(store.activities.branch_concurrent).toBeDefined()
     // Assistant message is detached cleanly (not marked error / "请求失败，本轮已停止").

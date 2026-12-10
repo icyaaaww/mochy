@@ -88,11 +88,13 @@ type testContextNotice struct {
 }
 
 type testBranchMessages struct {
-	BranchID       string              `json:"branch_id"`
-	TreeID         string              `json:"tree_id"`
-	Messages       []testRow           `json:"messages"`
-	ContextStart   *testContextStart   `json:"context_start"`
-	ContextNotices []testContextNotice `json:"context_notices"`
+	BranchID         string              `json:"branch_id"`
+	TreeID           string              `json:"tree_id"`
+	Messages         []testRow           `json:"messages"`
+	More             bool                `json:"more"`
+	ContextStart     *testContextStart   `json:"context_start"`
+	InstructionsHash string              `json:"instructions_hash"`
+	ContextNotices   []testContextNotice `json:"context_notices"`
 }
 
 type testContextStart struct {

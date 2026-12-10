@@ -1,10 +1,16 @@
-import { transportFetch } from '@/shared/api/transport'
+import {
+  registerRequestProgress,
+  touchRequestProgress,
+  transportFetch,
+} from '@/shared/api/transport'
 import {
   ApiClientError,
   createHttpStatusError,
   normalizeApiError,
   type ApiErrorKind,
 } from '@/shared/api/errors'
+
+export { touchRequestProgress }
 
 export interface RequestPolicy {
   timeoutMs?: number
@@ -63,8 +69,15 @@ const runWithAbortAndTimeout = async <T>(
   timeoutMs: number
 ): Promise<T> => {
   const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let timedOut = false
+  let settled = false
 
   const onAbort = () => {
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
     controller.abort()
   }
 
@@ -74,13 +87,20 @@ const runWithAbortAndTimeout = async <T>(
     signal?.addEventListener('abort', onAbort, { once: true })
   }
 
-  let timer: ReturnType<typeof setTimeout> | null = null
-  let timedOut = false
-  if (timeoutMs > 0) {
+  // Idle-since-last-progress timeout: each transport progress event resets the timer.
+  const resetTimer = () => {
+    if (settled || timeoutMs <= 0 || controller.signal.aborted) return
+    if (timer) clearTimeout(timer)
     timer = setTimeout(() => {
       timedOut = true
       controller.abort()
     }, timeoutMs)
+  }
+
+  let unregisterProgress: (() => void) | undefined
+  if (timeoutMs > 0) {
+    resetTimer()
+    unregisterProgress = registerRequestProgress(controller.signal, resetTimer)
   }
 
   try {
@@ -96,6 +116,8 @@ const runWithAbortAndTimeout = async <T>(
     }
     throw error
   } finally {
+    settled = true
+    unregisterProgress?.()
     if (timer) {
       clearTimeout(timer)
     }

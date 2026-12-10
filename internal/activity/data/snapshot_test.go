@@ -82,7 +82,12 @@ func TestListSnapshotsStayWithOneCommit(t *testing.T) {
 						t.Errorf("Trees: %v", err)
 						return
 					}
-					for via, vs := range map[string][]domain.TreeView{"All": snap.Trees, "Trees": views} {
+					page, err := h.s.Page(t.Context(), "alice", nil, 10)
+					if err != nil {
+						t.Errorf("Page: %v", err)
+						return
+					}
+					for via, vs := range map[string][]domain.TreeView{"All": snap.Trees, "Trees": views, "Page": page.Trees} {
 						for _, v := range vs {
 							if err := check(via, v); err != nil {
 								t.Error(err)

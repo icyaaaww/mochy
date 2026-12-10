@@ -13,7 +13,8 @@ import type { Message } from '../types'
 import { nativeRow, nativeToolResultRow, type NativeRowInput } from '../__tests__/nativeRowFixture'
 
 vi.mock('../api/activityApi', () => ({
-  fetchActivity: vi.fn(async () => ({})),
+  fetchActivityPage: vi.fn(async () => ({ activities: {} })),
+  fetchActivityTree: vi.fn(async () => ({})),
   setConversationRead: vi.fn(),
 }))
 vi.mock('../api/chatApi', () => ({
@@ -82,7 +83,7 @@ describe('last conversation cache', () => {
     const opening = chat.selectConversation(ID)
     // Synchronously, before the history request returns.
     expect(chat.messages.value[ID]?.map((m) => m.content)).toEqual(['上次的回答'])
-    expect(fetchSessionMessages).toHaveBeenCalledWith(ID)
+    expect(fetchSessionMessages).toHaveBeenCalledWith(ID, { limit: 50 })
 
     respond({ messages: history })
     await opening

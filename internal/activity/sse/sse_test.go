@@ -133,7 +133,7 @@ func TestStreamUnavailableAndClosed(t *testing.T) {
 
 type closing struct{}
 
-func (closing) Watch(context.Context, kernel.Principal) <-chan app.Frame {
+func (closing) WatchWith(context.Context, kernel.Principal, app.WatchOptions) <-chan app.Frame {
 	ch := make(chan app.Frame)
 	close(ch)
 	return ch
@@ -144,7 +144,7 @@ type blockingWatcher struct {
 	release chan struct{}
 }
 
-func (b blockingWatcher) Watch(ctx context.Context, _ kernel.Principal) <-chan app.Frame {
+func (b blockingWatcher) WatchWith(ctx context.Context, _ kernel.Principal, _ app.WatchOptions) <-chan app.Frame {
 	close(b.entered)
 	ch := make(chan app.Frame)
 	go func() {
@@ -179,4 +179,151 @@ func TestStreamFlushesHeadersBeforeSnapshot(t *testing.T) {
 		cancel()
 		<-done
 	})
+}
+
+func openPost(ctx context.Context, w sse.Watcher, body string, p *kernel.Principal, rec *recorder) (done chan struct{}) {
+	mux := http.NewServeMux()
+	sse.Register(mux, w)
+	r := httptest.NewRequest("POST", "/activity/stream", strings.NewReader(body))
+	if p != nil {
+		r = r.WithContext(identity.WithPrincipal(ctx, *p))
+	} else {
+		r = r.WithContext(ctx)
+	}
+	done = make(chan struct{})
+	go func() {
+		defer close(done)
+		mux.ServeHTTP(rec, r)
+	}()
+	return done
+}
+
+func TestPostStreamAnchoredWindowAndKnown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		base := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
+		v := newView("alice")
+		v.putAt("t1", "b1", "One", base.Add(1*time.Second))
+		v.putAt("t2", "b2", "Two", base.Add(2*time.Second))
+		v.putAt("t3", "b3", "Three", base.Add(3*time.Second))
+
+		rec := newRecorder()
+		ctx, cancel := context.WithCancel(t.Context())
+		// t3 matches version 1 -> unchanged; t2 mismatches version 99 -> full; t1 is on page 2.
+		body := `{"limit":2,"known":{"t3":1,"t2":99}}`
+		done := openPost(ctx, app.NewFollowFeed(v, v, realClock{}, 0), body, &alice, rec)
+		synctest.Wait()
+
+		// Update t1 (outside top 2) and t3 (which was unchanged in snapshot):
+		// both broadcast full branches in trees deltas.
+		v.putAt("t1", "b1", "One updated", base.Add(4*time.Second))
+		v.putAt("t3", "b3", "Three updated", base.Add(5*time.Second))
+		v.sigs <- app.Signal{Kind: app.SignalChanged, Trees: []kernel.TreeID{"t1", "t3"}}
+		synctest.Wait()
+
+		ev := rec.events()
+		if len(ev) != 3 || rec.code != http.StatusOK || rec.header.Get("Content-Type") != "text/event-stream" {
+			t.Fatalf("code %d events %q", rec.code, ev)
+		}
+		name, snap := parse(t, ev[0])
+		if name != sse.EventSnapshot {
+			t.Fatalf("first event %q, want snapshot", name)
+		}
+		if next, _ := snap["next_cursor"].(string); next == "" {
+			t.Fatalf("snapshot missing next_cursor: %q", ev[0])
+		}
+		trees := snap["trees"].(map[string]any)
+		if len(trees) != 2 {
+			t.Fatalf("snapshot trees = %v, want 2", trees)
+		}
+		t3 := trees["t3"].(map[string]any)
+		if t3["version"] != float64(1) || t3["unchanged"] != true {
+			t.Fatalf("t3 = %v, want version=1 unchanged=true", t3)
+		}
+		if _, hasBranches := t3["branches"]; hasBranches {
+			t.Fatalf("unchanged t3 must omit branches: %q", ev[0])
+		}
+		t2 := trees["t2"].(map[string]any)
+		if t2["version"] != float64(1) || len(t2["branches"].([]any)) != 1 {
+			t.Fatalf("t2 = %v, want full branches", t2)
+		}
+		if _, hasUnchanged := t2["unchanged"]; hasUnchanged {
+			t.Fatalf("changed t2 must not set unchanged: %v", t2)
+		}
+		if name, p := parse(t, ev[1]); name != sse.EventPref || p["topic"] != app.PrefTopicAll {
+			t.Fatalf("second event %q", ev[1])
+		}
+		name, delta := parse(t, ev[2])
+		deltaTrees := delta["trees"].(map[string]any)
+		dt3, _ := deltaTrees["t3"].(map[string]any)
+		if name != sse.EventTrees || len(deltaTrees) != 2 || deltaTrees["t1"] == nil || dt3 == nil || dt3["unchanged"] != nil || len(dt3["branches"].([]any)) != 1 {
+			t.Fatalf("third event = %q", ev[2])
+		}
+
+		cancel()
+		<-done
+	})
+}
+
+type captureWatcher struct {
+	got app.WatchOptions
+}
+
+func (c *captureWatcher) WatchWith(_ context.Context, _ kernel.Principal, opts app.WatchOptions) <-chan app.Frame {
+	c.got = opts
+	ch := make(chan app.Frame)
+	close(ch)
+	return ch
+}
+
+func TestPostStreamValidationAndCaps(t *testing.T) {
+	// Default limit when omitted is 50; limit > 200 is capped at 200.
+	for _, tc := range []struct {
+		name      string
+		body      string
+		wantLimit int
+	}{
+		{"empty object defaults to 50", `{}`, app.DefaultPageLimit},
+		{"over cap clamped to 200", `{"limit":500}`, app.MaxPageLimit},
+		{"explicit limit kept", `{"limit":30,"known":{"t1":2}}`, 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cw := &captureWatcher{}
+			rec := newRecorder()
+			<-openPost(t.Context(), cw, tc.body, &alice, rec)
+			if rec.code != http.StatusOK || cw.got.Limit != tc.wantLimit {
+				t.Fatalf("code=%d limit=%d, want 200 and %d", rec.code, cw.got.Limit, tc.wantLimit)
+			}
+		})
+	}
+
+	// Bad bodies return 400 without starting SSE.
+	for _, bad := range []string{
+		``,
+		`{bad`,
+		`{"unknown":1}`,
+		`{"limit":10}{}`,
+		`{"limit":0}`,
+		`{"limit":-5}`,
+		`{"limit":"50"}`,
+		`{"known":{"t1":-1}}`,
+	} {
+		cw := &captureWatcher{}
+		rec := newRecorder()
+		<-openPost(t.Context(), cw, bad, &alice, rec)
+		if rec.code != http.StatusBadRequest {
+			t.Errorf("body %q: code=%d, want 400", bad, rec.code)
+		}
+	}
+
+	// Unauthenticated -> 401; nil watcher -> 503.
+	rec401 := newRecorder()
+	<-openPost(t.Context(), &captureWatcher{}, `{}`, nil, rec401)
+	if rec401.code != http.StatusUnauthorized {
+		t.Fatalf("unauth POST = %d, want 401", rec401.code)
+	}
+	rec503 := newRecorder()
+	<-openPost(t.Context(), nil, `{}`, &alice, rec503)
+	if rec503.code != http.StatusServiceUnavailable {
+		t.Fatalf("nil watcher POST = %d, want 503", rec503.code)
+	}
 }

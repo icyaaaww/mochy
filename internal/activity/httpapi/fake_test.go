@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"slices"
@@ -138,15 +139,96 @@ func (m *mem) All(_ context.Context, o kernel.OwnerID) (domain.Snapshot, error) 
 	return s, nil
 }
 
-func (m *mem) Trees(context.Context, kernel.OwnerID, []kernel.TreeID) ([]domain.TreeView, error) {
-	return nil, nil
+func (m *mem) Page(_ context.Context, o kernel.OwnerID, after *domain.TreeCursor, limit int) (domain.Snapshot, error) {
+	if limit <= 0 {
+		return domain.Snapshot{}, nil
+	}
+	type keyed struct {
+		v domain.TreeView
+		k domain.TreeCursor
+	}
+	var all []keyed
+	for _, t := range slices.Sorted(maps.Keys(m.versions)) {
+		items := m.items(o, t)
+		if len(items) == 0 {
+			continue
+		}
+		v := domain.TreeView{Tree: t, Version: m.versions[t], Items: items}
+		tk := treeKeyOf(v)
+		if after != nil && compareTreeCursors(tk, *after) <= 0 {
+			continue
+		}
+		all = append(all, keyed{v: v, k: tk})
+	}
+	slices.SortFunc(all, func(a, b keyed) int { return compareTreeCursors(a.k, b.k) })
+	var next *domain.TreeCursor
+	if len(all) > limit {
+		c := all[limit-1].k
+		next = &c
+		all = all[:limit]
+	}
+	out := make([]domain.TreeView, len(all))
+	for i, a := range all {
+		out[i] = a.v
+	}
+	return domain.Snapshot{Trees: out, NextCursor: next}, nil
+}
+
+func treeKeyOf(v domain.TreeView) domain.TreeCursor {
+	k := domain.TreeCursor{Tree: v.Tree}
+	for i, it := range v.Items {
+		if it.Pinned {
+			k.Pinned = true
+		}
+		at := it.LastActivityAt.UTC()
+		if i == 0 || at.After(k.LastActivityAt) {
+			k.LastActivityAt = at
+		}
+	}
+	return k
+}
+
+func compareTreeCursors(a, b domain.TreeCursor) int {
+	if a.Pinned != b.Pinned {
+		if a.Pinned {
+			return -1
+		}
+		return 1
+	}
+	if !a.LastActivityAt.Equal(b.LastActivityAt) {
+		if a.LastActivityAt.After(b.LastActivityAt) {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Compare(b.Tree, a.Tree)
+}
+
+func (m *mem) Trees(_ context.Context, o kernel.OwnerID, ts []kernel.TreeID) ([]domain.TreeView, error) {
+	var out []domain.TreeView
+	for _, t := range ts {
+		v, ok := m.versions[t]
+		if !ok {
+			continue
+		}
+		items := m.items(o, t)
+		if len(items) == 0 {
+			continue
+		}
+		out = append(out, domain.TreeView{Tree: t, Version: v, Items: items})
+	}
+	return out, nil
 }
 
 func (m *mem) Stamps(context.Context, kernel.OwnerID) ([]domain.TreeStamp, error) { return nil, nil }
 
 func (m *mem) Search(_ context.Context, o kernel.OwnerID, q string, limit int) ([]domain.ListItem, error) {
+	lq := strings.ToLower(q)
 	items := slices.DeleteFunc(m.items(o, ""), func(it domain.ListItem) bool {
-		return !strings.Contains(strings.ToLower(it.Title), strings.ToLower(q))
+		return !strings.Contains(strings.ToLower(it.Title), lq) &&
+			!strings.Contains(strings.ToLower(it.Preview.Text), lq) &&
+			!strings.Contains(strings.ToLower(it.LineTitle), lq)
 	})
+	slices.SortFunc(items, domain.CompareItems)
 	return items[:min(limit, len(items))], nil
 }

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useChatStore } from '@/features/chat/stores/chatStore'
+import { sessionTimeKey } from '@/features/chat/stores/activityWindow'
 import type { BranchActivity, RunState, TreeActivity } from '@/shared/types'
 
 // Requirements under test:
@@ -158,6 +159,262 @@ describe('entries from tree activity', () => {
     expect(store.conversations).toHaveLength(1)
     store.applySnapshot({})
     expect(store.conversations).toHaveLength(0)
+  })
+})
+
+describe('anchored window ledger and projection', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+
+  const makeTree = (
+    treeId: string,
+    version: number,
+    updatedAt: string,
+    extra: Partial<BranchActivity> = {}
+  ): Record<string, TreeActivity> => ({
+    [treeId]: {
+      version,
+      branches: [
+        branch(`b_${treeId}`, {
+          tree_id: treeId,
+          updated_at: updatedAt,
+          ...extra,
+        }),
+      ],
+    },
+  })
+
+  it('keeps out-of-window SSE deltas in the ledger without leaking them into conversations', () => {
+    const store = useChatStore()
+    store.applyActivityPage(
+      {
+        ...makeTree('t2', 1, '2026-10-12T00:00:00Z'),
+        ...makeTree('t1', 1, '2026-10-11T00:00:00Z'),
+      },
+      { nextCursor: 'cursor-1', isHead: true }
+    )
+    expect(store.hasMoreActivities).toBe(true)
+    expect(store.activityNextCursor).toBe('cursor-1')
+    expect(store.conversations.map((c) => c.id).sort()).toEqual(['b_t1', 'b_t2'])
+
+    // Older tree below windowTail arrives via SSE: updates ledger only.
+    store.applyActivities(makeTree('t0', 2, '2026-10-10T00:00:00Z'))
+    expect(store.treeActivities.t0?.version).toBe(2)
+    expect(store.conversations.map((c) => c.id).sort()).toEqual(['b_t1', 'b_t2'])
+
+    // When that older tree receives new activity above windowTail, it enters projection.
+    store.applyActivities(makeTree('t0', 3, '2026-10-13T00:00:00Z'))
+    expect(store.conversations.map((c) => c.id).sort()).toEqual(['b_t0', 'b_t1', 'b_t2'])
+  })
+
+  it('projects an out-of-window tree while open or streaming, prunes it when left, and re-projects it when reopened', () => {
+    const store = useChatStore()
+    store.applyActivityPage(
+      { ...makeTree('t2', 1, '2026-10-12T00:00:00Z') },
+      { nextCursor: 'cursor-1', isHead: true }
+    )
+    store.setActiveConversation('b_t0')
+    store.applyActivities(makeTree('t0', 1, '2026-10-01T00:00:00Z'))
+    expect(store.conversations.map((c) => c.id).sort()).toEqual(['b_t0', 'b_t2'])
+
+    // Leaving the out-of-window entry removes it from projection while keeping it in the ledger.
+    store.setActiveConversation('b_t2')
+    expect(store.conversations.map((c) => c.id)).toEqual(['b_t2'])
+    expect(store.treeActivities.t0?.version).toBe(1)
+
+    // Reopening the out-of-window entry projects it back into conversations synchronously.
+    store.setActiveConversation('b_t0')
+    expect(store.conversations.map((c) => c.id).sort()).toEqual(['b_t0', 'b_t2'])
+  })
+
+  it('removes an unpinned tree from conversations when its rank drops past windowTail', () => {
+    const store = useChatStore()
+    store.applyActivityPage(
+      {
+        ...makeTree('t_pin', 1, '2026-10-01T00:00:00Z', { pinned: true }),
+        ...makeTree('t_new', 1, '2026-10-12T00:00:00Z'),
+      },
+      { nextCursor: 'cursor-1', isHead: true }
+    )
+    expect(store.conversations.map((c) => c.id).sort()).toEqual(['b_t_new', 'b_t_pin'])
+
+    store.applyActivities(makeTree('t_pin', 2, '2026-10-01T00:00:00Z', { pinned: false }))
+    expect(store.treeActivities.t_pin?.version).toBe(2)
+    expect(store.conversations.map((c) => c.id)).toEqual(['b_t_new'])
+  })
+
+  it('keeps unchanged trees intact and forgets absent trees only inside the returned range', () => {
+    const store = useChatStore()
+    store.applyActivityPage(
+      {
+        ...makeTree('t3', 5, '2026-10-13T00:00:00Z', { title: 'Keep me' }),
+        ...makeTree('t2', 2, '2026-10-12T00:00:00Z', { title: 'Deleted in range' }),
+        ...makeTree('t1', 1, '2026-10-11T00:00:00Z', { title: 'Tail' }),
+      },
+      { nextCursor: 'cursor-1', isHead: true }
+    )
+    // Out-of-window tree sitting in ledger below t1.
+    store.applyActivities(makeTree('t0', 1, '2026-10-10T00:00:00Z', { title: 'Below window' }))
+
+    // Reconnect head snapshot: t3 is unchanged, t2 is absent (forgotten), t1 is present, t0 is below range (kept in ledger).
+    store.applyActivityPage(
+      {
+        t3: { version: 5, unchanged: true, branches: [] },
+        ...makeTree('t1', 1, '2026-10-11T00:00:00Z', { title: 'Tail' }),
+      },
+      { nextCursor: 'cursor-2', isHead: true }
+    )
+    expect(store.treeActivities.t3?.branches[0]?.title).toBe('Keep me')
+    expect(store.treeActivities.t2).toBeUndefined()
+    expect(store.treeActivities.t0?.version).toBe(1)
+    expect(store.conversations.map((c) => c.id).sort()).toEqual(['b_t1', 'b_t3'])
+
+    // Paging down with no nextCursor completes the window and projects t0.
+    store.applyActivityPage(
+      { ...makeTree('t0', 1, '2026-10-10T00:00:00Z', { title: 'Below window' }) },
+      { isHead: false }
+    )
+    expect(store.hasMoreActivities).toBe(false)
+    expect(store.activityWindowTail).toBeNull()
+    expect(store.conversations.map((c) => c.id).sort()).toEqual(['b_t0', 'b_t1', 'b_t3'])
+  })
+
+  it('builds activityStreamParams with limit clamped to [50, 200] and known versions in window', () => {
+    const store = useChatStore()
+    expect(store.activityStreamParams()).toEqual({ limit: 50, known: {} })
+
+    const page: Record<string, TreeActivity> = {}
+    for (let i = 1; i <= 65; i++) {
+      const ts = new Date(Date.UTC(2026, 9, 1, 0, i)).toISOString()
+      Object.assign(page, makeTree(`t${String(i).padStart(3, '0')}`, i, ts))
+    }
+    store.applyActivityPage(page, { nextCursor: 'c-65', isHead: true })
+    // Add an out-of-window tree and a deleted tree: neither belongs in `known`.
+    store.applyActivities(makeTree('t_old', 99, '2025-01-01T00:00:00Z'))
+    store.applyActivities({ t_gone: { version: 7, deleted: true, branches: [] } })
+
+    const params = store.activityStreamParams()
+    expect(params.limit).toBe(65)
+    expect(Object.keys(params.known)).toHaveLength(65)
+    expect(params.known.t001).toBe(1)
+    expect(params.known.t065).toBe(65)
+    expect(params.known.t_old).toBeUndefined()
+    expect(params.known.t_gone).toBeUndefined()
+  })
+
+  it('projects branches per row against activityWindowTail so old branches on active trees do not create holes', () => {
+    const store = useChatStore()
+    store.applyActivityPage(
+      {
+        t_mixed: {
+          version: 1,
+          branches: [
+            branch('b_recent', { tree_id: 't_mixed', updated_at: '2026-10-12T00:00:00Z' }),
+            branch('b_ancient', { tree_id: 't_mixed', updated_at: '2026-07-01T00:00:00Z' }),
+            branch('b_pinned_old', {
+              tree_id: 't_mixed',
+              updated_at: '2026-06-01T00:00:00Z',
+              pinned: true,
+            }),
+          ],
+        },
+        ...makeTree('t_tail', 1, '2026-10-11T00:00:00Z'),
+      },
+      { nextCursor: 'cursor-1', isHead: true }
+    )
+    // Recent and pinned branches render; 3-month-old unpinned sibling stays in ledger only.
+    expect(store.conversations.map((c) => c.id).sort()).toEqual([
+      'b_pinned_old',
+      'b_recent',
+      'b_t_tail',
+    ])
+    expect(store.activities.b_ancient?.version).toBe(1)
+
+    // Opening the old branch via search/deep-link projects it while open, and leaving prunes it back out.
+    store.setActiveConversation('b_ancient')
+    expect(store.conversations.map((c) => c.id).sort()).toEqual([
+      'b_ancient',
+      'b_pinned_old',
+      'b_recent',
+      'b_t_tail',
+    ])
+    store.setActiveConversation('b_recent')
+    expect(store.conversations.map((c) => c.id).sort()).toEqual([
+      'b_pinned_old',
+      'b_recent',
+      'b_t_tail',
+    ])
+
+    // Once pagination finishes (windowTail clears), the old branch projects naturally.
+    store.applyActivityPage({}, { isHead: false })
+    expect(store.conversations.map((c) => c.id).sort()).toEqual([
+      'b_ancient',
+      'b_pinned_old',
+      'b_recent',
+      'b_t_tail',
+    ])
+  })
+
+  it('computes pageTail from pageTrees directly (not SSE-bumped ledger) and falls back only on unchanged trees', () => {
+    const store = useChatStore()
+    // Live SSE bumps t1 ahead of the in-flight page snapshot.
+    store.applyActivities(makeTree('t1', 5, '2026-10-15T00:00:00Z', { title: 'Bumped live' }))
+    store.applyActivities(makeTree('t3', 2, '2026-10-13T00:00:00Z', { title: 'Cached v2' }))
+
+    // Page arrives with t3 unchanged (v2), t2 (10-12), and stale t1 (v1, 10-10) matching nextCursor.
+    store.applyActivityPage(
+      {
+        t3: { version: 2, unchanged: true, branches: [] },
+        ...makeTree('t2', 1, '2026-10-12T00:00:00Z'),
+        ...makeTree('t1', 1, '2026-10-10T00:00:00Z', { title: 'Older page snapshot' }),
+      },
+      { nextCursor: 'cursor-1', isHead: true }
+    )
+    // Ledger keeps newer v5 for t1, while activityWindowTail uses pageTrees.t1 (10-10), not 10-15!
+    expect(store.treeActivities.t1?.version).toBe(5)
+    expect(store.activityWindowTail).toEqual({
+      pinned: false,
+      maxUpdatedAt: sessionTimeKey('2026-10-10T00:00:00Z'),
+      treeId: 't1',
+    })
+    // A tree at 10-11 falls inside [top .. 10-10] and projects cleanly without a hole.
+    store.applyActivities(makeTree('t_mid', 1, '2026-10-11T00:00:00Z'))
+    expect(store.conversations.map((c) => c.id).sort()).toEqual(['b_t1', 'b_t2', 'b_t3', 'b_t_mid'])
+
+    // When the tail tree itself is unchanged, pageTail falls back to its ledger entry.
+    store.applyActivityPage(
+      {
+        t3: { version: 2, unchanged: true, branches: [] },
+      },
+      { nextCursor: 'cursor-2', isHead: true }
+    )
+    expect(store.activityWindowTail).toEqual({
+      pinned: false,
+      maxUpdatedAt: sessionTimeKey('2026-10-13T00:00:00Z'),
+      treeId: 't3',
+    })
+  })
+
+  it('compares activity timestamps at nanosecond precision and normalizes timezone offsets', () => {
+    expect(sessionTimeKey('2026-10-11T08:00:00.123456789+08:00')).toBe(
+      '2026-10-11T00:00:00123456789'
+    )
+    expect(sessionTimeKey('2026-10-11T00:00:00.123456789Z')).toBe('2026-10-11T00:00:00123456789')
+    expect(sessionTimeKey('2026-10-11T00:00:00.123456788Z')).toBe('2026-10-11T00:00:00123456788')
+
+    const store = useChatStore()
+    store.applyActivityPage(
+      {
+        ...makeTree('t_tail', 1, '2026-10-11T00:00:00.123456789Z'),
+      },
+      { nextCursor: 'cursor-1', isHead: true }
+    )
+    // 1 nanosecond older than tail (same millisecond!) must stay outside the window.
+    store.applyActivities(makeTree('t_1ns_older', 1, '2026-10-11T00:00:00.123456788Z'))
+    expect(store.conversations.map((c) => c.id)).toEqual(['b_t_tail'])
+
+    // 1 nanosecond newer (via +08:00 offset) enters the window.
+    store.applyActivities(makeTree('t_1ns_newer', 1, '2026-10-11T08:00:00.123456790+08:00'))
+    expect(store.conversations.map((c) => c.id).sort()).toEqual(['b_t_1ns_newer', 'b_t_tail'])
   })
 })
 

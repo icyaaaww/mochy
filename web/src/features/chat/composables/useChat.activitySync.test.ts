@@ -22,7 +22,11 @@ vi.mock('@/features/chat/api/chatApi', () => ({
   fetchSessionInbox: vi.fn(async () => ({ items: [] })),
   withdrawQueuedMessage: vi.fn(),
 }))
-vi.mock('@/features/chat/api/activityApi', () => ({ fetchActivity: vi.fn(async () => ({})) }))
+vi.mock('@/features/chat/api/activityApi', () => ({
+  fetchActivityPage: vi.fn(async () => ({ activities: {} })),
+  fetchActivityTree: vi.fn(async () => ({})),
+  setConversationRead: vi.fn(async () => {}),
+}))
 
 const api = await import('@/features/chat/api/chatApi')
 const streamChat = vi.mocked(api.streamChatMessage)

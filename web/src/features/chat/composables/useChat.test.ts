@@ -63,7 +63,11 @@ vi.mock('@/features/chat/api/chatApi', async () => {
   }
 })
 
-vi.mock('@/features/chat/api/activityApi', () => ({ fetchActivity: vi.fn(async () => ({})) }))
+vi.mock('@/features/chat/api/activityApi', () => ({
+  fetchActivityPage: vi.fn(async () => ({ activities: {} })),
+  fetchActivityTree: vi.fn(async () => ({})),
+  setConversationRead: vi.fn(async () => {}),
+}))
 
 // One tree's activity: its version and its entries (one per leaf branch).
 const treeActivity = (
@@ -104,6 +108,7 @@ describe('useChat', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     consoleErrorSpy.mockRestore()
     localStorage.clear()
   })
@@ -592,7 +597,7 @@ describe('useChat', () => {
       unreadCount: 0,
     })
     await chat.loadSessionMessages('session_retry', { force: true })
-    expect(fetchSessionMessages).toHaveBeenLastCalledWith('session_retry')
+    expect(fetchSessionMessages).toHaveBeenLastCalledWith('session_retry', { limit: 50 })
     expect(chat.conversations.value.find((c) => c.id === 'session_retry')?.sessionId).toBe(
       'session_retry'
     )
@@ -817,7 +822,7 @@ describe('useChat', () => {
 
     const list = () => chat.messages.value.session_first_send || []
     expect(chat.activeConversationId.value).toBe('session_first_send')
-    expect(fetchSessionMessages).toHaveBeenCalledWith('session_first_send')
+    expect(fetchSessionMessages).toHaveBeenCalledWith('session_first_send', { limit: 50 })
     expect(list().map((m) => m.role)).toEqual(['user', 'assistant'])
     expect(list().at(-1)).toMatchObject({
       status: 'error',
@@ -1340,23 +1345,22 @@ describe('useChat', () => {
     ['快照说空闲：不探测', false, 0],
     ['快照说运行中：探测', true, 1],
   ] as const)(
-    '冷启动先打开会话、活动快照后到：等快照再决定是否探测，%s',
+    '冷启动先打开会话、按 treeId 拉取活动后再决定是否探测，%s',
     async (_, running, probes) => {
-      const { fetchActivity } = await import('@/features/chat/api/activityApi')
+      const { fetchActivityTree } = await import('@/features/chat/api/activityApi')
       const { fetchSessionMessages, streamSessionEvents } =
         await import('@/features/chat/api/chatApi')
-      vi.mocked(fetchSessionMessages).mockResolvedValue({ messages: [] })
+      vi.mocked(fetchSessionMessages).mockResolvedValue({ tree_id: 'tree', messages: [] })
       vi.mocked(streamSessionEvents).mockClear()
-      let resolve!: (value: Awaited<ReturnType<typeof fetchActivity>>) => void
-      vi.mocked(fetchActivity).mockImplementationOnce(
+      let resolve!: (value: Awaited<ReturnType<typeof fetchActivityTree>>) => void
+      vi.mocked(fetchActivityTree).mockImplementationOnce(
         () =>
           new Promise((done) => {
             resolve = done
           })
       )
-      const { loadSessions, selectConversation } = useChat()
+      const { selectConversation } = useChat()
 
-      const sessions = loadSessions()
       const opened = selectConversation('cold')
       await new Promise((r) => setTimeout(r, 0))
       expect(streamSessionEvents).not.toHaveBeenCalled()
@@ -1371,7 +1375,6 @@ describe('useChat', () => {
           }
         : undefined
       resolve({ tree: { ...tree, branches: [{ ...tree.branches[0]!, running, active_run }] } })
-      await sessions
       await opened
       await new Promise((r) => setTimeout(r, 0))
 
@@ -1736,49 +1739,40 @@ describe('useChat', () => {
   })
 
   it('迟到的列表快照不能覆盖较新的增量摘要，状态同步不再拉全量列表', async () => {
-    const { fetchActivity } = await import('@/features/chat/api/activityApi')
-    const { loadSessions, conversations, syncActiveActivity } = useChat()
-    let resolve!: (value: Awaited<ReturnType<typeof fetchActivity>>) => void
-    vi.mocked(fetchActivity).mockImplementationOnce(
-      () =>
-        new Promise((done) => {
-          resolve = done
-        })
-    )
-    const pending = loadSessions()
-    useChatStore().applyActivities({
+    const { fetchActivityPage } = await import('@/features/chat/api/activityApi')
+    const { conversations, syncActiveActivity } = useChat()
+    const store = useChatStore()
+    const base = store.treeVersions()
+    store.applyActivities({
       tree: treeActivity(5, { session: 'incremental', title: 'New title', preview: 'new preview' }),
     })
-    resolve({
-      tree: treeActivity(4, { session: 'incremental', title: 'Old title', preview: 'old preview' }),
-    })
-    await pending
+    store.applySnapshot(
+      {
+        tree: treeActivity(4, {
+          session: 'incremental',
+          title: 'Old title',
+          preview: 'old preview',
+        }),
+      },
+      base
+    )
     expect(conversations.value.find((c) => c.id === 'incremental')?.title).toBe('New title')
     expect(conversations.value.find((c) => c.id === 'incremental')?.lastMessage?.content).toBe(
       'new preview'
     )
-    const calls = vi.mocked(fetchActivity).mock.calls.length
+    const calls = vi.mocked(fetchActivityPage).mock.calls.length
     await syncActiveActivity()
-    expect(fetchActivity).toHaveBeenCalledTimes(calls)
+    expect(fetchActivityPage).toHaveBeenCalledTimes(calls)
   })
 
-  it('列表请求期间新增的远端会话不会丢失，后续权威列表缺失时可以移除', async () => {
-    const { fetchActivity } = await import('@/features/chat/api/activityApi')
-    const { loadSessions, conversations } = useChat()
-    let resolve!: (value: Awaited<ReturnType<typeof fetchActivity>>) => void
-    vi.mocked(fetchActivity).mockImplementationOnce(
-      () =>
-        new Promise((done) => {
-          resolve = done
-        })
-    )
-    const pending = loadSessions()
-    useChatStore().applyActivities({ tree: treeActivity(1, { session: 'remote', title: 'New' }) })
-    resolve({})
-    await pending
+  it('列表请求期间新增的远端会话不会丢失，后续权威列表缺失时可以移除', () => {
+    const { conversations } = useChat()
+    const store = useChatStore()
+    const base = store.treeVersions()
+    store.applyActivities({ tree: treeActivity(1, { session: 'remote', title: 'New' }) })
+    store.applySnapshot({}, base)
     expect(conversations.value.some((c) => c.id === 'remote')).toBe(true)
-    vi.mocked(fetchActivity).mockResolvedValueOnce({})
-    await loadSessions()
+    store.applySnapshot({})
     expect(conversations.value.some((c) => c.id === 'remote')).toBe(false)
   })
 
@@ -1833,16 +1827,15 @@ describe('useChat', () => {
 
   // Entries are branches: a tree lists one entry per leaf branch, and a branch
   // grown from another's tail replaces it in the list.
-  it('一棵树的每条叶子枝各是一个条目；从末尾长出新枝后原条目退出列表', async () => {
-    const { fetchActivity } = await import('@/features/chat/api/activityApi')
-    vi.mocked(fetchActivity).mockResolvedValueOnce({
+  it('一棵树的每条叶子枝各是一个条目；从末尾长出新枝后原条目退出列表', () => {
+    const { conversations } = useChat()
+    const store = useChatStore()
+    store.applySnapshot({
       tree: treeActivity(1, { session: 'main', at: 3000 }, { session: 'edit', at: 2000 }),
     })
-    const { loadSessions, conversations } = useChat()
-    await loadSessions()
     const entries = () => conversations.value.filter((c) => c.treeId === 'tree').map((c) => c.id)
     expect(entries()).toEqual(['main', 'edit'])
-    useChatStore().applyActivities({
+    store.applyActivities({
       tree: treeActivity(2, { session: 'grown', at: 4000 }, { session: 'edit', at: 2000 }),
     })
     expect(entries().sort()).toEqual(['edit', 'grown'])
@@ -1850,15 +1843,18 @@ describe('useChat', () => {
 
   describe('会话列表 stale-while-revalidate 缓存', () => {
     const CACHE_KEY = 'eino_flow_ui:v1:conversation_list'
-    const seedCache = (sessions: Array<{ id: string; title: string }>, version = 3) => {
-      const data = sessions.map((s) => ({
+    const seedCache = (sessions: Array<{ id: string; title: string }>, version = 4) => {
+      const conversations = sessions.map((s) => ({
         id: s.id,
         treeId: `tree_${s.id}`,
         title: s.title,
         updatedAt: 1000,
         unreadCount: 0,
       }))
-      localStorage.setItem(CACHE_KEY, JSON.stringify({ v: version, data }))
+      localStorage.setItem(
+        CACHE_KEY,
+        JSON.stringify({ v: version, data: { conversations, trees: {}, windowTail: null } })
+      )
     }
 
     it('冷启动时从缓存同步 seed 会话列表（不闪空白）', () => {
@@ -1870,52 +1866,47 @@ describe('useChat', () => {
       expect(conversations.value.some((c) => c.id === 'sess-a')).toBe(true)
     })
 
-    it('revalidate 后，后端不再返回的缓存会话被移除（已删除场景）', async () => {
+    it('revalidate 后，后端不再返回的缓存会话被移除（已删除场景）', () => {
       seedCache([
         { id: 'sess-a', title: '缓存会话 A' },
         { id: 'sess-deleted', title: '已删除会话' },
       ])
-      const { fetchActivity } = await import('@/features/chat/api/activityApi')
-      vi.mocked(fetchActivity).mockResolvedValueOnce({
+
+      const { conversations } = useChat()
+      useChatStore().applySnapshot({
         'tree_sess-a': treeActivity(1, { session: 'sess-a', tree: 'tree_sess-a' }),
       })
-
-      const { conversations, loadSessions } = useChat()
-      await loadSessions()
 
       expect(conversations.value.some((c) => c.id === 'sess-a')).toBe(true)
       expect(conversations.value.some((c) => c.id === 'sess-deleted')).toBe(false)
     })
 
-    it('revalidate 不动还没发出的草稿：它不是条目，照样列出', async () => {
-      const { fetchActivity } = await import('@/features/chat/api/activityApi')
-      vi.mocked(fetchActivity).mockResolvedValueOnce({})
-      const { conversations, loadSessions } = useChat()
+    it('revalidate 不动还没发出的草稿：它不是条目，照样列出', () => {
+      const { conversations } = useChat()
       const drafts = useDraftStore()
       const draft = drafts.ensureEmptyDraft()
-      useChatStore().setDraft(draft.key, '还没发')
-      await loadSessions()
+      const store = useChatStore()
+      store.setDraft(draft.key, '还没发')
+      store.applySnapshot({})
       expect(conversations.value.some((c) => c.id === draft.key)).toBe(false)
       expect(drafts.rows.map((row) => row.id)).toEqual([draft.key])
     })
 
     it('会话列表变化后写回缓存（真实后端会话，跳过演示）', async () => {
-      const { fetchActivity } = await import('@/features/chat/api/activityApi')
-      vi.mocked(fetchActivity).mockResolvedValueOnce({
+      useChat()
+      useChatStore().applySnapshot({
         tree_real: treeActivity(1, { session: 'sess-real', tree: 'tree_real', title: '真实会话' }),
       })
-
-      const { loadSessions } = useChat()
-      await loadSessions()
       // 等待 debounce(300) 写回
       await new Promise((r) => setTimeout(r, 350))
 
       const raw = localStorage.getItem(CACHE_KEY)
       expect(raw).not.toBeNull()
       const parsed = JSON.parse(raw as string)
-      const ids = parsed.data.map((c: { id: string }) => c.id)
+      const ids = parsed.data.conversations.map((c: { id: string }) => c.id)
       expect(ids).toContain('sess-real')
       expect(ids).not.toContain('capability-demo')
+      expect(parsed.data.trees.tree_real?.version).toBe(1)
     })
 
     it('版本不匹配的缓存被忽略（不 seed 过时结构）', () => {
@@ -2738,7 +2729,7 @@ describe('useChat', () => {
       stream.resolve()
       await promise
 
-      expect(fetchSessionMessages).toHaveBeenCalledWith('session_old')
+      expect(fetchSessionMessages).toHaveBeenCalledWith('session_old', { limit: 50 })
       expect(chat.messages.value[conversationId]?.at(-1)).toMatchObject({
         content: '写到一半',
         incomplete: true,
@@ -2778,7 +2769,7 @@ describe('useChat', () => {
       store.abortStreamingRequest(conversationId)
       await promise
 
-      expect(fetchSessionMessages).toHaveBeenCalledWith('session_old')
+      expect(fetchSessionMessages).toHaveBeenCalledWith('session_old', { limit: 50 })
       expect(chat.messages.value[conversationId]?.at(-1)).toMatchObject({
         content: '写到一半',
         incomplete: true,
@@ -3199,7 +3190,6 @@ describe('entries streaming side by side', () => {
   })
 
   it('a reload follows again the running entries this tab followed', async () => {
-    const { fetchActivity } = await import('@/features/chat/api/activityApi')
     const { streamSessionEvents, fetchSessionMessages } =
       await import('@/features/chat/api/chatApi')
     const run = (session: string) => ({
@@ -3224,16 +3214,6 @@ describe('entries streaming side by side', () => {
       'eino_flow_ui:v1:followed_entries:anonymous',
       JSON.stringify(['session_a', 'session_b', 'session_done'])
     )
-    vi.mocked(fetchActivity).mockResolvedValueOnce({
-      tree_side: {
-        version: 1,
-        branches: [
-          branch('session_a', true),
-          branch('session_b', true),
-          branch('session_done', false),
-        ],
-      },
-    })
     vi.mocked(fetchSessionMessages).mockResolvedValue({ messages: [] })
     const followed: string[] = []
     vi.mocked(streamSessionEvents).mockImplementation(async (id) => {
@@ -3242,7 +3222,19 @@ describe('entries streaming side by side', () => {
     })
     const chat = useChat()
     chat.activeConversationId.value = 'session_a'
-    await chat.loadSessions()
+    useChatStore().applyActivityPage(
+      {
+        tree_side: {
+          version: 1,
+          branches: [
+            branch('session_a', true),
+            branch('session_b', true),
+            branch('session_done', false),
+          ],
+        },
+      },
+      { isHead: true }
+    )
     // The open entry resumes when it is opened; the others are followed again now.
     await vi.waitFor(() => expect(followed).toEqual(['session_b']))
     // A background entry's history load does not show as loading the open one.

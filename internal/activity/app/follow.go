@@ -17,8 +17,15 @@ type Frame struct {
 	PrefChanged *domain.PrefChanged
 }
 
+// WatchOptions configures a client's initial snapshot on FollowFeed. Zero
+// Limit requests an unpaged full snapshot; a positive Limit requests the top
+// Limit trees in list order.
+type WatchOptions struct {
+	Limit int
+}
+
 // DefaultCoalesce is how long a feed gathers wakes after the first one
-// before it reads (old activity_feed 20ms).
+// before it reads.
 const DefaultCoalesce = 20 * time.Millisecond
 
 // clientBuffer bounds a client's unsent frames; a client that falls this
@@ -26,14 +33,12 @@ const DefaultCoalesce = 20 * time.Millisecond
 const clientBuffer = 16
 
 // FollowFeed is the account activity stream. Each owner has one feed: one
-// subscription and one reader shared by all its clients, holding the
-// latest snapshot. A client gets that snapshot first, then each changed
-// tree whole. A wake names its trees and the feed re-reads only those; a
-// Resync compares every tree's version with the ones the feed has seen.
-// There is no cursor across trees: a version taken before an earlier one
-// commits cannot be skipped, since each tree's version rises under its row
-// lock and a wake follows its commit (D-r1-4). A burst of wakes is read
-// once, and nothing polls (D-act-23).
+// subscription and one reader goroutine tracking seen[tree] -> version across
+// the whole owner, independent of each client's head window size. On start,
+// the reader subscribes first and seeds seen via Stamps (never a cold full
+// snapshot). Each joining client is greeted inside the reader goroutine with
+// its own head page (or full snapshot when Limit == 0) ordered strictly before
+// subsequent Trees deltas; a burst of wakes is read once, and nothing polls.
 type FollowFeed struct {
 	subs     FeedSubscriber
 	view     ListView
@@ -44,12 +49,20 @@ type FollowFeed struct {
 	owners map[kernel.OwnerID]*ownerFeed
 }
 
+type joinReq struct {
+	ch   chan Frame
+	opts WatchOptions
+}
+
 type ownerFeed struct {
-	owner   kernel.OwnerID
-	cancel  context.CancelFunc
-	clients map[chan Frame]bool
-	latest  *domain.Snapshot
-	// seen is the version of every tree the feed has read, listed or not.
+	owner    kernel.OwnerID
+	cancel   context.CancelFunc
+	clients  map[chan Frame]bool
+	waiting  []joinReq
+	waitSet  map[chan Frame]bool
+	wakeJoin chan struct{}
+	// seen is the version of every tree the feed has observed, owned
+	// exclusively by the reader goroutine.
 	seen map[kernel.TreeID]kernel.Seq
 }
 
@@ -57,22 +70,40 @@ func NewFollowFeed(s FeedSubscriber, v ListView, c kernel.Clock, coalesce time.D
 	return &FollowFeed{subs: s, view: v, clock: c, coalesce: coalesce, owners: map[kernel.OwnerID]*ownerFeed{}}
 }
 
-// Watch returns the caller's frames until ctx ends, when the channel
-// closes; only this client's channel closes. The channel also closes when
-// the feed's read fails or the client falls behind: the client reconnects.
+// Watch returns the caller's frames starting with a full snapshot until ctx
+// ends, when only this client's channel closes.
 func (s *FollowFeed) Watch(ctx context.Context, p kernel.Principal) <-chan Frame {
+	return s.WatchWith(ctx, p, WatchOptions{})
+}
+
+// WatchWith returns the caller's frames configured by opts until ctx ends,
+// when only this client's channel closes. The channel also closes when a feed
+// read fails or the client falls behind: the client reconnects.
+func (s *FollowFeed) WatchWith(ctx context.Context, p kernel.Principal, opts WatchOptions) <-chan Frame {
 	ch := make(chan Frame, clientBuffer)
+	if ctx.Err() != nil {
+		close(ch)
+		return ch
+	}
 	s.mu.Lock()
 	f := s.owners[p.Owner]
 	if f == nil {
 		fctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		f = &ownerFeed{owner: p.Owner, cancel: cancel, clients: map[chan Frame]bool{}}
+		f = &ownerFeed{
+			owner:    p.Owner,
+			cancel:   cancel,
+			clients:  map[chan Frame]bool{},
+			waitSet:  map[chan Frame]bool{},
+			wakeJoin: make(chan struct{}, 1),
+		}
 		s.owners[p.Owner] = f
 		go s.run(fctx, p.Owner, f)
 	}
-	f.clients[ch] = true
-	if f.latest != nil {
-		s.greet(f, ch)
+	f.waiting = append(f.waiting, joinReq{ch: ch, opts: opts})
+	f.waitSet[ch] = true
+	select {
+	case f.wakeJoin <- struct{}{}:
+	default:
 	}
 	s.mu.Unlock()
 	go func() {
@@ -84,23 +115,16 @@ func (s *FollowFeed) Watch(ctx context.Context, p kernel.Principal) <-chan Frame
 	return ch
 }
 
-// greet sends a client its first frames: the cached snapshot, then
-// pref-changed "*", since a preference change has no cursor and may have
-// passed before the client joined (D-act-26).
-func (s *FollowFeed) greet(f *ownerFeed, ch chan Frame) {
-	ch <- Frame{Snapshot: f.latest}
-	ch <- prefAll(f.owner)
-}
-
 // drop closes one client; the last one leaving ends the feed. Callers
 // hold mu.
 func (s *FollowFeed) drop(o kernel.OwnerID, f *ownerFeed, ch chan Frame) {
-	if !f.clients[ch] {
+	if !f.clients[ch] && !f.waitSet[ch] {
 		return
 	}
 	delete(f.clients, ch)
+	delete(f.waitSet, ch)
 	close(ch)
-	if len(f.clients) == 0 {
+	if len(f.clients) == 0 && len(f.waitSet) == 0 {
 		s.end(o, f)
 	}
 }
@@ -113,6 +137,11 @@ func (s *FollowFeed) end(o kernel.OwnerID, f *ownerFeed) {
 		delete(f.clients, ch)
 		close(ch)
 	}
+	for ch := range f.waitSet {
+		delete(f.waitSet, ch)
+		close(ch)
+	}
+	f.waiting = nil
 	if s.owners[o] == f {
 		delete(s.owners, o)
 	}
@@ -134,11 +163,20 @@ func (s *FollowFeed) broadcast(f *ownerFeed, fr Frame) {
 // hold mu.
 func (s *FollowFeed) send(f *ownerFeed, fr Frame) {
 	for ch := range f.clients {
-		select {
-		case ch <- fr:
-		default:
-			s.drop(f.owner, f, ch)
-		}
+		s.sendOne(f, ch, fr)
+	}
+}
+
+// sendOne delivers fr to ch without blocking, dropping ch if full. Callers
+// hold mu.
+func (s *FollowFeed) sendOne(f *ownerFeed, ch chan Frame, fr Frame) {
+	if !f.clients[ch] {
+		return
+	}
+	select {
+	case ch <- fr:
+	default:
+		s.drop(f.owner, f, ch)
 	}
 }
 

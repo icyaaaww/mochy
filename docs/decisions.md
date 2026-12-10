@@ -506,3 +506,12 @@
 - **没选什么**：在协议层返回 tar 归档（复用 `Trees.Archive` 需要流式 tar 编码、大文件会阻塞共享 WS 队列且难以在路径清单层面与 Walk 哈希去重配合）；把单个 `fs.get` 响应上限抬到多兆字节（会在慢链路上卡住同连接的 `httprelay` 与交互命令）；把大文件也塞进批量接口。
 - **为什么**：`cloud_push` 推送大量源码或配置小文件到云空间时，逐文件 `fs.read` 即使并发也会产生数百次 WAN 往返与 JSON+base64 双重编码开销；通过无状态 `1 MiB` 封顶的 `fs.get` 与窄 L0 接缝 `BatchReader`，既把数百个小文件压成极少数往返、又保住共享连接的 `httprelay` 延迟和大文件并发读吞吐，同时对 `< 1.3` 客户端完全向后兼容。
 - **何时重新考虑**：若实测发现中等大小文件（256–512 KiB）因串行 `ReadFiles` 出现吞吐瓶颈，可将合批阈值降到 `256 KiB` 或将 `ReadFiles` 纳入批次 `errgroup` 与大文件 `readLocal` 并行，或在遇到 `ErrVersionConflict`（文件在 Walk 后涨过 `1 MiB`）时自动退回单文件 `readLocal`。
+
+## 活动列表改用锚定窗口树级键集分页与 `seen` 单态 `FollowFeed`（取代 D-act-24）
+
+- **选了什么**：
+  1. **树级键集分页与单树读取（`activity/data/view.go`、`activity/app/list.go`、`activity/httpapi/httpapi.go`）**：以 `(any_branch_pinned DESC, max_last_activity_at DESC, tree_id DESC)` 作为唯一树排序键（复用 `sessions.go` 相同的归一化 UTC 时间戳 SQL 表达式，保证 SQLite 与 PG 排序和比较一致），在单个 `db.Read` 快照里用 `GROUP BY tree` + `(pinned, ts, tree) < (?, ?, ?)` + `LIMIT limit+1` 查出当页树 ID 与不透明 URL-safe `next_cursor`，再取回这些树的完整列出分支；零新表、零新列、零迁移、零锁。`GET /activity/list` 保留无参整份列表以兼容旧客户端和单版本回滚，新增 `?limit=&after=`（设定默认 50、封顶 200）和 `?tree=<id>` 单树查询。`Search` 同步改为按列表顺序 `pinned DESC, last_activity_at DESC, branch ASC`（对齐 `domain.Order`）排序并补充匹配 `body` JSON 内的 `line_title`。
+  2. **`FollowFeed` 状态机与 `POST /activity/stream`（`activity/app/follow*.go`、`activity/sse/sse.go`）**：每个 Owner 保持一条单 reader goroutine，内部只维护整账户的 `seen map[TreeID]Seq`（与客户端窗口大小 K 无关）与客户端集合，移除内存 `latest` 整表缓存、`put` 以及“只在列表快照里存在才发送”的过滤条件。启动时先 `Subscribe` 再用 `Stamps()` 填充 `seen`（冷启动不再跑整库 `All()`）；客户端加入在 reader goroutine 内读顶部 `limit` 页并把共享快照严格排在后续 `trees` 增量之前发给该客户端及 `pref-changed "*"`；`known[tree] == version` 的未变更省略（输出 `{version, unchanged: true}` 并省略 `branches`）留在 `activity/sse` 编码首帧 `EventSnapshot` 时经 `app.SnapshotView` 完成，不侵入 `domain` 和 `FollowFeed`；`Changed` 与 `Resync`（`Stamps` → `Diff` → 仅读 `Trees(changed)`）按 `version > seen[t]` 广播全量增量及 `Deleted(seen[t]+1)`。`POST /activity/stream` 与原有 `GET /activity/stream` 同走 `stream` 路由组（无 REST 超时）。
+- **没选什么**：继续在冷启动和重连时全量拉取账户所有会话（大账户首次加载与弱网重连带宽、解析延迟随历史线性膨胀）；为分页另建排序物化表或触发器（多一套写入维护和迁移成本）；在 `FollowFeed` 里按客户端 K 分桶缓存快照（多设备不同 K 会迅速把内存和失效逻辑搞复杂）；废弃 `GET /activity/stream` 或无参 `GET /activity/list`（会破坏滚动发布和 N-1 回滚兼容）。
+- **为什么**：大账户会话增长到数千棵树时，整表快照既拖慢首屏也让每次重连重复传输未变数据；锚定窗口把首帧与重连压成常数页大小 + 版本省略，后台单 reader 仍以整账户 `seen` 驱动全部设备的实时增量，概念更少且 SQLite 与 PG 共用同一套可移植 SQL。
+- **何时重新考虑**：若单个账户列出树达到数万级导致 `GROUP BY tree` 全表扫描成为瓶颈，再为 `(owner, listed, tree)` 评估专用的树级聚合索引或物化列。

@@ -8,20 +8,25 @@ import type { ActivityFeedState } from '@/features/chat/composables/useConversat
 import { useVirtualizer } from '@tanstack/vue-virtual'
 import type { Conversation } from '@/features/chat'
 import type { ConversationActivity } from '@/shared/types'
+import { useSidebarLoadMore } from '@/features/chat/composables/useSidebarLoadMore'
+import { useSidebarSearch } from '@/features/chat/composables/useSidebarSearch'
 import ConversationSidebarItem from './ConversationSidebarItem.vue'
 import LineToggleChip from './LineToggleChip.vue'
 import {
-  branchStaysVisible,
+  buildSidebarListItems,
+  buildSidebarRows,
   collapsedConversationSidebarWidth,
-  conversationLines,
+  compareConversationOrder,
+  computePinnedGroups,
   conversationRowGapRem,
   conversationRowHeightRem,
   conversationTimeClass,
   nestedConversationRowHeightRem,
   subagentStarter,
   formatTime,
+  type SidebarListItem,
+  type SidebarRowPlace,
 } from './conversationListDisplay'
-import { conversationTitle } from '@/features/chat/utils/conversationPreview'
 import SwipeConversationRow from './SwipeConversationRow.vue'
 import { isEphemeralConversationId } from '@/shared/utils/conversationId'
 import { springValue, type SpringValue } from '@/shared/motion/springValue'
@@ -81,86 +86,50 @@ const openRowId = ref<string | null>(null)
 watch([searchQuery, hideSubagents, () => props.collapsed, conversationListCompact], () => {
   openRowId.value = null
 })
-// Demo rows last, then pinned, then newest first.
-const listOrder = (a: Conversation, b: Conversation, aTime: number, bTime: number) =>
-  Number(isEphemeralConversationId(a.id)) - Number(isEphemeralConversationId(b.id)) ||
-  Number(!!b.pinned) - Number(!!a.pinned) ||
-  bTime - aTime
 // The open conversation stays listed even when sub-agent conversations are hidden.
 const sortedConversations = computed(() =>
   props.conversations
     .filter((c) => !hideSubagents.value || !c.origin || c.id === props.activeId)
-    .sort((a, b) => listOrder(a, b, a.updatedAt, b.updatedAt))
+    .sort((a, b) => compareConversationOrder(a, b, a.updatedAt, b.updatedAt))
 )
 
 const starter = (c: Conversation) =>
   c.origin ? subagentStarter(c, props.conversations) : undefined
 
-const filteredConversations = computed(() => {
-  if (!searchQuery.value) return sortedConversations.value
-  const query = searchQuery.value.toLowerCase()
-  return sortedConversations.value.filter(
-    (c) =>
-      conversationTitle(c).toLowerCase().includes(query) ||
-      c.lastMessage?.content.toLowerCase().includes(query)
-  )
+const search = useSidebarSearch({
+  query: searchQuery,
+  collapsed: () => props.collapsed,
+  hideSubagents,
+  activeId: () => props.activeId,
+  feedState: () => props.feedState,
 })
-
-// A search lists every match on its own; otherwise each line of work is one row
-// with its branches under it, folded to the ones running, unread or open.
-const searching = computed(() => !props.collapsed && !!searchQuery.value)
+const searching = search.searching
+const activeActivities = computed(() =>
+  searching.value ? { ...search.resultActivities.value, ...props.activities } : props.activities
+)
+const selectConversationRow = (id: string) => {
+  if (searching.value) search.selectResult(id)
+  emit('select', id)
+}
 const expandedLines = ref(new Set<string>())
 const toggleLine = (key: string) => {
   const next = new Set(expandedLines.value)
   if (!next.delete(key)) next.add(key)
   expandedLines.value = next
 }
-type RowPlace = {
-  nested: boolean
-  // Behind a pinned run: the row is pinned or listed under a pinned row.
-  underPin: boolean
-  time: number
-  line?: { key: string; count: number; expanded: boolean }
-}
-const linedRows = computed(() => {
-  const rows: Conversation[] = []
-  const places = new Map<string, RowPlace>()
-  if (searching.value) {
-    for (const c of filteredConversations.value) {
-      rows.push(c)
-      places.set(c.id, { nested: false, underPin: !!c.pinned, time: c.updatedAt })
-    }
-    return { rows, places }
-  }
-  // A line ranks by its row and its newest activity: a pinned line by a branch too.
-  const lines = conversationLines(sortedConversations.value).sort((a, b) =>
-    listOrder(a.head, b.head, a.updatedAt, b.updatedAt)
-  )
-  for (const line of lines) {
-    const expanded = expandedLines.value.has(line.key)
-    const count = line.branches.length
-    rows.push(line.head)
-    places.set(line.head.id, {
-      nested: false,
-      underPin: !!line.head.pinned,
-      time: line.updatedAt,
-      ...(count ? { line: { key: line.key, count, expanded } } : {}),
-    })
-    for (const branch of line.branches) {
-      if (!expanded && !branchStaysVisible(branch, props.activities[branch.id], props.activeId))
-        continue
-      rows.push(branch)
-      places.set(branch.id, {
-        nested: !props.collapsed,
-        underPin: !!line.head.pinned,
-        time: branch.updatedAt,
-      })
-    }
-  }
-  return { rows, places }
-})
+const linedRows = computed(() =>
+  buildSidebarRows({
+    searching: searching.value,
+    searchResults: search.results.value,
+    sortedConversations: sortedConversations.value,
+    activities: props.activities,
+    activeId: props.activeId,
+    collapsed: props.collapsed,
+    expandedLines: expandedLines.value,
+  })
+)
 const visibleConversations = computed(() => linedRows.value.rows)
-const placeOf = (c: Conversation): RowPlace =>
+const placeOf = (c: Conversation): SidebarRowPlace =>
   linedRows.value.places.get(c.id) ?? { nested: false, underPin: !!c.pinned, time: c.updatedAt }
 // Keep a deleted row in its original slot until its exit finishes.
 const leavingRows = ref<{ conversation: Conversation; index: number }[]>([])
@@ -175,43 +144,7 @@ const leavingIds = computed(
   () => new Set(leavingRows.value.map(({ conversation }) => conversation.id))
 )
 
-// Day groups below the pinned run. The leading recent run (today and yesterday) needs no
-// heading: its times already say it, and a rule only divides it from what comes after.
-const DAY = 86_400_000
-const dayGroup = (timestamp: number) => {
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  const start = today.getTime()
-  if (timestamp >= start - DAY) return null
-  if (timestamp >= start - ((today.getDay() + 6) % 7) * DAY) return '本周'
-  const date = new Date(timestamp)
-  if (date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth())
-    return '本月'
-  return '更早'
-}
-type ListItem =
-  | { kind: 'row'; key: string; conversation: Conversation; place: RowPlace }
-  | { kind: 'rule'; key: string; label: string }
-const listItems = computed(() => {
-  const items: ListItem[] = []
-  // One rule per label, so a leaving row kept out of time order cannot duplicate a key.
-  const shown = new Set<string>()
-  for (const conversation of displayedConversations.value) {
-    const place = placeOf(conversation)
-    // Demo rows sort last regardless of time, so they stay in the run before them;
-    // a nested row stays in its line's run.
-    const ruled = !place.underPin && !place.nested && !isEphemeralConversationId(conversation.id)
-    const label = ruled ? dayGroup(place.time) : null
-    if (label && !shown.has(label)) {
-      shown.add(label)
-      items.push({ kind: 'rule', key: `rule:${label}`, label })
-    }
-    // A nested row has its own stride, so its size is cached under its own key.
-    const key = place.nested ? `nested:${conversation.id}` : conversation.id
-    items.push({ kind: 'row', key, conversation, place })
-  }
-  return items
-})
+const listItems = computed(() => buildSidebarListItems(displayedConversations.value, placeOf))
 const pendingPinIds = ref(new Set<string>())
 const pinAnimationIds = ref(new Set<string>())
 const pinTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -283,12 +216,14 @@ onBeforeUnmount(() => {
 })
 
 watch(
-  () =>
-    visibleConversations.value.map((conversation) => ({
+  () => ({
+    searching: searching.value,
+    items: visibleConversations.value.map((conversation) => ({
       conversation,
       pinned: !!conversation.pinned,
     })),
-  async (next, previous) => {
+  }),
+  async ({ searching: isSearching, items: next }, { searching: wasSearching, items: previous }) => {
     const pinnedIds = new Set(
       next.filter(({ pinned }) => pinned).map(({ conversation }) => conversation.id)
     )
@@ -311,6 +246,9 @@ watch(
       // Reserve the icon's space, but reveal it only once this row settles.
       pendingPinIds.value.add(id)
     }
+    // Search results come from the server and may live outside `props.conversations`:
+    // never treat search transitions as row deletions.
+    if (isSearching || wasSearching) return
     // Only rows removed from the data leave animated: not filtered ones, nor a spent draft's.
     const listed = new Set(props.conversations.map(({ id }) => id))
     const removed = previous.flatMap(({ conversation }, index) =>
@@ -411,7 +349,7 @@ const rowSize = computed(() => rem * conversationRowHeightRem(conversationListCo
 // The prototype rule: 12px above the 16px label, 4px below it.
 const RULE_SIZE = 32
 const nestedRowSize = rem * nestedConversationRowHeightRem
-const itemSize = (item: ListItem | undefined) =>
+const itemSize = (item: SidebarListItem | undefined) =>
   item?.kind === 'rule' ? RULE_SIZE : item?.place.nested ? nestedRowSize : rowSize.value
 const virtualizer = useVirtualizer(
   computed(() => ({
@@ -432,6 +370,15 @@ const virtualItems = computed(() =>
 // Sizes are cached per key, so a row-height change must invalidate them.
 watch(rowSize, () => virtualizer.value.measure())
 watch([searchQuery, hideSubagents], () => virtualizer.value.scrollToOffset(0))
+const { loadingMoreSessions, onListScroll } = useSidebarLoadMore({
+  listElement,
+  collapsed: () => props.collapsed,
+  searching,
+  itemCount: () => listItems.value.length,
+  conversationCount: () => props.conversations.length,
+  totalSize: () => virtualizer.value.getTotalSize(),
+  lastVisibleIndex: () => virtualItems.value.at(-1)?.index ?? -1,
+})
 // Start the expand stagger at the top visible row. Snapshot it on toggle so scrolling
 // doesn't change every mounted row's prop and re-render it.
 const staggerStart = ref(0)
@@ -444,23 +391,7 @@ watch(
 
 // Rows are absolutely positioned, so each run of consecutive pinned rows gets one
 // background box spanning the run (gaps included) behind the rows, mounted or not.
-const pinnedGroups = computed(() => {
-  const groups: { top: number; height: number; key: string }[] = []
-  let offset = 0
-  let run: { top: number; height: number; key: string } | null = null
-  for (const item of listItems.value) {
-    const size = itemSize(item)
-    if (item.kind === 'row' && item.place.underPin) {
-      if (!run) {
-        run = { top: offset, height: 0, key: item.key }
-        groups.push(run)
-      }
-      run.height = offset + size - run.top
-    } else run = null
-    offset += size + rowGap
-  }
-  return groups
-})
+const pinnedGroups = computed(() => computePinnedGroups(listItems.value, itemSize, rowGap))
 // A plate's top and height glide with the rows a reorder moves in or out of it (the
 // same spring, started on the same frame). At rest it follows pinnedGroups.
 type Plate = { top: number; height: number }
@@ -621,10 +552,12 @@ onBeforeUnmount(() => pinnedTimeObserver?.disconnect())
     <!-- List -->
     <div
       ref="listElement"
+      data-testid="sidebar-scroll-list"
       :class="[
         'sidebar-list-motion sidebar-list-bare flex-1 overflow-y-auto pb-[calc(env(safe-area-inset-bottom)+var(--mobile-nav-clearance))] md:pb-2',
         collapsed ? 'px-0.5' : 'px-2 md:px-0',
       ]"
+      @scroll.passive="onListScroll"
     >
       <div class="relative" :style="{ height: `${virtualizer.getTotalSize()}px` }">
         <div
@@ -661,7 +594,7 @@ onBeforeUnmount(() => pinnedTimeObserver?.disconnect())
             :open="openRowId === item.conversation.id"
             :pinned="!!item.conversation.pinned"
             :compact="conversationListCompact || item.place.nested"
-            :unread="!!activities[item.conversation.id]?.has_unread"
+            :unread="!!activeActivities[item.conversation.id]?.has_unread"
             :disabled="
               collapsed ||
               isEphemeralConversationId(item.conversation.id) ||
@@ -669,16 +602,20 @@ onBeforeUnmount(() => pinnedTimeObserver?.disconnect())
             "
             :busy="!!actionPendingId"
             @update:open="(open: boolean) => (openRowId = open ? item.conversation.id : null)"
-            @select="emit('select', item.conversation.id)"
+            @select="selectConversationRow(item.conversation.id)"
             @pin="emit('pin', item.conversation.id, !item.conversation.pinned)"
             @read="
-              emit('read', item.conversation.id, !!activities[item.conversation.id]?.has_unread)
+              emit(
+                'read',
+                item.conversation.id,
+                !!activeActivities[item.conversation.id]?.has_unread
+              )
             "
             @delete="emit('delete', item.conversation.id)"
           >
             <ConversationSidebarItem
               :conversation="item.conversation"
-              :activity="activities[item.conversation.id]"
+              :activity="activeActivities[item.conversation.id]"
               :active="activeId === item.conversation.id"
               :collapsed="collapsed"
               :compact="conversationListCompact"
@@ -718,7 +655,37 @@ onBeforeUnmount(() => pinnedTimeObserver?.disconnect())
       </div>
 
       <div
-        v-if="!collapsed && filteredConversations.length === 0"
+        v-if="!collapsed && !searching && loadingMoreSessions"
+        data-testid="sidebar-load-more"
+        class="flex items-center justify-center py-3 text-ink-3"
+        role="status"
+        aria-live="polite"
+      >
+        <Loader2 class="sidebar-feed-spinner" aria-hidden="true" />
+        <span class="sr-only">正在加载更多对话</span>
+      </div>
+
+      <div
+        v-if="!collapsed && searching && search.loading.value && search.results.value.length === 0"
+        data-testid="sidebar-search-loading"
+        class="flex items-center justify-center p-4 text-ink-3 text-xs gap-1.5"
+        role="status"
+      >
+        <Loader2 class="sidebar-feed-spinner" aria-hidden="true" />
+        <span>正在搜索</span>
+      </div>
+      <div
+        v-else-if="!collapsed && searching && search.error.value"
+        data-testid="sidebar-search-error"
+        class="p-4 text-center text-ink-3 text-xs"
+        role="status"
+      >
+        {{
+          search.error.value === 'offline' ? '当前未连接，无法搜索历史对话' : '搜索失败，请稍后重试'
+        }}
+      </div>
+      <div
+        v-else-if="!collapsed && displayedConversations.length === 0"
         class="p-4 text-center text-ink-3 text-xs"
       >
         没有找到对话

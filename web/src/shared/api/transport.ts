@@ -42,5 +42,52 @@ export function decorateTransport(decorator: TransportDecorator): () => void {
   }
 }
 
-export const transportFetch: typeof fetch = (input, init) => current().fetch(input, init)
-export const transportAdapter: AxiosAdapter = (config) => current().adapter(config)
+// Idle-timeout reset callbacks keyed by the request's inner AbortSignal.
+const progressListeners = new WeakMap<AbortSignal, () => void>()
+
+/** Register an idle-timeout reset callback for a request's inner AbortSignal. */
+export function registerRequestProgress(signal: AbortSignal, touch: () => void): () => void {
+  progressListeners.set(signal, touch)
+  return () => {
+    if (progressListeners.get(signal) === touch) {
+      progressListeners.delete(signal)
+    }
+  }
+}
+
+/** Reset the idle timeout associated with `signal`, if any. */
+export function touchRequestProgress(signal?: AbortSignal | null): void {
+  if (!signal) return
+  progressListeners.get(signal)?.()
+}
+
+export const transportFetch: typeof fetch = async (input, init) => {
+  const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+  const response = await current().fetch(input, init)
+  touchRequestProgress(signal)
+  return response
+}
+
+export const transportAdapter: AxiosAdapter = (config) => {
+  const signal = config.signal as AbortSignal | undefined
+  if (!signal || !progressListeners.has(signal)) {
+    return current().adapter(config)
+  }
+  const onDownloadProgress = config.onDownloadProgress
+  const onUploadProgress = config.onUploadProgress
+  return current().adapter({
+    ...config,
+    onDownloadProgress: (progressEvent) => {
+      touchRequestProgress(signal)
+      onDownloadProgress?.(progressEvent)
+    },
+    ...(onUploadProgress
+      ? {
+          onUploadProgress: (progressEvent) => {
+            touchRequestProgress(signal)
+            onUploadProgress(progressEvent)
+          },
+        }
+      : {}),
+  })
+}

@@ -367,6 +367,20 @@ func TestFakeActivityStoresAnswerAsTheSQLStoreDo(t *testing.T) {
 					if itemsShow(fits) != itemsShow(sits) {
 						t.Fatalf("seed %d op %d search:\nfake: %s\nsql:  %s", seed, i, itemsShow(fits), itemsShow(sits))
 					}
+					var fcur, scur *domain.TreeCursor
+					for {
+						fp, fperr := view.Page(t.Context(), "alice", fcur, 2)
+						sp, sperr := st.Page(t.Context(), "alice", scur, 2)
+						if (fperr == nil) != (sperr == nil) || snapshotShow(fp) != snapshotShow(sp) || app.EncodeCursor(fp.NextCursor) != app.EncodeCursor(sp.NextCursor) {
+							t.Fatalf("seed %d op %d page:\nfake: %s next=%q (%v)\nsql:  %s next=%q (%v)",
+								seed, i, snapshotShow(fp), app.EncodeCursor(fp.NextCursor), fperr,
+								snapshotShow(sp), app.EncodeCursor(sp.NextCursor), sperr)
+						}
+						if fp.NextCursor == nil {
+							break
+						}
+						fcur, scur = fp.NextCursor, sp.NextCursor
+					}
 				}
 			}
 		}

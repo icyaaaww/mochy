@@ -101,15 +101,15 @@ func TestFollowFeedSharesOneReader(t *testing.T) {
 				t.Fatalf("trees %+v", ts)
 			}
 		}
-		if n := [3]int{s.count("subscribe"), s.count("all"), s.count("trees")}; n != [3]int{1, 1, 1} {
-			t.Fatalf("subscribe, all, trees = %v; want one each", n)
+		if n := [3]int{s.count("subscribe"), s.count("stamps"), s.count("trees")}; n != [3]int{1, 1, 1} {
+			t.Fatalf("subscribe, stamps, trees = %v; want one each", n)
 		}
 		late := ff.Watch(ctx, alice)
 		if snap := greeted(t, late); len(snap.Trees) != 50 || snap.Trees[7].Items[0].Title != "x" {
 			t.Fatalf("late client snapshot %+v", snap.Trees[7])
 		}
-		if s.count("all") != 1 {
-			t.Fatal("a late client read the store")
+		if s.count("subscribe") != 1 || s.count("stamps") != 1 {
+			t.Fatalf("late client restarted feed: subscribe=%d stamps=%d", s.count("subscribe"), s.count("stamps"))
 		}
 	})
 }

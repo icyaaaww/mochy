@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick, reactive } from 'vue'
 import ChatSidebar from './ChatSidebar.vue'
 import ModelAvatar from './ModelAvatar.vue'
@@ -9,11 +9,32 @@ import { conversationRowGapRem, conversationRowHeightRem } from './conversationL
 import type { Conversation } from '@/features/chat'
 import type { BranchActivity, ConversationActivity } from '@/shared/types'
 import { useChatStore } from '@/features/chat/stores/chatStore'
+import { chatPaginationKey } from '@/features/chat/composables/chatPaginationContext'
+import { searchActivity } from '@/features/chat/api/activityApi'
+
+vi.mock('@/features/chat/api/activityApi', () => ({
+  searchActivity: vi.fn(async () => []),
+}))
+
+const makeSearchBranch = (id: string, extra: Partial<BranchActivity> = {}): BranchActivity => ({
+  session_id: id,
+  tree_id: `tree_${id}`,
+  title: `Title ${id}`,
+  last_message: `preview ${id}`,
+  pinned: false,
+  updated_at: '2026-10-11T00:00:01Z',
+  running: false,
+  has_unread: false,
+  unread_runs: [],
+  ...extra,
+})
 
 // jsdom has no layout: the virtualizer reads the scroller's viewport via offsetHeight and
 // scrolls via element.scrollTo, so fake both for a deterministic window.
 let viewport = 680
 beforeEach(() => {
+  vi.mocked(searchActivity).mockReset()
+  vi.mocked(searchActivity).mockResolvedValue([])
   viewport = 680
   Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
     configurable: true,
@@ -27,6 +48,7 @@ beforeEach(() => {
   } as HTMLElement['scrollTo']
 })
 afterEach(() => {
+  vi.useRealTimers()
   delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight
   delete (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo
   delete (HTMLElement.prototype as { animate?: unknown }).animate
@@ -127,7 +149,15 @@ describe('ChatSidebar row updates', () => {
     expect(row.find('[aria-label="未读"]').exists()).toBe(true)
     await row.trigger('click')
     expect(wrapper.emitted('select')).toEqual([['c-5']])
+    vi.useFakeTimers()
+    vi.mocked(searchActivity).mockResolvedValueOnce([
+      makeSearchBranch('c-5', { title: 'Updated history', last_message: 'Fresh preview' }),
+    ])
     await wrapper.get('input').setValue('updated')
+    await vi.advanceTimersByTimeAsync(200)
+    await flushPromises()
+    vi.useRealTimers()
+    expect(searchActivity).toHaveBeenCalledWith('updated', 100, expect.any(AbortSignal))
     expect(
       wrapper.findAll('[role="button"]').filter((button) => button.text().includes('Fresh preview'))
     ).toHaveLength(1)
@@ -221,15 +251,28 @@ describe('ChatSidebar windowed list', () => {
     expect(w.emitted('select')).toEqual([['c3']])
   })
 
-  it('search matches rows outside the window, resets scroll, and shows the empty state', async () => {
+  it('search queries the server, resets scroll, and shows the empty state', async () => {
+    vi.useFakeTimers()
     const w = await mountSidebar()
     await scrollTo(w, 100 * ROW)
+    vi.mocked(searchActivity).mockResolvedValueOnce([
+      makeSearchBranch('c321', {
+        title: 'Conversation 321',
+        last_message: 'needle in the haystack',
+      }),
+    ])
     await w.get('input').setValue('needle')
-    await nextTick()
+    await vi.advanceTimersByTimeAsync(200)
+    await flushPromises()
+    expect(searchActivity).toHaveBeenLastCalledWith('needle', 100, expect.any(AbortSignal))
     expect(ids(w)).toEqual(['c321'])
     expect((scroller(w).element as HTMLElement).scrollTop).toBe(0)
     expect(w.text()).not.toContain('没有找到对话')
+    vi.mocked(searchActivity).mockResolvedValueOnce([])
     await w.get('input').setValue('zzz-no-match')
+    await vi.advanceTimersByTimeAsync(200)
+    await flushPromises()
+    vi.useRealTimers()
     expect(rows(w)).toHaveLength(0)
     expect(w.text()).toContain('没有找到对话')
   })
@@ -348,7 +391,7 @@ describe('ChatSidebar windowed list', () => {
   })
 
   it('heads each day group below the pinned run with a rule that takes its own stride', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.useFakeTimers()
     // Saturday: the week began Monday 10-05.
     vi.setSystemTime(new Date(2026, 9, 10, 12))
     const at = (day: number, hour = 9) => new Date(2026, 9, day, hour).getTime()
@@ -393,11 +436,25 @@ describe('ChatSidebar windowed list', () => {
     expect(groups).toHaveLength(1)
     expect(groups[0]!.attributes('style')).toContain(`height: ${ROW - GAP}px`)
     // Groups follow the filtered list: a lone older match still gets its heading.
+    vi.mocked(searchActivity).mockResolvedValueOnce([
+      makeSearchBranch('pinned-old', {
+        title: 'pinned-old',
+        pinned: true,
+        updated_at: new Date(at(1)).toISOString(),
+      }),
+      makeSearchBranch('old', {
+        title: 'old',
+        pinned: false,
+        updated_at: new Date(2026, 8, 20).toISOString(),
+      }),
+    ])
     await w.get('input').setValue('old')
+    await vi.advanceTimersByTimeAsync(200)
+    await flushPromises()
+    expect(searchActivity).toHaveBeenLastCalledWith('old', 100, expect.any(AbortSignal))
     expect(ids(w)).toEqual(['pinned-old', 'old'])
     expect(labels()).toEqual(['更早'])
     expect(offsetOf(w, 'old')).toBe(ROW + RULE)
-    vi.useRealTimers()
   })
 
   it('emits pin and delete from a swiped-open row', async () => {
@@ -652,9 +709,16 @@ describe('ChatSidebar lines of work', () => {
   })
 
   it('lists every match on its own while searching', async () => {
+    vi.useFakeTimers()
     const w = await mountList(line())
+    vi.mocked(searchActivity).mockResolvedValueOnce([
+      makeSearchBranch('btw1', { tree_id: 't1', group: '0', last_message: 'preview btw1' }),
+      makeSearchBranch('btw2', { tree_id: 't1', group: '0', last_message: 'preview btw2' }),
+    ])
     await w.get('input').setValue('preview btw')
-    await nextTick()
+    await vi.advanceTimersByTimeAsync(200)
+    await flushPromises()
+    vi.useRealTimers()
     expect(ids(w)).toEqual(['btw1', 'btw2'])
     expect(toggle(w).exists()).toBe(false)
     expect(
@@ -805,6 +869,162 @@ describe('ChatSidebar run state from the store', () => {
     expect(store.conversations.some((c) => c.id === 'b')).toBe(true)
     expect(store.isConversationRunning('b')).toBe(false)
     expect(running()).toBe(false)
+    w.unmount()
+  })
+})
+
+describe('ChatSidebar server search and bottom pagination', () => {
+  afterEach(() => {
+    usePreferenceStore().setHideSubagentConversations(false)
+    const store = useChatStore()
+    store.hasMoreActivities = false
+    store.isLoadingMoreActivities = false
+  })
+
+  it('respects hideSubagents in search results and records branch tree mapping on select', async () => {
+    vi.useFakeTimers()
+    usePreferenceStore().setHideSubagentConversations(true)
+    const store = useChatStore()
+    vi.mocked(searchActivity).mockResolvedValueOnce([
+      makeSearchBranch('user_match', { tree_id: 'tree_remote', title: 'Matched chat' }),
+      makeSearchBranch('sub_match', {
+        tree_id: 'tree_sub',
+        title: 'Subagent task',
+        origin: { kind: 'agent', parent_tree_id: 'tree_remote', parent_session_id: 'user_match' },
+      }),
+    ])
+    const w = mount(ChatSidebar, {
+      props: { conversations: [], activities: {}, activeId: null },
+      global: { stubs: { ModelAvatar: true } },
+      attachTo: document.body,
+    })
+    await nextTick()
+    await w.get('input').setValue('matched')
+    await vi.advanceTimersByTimeAsync(200)
+    await flushPromises()
+
+    const visibleIds = w
+      .findAll('[data-conversation-id]')
+      .map((el) => el.attributes('data-conversation-id'))
+    expect(visibleIds).toEqual(['user_match'])
+
+    await w.get('[data-conversation-id="user_match"] [role="button"]').trigger('click')
+    expect(store.treeIdOf('user_match')).toBe('tree_remote')
+    expect(w.emitted('select')).toEqual([['user_match']])
+    w.unmount()
+  })
+
+  it('shows a clean offline search error when the feed is offline', async () => {
+    vi.useFakeTimers()
+    vi.mocked(searchActivity).mockRejectedValueOnce(new Error('network down'))
+    const w = mount(ChatSidebar, {
+      props: { conversations: [], activities: {}, activeId: null, feedState: 'offline' },
+      global: { stubs: { ModelAvatar: true } },
+      attachTo: document.body,
+    })
+    await w.get('input').setValue('hello')
+    await vi.advanceTimersByTimeAsync(200)
+    await flushPromises()
+
+    expect(w.get('[data-testid="sidebar-search-error"]').text()).toContain('当前未连接')
+    w.unmount()
+  })
+
+  it('does not trigger delete-exit animations when changing or clearing out-of-window search results', async () => {
+    vi.useFakeTimers()
+    const animate = vi.fn(() => ({ cancel: vi.fn(), onfinish: null }))
+    HTMLElement.prototype.animate = animate as unknown as HTMLElement['animate']
+    vi.mocked(searchActivity).mockResolvedValueOnce([
+      makeSearchBranch('out_of_window', { tree_id: 'tree_far', title: 'Archived match' }),
+    ])
+    const w = mount(ChatSidebar, {
+      props: { conversations: makeConversations(2), activities: {}, activeId: null },
+      global: { stubs: { ModelAvatar: true } },
+      attachTo: document.body,
+    })
+    await nextTick()
+    await w.get('input').setValue('archived')
+    await vi.advanceTimersByTimeAsync(200)
+    await flushPromises()
+    expect(w.find('[data-conversation-id="out_of_window"]').exists()).toBe(true)
+
+    await w.get('input').setValue('')
+    await nextTick()
+    expect(animate).not.toHaveBeenCalled()
+    expect(w.find('[data-conversation-id="out_of_window"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('triggers loadMoreSessions near the bottom and shows loading indicator while loadingMore is true', async () => {
+    const store = useChatStore()
+    store.hasMoreActivities = true
+    store.isLoadingMoreActivities = false
+    const loadMoreSessions = vi.fn(async () => {})
+    const w = mount(ChatSidebar, {
+      props: {
+        conversations: makeConversations(50),
+        activities: {},
+        activeId: null,
+      },
+      global: {
+        stubs: { ModelAvatar: true },
+        provide: {
+          [chatPaginationKey as symbol]: {
+            loadMoreSessions,
+            loadOlderMessages: vi.fn(async () => false),
+          },
+        },
+      },
+      attachTo: document.body,
+    })
+    await nextTick()
+    const list = w.get('[data-testid="sidebar-scroll-list"]')
+    ;(list.element as HTMLElement).scrollTop = 50 * ROW - 680
+    await list.trigger('scroll')
+    expect(loadMoreSessions).toHaveBeenCalledTimes(1)
+
+    store.isLoadingMoreActivities = true
+    await nextTick()
+    expect(w.find('[data-testid="sidebar-load-more"]').exists()).toBe(true)
+    await list.trigger('scroll')
+    expect(loadMoreSessions).toHaveBeenCalledTimes(1)
+    store.hasMoreActivities = false
+    store.isLoadingMoreActivities = false
+    w.unmount()
+  })
+
+  it('automatically triggers loadMoreSessions when hideSubagents leaves viewport underfilled', async () => {
+    usePreferenceStore().setHideSubagentConversations(true)
+    const store = useChatStore()
+    store.hasMoreActivities = true
+    store.isLoadingMoreActivities = false
+    const loadMoreSessions = vi.fn(async () => {})
+    const conversations: Conversation[] = [
+      ...makeConversations(2),
+      ...Array.from({ length: 48 }, (_, i) => ({
+        id: `sub_${i}`,
+        title: `Subagent ${i}`,
+        updatedAt: Date.now() - (i + 3) * 60_000,
+        unreadCount: 0,
+        origin: { kind: 'agent', parent_tree_id: 't_p', parent_session_id: 'c0' },
+      })),
+    ]
+    const w = mount(ChatSidebar, {
+      props: { conversations, activities: {}, activeId: null },
+      global: {
+        stubs: { ModelAvatar: true },
+        provide: {
+          [chatPaginationKey as symbol]: {
+            loadMoreSessions,
+            loadOlderMessages: vi.fn(async () => false),
+          },
+        },
+      },
+      attachTo: document.body,
+    })
+    await nextTick()
+    await nextTick()
+    expect(loadMoreSessions).toHaveBeenCalledTimes(1)
     w.unmount()
   })
 })

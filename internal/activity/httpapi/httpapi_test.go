@@ -115,3 +115,99 @@ func TestListAfterMarks(t *testing.T) {
 		t.Fatalf("empty search %d", w.Code)
 	}
 }
+
+func TestListPaginatedAndSingleTree(t *testing.T) {
+	m := newMem()
+	for _, seed := range []struct {
+		tree   kernel.TreeID
+		branch kernel.BranchID
+		at     time.Time
+		pinned bool
+	}{
+		{"t1", "b1", t0.Add(1 * time.Second), false},
+		{"t2", "b2", t0.Add(2 * time.Second), false},
+		{"t3", "b3", t0.Add(3 * time.Second), false},
+		{"t4", "b4", t0.Add(1 * time.Second), true}, // pinned sorts first
+	} {
+		fs := []domain.Fact{
+			domain.BranchForked{Branch: seed.branch, Owner: "alice", Tree: seed.tree, Origin: domain.OriginUser, At: seed.at},
+			domain.MessageCommitted{Branch: seed.branch, Head: 1, At: seed.at, Nodes: []wire.CommittedNode{{No: 1, Role: "user", Visible: true, Preview: "hi"}}},
+		}
+		if seed.pinned {
+			fs = append(fs, domain.PinSet{Branch: seed.branch, Pinned: true})
+		}
+		m.project(fs...)
+	}
+	mux := http.NewServeMux()
+	httpapi.Register(mux, httpapi.UseCases{GetList: app.NewGetList(m), Search: app.NewSearch(m),
+		MarkRead: app.NewMarkRead(m, m.Bind), MarkUnread: app.NewMarkUnread(m, m.Bind), AckRuns: app.NewAckRuns(m, m.Bind)})
+
+	// Unpaged (no params): all 4 trees, no next_cursor.
+	wFull := serve(mux, "GET", "/activity/list", "", alice)
+	var full app.TreesJSON
+	if wFull.Code != 200 || json.Unmarshal(wFull.Body.Bytes(), &full) != nil || len(full.Trees) != 4 || full.NextCursor != "" {
+		t.Fatalf("full list = %d %s", wFull.Code, wFull.Body)
+	}
+
+	// Paginated with limit=2: page 1 has {t4, t3} + next_cursor; page 2 has {t2, t1} and no next_cursor.
+	w1 := serve(mux, "GET", "/activity/list?limit=2", "", alice)
+	var p1 app.TreesJSON
+	if w1.Code != 200 || json.Unmarshal(w1.Body.Bytes(), &p1) != nil {
+		t.Fatalf("page 1 = %d %s", w1.Code, w1.Body)
+	}
+	if len(p1.Trees) != 2 || p1.Trees["t4"].Version == 0 || p1.Trees["t3"].Version == 0 || p1.NextCursor == "" {
+		t.Fatalf("page 1 unexpected: %+v", p1)
+	}
+	w2 := serve(mux, "GET", "/activity/list?limit=2&after="+p1.NextCursor, "", alice)
+	var p2 app.TreesJSON
+	if w2.Code != 200 || json.Unmarshal(w2.Body.Bytes(), &p2) != nil {
+		t.Fatalf("page 2 = %d %s", w2.Code, w2.Body)
+	}
+	if len(p2.Trees) != 2 || p2.Trees["t2"].Version == 0 || p2.Trees["t1"].Version == 0 || p2.NextCursor != "" {
+		t.Fatalf("page 2 unexpected: %+v", p2)
+	}
+
+	// Limit above 200 is capped, and ?after= without limit defaults to 50.
+	if w := serve(mux, "GET", "/activity/list?limit=500", "", alice); w.Code != 200 {
+		t.Fatalf("capped limit = %d %s", w.Code, w.Body)
+	}
+	if w := serve(mux, "GET", "/activity/list?after="+p1.NextCursor, "", alice); w.Code != 200 {
+		t.Fatalf("after without limit = %d %s", w.Code, w.Body)
+	}
+
+	// Single-tree lookup (?tree=<id>): found, missing, and cross-owner.
+	wTree := serve(mux, "GET", "/activity/list?tree=t2", "", alice)
+	var single app.TreesJSON
+	if wTree.Code != 200 || json.Unmarshal(wTree.Body.Bytes(), &single) != nil || len(single.Trees) != 1 || single.Trees["t2"].Version == 0 {
+		t.Fatalf("single tree = %d %s", wTree.Code, wTree.Body)
+	}
+	for _, tc := range []struct {
+		name string
+		path string
+		who  *kernel.Principal
+	}{
+		{"missing tree", "/activity/list?tree=nope", alice},
+		{"other owner tree", "/activity/list?tree=t2", bob},
+	} {
+		w := serve(mux, "GET", tc.path, "", tc.who)
+		var out app.TreesJSON
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || len(out.Trees) != 0 {
+			t.Fatalf("%s = %d %s, want empty trees", tc.name, w.Code, w.Body)
+		}
+	}
+
+	// Malformed parameters return 400.
+	for _, bad := range []string{
+		"/activity/list?limit=0",
+		"/activity/list?limit=-5",
+		"/activity/list?limit=abc",
+		"/activity/list?after=not-a-valid-cursor",
+		"/activity/list?tree=",
+		"/activity/list?tree=t1&limit=10",
+		"/activity/list?tree=t1&after=" + p1.NextCursor,
+	} {
+		if w := serve(mux, "GET", bad, "", alice); w.Code != 400 {
+			t.Errorf("%s = %d %s, want 400", bad, w.Code, w.Body)
+		}
+	}
+}

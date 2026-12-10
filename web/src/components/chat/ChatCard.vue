@@ -61,6 +61,8 @@ import { useDraftHandoff, useQueuedHandoff } from './useQueuedHandoff'
 import RunActivity from './RunActivity.vue'
 import { useCompactionDividerState } from './compaction/useCompactionDividerState'
 import { useChatStore } from '@/features/chat/stores/chatStore'
+import { injectChatPagination } from '@/features/chat/composables/chatPaginationContext'
+import { useUpwardHistoryPagination } from '@/features/chat/composables/useUpwardHistoryPagination'
 import { goesOnAs, heldOn, shownOn, type Shown } from '@/features/chat/shownKey'
 import { conversationDisplayMessages } from '@/features/chat/utils/conversationDisplayMessages'
 import { turnBranches } from '@/features/chat/utils/turnBranches'
@@ -68,7 +70,7 @@ import ModelAvatar from './ModelAvatar.vue'
 import ContextFootnote from './ContextFootnote.vue'
 import type { ConversationUsage } from '@/features/chat/usage'
 import { extractConversationAvatars } from '@/features/chat/utils/responders'
-import { useShareImageExport } from '@/features/chat/share/useShareImageExport'
+import { useSharePreview } from '@/features/chat/share/useSharePreview'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { switchChannel } from '@/shared/api/chatApi'
 import { RUN_TROUBLE } from './runTrouble'
@@ -459,6 +461,7 @@ const staggerEntrance = (entering: ReadonlySet<Message>) => {
 // 上一次已知的消息条数。注意：sendMessage 用 .push() 追加（数组引用不变），
 // 所以必须监听 length，监听引用会漏掉发言/收消息这类同数组追加。
 let previousLength = 0
+let previousFirst: Message | undefined = props.messages[0] ? toRaw(props.messages[0]) : undefined
 let wasHydratingHistory = !!props.historyLoading
 
 watch(
@@ -467,7 +470,9 @@ watch(
   ([currentScope]) => {
     const newLen = props.messages.length
     const oldLen = previousLength
+    const oldFirst = previousFirst
     previousLength = newLen
+    previousFirst = props.messages[0] ? toRaw(props.messages[0]) : undefined
 
     // History can arrive after the conversation id (network or deferred entry).
     // Treat that first batch as hydration, never as freshly sent messages.
@@ -503,6 +508,15 @@ watch(
       nextTick(() => forceToBottom()) // 落底并跟随到内容布局稳定
       return
     }
+
+    // Older messages prepended at the top are history, not newly arrived live turns.
+    const prepended =
+      newLen > oldLen &&
+      oldLen > 0 &&
+      !!oldFirst &&
+      previousFirst !== oldFirst &&
+      props.messages.some((m, i) => i > 0 && toRaw(m) === oldFirst)
+    if (prepended) return
 
     // Animate every appended source, including messages delivered in one batch.
     if (newLen > oldLen) {
@@ -856,6 +870,30 @@ const withPinnedRows = (indexes: number[], count: number) =>
 // so new render keys, and the virtualizer forgets their sizes; estimating from the
 // height that id last measured keeps the list from changing length under the reader.
 const measuredHeights = new Map<string, number>()
+const paginationHost = injectChatPagination()
+const canLoadOlderMessages = () => {
+  const id = shownEntry.value
+  return !!id && !chatStore.showsView(id) && !!chatStore.hasMoreMessages[id]
+}
+const loadingOlderMessages = computed(() => {
+  const id = shownEntry.value
+  return !!id && !!chatStore.loadingOlderMessages[id]
+})
+useUpwardHistoryPagination({
+  scrollRef: scrollAreaRef,
+  scope,
+  conversationId: shownEntry,
+  displayMessages,
+  measuredHeights,
+  estimatedRowHeight: 160,
+  isInitialLoad,
+  historyLoading: toRef(props, 'historyLoading'),
+  atBottom,
+  holdOffset: heldOffset.hold,
+  canLoadMore: canLoadOlderMessages,
+  isLoadingOlder: () => loadingOlderMessages.value,
+  loadOlder: (id) => paginationHost?.loadOlderMessages(id) ?? Promise.resolve(false),
+})
 type ChatVirtualizer = Virtualizer<HTMLDivElement, Element>
 const viewportHeight = (instance: ChatVirtualizer) =>
   (instance.scrollRect ?? instance.options.initialRect).height
@@ -1216,122 +1254,37 @@ useConversationReadReceipt({
   bubblesPending,
   renderPending: sequence.pending,
 })
-type ShareExportTheme = 'light' | 'dark'
-const shareSelectedIds = ref<Set<string>>(new Set())
 const shareExportAreaRef = ref<HTMLElement | null>(null)
 const {
-  state: shareExportState,
-  errorMessage: shareErrorMessage,
-  exporting: isShareExporting,
-  canExport: canExportShareImage,
-  reset: resetShareStatus,
-  download: handleShareDownload,
-  copy: handleShareCopy,
-} = useShareImageExport({
+  shareSelectedIds,
+  shareExportState,
+  isShareExporting,
+  canExportShareImage,
+  handleShareDownload,
+  handleShareCopy,
+  shareExportTheme,
+  shareExportThemeClass,
+  shareShowRetries,
+  hasShareRetries,
+  selectedShareMessages,
+  shareCropDummyMessage,
+  hasShareMessages,
+  allShareSelected,
+  shareStatusText,
+  setShareExportTheme,
+  setAllShareMessagesSelected,
+  toggleShareRetries,
+  toggleShareMessage,
+  toggleSharePreview,
+  openSharePreview,
+} = useSharePreview({
+  showSharePreview,
   area: shareExportAreaRef,
-  selectedCount: () => selectedShareCount.value,
+  displayMessages,
+  conversationId: () => props.conversationId,
+  isStreaming: () => props.isStreaming,
+  isDark,
 })
-const shareExportTheme = ref<ShareExportTheme>('light')
-const shareExportThemeClass = computed(() => `chat-share-theme-${shareExportTheme.value}`)
-// The retries on the way (retrying, recovered, a switch) are left out unless asked
-// for; how a reply stopped is its outcome and always shows.
-const shareShowRetries = ref(false)
-const hasShareRetries = computed(() =>
-  displayMessages.value.some((m) => m.trouble && m.trouble.state !== 'stopped')
-)
-
-const selectedShareMessages = computed(() =>
-  displayMessages.value.filter((message) => shareSelectedIds.value.has(message.id))
-)
-const shareCropDummyMessage = computed<Message>(() => ({
-  id: `share-crop-dummy-${props.conversationId ?? 'chat'}`,
-  conversationId: props.conversationId ?? 'share-export',
-  role: 'user',
-  content: 'Share calibration message',
-  timestamp: selectedShareMessages.value[0]?.timestamp ?? Date.now(),
-  status: 'sent',
-}))
-const hasShareMessages = computed(() => displayMessages.value.length > 0)
-const selectedShareCount = computed(() => selectedShareMessages.value.length)
-const allShareSelected = computed(
-  () => hasShareMessages.value && selectedShareCount.value === displayMessages.value.length
-)
-const shareStatusText = computed(() => {
-  if (shareExportState.value === 'rendering') return '正在生成 JPG...'
-  if (shareExportState.value === 'copied') return 'JPG 已复制到剪贴板'
-  if (shareExportState.value === 'downloaded') return 'JPG 已开始下载'
-  if (shareExportState.value === 'shared') return '已打开系统保存面板'
-  if (shareExportState.value === 'error') return shareErrorMessage.value
-  if (!hasShareMessages.value) return '没有可分享的消息'
-
-  const summary = `已选择 ${selectedShareCount.value} / ${displayMessages.value.length} 条`
-  return props.isStreaming ? `${summary} · 当前会使用已经显示的内容` : summary
-})
-
-const setShareExportTheme = (theme: ShareExportTheme) => {
-  shareExportTheme.value = theme
-  resetShareStatus()
-}
-
-const setAllShareMessagesSelected = (selected: boolean) => {
-  shareSelectedIds.value = selected
-    ? new Set(displayMessages.value.map((message) => message.id))
-    : new Set()
-  resetShareStatus()
-}
-
-const toggleShareRetries = () => {
-  shareShowRetries.value = !shareShowRetries.value
-  resetShareStatus()
-}
-
-const toggleShareMessage = (messageId: string) => {
-  const next = new Set(shareSelectedIds.value)
-  if (!next.delete(messageId)) next.add(messageId)
-  shareSelectedIds.value = next
-  resetShareStatus()
-}
-
-const toggleSharePreview = () => {
-  if (showSharePreview.value) {
-    showSharePreview.value = false
-    resetShareStatus()
-    return
-  }
-  if (!hasShareMessages.value) return
-  openSharePreview(displayMessages.value.map((message) => message.id))
-}
-
-// From a message's menu: the preview opens with that message alone chosen.
-const openSharePreview = (messageIds: string[]) => {
-  shareExportTheme.value = isDark.value ? 'dark' : 'light'
-  shareShowRetries.value = false
-  shareSelectedIds.value = new Set(messageIds)
-  resetShareStatus()
-  showSharePreview.value = true
-}
-
-watch(
-  () => displayMessages.value.map((message) => message.id),
-  (messageIds, previousMessageIds) => {
-    if (!showSharePreview.value) return
-
-    const availableIds = new Set(messageIds)
-    const previousIds = new Set(previousMessageIds)
-    const nextSelectedIds = new Set<string>()
-    for (const id of shareSelectedIds.value) {
-      if (availableIds.has(id)) nextSelectedIds.add(id)
-    }
-    for (const id of messageIds) {
-      // Only newly arrived messages are selected automatically. A refresh or
-      // streaming update must preserve messages the user explicitly excluded.
-      if (!previousIds.has(id)) nextSelectedIds.add(id)
-    }
-    shareSelectedIds.value = nextSelectedIds
-    resetShareStatus()
-  },
-  { deep: false }
-)
 
 // Conversation avatars for header (agent or model)
 const conversationModels = computed(() => extractConversationAvatars(props.messages, keyOf))
@@ -1493,6 +1446,17 @@ const chooseMenuAction = (action: MessageMenuAction) => {
         <!-- Scroll viewport + back-to-bottom button share a positioning context so the button
            anchors to its bottom edge. It clips, without scrolling, what hangs past the pane. -->
         <div ref="scrollViewportRef" class="relative flex-1 min-h-0 flex flex-col overflow-clip">
+          <div
+            v-if="loadingOlderMessages"
+            data-testid="older-messages-loading"
+            class="pointer-events-none absolute inset-x-0 z-20 flex justify-center py-2 text-ink-3"
+            :style="{ top: headerClear }"
+            role="status"
+            aria-live="polite"
+          >
+            <Loader2 class="w-4 h-4 animate-spin" aria-hidden="true" />
+            <span class="sr-only">正在加载更早消息</span>
+          </div>
           <Transition name="chat-empty">
             <EmptyWatermark v-if="messages.length === 0 && !historyLoading">
               <slot name="empty-watermark" />

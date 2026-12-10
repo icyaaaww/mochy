@@ -390,6 +390,28 @@ describe('native branch ops', () => {
     await deleteSession('b/1')
     expect(chatApiClient.delete).toHaveBeenLastCalledWith('/api/branches/b%2F1', expect.anything())
   })
+
+  it('passes limit and before query params on fetchSessionMessages and returns more flag', async () => {
+    vi.mocked(chatApiClient.get).mockResolvedValueOnce({
+      data: { branch_id: 'b1', messages: [], more: true },
+    })
+    const tail = await fetchSessionMessages('b/1', { limit: 50 })
+    expect(chatApiClient.get).toHaveBeenLastCalledWith('/api/branches/b%2F1/messages', {
+      signal: expect.any(AbortSignal),
+      params: { limit: 50 },
+    })
+    expect(tail.more).toBe(true)
+
+    vi.mocked(chatApiClient.get).mockResolvedValueOnce({
+      data: { branch_id: 'b1', messages: [], more: false },
+    })
+    const older = await fetchSessionMessages('b/1', { limit: 50, before: 42 })
+    expect(chatApiClient.get).toHaveBeenLastCalledWith('/api/branches/b%2F1/messages', {
+      signal: expect.any(AbortSignal),
+      params: { limit: 50, before: 42 },
+    })
+    expect(older.more).toBe(false)
+  })
 })
 
 describe('session inbox', () => {

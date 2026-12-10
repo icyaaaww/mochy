@@ -610,13 +610,25 @@ export const resolveBranchAttachments = async (
   return Object.assign({}, ...results) as Record<string, ResolvedAttachment>
 }
 
+export interface FetchSessionMessagesOptions {
+  limit?: number
+  before?: number
+}
+
 // Branch messages API - 获取分支可见消息历史
-export const fetchSessionMessages = async (branchId: string): Promise<SessionMessagesResponse> => {
+export const fetchSessionMessages = async (
+  branchId: string,
+  options?: FetchSessionMessagesOptions
+): Promise<SessionMessagesResponse> => {
+  const params: Record<string, number> = {}
+  if (options?.limit !== undefined) params.limit = options.limit
+  if (options?.before !== undefined) params.before = options.before
+  const hasParams = Object.keys(params).length > 0
   return requestWithPolicy(
     async (signal) => {
       const response = await chatApiClient.get<SessionMessagesResponse>(
         `/api/branches/${encodeURIComponent(branchId)}/messages`,
-        { signal }
+        hasParams ? { signal, params } : { signal }
       )
       return response.data
     },

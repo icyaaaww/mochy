@@ -58,7 +58,11 @@ vi.mock('@/features/chat/api/chatApi', () => ({
   cancelRun,
   cancelRunAdmission,
 }))
-vi.mock('@/features/chat/api/activityApi', () => ({ fetchActivity: vi.fn(async () => ({})) }))
+vi.mock('@/features/chat/api/activityApi', () => ({
+  fetchActivityPage: vi.fn(async () => ({ activities: {} })),
+  fetchActivityTree: vi.fn(async () => ({})),
+  setConversationRead: vi.fn(async () => {}),
+}))
 
 const accept = (index: number, branch: string, tree = 'tree_new') =>
   must(sent[index]).callbacks.onAccepted?.({ tree, branch, queued: false })

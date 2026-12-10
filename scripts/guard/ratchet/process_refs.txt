@@ -3,9 +3,7 @@
 internal/activity/app/apply_test.go 1
 internal/activity/app/apply.go 2
 internal/activity/app/follow_test.go 3
-internal/activity/app/follow.go 3
 internal/activity/app/group_test.go 2
-internal/activity/app/list.go 2
 internal/activity/app/listing_test.go 1
 internal/activity/app/listing.go 1
 internal/activity/app/mark.go 2
@@ -24,7 +22,6 @@ internal/activity/domain/responder_test.go 1
 internal/activity/domain/run_test.go 3
 internal/activity/httpapi/marks.go 1
 internal/activity/sse/sse_test.go 2
-internal/activity/sse/sse.go 1
 internal/agent/app/defaults_test.go 2
 internal/agent/app/ports.go 1
 internal/agent/data/sql/order_test.go 1

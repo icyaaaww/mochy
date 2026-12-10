@@ -32,7 +32,7 @@ func writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, http.StatusNotFound, errorJSON{Code: "not_found", Message: err.Error()})
 	case errors.Is(err, domain.ErrVersionConflict):
 		writeJSON(w, http.StatusConflict, errorJSON{Code: "conflict", Message: err.Error()})
-	case errors.Is(err, errBadRequest):
+	case errors.Is(err, errBadRequest), errors.Is(err, domain.ErrInvalidCursor):
 		writeJSON(w, http.StatusBadRequest, errorJSON{Code: "bad_request", Message: err.Error()})
 	default:
 		slog.ErrorContext(r.Context(), "activity: request failed", "path", r.URL.Path, "err", err)

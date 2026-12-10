@@ -1,6 +1,7 @@
 package sse_test
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"net/http"
@@ -31,11 +32,15 @@ func newView(o kernel.OwnerID) *view {
 
 // put stores b in tree t, listed, and bumps t's version.
 func (v *view) put(t kernel.TreeID, b kernel.BranchID, title string) {
+	v.putAt(t, b, title, time.Time{})
+}
+
+func (v *view) putAt(t kernel.TreeID, b kernel.BranchID, title string, at time.Time) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.versions[t]++
 	v.rows = slices.DeleteFunc(v.rows, func(e domain.Entry) bool { return e.Branch == b })
-	v.rows = append(v.rows, domain.Entry{Owner: v.owner, Tree: t, Branch: b, Title: title, Listed: true})
+	v.rows = append(v.rows, domain.Entry{Owner: v.owner, Tree: t, Branch: b, Title: title, LastActivityAt: at, Listed: true})
 }
 
 func (v *view) readCount() int {
@@ -63,6 +68,73 @@ func (v *view) All(context.Context, kernel.OwnerID) (domain.Snapshot, error) {
 		s.Trees = append(s.Trees, v.tree(t))
 	}
 	return s, nil
+}
+
+func (v *view) Page(_ context.Context, _ kernel.OwnerID, after *domain.TreeCursor, limit int) (domain.Snapshot, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.reads++
+	if limit <= 0 {
+		return domain.Snapshot{}, nil
+	}
+	type keyed struct {
+		tv domain.TreeView
+		k  domain.TreeCursor
+	}
+	var all []keyed
+	for _, t := range slices.Sorted(maps.Keys(v.versions)) {
+		tv := v.tree(t)
+		if len(tv.Items) == 0 {
+			continue
+		}
+		k := treeKeyOf(tv)
+		if after != nil && compareTreeCursors(k, *after) <= 0 {
+			continue
+		}
+		all = append(all, keyed{tv: tv, k: k})
+	}
+	slices.SortFunc(all, func(a, b keyed) int { return compareTreeCursors(a.k, b.k) })
+	var next *domain.TreeCursor
+	if len(all) > limit {
+		c := all[limit-1].k
+		next = &c
+		all = all[:limit]
+	}
+	out := make([]domain.TreeView, len(all))
+	for i, a := range all {
+		out[i] = a.tv
+	}
+	return domain.Snapshot{Trees: out, NextCursor: next}, nil
+}
+
+func treeKeyOf(v domain.TreeView) domain.TreeCursor {
+	k := domain.TreeCursor{Tree: v.Tree}
+	for i, it := range v.Items {
+		if it.Pinned {
+			k.Pinned = true
+		}
+		at := it.LastActivityAt.UTC()
+		if i == 0 || at.After(k.LastActivityAt) {
+			k.LastActivityAt = at
+		}
+	}
+	return k
+}
+
+func compareTreeCursors(a, b domain.TreeCursor) int {
+	if a.Pinned != b.Pinned {
+		if a.Pinned {
+			return -1
+		}
+		return 1
+	}
+	if !a.LastActivityAt.Equal(b.LastActivityAt) {
+		if a.LastActivityAt.After(b.LastActivityAt) {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Compare(b.Tree, a.Tree)
 }
 
 func (v *view) Trees(_ context.Context, _ kernel.OwnerID, ts []kernel.TreeID) ([]domain.TreeView, error) {

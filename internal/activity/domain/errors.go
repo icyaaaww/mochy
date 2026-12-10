@@ -13,4 +13,6 @@ var (
 	ErrVersionConflict = errors.New("activity: version conflict")
 	// ErrInvalidSnapshot is a stored shape no command produces.
 	ErrInvalidSnapshot = errors.New("activity: invalid snapshot")
+	// ErrInvalidCursor is a malformed keyset pagination cursor.
+	ErrInvalidCursor = errors.New("activity: invalid cursor")
 )

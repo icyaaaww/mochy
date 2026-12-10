@@ -5,7 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"sort"
+	"strconv"
 	"time"
 
 	"github.com/mochyai/mochy/internal/conversation/app"
@@ -99,10 +102,22 @@ type rowJSON struct {
 	Node         messageNodeJSON `json:"node"`
 }
 
+const (
+	defaultMessagesLimit = 50
+	maxMessagesLimit     = 200
+)
+
+type messagesPage struct {
+	paged  bool
+	limit  int
+	before int64
+}
+
 type branchMessagesJSON struct {
 	BranchID         kernel.BranchID          `json:"branch_id"`
 	TreeID           kernel.TreeID            `json:"tree_id"`
 	Messages         []rowJSON                `json:"messages"`
+	More             bool                     `json:"more,omitempty"`
 	ContextStart     *contextStartJSON        `json:"context_start"`
 	InstructionsHash string                   `json:"instructions_hash,omitempty"`
 	ContextNotices   []runevent.ContextNotice `json:"context_notices,omitempty"`
@@ -120,7 +135,10 @@ type treeMessagesJSON struct {
 
 // branchMessages serves GET /branches/{id}/messages: the branch's visible path
 // with sibling options, context start, and signed/inlined image parts.
-// A foreign branch is 403; a missing, deleted or malformed id is 404.
+// Optional query params limit (positive int, capped at 200) and before
+// (positive message no) return a bottom-anchored window; when neither is given
+// every row is returned and more is omitted. A foreign branch is 403; a
+// missing, deleted or malformed id is 404; invalid query params are 400.
 func (h *handler) branchMessages(w http.ResponseWriter, r *http.Request) {
 	o, ok := owner(w, r)
 	if !ok {
@@ -129,6 +147,11 @@ func (h *handler) branchMessages(w http.ResponseWriter, r *http.Request) {
 	b, err := kernel.ParseID[kernel.BranchID](r.PathValue("id"))
 	if err != nil {
 		h.writeError(w, r, domain.ErrBranchNotFound)
+		return
+	}
+	page, err := parseMessagesPage(r)
+	if err != nil {
+		h.writeError(w, r, err)
 		return
 	}
 	var (
@@ -158,7 +181,8 @@ func (h *handler) branchMessages(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
-	rows := h.encodeRows(r.Context(), o, hist.Rows)
+	start, end, more := sliceRowWindow(hist.Rows, page)
+	rows := h.encodeRowWindow(r.Context(), o, hist.Rows, start, end)
 	var cs *contextStartJSON
 	if hist.ContextStart != 0 {
 		cs = &contextStartJSON{No: hist.ContextStart, Summary: hist.ContextSummary}
@@ -173,10 +197,58 @@ func (h *handler) branchMessages(w http.ResponseWriter, r *http.Request) {
 		BranchID:         b,
 		TreeID:           treeID,
 		Messages:         rows,
+		More:             more,
 		ContextStart:     cs,
 		InstructionsHash: hist.InstructionsHash,
 		ContextNotices:   encodeContextNotices(hist.ContextNotices),
 	})
+}
+
+func parseMessagesPage(r *http.Request) (messagesPage, error) {
+	q := r.URL.Query()
+	var p messagesPage
+	if q.Has("limit") {
+		s := q.Get("limit")
+		n, err := strconv.Atoi(s)
+		if err != nil || n <= 0 {
+			return messagesPage{}, fmt.Errorf("%w: limit %q", errBadRequest, s)
+		}
+		if n > maxMessagesLimit {
+			n = maxMessagesLimit
+		}
+		p.paged = true
+		p.limit = n
+	}
+	if q.Has("before") {
+		s := q.Get("before")
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || n <= 0 {
+			return messagesPage{}, fmt.Errorf("%w: before %q", errBadRequest, s)
+		}
+		p.paged = true
+		p.before = n
+	}
+	if p.paged && p.limit == 0 {
+		p.limit = defaultMessagesLimit
+	}
+	return p, nil
+}
+
+// sliceRowWindow returns the half-open index range [start, end) of rows
+// selected by page and whether older rows exist before start.
+// rows must be ordered by ascending Row.No.
+func sliceRowWindow(rows []domain.Row, page messagesPage) (start, end int, more bool) {
+	end = len(rows)
+	if !page.paged {
+		return 0, end, false
+	}
+	if page.before > 0 {
+		end = sort.Search(len(rows), func(i int) bool { return rows[i].No >= page.before })
+	}
+	if end > page.limit {
+		return end - page.limit, end, true
+	}
+	return 0, end, false
 }
 
 func encodeContextNotices(ns []domain.SkillUpdateNotice) []runevent.ContextNotice {
@@ -267,7 +339,16 @@ func (h *handler) treeMessages(w http.ResponseWriter, r *http.Request) {
 // encodeRows is rows as history shows them, each assistant row with what
 // the references in its text reach (app.RowAttachments).
 func (h *handler) encodeRows(ctx context.Context, owner kernel.OwnerID, rows []domain.Row) []rowJSON {
-	out := make([]rowJSON, len(rows))
+	return h.encodeRowWindow(ctx, owner, rows, 0, len(rows))
+}
+
+// encodeRowWindow encodes rows[start:end] while resolving image origins and
+// attachment references against the full rows slice.
+func (h *handler) encodeRowWindow(ctx context.Context, owner kernel.OwnerID, rows []domain.Row, start, end int) []rowJSON {
+	if start >= end {
+		return []rowJSON{}
+	}
+	out := make([]rowJSON, end-start)
 	remaining := h.maxInlineBytes
 	entries := make([]wire.PathEntry, len(rows))
 	for i, row := range rows {
@@ -275,8 +356,9 @@ func (h *handler) encodeRows(ctx context.Context, owner kernel.OwnerID, rows []d
 	}
 	origin := wire.OriginLookup(entries)
 	reached := app.RowAttachments(rows)
-	for i, row := range rows {
-		out[i] = rowJSON{
+	for i := start; i < end; i++ {
+		row := rows[i]
+		out[i-start] = rowJSON{
 			No:           row.No,
 			ParentNo:     row.ParentNo,
 			BranchID:     row.Branch,
@@ -285,7 +367,7 @@ func (h *handler) encodeRows(ctx context.Context, owner kernel.OwnerID, rows []d
 			Siblings:     siblingsOf(row.Siblings),
 			Node:         h.encodeNode(ctx, owner, row.Node, &remaining, origin),
 		}
-		out[i].Node.View.ResolvedAttachments = h.resolvedByRef(ctx, owner, reached[i], &remaining)
+		out[i-start].Node.View.ResolvedAttachments = h.resolvedByRef(ctx, owner, reached[i], &remaining)
 	}
 	return out
 }

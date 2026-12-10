@@ -3,6 +3,7 @@ import { provideChatActions } from './chatActions'
 import { useConversationSync } from './useConversationSync'
 import { useConversationActivity } from './useConversationActivity'
 import { provideSessionImageRefresh } from './imageRefreshContext'
+import { provideChatPagination } from './chatPaginationContext'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useNavButton } from '@/shared/composables/useNavButton'
 import { useChat, isEphemeralConversationId } from '@/features/chat/composables/useChat'
@@ -36,6 +37,8 @@ export function useChatShell() {
     deleteConversation,
     selectConversation,
     loadSessions,
+    loadMoreSessions,
+    loadOlderMessages,
     syncActiveActivity,
     isLoadingMessages,
     isStreaming,
@@ -64,6 +67,7 @@ export function useChatShell() {
     return branch && refs.length > 0 ? resolveBranchAttachments(branch, refs) : {}
   }
   provideSessionImageRefresh({ refreshSessionImages, refreshes, resolveAttachments })
+  provideChatPagination({ loadMoreSessions, loadOlderMessages })
 
   const { isExpanded, handleMouseEnter, handleMouseLeave } = useNavButton()
   const showChatSidebar = ref(true)

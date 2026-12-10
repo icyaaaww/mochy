@@ -114,7 +114,7 @@ test('heals poisoned preset cache, sends live updated persona hash, and rejects 
   const handle = liveStack.upstream.enqueue({ chunks: [expectedReply] })
   const activityStreamOpened = page.waitForResponse(
     (res) =>
-      res.request().method() === 'GET' &&
+      res.request().method() === 'POST' &&
       new URL(res.url()).pathname === '/api/activity/stream' &&
       res.status() === 200
   )

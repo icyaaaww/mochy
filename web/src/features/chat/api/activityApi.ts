@@ -13,12 +13,23 @@ import {
   isAuthEnabled,
   notifyUnauthorized,
 } from '@/shared/api/base'
+import { requestWithPolicy } from '@/shared/api/request'
 import { streamSse } from '@/shared/api/sse'
+import { ACTIVITY_PAGE_LIMIT } from '@/features/chat/stores/activityWindow'
 
 export type ActivitySnapshot = Record<string, TreeActivity>
+export interface ActivityPage {
+  activities: ActivitySnapshot
+  nextCursor?: string
+}
 export interface ActivityUpdate {
   activities: ActivitySnapshot
   snapshot?: boolean
+  nextCursor?: string
+}
+export interface ActivityStreamParams {
+  limit?: number
+  known?: Record<string, number>
 }
 
 interface NativeResponderJSON {
@@ -74,12 +85,18 @@ interface NativeItemJSON {
 
 interface NativeTreeJSON {
   deleted?: boolean
+  unchanged?: boolean
   version: number
   branches?: NativeItemJSON[]
 }
 
 interface NativeTreesJSON {
   trees?: Record<string, NativeTreeJSON>
+  next_cursor?: string
+}
+
+interface NativeSearchJSON {
+  branches?: NativeItemJSON[]
 }
 
 const BUILTIN_AGENT_PREFIX = 'builtin:'
@@ -165,6 +182,7 @@ export const mapNativeTrees = (
   for (const [treeId, tree] of Object.entries(trees)) {
     out[treeId] = {
       ...(tree.deleted ? { deleted: true } : {}),
+      ...(tree.unchanged ? { unchanged: true } : {}),
       version: tree.version,
       branches: (tree.branches ?? []).map(mapBranch),
     }
@@ -172,9 +190,61 @@ export const mapNativeTrees = (
   return out
 }
 
-export async function fetchActivity(): Promise<ActivitySnapshot> {
-  const { data } = await chatApiClient.get<NativeTreesJSON>('/api/activity/list')
-  return mapNativeTrees(data?.trees)
+export async function fetchActivityPage(
+  params: { limit?: number; after?: string } = {}
+): Promise<ActivityPage> {
+  const query: Record<string, string | number> = {
+    limit: params.limit ?? ACTIVITY_PAGE_LIMIT,
+  }
+  if (params.after) query.after = params.after
+  return requestWithPolicy(
+    async (signal) => {
+      const { data } = await chatApiClient.get<NativeTreesJSON>('/api/activity/list', {
+        signal,
+        params: query,
+      })
+      return {
+        activities: mapNativeTrees(data?.trees),
+        ...(data?.next_cursor ? { nextCursor: data.next_cursor } : {}),
+      }
+    },
+    { retryCount: 1, timeoutMs: 10000 }
+  )
+}
+
+export async function fetchActivityTree(treeId: string): Promise<ActivitySnapshot> {
+  return requestWithPolicy(
+    async (signal) => {
+      const { data } = await chatApiClient.get<NativeTreesJSON>('/api/activity/list', {
+        signal,
+        params: { tree: treeId },
+      })
+      return mapNativeTrees(data?.trees)
+    },
+    { retryCount: 1, timeoutMs: 10000 }
+  )
+}
+
+export async function searchActivity(
+  query: string,
+  limit?: number,
+  signal?: AbortSignal
+): Promise<BranchActivity[]> {
+  const trimmed = query.trim()
+  if (!trimmed) return []
+  const params: Record<string, string | number> = { q: trimmed }
+  if (limit !== undefined) params.limit = limit
+  return requestWithPolicy(
+    async (requestSignal) => {
+      const { data } = await chatApiClient.get<NativeSearchJSON>('/api/activity/search', {
+        signal: requestSignal,
+        params,
+      })
+      return (data?.branches ?? []).map(mapBranch)
+    },
+    { retryCount: 0, timeoutMs: 10000 },
+    signal
+  )
 }
 
 export async function markRunsRead(treeId: string, runIds: string[]): Promise<void> {
@@ -204,12 +274,21 @@ export async function streamActivity(
   apply: (update: ActivityUpdate) => void,
   alive?: () => void,
   onPrefChanged?: (topic: PreferenceTopic) => void,
-  onPresetsChanged?: () => void
+  onPresetsChanged?: () => void,
+  params?: ActivityStreamParams
 ) {
+  const body: { limit: number; known?: Record<string, number> } = {
+    limit: params?.limit ?? ACTIVITY_PAGE_LIMIT,
+  }
+  if (params?.known && Object.keys(params.known).length > 0) {
+    body.known = params.known
+  }
   await streamSse(
     getRuntimeApiUrl('/api/activity/stream'),
     {
-      method: 'GET',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
       ...(isAuthEnabled && { credentials: 'include' }),
     },
     {
@@ -221,7 +300,11 @@ export async function streamActivity(
       onMessage: (message) => {
         if (message.event === 'snapshot') {
           const payload = JSON.parse(message.data) as NativeTreesJSON
-          apply({ activities: mapNativeTrees(payload.trees), snapshot: true })
+          apply({
+            activities: mapNativeTrees(payload.trees),
+            snapshot: true,
+            ...(payload.next_cursor ? { nextCursor: payload.next_cursor } : {}),
+          })
         } else if (message.event === 'trees') {
           const payload = JSON.parse(message.data) as NativeTreesJSON
           apply({ activities: mapNativeTrees(payload.trees) })

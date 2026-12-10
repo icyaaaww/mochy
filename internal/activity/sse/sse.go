@@ -1,9 +1,10 @@
-// Package sse is the account activity stream: GET /activity/stream. The
-// first frame is the snapshot, then trees frames carrying each changed
-// tree whole (a gone one deleted), plus pref-changed frames. Events carry
-// no id: a reconnect starts again from the snapshot. A comment keepalive goes out every Keepalive and never reads the
-// store. Feed health (live, syncing, offline) is the client's to derive
-// from the connection (D-act-6).
+// Package sse is the account activity stream: GET and POST /activity/stream.
+// The first frame is the snapshot (full for GET, anchored head page with
+// optional known-version elision for POST), then trees frames carrying each
+// changed tree whole (a gone one deleted), plus pref-changed frames. Events
+// carry no id: a reconnect starts again from the snapshot. A comment keepalive
+// goes out every Keepalive and never reads the store. Feed health (live,
+// syncing, offline) is the client's to derive from the connection.
 package sse
 
 import (
@@ -12,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -28,6 +30,8 @@ const Keepalive = 2 * time.Second
 // WriteTimeout bounds each frame, so a stalled client ends its stream.
 const WriteTimeout = 10 * time.Second
 
+const maxStreamBody = 256 << 10
+
 // Event names.
 const (
 	EventSnapshot = "snapshot"
@@ -37,7 +41,7 @@ const (
 
 // Watcher is what the route calls; *app.FollowFeed satisfies it.
 type Watcher interface {
-	Watch(ctx context.Context, p kernel.Principal) <-chan app.Frame
+	WatchWith(ctx context.Context, p kernel.Principal, opts app.WatchOptions) <-chan app.Frame
 }
 
 // PrefJSON is a pref-changed frame; topic "*" asks the client to re-read
@@ -46,35 +50,94 @@ type PrefJSON struct {
 	Topic string `json:"topic"`
 }
 
-// Register adds the stream route to mux. A nil w, a deployment without a
-// Hint subscription, answers 503.
+type streamRequestJSON struct {
+	Limit *int                         `json:"limit"`
+	Known map[kernel.TreeID]kernel.Seq `json:"known"`
+}
+
+// Register adds the GET and POST stream routes to mux. A nil w, a deployment
+// without a Hint subscription, answers 503.
 func Register(mux *http.ServeMux, w Watcher) {
 	mux.HandleFunc("GET /activity/stream", func(rw http.ResponseWriter, r *http.Request) {
-		if w == nil {
-			http.Error(rw, "activity stream unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		p, ok := identity.PrincipalFrom(r.Context())
+		p, ok := authStream(rw, r, w)
 		if !ok {
-			http.Error(rw, "unauthenticated", http.StatusUnauthorized)
 			return
 		}
-		h := rw.Header()
-		h.Set("Content-Type", "text/event-stream")
-		h.Set("Cache-Control", "no-cache")
-		h.Set("X-Accel-Buffering", "no")
-		rw.WriteHeader(http.StatusOK)
-		s := stream{w: rw, rc: http.NewResponseController(rw)}
-		if err := s.rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		serveStream(rw, r, w, p, app.WatchOptions{}, nil)
+	})
+	mux.HandleFunc("POST /activity/stream", func(rw http.ResponseWriter, r *http.Request) {
+		p, ok := authStream(rw, r, w)
+		if !ok {
 			return
 		}
-		_ = s.run(r.Context(), w.Watch(r.Context(), p)) // the client left, a write failed or the feed closed; the headers are sent, so there is no one to tell, and the client reconnects
+		opts, known, err := decodeStreamRequest(rw, r)
+		if err != nil {
+			http.Error(rw, err.Error(), http.StatusBadRequest)
+			return
+		}
+		serveStream(rw, r, w, p, opts, known)
 	})
 }
 
+func authStream(rw http.ResponseWriter, r *http.Request, w Watcher) (kernel.Principal, bool) {
+	if w == nil {
+		http.Error(rw, "activity stream unavailable", http.StatusServiceUnavailable)
+		return kernel.Principal{}, false
+	}
+	p, ok := identity.PrincipalFrom(r.Context())
+	if !ok {
+		http.Error(rw, "unauthenticated", http.StatusUnauthorized)
+		return kernel.Principal{}, false
+	}
+	return p, true
+}
+
+func decodeStreamRequest(rw http.ResponseWriter, r *http.Request) (app.WatchOptions, map[kernel.TreeID]kernel.Seq, error) {
+	data, err := io.ReadAll(http.MaxBytesReader(rw, r.Body, maxStreamBody))
+	if err != nil {
+		return app.WatchOptions{}, nil, err
+	}
+	var req streamRequestJSON
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return app.WatchOptions{}, nil, fmt.Errorf("invalid stream request: %w", err)
+	}
+	if dec.More() {
+		return app.WatchOptions{}, nil, errors.New("trailing data after stream request")
+	}
+	limit := app.DefaultPageLimit
+	if req.Limit != nil {
+		if *req.Limit < 1 {
+			return app.WatchOptions{}, nil, errors.New("limit must be a positive integer")
+		}
+		limit = min(*req.Limit, app.MaxPageLimit)
+	}
+	for id, v := range req.Known {
+		if id == "" || v < 0 {
+			return app.WatchOptions{}, nil, errors.New("invalid known map entry")
+		}
+	}
+	return app.WatchOptions{Limit: limit}, req.Known, nil
+}
+
+func serveStream(rw http.ResponseWriter, r *http.Request, w Watcher, p kernel.Principal, opts app.WatchOptions, known map[kernel.TreeID]kernel.Seq) {
+	h := rw.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("X-Accel-Buffering", "no")
+	rw.WriteHeader(http.StatusOK)
+	s := stream{w: rw, rc: http.NewResponseController(rw), known: known}
+	if err := s.rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return
+	}
+	_ = s.run(r.Context(), w.WatchWith(r.Context(), p, opts)) // the client left, a write failed or the feed closed; the headers are sent, so there is no one to tell, and the client reconnects
+}
+
 type stream struct {
-	w  http.ResponseWriter
-	rc *http.ResponseController
+	w     http.ResponseWriter
+	rc    *http.ResponseController
+	known map[kernel.TreeID]kernel.Seq
 }
 
 var errClosed = errors.New("sse: feed closed the stream")
@@ -106,7 +169,7 @@ func (s stream) run(ctx context.Context, ch <-chan app.Frame) error {
 func (s stream) frame(f app.Frame) error {
 	switch {
 	case f.Snapshot != nil:
-		return s.event(EventSnapshot, app.SnapshotView(*f.Snapshot))
+		return s.event(EventSnapshot, app.SnapshotView(*f.Snapshot, s.known))
 	case f.Trees != nil:
 		return s.event(EventTrees, app.TreesView(f.Trees))
 	case f.PrefChanged != nil:

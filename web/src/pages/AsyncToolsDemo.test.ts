@@ -17,7 +17,11 @@ vi.mock('@/features/chat/api/chatApi', () => ({
   fetchSessionInbox: vi.fn(async () => ({ items: [] })),
   fetchPendingQuestions: vi.fn(async () => []),
 }))
-vi.mock('@/features/chat/api/activityApi', () => ({ fetchActivity: vi.fn(async () => ({})) }))
+vi.mock('@/features/chat/api/activityApi', () => ({
+  fetchActivityPage: vi.fn(async () => ({ activities: {} })),
+  fetchActivityTree: vi.fn(async () => ({})),
+  setConversationRead: vi.fn(async () => {}),
+}))
 vi.mock('@/features/chat/composables/useConversationActivity', () => ({
   MAX_RECONNECT_DELAY_MS: 4000,
   useConversationActivity: () => ({ snapshots: ref(0) }),

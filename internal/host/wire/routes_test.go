@@ -234,6 +234,7 @@ func TestNativeMuxRouting(t *testing.T) {
 		{"POST", "/api/activity/branches/b1/unread", "rest"},
 		{"POST", "/api/activity/trees/t1/ack", "rest"},
 		{"GET", "/api/activity/stream", "stream"},
+		{"POST", "/api/activity/stream", "stream"},
 	} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(c.method, c.path, nil))

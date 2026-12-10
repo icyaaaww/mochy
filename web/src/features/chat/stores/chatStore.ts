@@ -20,7 +20,16 @@ import type {
 } from '@/features/chat/types'
 
 import type { ContextStart, ConversationActivity, TreeActivity } from '@/shared/types'
-import { branchToActivity, branchToConversation } from '../mappers/sessionMappers'
+import {
+  buildActivityStreamParams,
+  hydrateLedgerFromCache,
+  isBranchOutsideWindow,
+  projectTreeBranches,
+  reconcileActivityPageLedger,
+  removeBranchFromLedger,
+  type ActivityPageOptions,
+  type TreeSortKey,
+} from './activityWindow'
 import { clearInboxRecovery, readInboxRecovery, writeInboxRecovery } from '../inboxRecoveryStorage'
 import { clearQuestionRecovery } from '../questionRecoveryStorage'
 import {
@@ -32,10 +41,18 @@ import {
 export const useChatStore = defineStore('chat', () => {
   const conversations = ref<Conversation[]>([])
   const deletedConversationIds = new Set<string>()
-  // Activity arrives per tree; each tree's `branches` are its list entries.
-  // `activities` is per entry, the shape every consumer reads.
+  // Activity arrives per tree; `treeActivities` is the monotonic ledger holding every
+  // known tree regardless of window, while `conversations` projects only trees within
+  // `[top .. activityWindowTail]` plus open/streaming entries (`keepsEntry`).
   const treeActivities = ref<Record<string, TreeActivity>>({})
   const activities = ref<Record<string, ConversationActivity>>({})
+  const activityNextCursor = ref<string | undefined>(undefined)
+  const hasMoreActivities = ref(false)
+  const activityWindowTail = ref<TreeSortKey | null>(null)
+  const isLoadingMoreActivities = ref(false)
+  const activityPageCount = ref(0)
+  const hasMoreMessages = ref<Record<string, boolean>>({})
+  const loadingOlderMessages = ref<Record<string, boolean>>({})
   // Maps branch/conversation id -> tree id learned from history or activity before conv rows exist.
   const branchTreeIds = ref<Record<string, string>>({})
   const recordBranchTree = (branchId: string, treeId: string | undefined): void => {
@@ -96,46 +113,26 @@ export const useChatStore = defineStore('chat', () => {
   // An entry the server no longer lists stopped being a leaf (another branch grew
   // from its tail), or was deleted. The open or streaming one stays until left.
   const keepsEntry = (id: string) => activeConversationId.value === id || !!runs.get(id)?.stream
-  const applyTree = (treeId: string, activity: TreeActivity) => {
-    treeActivities.value[treeId] = activity
+  const projectTree = (treeId: string, activity: TreeActivity, updateExisting: boolean) => {
     if (activity.deleted) {
       removeTree(treeId)
       return
     }
-    const branches = activity.branches
-    const listed = new Set(branches.map((branch) => branch.session_id))
-    for (const branch of branches) {
-      if (deletedConversationIds.has(branch.session_id)) continue
-      recordBranchTree(branch.session_id, treeId)
-      const mapped = branchToConversation(branch)
-      activities.value[mapped.id] = settleEnded(
-        mapped.id,
-        branchToActivity(branch, activity.version)
-      )
-      const conversation = conversations.value.find((c) => c.id === mapped.id)
-      if (!conversation) {
-        conversations.value.push(mapped)
-        continue
-      }
-      conversation.origin = mapped.origin
-      conversation.group = mapped.group
-      conversation.primary = mapped.primary
-      conversation.treeId = treeId
-      // A reply still streaming is not on the server yet: keep what this tab shows.
-      if (mapped.avatars) conversation.avatars = mapped.avatars
-      conversation.title = mapped.title
-      if (!pendingPins.has(mapped.id)) conversation.pinned = mapped.pinned
-      conversation.updatedAt = Math.max(conversation.updatedAt, mapped.updatedAt)
-      if (!runs.get(mapped.id)?.stream) conversation.lastMessage = mapped.lastMessage
-    }
-    for (const conversation of conversations.value.filter((c) => c.treeId === treeId)) {
-      if (listed.has(conversation.id)) continue
-      const stale = activities.value[conversation.id]
-      if (stale) activities.value[conversation.id] = { ...stale, running: false }
-      if (!keepsEntry(conversation.id)) {
-        conversations.value = conversations.value.filter((c) => c !== conversation)
-      }
-    }
+    projectTreeBranches(treeId, activity, updateExisting, {
+      conversations,
+      activities,
+      windowTail: activityWindowTail.value,
+      deletedConversationIds,
+      pendingPins,
+      recordBranchTree,
+      settleEnded,
+      keepsEntry,
+      isStreaming: (id) => !!runs.get(id)?.stream,
+    })
+  }
+  const applyTree = (treeId: string, activity: TreeActivity) => {
+    treeActivities.value[treeId] = activity
+    projectTree(treeId, activity, true)
   }
   const setEntryRead = (id: string, read: boolean) => {
     const current = activities.value[id]
@@ -144,9 +141,11 @@ export const useChatStore = defineStore('chat', () => {
       ? { ...current, has_unread: false, marked_unread: false, unread_runs: [] }
       : { ...current, has_unread: true, marked_unread: true }
   }
-  // Changed trees: newer versions only.
+  // Changed trees: newer versions only. Trees outside `activityWindowTail` update the
+  // ledger without entering `conversations` unless `keepsEntry` holds them.
   const applyActivities = (delta: Record<string, TreeActivity>) => {
     for (const [treeId, activity] of Object.entries(delta)) {
+      if (activity.unchanged) continue
       if (activity.version <= (treeActivities.value[treeId]?.version ?? -1)) continue
       applyTree(treeId, activity)
     }
@@ -155,26 +154,62 @@ export const useChatStore = defineStore('chat', () => {
   const forgetActivity = () => {
     treeActivities.value = {}
     activities.value = {}
+    activityNextCursor.value = undefined
+    hasMoreActivities.value = false
+    activityWindowTail.value = null
+    isLoadingMoreActivities.value = false
+    activityPageCount.value = 0
   }
   const treeVersions = () =>
     new Map(Object.entries(treeActivities.value).map(([id, a]) => [id, a.version]))
-  // A complete snapshot: a known tree it lacks was deleted elsewhere, unless a
-  // delta newer than `base` (the versions when the snapshot was requested) brought
-  // it in meanwhile; the tombstone keeps its version. Entries of trees it does not
-  // list (a cache seed) go too, except the open and streaming one.
+  // Reconciles one authoritative page of the anchored window (head snapshot from SSE or a
+  // paged continuation from GET /api/activity/list?after=). `unchanged: true` trees keep
+  // their ledger data intact while counting as present in the returned range.
+  const applyActivityPage = (
+    pageTrees: Record<string, TreeActivity>,
+    opts: ActivityPageOptions = {},
+    base: Map<string, number> = treeVersions()
+  ) => {
+    const isHead = opts.isHead ?? false
+    const result = reconcileActivityPageLedger(
+      treeActivities.value,
+      pageTrees,
+      opts,
+      activityWindowTail.value,
+      base
+    )
+    for (const treeId of result.deletedTrees) removeTree(treeId)
+    for (const { treeId, old } of result.tombstonedTrees) {
+      applyTree(treeId, { ...old, deleted: true, branches: [] })
+    }
+    for (const { old } of result.forgottenTrees) {
+      for (const branch of old.branches) {
+        if (keepsEntry(branch.session_id)) continue
+        delete activities.value[branch.session_id]
+        conversations.value = conversations.value.filter((c) => c.id !== branch.session_id)
+      }
+    }
+    activityNextCursor.value = result.nextCursor
+    hasMoreActivities.value = Boolean(result.nextCursor)
+    activityWindowTail.value = result.pageTail
+    for (const [treeId, tree] of Object.entries(treeActivities.value)) {
+      if (tree.deleted) continue
+      projectTree(treeId, tree, result.updatedTrees.has(treeId))
+    }
+    if (isHead) {
+      conversations.value = conversations.value.filter(
+        (c) => !c.treeId || !!treeActivities.value[c.treeId] || keepsEntry(c.id)
+      )
+      activityPageCount.value++
+    }
+  }
+  // Complete snapshot: full-range head page with no cursor.
   const applySnapshot = (
     snapshot: Record<string, TreeActivity>,
     base: Map<string, number> = treeVersions()
-  ) => {
-    applyActivities(snapshot)
-    for (const [treeId, old] of Object.entries(treeActivities.value)) {
-      if (snapshot[treeId] || old.deleted || old.version !== base.get(treeId)) continue
-      applyTree(treeId, { ...old, deleted: true, branches: [] })
-    }
-    conversations.value = conversations.value.filter(
-      (c) => !c.treeId || !!treeActivities.value[c.treeId] || keepsEntry(c.id)
-    )
-  }
+  ) => applyActivityPage(snapshot, { isHead: true }, base)
+  const activityStreamParams = () =>
+    buildActivityStreamParams(treeActivities.value, activityWindowTail.value)
   const messages = ref<Record<string, Message[]>>({})
   // Active epoch/delta instructions SHA-256 hex digest per conversation (absent if unknown).
   const instructionsHashes = ref<Record<string, string>>({})
@@ -495,11 +530,15 @@ export const useChatStore = defineStore('chat', () => {
     runs.get(conversationId)?.stream?.controller.signal
 
   const removeConversation = (id: string) => {
+    const treeId = treeIdOf(id)
     deletedConversationIds.add(id)
     abortStreamingRequest(id)
     runs.delete(id)
     conversations.value = conversations.value.filter((conversation) => conversation.id !== id)
+    removeBranchFromLedger(treeActivities.value, id, treeId)
     delete messages.value[id]
+    delete hasMoreMessages.value[id]
+    delete loadingOlderMessages.value[id]
     setInstructionsHash(id, undefined)
     delete activities.value[id]
     delete branchTreeIds.value[id]
@@ -522,11 +561,22 @@ export const useChatStore = defineStore('chat', () => {
 
   const hydrate = (
     initialConversations: Conversation[],
-    initialMessages: Record<string, Message[]>
+    initialMessages: Record<string, Message[]>,
+    initialActivity?: { trees: Record<string, TreeActivity>; windowTail?: TreeSortKey | null }
   ): void => {
     if (isHydrated.value) return
     conversations.value = initialConversations
     messages.value = initialMessages
+    if (initialActivity) {
+      activityWindowTail.value = initialActivity.windowTail ?? null
+      hydrateLedgerFromCache(
+        initialActivity.trees,
+        treeActivities.value,
+        activities.value,
+        recordBranchTree,
+        settleEnded
+      )
+    }
     isHydrated.value = true
   }
 
@@ -542,10 +592,30 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   // Opening anything lets the view over the entry left go, or over the entry itself when
-  // it is opened again: it then shows itself.
+  // it is opened again: it then shows itself. Leaving an out-of-window entry prunes it
+  // from the projection once nothing keeps it; reopening one projects it back in.
   const setActiveConversation = (conversationId: string | null): void => {
+    const previous = activeConversationId.value
     leaveView()
     activeConversationId.value = conversationId
+    if (
+      previous &&
+      previous !== conversationId &&
+      isBranchOutsideWindow(
+        previous,
+        treeIdOf(previous),
+        treeActivities.value,
+        activityWindowTail.value
+      ) &&
+      !keepsEntry(previous)
+    ) {
+      conversations.value = conversations.value.filter((c) => c.id !== previous)
+    }
+    if (conversationId) {
+      const treeId = treeIdOf(conversationId)
+      const tree = treeId ? treeActivities.value[treeId] : undefined
+      if (treeId && tree && !tree.deleted) projectTree(treeId, tree, false)
+    }
   }
 
   const setLoadingSessions = (loading: boolean): void => {
@@ -762,13 +832,14 @@ export const useChatStore = defineStore('chat', () => {
     view.value = null
     needsHistoryReload.clear()
     conversations.value = []
-    activities.value = {}
+    forgetActivity()
     branchTreeIds.value = {}
     endedRuns.clear()
     stoppedRuns.clear()
-    treeActivities.value = {}
     deletedConversationIds.clear()
     messages.value = {}
+    hasMoreMessages.value = {}
+    loadingOlderMessages.value = {}
     instructionsHashes.value = {}
     activeConversationId.value = null
     isLoadingSessions.value = false
@@ -794,13 +865,22 @@ export const useChatStore = defineStore('chat', () => {
   return {
     activities,
     treeActivities,
+    activityNextCursor,
+    hasMoreActivities,
+    activityWindowTail,
+    isLoadingMoreActivities,
+    activityPageCount,
+    hasMoreMessages,
+    loadingOlderMessages,
     branchTreeIds,
     recordBranchTree,
     treeIdOf,
     deletedConversationIds,
     removeConversation,
     applyActivities,
+    applyActivityPage,
     applySnapshot,
+    activityStreamParams,
     setEntryRead,
     endRun,
     treeVersions,

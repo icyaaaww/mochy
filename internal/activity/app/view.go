@@ -1,6 +1,10 @@
 package app
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/mochyai/mochy/internal/activity/domain"
@@ -61,20 +65,87 @@ type ItemJSON struct {
 	UnreadRuns   []RunJSON  `json:"unread_runs"`
 }
 
-// TreeJSON is one tree whole: {deleted, version, branches}.
+// TreeJSON is one tree whole: {deleted, unchanged, version, branches}.
+// Branches is omitted only when Unchanged is true (nil slice); an emptied or
+// deleted tree keeps an empty JSON array [].
 type TreeJSON struct {
-	Deleted  bool       `json:"deleted,omitempty"`
-	Version  kernel.Seq `json:"version"`
-	Branches []ItemJSON `json:"branches"`
+	Deleted   bool       `json:"deleted,omitempty"`
+	Unchanged bool       `json:"unchanged,omitempty"`
+	Version   kernel.Seq `json:"version"`
+	Branches  []ItemJSON `json:"branches,omitzero"`
 }
 
-// TreesJSON is a snapshot, or a trees frame holding each changed tree
+// TreesJSON is a snapshot, a page, or a trees frame holding each changed tree
 // whole; a snapshot holds the trees with a listed entry.
 type TreesJSON struct {
-	Trees map[kernel.TreeID]TreeJSON `json:"trees"`
+	Trees      map[kernel.TreeID]TreeJSON `json:"trees"`
+	NextCursor string                     `json:"next_cursor,omitempty"`
 }
 
-func SnapshotView(s domain.Snapshot) TreesJSON { return TreesView(s.Trees) }
+type cursorWire struct {
+	P *bool      `json:"p"`
+	A *time.Time `json:"a"`
+	T string     `json:"t"`
+}
+
+// EncodeCursor turns a keyset TreeCursor into an opaque URL-safe string.
+func EncodeCursor(c *domain.TreeCursor) string {
+	if c == nil {
+		return ""
+	}
+	p := c.Pinned
+	a := c.LastActivityAt.UTC()
+	b, err := json.Marshal(cursorWire{P: &p, A: &a, T: string(c.Tree)})
+	if err != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// ParseCursor decodes an opaque cursor from EncodeCursor; malformed input
+// returns domain.ErrInvalidCursor.
+func ParseCursor(raw string) (domain.TreeCursor, error) {
+	if raw == "" {
+		return domain.TreeCursor{}, domain.ErrInvalidCursor
+	}
+	b, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return domain.TreeCursor{}, errors.Join(domain.ErrInvalidCursor, err)
+	}
+	var w cursorWire
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&w); err != nil {
+		return domain.TreeCursor{}, errors.Join(domain.ErrInvalidCursor, err)
+	}
+	if dec.More() || w.P == nil || w.A == nil || w.T == "" {
+		return domain.TreeCursor{}, domain.ErrInvalidCursor
+	}
+	tree, err := kernel.ParseID[kernel.TreeID](w.T)
+	if err != nil {
+		return domain.TreeCursor{}, errors.Join(domain.ErrInvalidCursor, err)
+	}
+	return domain.TreeCursor{Pinned: *w.P, LastActivityAt: w.A.UTC(), Tree: tree}, nil
+}
+
+// SnapshotView encodes a Snapshot into TreesJSON. When an optional known map
+// is supplied, trees whose Version matches known[tree] emit {version,
+// unchanged: true} with Branches omitted.
+func SnapshotView(s domain.Snapshot, known ...map[kernel.TreeID]kernel.Seq) TreesJSON {
+	var k map[kernel.TreeID]kernel.Seq
+	if len(known) > 0 {
+		k = known[0]
+	}
+	out := make(map[kernel.TreeID]TreeJSON, len(s.Trees))
+	for _, t := range s.Trees {
+		if t.Version > 0 && k[t.Tree] == t.Version {
+			out[t.Tree] = TreeJSON{Version: t.Version, Unchanged: true}
+			continue
+		}
+		out[t.Tree] = TreeJSON{Deleted: t.Deleted, Version: t.Version, Branches: ItemsView(t.Items)}
+	}
+	return TreesJSON{Trees: out, NextCursor: EncodeCursor(s.NextCursor)}
+}
 
 func TreesView(ts []domain.TreeView) TreesJSON {
 	out := make(map[kernel.TreeID]TreeJSON, len(ts))

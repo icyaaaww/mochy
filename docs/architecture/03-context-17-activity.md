@@ -107,8 +107,9 @@ ReadReceipt 记的是“用户在这个分支上读到哪了”，算未读状�
 - `EntryStatus`：idle | running | awaiting_input。先看 ActiveRunID，再看待答集合。
 - `ListItem`：Entry 加一个 Unread bool，是对外给出的列表行。
 - `Effect`：Apply 对一行的结果，None | Upsert | Removed。
-- `TreeView{TreeID, Version, Items []ListItem}`：一棵树在列表里的整份内容。
-- `Snapshot{Trees []TreeView}`：一个账户的整份列表。
+- `TreeView{TreeID, Version, Deleted, Items []ListItem}`：一棵树在列表里的整份内容。
+- `TreeCursor{Pinned, LastActivityAt, Tree}`：树级键集分页游标，对应排序键 `(any_branch_pinned DESC, max_last_activity_at DESC, tree_id DESC)`。
+- `Snapshot{Trees []TreeView, NextCursor *TreeCursor}`：一个账户的列表视图（整份列表或一页锚定窗口，还有下一页时带 `NextCursor`）。
 - `TreeStamp{TreeID, Version}`：Resync 时比对用的一小列。
 - `PrefChanged{Owner, Topic}`：通用的“偏好变了”提醒，只转发、不保存。
 
@@ -170,15 +171,19 @@ ReadReceipt 记的是“用户在这个分支上读到哪了”，算未读状�
   遇到 ErrVersionConflict 时整体最多重试 3 次。重试是安全的：MarkRead 取最大值，MarkUnread 幂等，做几次结果都一样（D-act-25）。
 
   upTo 由客户端传。如果改成服务端读当前值，会出错：用户看了列表之后、请求发出之前，又有 run 结束了，这个新结束的 run 会被误标为已读（D-act-16）。
-- **GetList**（取列表）：在一个 Read 快照里读这个账户所有树的行和版本号，拼成 Snapshot。不分页（D-act-24）。
-- **Search**（搜索）：只搜投影里的标题和 Preview，不搜消息正文（D-act-22）。
-- **FollowFeed**（持续推送列表变化）：按下面的顺序执行。
-  1. 先 Subscribe 再首次读取。这样两者之间来的唤醒信号不会丢。
-  2. 连接建好后，先 yield（发出）`PrefChanged{Topic:"*"}`，再发 GetList 的 Snapshot。流记下每棵树的版本号。
+- **GetList**（取列表）：支持三种只读查询，都在单个 `db.Read` 快照里完成：
+  - `Do`：读该账户全部列出树（无参 `GET /activity/list` 与兼容层沿用，保向后兼容）。
+  - `Page(after, limit)`：按树级键集 `(any_branch_pinned DESC, max_last_activity_at DESC, tree_id DESC)` 分页（`GROUP BY tree` + `(pinned, ts, tree) < (?, ?, ?)` + `LIMIT limit+1` 探下一页），再在同一个只读快照里取出这页树的全部列出分支；默认 50、封顶 200，不加新表、新列、迁移或锁（Anchored Window，取代原不分页约定 D-act-24）。
+  - `Tree(treeID)`：按 `ListView.Trees` 查单棵树（用于点开窗口外的深链会话），不存在或不属于调用者返回空集合。
+- **Search**（搜索）：搜投影里的 `title`、`line_title`（`body` JSON 内）和 `preview`，不搜消息正文（D-act-22）；在 SQL 里按列表顺序 `pinned DESC, last_activity_at DESC, branch ASC`（与 `domain.Order` 一致）排序后再截断 `LIMIT`。
+- **FollowFeed**（持续推送列表变化）：每个 Owner 一条单 reader goroutine，内部状态只有整账户的 `seen map[TreeID]Seq`（与客户端窗口大小 K 无关）和客户端集合，不再缓存整份 `latest` 快照，也去掉“只在快照里存在才发”的过滤条件。按下面的顺序执行：
+  1. `start`：先 `Subscribe` 再调用 `Stamps()` 填满 `seen`（冷启动不跑整库 `All()`）。
+  2. `join(c, limit)`：在 reader goroutine 里执行——读顶部 `limit` 页（旧 `GET` 客户端 `limit==0` 时读 `All()`），若有树版本号领先于 `seen` 则先推给既有活跃客户端并推进 `seen`；再把共享的 `&snap` 与 `PrefChanged{"*"}` 发给 `c` 并把 `c` 加入活跃广播集合。客户端 `known` 版本比对留在 `activity/sse` 编码 `EventSnapshot` 时经 `app.SnapshotView(snap, known)` 完成，不进入 `domain` 和 `FollowFeed`。因为 `join` 跑在 `Subscribe` 之后的同一条 reader goroutine 里，首帧窗口严格排在后续 `Trees` 增量之前。
   3. 进入循环：
-     - 收到 Changed：按唤醒里带的树 id 重读这几棵树。版本号比记着的新，就放进 Trees 帧；读不到的树，作为“已删除”放进 Trees 帧。版本号没变的不发。
-     - 收到 Resync（要求全部重新同步）：先 yield `PrefChanged{"*"}`，再读这个账户所有树的（树 id、版本号）一小列，用 Diff 和流记着的比。变了的和新出现的重读，不见了的发“已删除”。
-     - 收到 Pref：直接转发。
+     - 收到 `Changed(ts)`：按唤醒里带的树 id 调 `Trees(ts)`；版本号严格大于 `seen[t]` 就广播给全部活跃客户端并更新 `seen`；读不到且在 `seen` 里的树按 `Deleted`（版本号 `seen[t]+1`）广播并从 `seen` 删除。
+     - 收到 `Resync`：先广播 `PrefChanged{"*"}`，再调 `Stamps()` 用 `Diff(seen, stamps)` 算出 `changed` 和 `removed`；仅对 `changed` 调 `Trees(changed)`，把变更与删除广播给全部活跃客户端并更新 `seen`。
+     - 收到 `Pref`：直接转发。
+     - 最后一个客户端离开时结束该 Owner 的 feed。
   4. 多次唤醒合并成一次读取。不做定时轮询（D-act-23）。
 
   不做跨树的游标增量。原因：PG 上编号先拿、提交后到，读者按编号续读会漏掉“先拿号、后提交”的那次写；要防就得把水位请回来。每棵树的版本号在行锁下加一，同一棵树的版本号顺序就是提交顺序，唤醒又一定晚于提交，所以收到唤醒后重读，一定能看到那次写（D-r1-4）。
@@ -247,6 +252,7 @@ type TreePublisher interface {
 // 事务外只读，每次调用是一个 store.DB.Read 快照，行和版本号在同一个快照里读。
 type ListView interface {
 	All(ctx context.Context, o kernel.OwnerID) (domain.Snapshot, error)
+	Page(ctx context.Context, o kernel.OwnerID, after *domain.TreeCursor, limit int) (domain.Snapshot, error)
 	// 读不到的树不出现在结果里，调用方据此判定已删除。
 	Trees(ctx context.Context, o kernel.OwnerID, ts []kernel.TreeID) ([]domain.TreeView, error)
 	Stamps(ctx context.Context, o kernel.OwnerID) ([]domain.TreeStamp, error)
@@ -278,16 +284,17 @@ type Frame struct { /* Snapshot | Trees{Changed []TreeView, Removed []TreeID} | 
 外部有两种方式进到 activity：普通 HTTP 接口、SSE 推送流。写者的调用不算入口，见“对上游的要求”。
 
 - **activity/httpapi**（HTTP 接口）：
-  - `GET /activity/list` 调 GetList。
+  - `GET /activity/list` 调 GetList：无参返回整份列表；`?limit=&after=` 返回键集分页页（带可选 `next_cursor`）；`?tree=<id>` 按单树查询。
   - `GET /activity/search?q=` 调 Search。
   - `POST /activity/branches/{id}/read {upTo}` 调 MarkRead。
   - `POST /activity/branches/{id}/unread` 调 MarkUnread。
 
-  Principal（当前登录身份）来自 host 中间件。ErrEntryNotFound 映射成 404，ErrVersionConflict 映射成 409。
-- **activity/sse**（推送流）：`GET /activity/stream` 调 FollowFeed。
+  Principal（当前登录身份）来自 host 中间件。ErrEntryNotFound 映射成 404，ErrVersionConflict 映射成 409，非法游标（ErrInvalidCursor）和坏参数映射成 400。
+- **activity/sse**（推送流）：`POST /activity/stream` 与 `GET /activity/stream` 均挂在 `stream` 路由组并调 FollowFeed。
+  - `POST /activity/stream` 接收 JSON `{ "limit": 50, "known": { "<tree>": 12 } }`（默认 50、封顶 200），首帧 `snapshot` 带 `trees`（匹配 `known` 版本的树输出 `{version, unchanged: true}` 并省略 `branches`）与可选 `next_cursor`；`GET /activity/stream` 保留无请求体的整份快照模式用于回滚与旧客户端兼容。
   - 事件类型有 `snapshot`、`trees`、`pref-changed`。topic="*" 表示客户端要去各个拥有方把全部偏好重读一遍。
-  - 不带事件 id，也不读 Last-Event-ID。断线重连就重新从 Snapshot 开始。
-  - 每 15 秒发一次注释心跳。
+  - 不带事件 id，也不读 Last-Event-ID。断线重连就重新从 Snapshot（或带 `known` 的顶部窗口）开始。
+  - 每 2 秒发一次注释心跳，不读库。
   - Feed health（live | syncing | offline，即连接状态）由客户端根据 SSE 状态自己算，后端不存连接状态（D-act-6）。
 - **旧前端的兼容流**（`host/compat/activity`）：帧的形状不变，仍是先发整份列表（snapshot:true），之后每帧带变了的整棵树。新的 Trees 帧本来就是整棵树，兼容层不用再把增量拼回整棵树。
 - 原来的 activity/worker（尾随任务 `activity.project` 和每日任务 `activity.compact`）删掉了。

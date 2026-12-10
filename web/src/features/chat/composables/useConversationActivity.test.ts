@@ -4,11 +4,11 @@ import { defineComponent } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { ACTIVITY_SILENCE_MS, useConversationActivity } from './useConversationActivity'
 import { useChatStore } from '../stores/chatStore'
-import { fetchActivity, streamActivity, type ActivityUpdate } from '../api/activityApi'
+import { streamActivity, type ActivityStreamParams, type ActivityUpdate } from '../api/activityApi'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import type { PreferenceTopic } from '@/shared/api/preferencesApi'
 import { useAgentStore } from '@/features/agent'
-vi.mock('../api/activityApi', () => ({ fetchActivity: vi.fn(), streamActivity: vi.fn() }))
+vi.mock('../api/activityApi', () => ({ streamActivity: vi.fn() }))
 vi.mock('@/shared/api/base', () => ({ onRuntimeApiOriginChange: vi.fn(() => () => {}) }))
 beforeEach(() => {
   vi.useFakeTimers()
@@ -56,10 +56,16 @@ describe('incremental account feed', () => {
     expect(store.treeActivities.open?.version).toBe(2)
     expect(store.streamSignal('open')).toBe(controller.signal)
     expect(store.messages.open[0]?.content).toBe('partial')
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    await vi.advanceTimersByTimeAsync(ACTIVITY_SILENCE_MS)
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
     document.dispatchEvent(new Event('visibilitychange'))
     await flushPromises()
     expect(connections).toHaveLength(2)
     expect(connections[0]!.signal.aborted).toBe(true)
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    await vi.advanceTimersByTimeAsync(ACTIVITY_SILENCE_MS)
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
     const persistedPageShow = new Event('pageshow')
     Object.defineProperty(persistedPageShow, 'persisted', { value: true })
     window.dispatchEvent(persistedPageShow)
@@ -72,7 +78,6 @@ describe('incremental account feed', () => {
     await flushPromises()
     await vi.advanceTimersByTimeAsync(1000)
     expect(connections).toHaveLength(4)
-    expect(fetchActivity).not.toHaveBeenCalled()
     wrapper.unmount()
     expect(connections[3]!.signal.aborted).toBe(true)
   })
@@ -85,6 +90,7 @@ describe('feed state, silence and manual sync', () => {
     alive: () => void
     prefChanged: (topic: PreferenceTopic) => void
     presetsChanged: () => void
+    params?: ActivityStreamParams
     finish: () => void
     fail: (error: Error) => void
   }
@@ -93,7 +99,7 @@ describe('feed state, silence and manual sync', () => {
   const mountFeed = () => {
     connections = []
     vi.mocked(streamActivity).mockImplementation(
-      (signal, apply, alive, onPrefChanged, onPresetsChanged) =>
+      (signal, apply, alive, onPrefChanged, onPresetsChanged, params) =>
         new Promise<void>((finish, fail) => {
           connections.push({
             signal,
@@ -101,6 +107,7 @@ describe('feed state, silence and manual sync', () => {
             alive: alive ?? (() => {}),
             prefChanged: onPrefChanged ?? (() => {}),
             presetsChanged: onPresetsChanged ?? (() => {}),
+            params,
             finish,
             fail,
           })
@@ -134,14 +141,14 @@ describe('feed state, silence and manual sync', () => {
     expect(feed.snapshots.value).toBe(0)
     connections[0]!.apply(snapshot)
     expect(feed.snapshots.value).toBe(1)
-    document.dispatchEvent(new Event('visibilitychange'))
+    void feed.sync()
     await flushPromises()
     connections[1]!.apply(snapshot)
     expect(feed.snapshots.value).toBe(2)
     wrapper.unmount()
   })
 
-  it('reconnects a connection silent past the limit, not one kept alive', async () => {
+  it('reconnects a connection silent past the limit with backoff, not one kept alive', async () => {
     const wrapper = mountFeed()
     connections[0]!.apply(snapshot)
     for (let i = 0; i < 5; i++) {
@@ -150,11 +157,165 @@ describe('feed state, silence and manual sync', () => {
     }
     expect(connections).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(ACTIVITY_SILENCE_MS)
-    expect(connections).toHaveLength(2)
     expect(connections[0]!.signal.aborted).toBe(true)
     expect(feed.state.value).toBe('offline')
+    expect(connections).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(connections).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(connections).toHaveLength(2)
     connections[1]!.apply(snapshot)
     expect(feed.state.value).toBe('live')
+    wrapper.unmount()
+  })
+
+  it('backs off exponentially on repeated silence timeouts without a 0ms reconnect loop', async () => {
+    const wrapper = mountFeed()
+    for (const wait of [1000, 2000, 4000, 4000]) {
+      const count = connections.length
+      await vi.advanceTimersByTimeAsync(ACTIVITY_SILENCE_MS)
+      expect(connections.at(-1)!.signal.aborted).toBe(true)
+      expect(feed.state.value).toBe('offline')
+      expect(connections).toHaveLength(count)
+      await vi.advanceTimersByTimeAsync(wait - 1)
+      expect(connections).toHaveLength(count)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(connections).toHaveLength(count + 1)
+    }
+    wrapper.unmount()
+  })
+
+  it('resets reconnect backoff only on snapshot, not on delta frames', async () => {
+    const wrapper = mountFeed()
+    connections[0]!.fail(new Error('network'))
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(connections).toHaveLength(2)
+
+    // Non-snapshot delta must not reset the 2s backoff delay.
+    connections[1]!.apply({ activities: {} })
+    connections[1]!.fail(new Error('network'))
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(connections).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(connections).toHaveLength(3)
+
+    // Snapshot resets backoff back to 1s.
+    connections[2]!.apply(snapshot)
+    connections[2]!.fail(new Error('network'))
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(connections).toHaveLength(4)
+    wrapper.unmount()
+  })
+
+  it('keeps a healthy live stream on visibilitychange and re-arms silence for remaining time', async () => {
+    const wrapper = mountFeed()
+    connections[0]!.apply(snapshot)
+    await vi.advanceTimersByTimeAsync(2000)
+    connections[0]!.alive()
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    await vi.advanceTimersByTimeAsync(3500)
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+
+    expect(connections).toHaveLength(1)
+    expect(connections[0]!.signal.aborted).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(2499)
+    expect(connections[0]!.signal.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(connections[0]!.signal.aborted).toBe(true)
+    expect(feed.state.value).toBe('offline')
+    wrapper.unmount()
+  })
+
+  it('keeps an in-flight syncing connection alive on visibilitychange within 6s and re-arms silence', async () => {
+    const wrapper = mountFeed()
+    expect(feed.state.value).toBe('syncing')
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    await vi.advanceTimersByTimeAsync(3000)
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+
+    expect(connections).toHaveLength(1)
+    expect(connections[0]!.signal.aborted).toBe(false)
+    expect(feed.state.value).toBe('syncing')
+
+    await vi.advanceTimersByTimeAsync(2999)
+    expect(connections[0]!.signal.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(connections[0]!.signal.aborted).toBe(true)
+    expect(feed.state.value).toBe('offline')
+    expect(connections).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(connections).toHaveLength(2)
+    wrapper.unmount()
+  })
+
+  it('reconnects immediately on visibilitychange when offline or waiting after clean EOF', async () => {
+    const wrapper = mountFeed()
+    connections[0]!.fail(new Error('network'))
+    await flushPromises()
+    expect(feed.state.value).toBe('offline')
+
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(connections).toHaveLength(2)
+
+    connections[1]!.apply(snapshot)
+    connections[1]!.finish()
+    await flushPromises()
+    expect(feed.state.value).toBe('syncing')
+
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(connections).toHaveLength(3)
+    wrapper.unmount()
+  })
+
+  it('reconnects immediately on visibilitychange when a hidden stream went stale past 6s', async () => {
+    const wrapper = mountFeed()
+    connections[0]!.apply(snapshot)
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    await vi.advanceTimersByTimeAsync(ACTIVITY_SILENCE_MS)
+    expect(connections).toHaveLength(1)
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+
+    expect(connections).toHaveLength(2)
+    expect(connections[0]!.signal.aborted).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('passes store.activityStreamParams and forwards snapshot nextCursor to store.applyActivityPage', async () => {
+    const store = useChatStore()
+    vi.spyOn(store, 'activityStreamParams').mockReturnValue({
+      limit: 80,
+      known: { t1: 4 },
+    })
+    const applyPage = vi.spyOn(store, 'applyActivityPage')
+
+    const wrapper = mountFeed()
+    expect(connections[0]!.params).toEqual({ limit: 80, known: { t1: 4 } })
+
+    const update: ActivityUpdate = {
+      activities: { t1: { version: 4, unchanged: true, branches: [] } },
+      snapshot: true,
+      nextCursor: 'cur-1',
+    }
+    connections[0]!.apply(update)
+    expect(applyPage).toHaveBeenCalledWith(update.activities, {
+      nextCursor: 'cur-1',
+      isHead: true,
+    })
     wrapper.unmount()
   })
 
@@ -206,7 +367,6 @@ describe('feed state, silence and manual sync', () => {
     expect(connections[0]!.signal.aborted).toBe(true)
     connections[1]!.apply(snapshot)
     await synced
-    expect(fetchActivity).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

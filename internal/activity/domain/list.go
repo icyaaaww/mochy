@@ -3,6 +3,7 @@ package domain
 import (
 	"cmp"
 	"slices"
+	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
 )
@@ -44,9 +45,19 @@ type TreeView struct {
 	Items   []ListItem
 }
 
-// Snapshot is an owner's whole list, per tree with a listed entry.
+// TreeCursor is a keyset position in tree list order:
+// (Pinned DESC, LastActivityAt DESC, Tree DESC).
+type TreeCursor struct {
+	Pinned         bool
+	LastActivityAt time.Time
+	Tree           kernel.TreeID
+}
+
+// Snapshot is an owner's list (whole, or one page when NextCursor is set
+// or returned from Page), per tree with a listed entry.
 type Snapshot struct {
-	Trees []TreeView
+	Trees      []TreeView
+	NextCursor *TreeCursor
 }
 
 // TreeStamp is a tree's version, what a stream compares on Resync.

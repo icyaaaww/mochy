@@ -75,6 +75,9 @@ type TreePublisher interface {
 // snapshot, so a tree's rows and its version are read together.
 type ListView interface {
 	All(ctx context.Context, o kernel.OwnerID) (domain.Snapshot, error)
+	// Page reads up to limit trees in keyset order (pinned DESC,
+	// last_activity_at DESC, tree DESC), strictly after cursor when set.
+	Page(ctx context.Context, o kernel.OwnerID, after *domain.TreeCursor, limit int) (domain.Snapshot, error)
 	// Trees reads the owner's named trees; a tree with no row is absent.
 	Trees(ctx context.Context, o kernel.OwnerID, ts []kernel.TreeID) ([]domain.TreeView, error)
 	Stamps(ctx context.Context, o kernel.OwnerID) ([]domain.TreeStamp, error)

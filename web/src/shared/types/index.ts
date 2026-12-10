@@ -376,6 +376,8 @@ export interface BranchActivity extends RunState {
  * which replace the client's entries for the tree wholesale. */
 export interface TreeActivity {
   deleted?: boolean
+  /** True when the server confirmed the client's known version is current; branches omitted on wire. */
+  unchanged?: boolean
   version: number
   branches: BranchActivity[]
 }
@@ -638,6 +640,8 @@ export interface SessionMessagesResponse {
   branch_id?: string
   tree_id?: string
   messages: NativeMessageRow[]
+  /** True when older messages exist before the returned window. */
+  more?: boolean
   /** Absent until the conversation was compacted. */
   context_start?: ContextStart | null
   /** Mid-conversation context notices (e.g. skill updates) anchored by message number. */

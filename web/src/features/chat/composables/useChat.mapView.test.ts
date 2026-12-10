@@ -23,7 +23,8 @@ vi.mock('@/features/chat/api/chatApi', () => ({
   withdrawQueuedMessage: vi.fn(),
 }))
 vi.mock('@/features/chat/api/activityApi', () => ({
-  fetchActivity: vi.fn(async () => ({})),
+  fetchActivityPage: vi.fn(async () => ({ activities: {} })),
+  fetchActivityTree: vi.fn(async () => ({})),
   setConversationRead: vi.fn(async () => {}),
 }))
 
@@ -154,7 +155,7 @@ describe('useChat historical map views and selection guards', () => {
       messages: rowsFor('A'),
     })
     await reloaded.selectConversation('A')
-    expect(fetchHistory).toHaveBeenCalledWith('A')
+    expect(fetchHistory).toHaveBeenCalledWith('A', { limit: 50 })
 
     await reloaded.sendMessage({ text: 'continue branch A' })
     expect(sent).toHaveLength(1)
@@ -170,16 +171,20 @@ describe('useChat historical map views and selection guards', () => {
     })
     writeJsonCache(
       'conversationList',
-      [
-        {
-          id: 'A',
-          treeId: 'tree_1',
-          sessionId: 'B',
-          title: 'Stale cache entry',
-          updatedAt: 1000,
-          unreadCount: 0,
-        },
-      ],
+      {
+        conversations: [
+          {
+            id: 'A',
+            treeId: 'tree_1',
+            sessionId: 'B',
+            title: 'Stale cache entry',
+            updatedAt: 1000,
+            unreadCount: 0,
+          },
+        ],
+        trees: {},
+        windowTail: null,
+      },
       CONVERSATION_CACHE_VERSION
     )
 
@@ -188,7 +193,7 @@ describe('useChat historical map views and selection guards', () => {
 
     fetchHistory.mockResolvedValueOnce({ messages: rowsFor('A') })
     await chat.selectConversation('A')
-    expect(fetchHistory).toHaveBeenCalledWith('A')
+    expect(fetchHistory).toHaveBeenCalledWith('A', { limit: 50 })
 
     await chat.sendMessage({ text: 'canonical follow-up' })
     expect(sent[0]?.sessionId).toBe('A')
