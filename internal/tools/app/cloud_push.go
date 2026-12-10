@@ -2,6 +2,7 @@ package app
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -245,9 +246,13 @@ func uploadSize(it uploadItem) int64 { return it.local.size }
 func (x *transfer) batchPush(t execenv.Target, st execenv.Info, dest string, remotes map[string]filesdomain.EntryView) error {
 	locals := map[string]localFile{"": {t: t, size: st.Size}}
 	if st.IsDir {
+		hashUpTo := int64(0)
+		if len(remotes) > 0 {
+			hashUpTo = x.hashLimit()
+		}
 		var truncated bool
 		var err error
-		if locals, truncated, err = x.walkLocal(t, 0, true); err != nil {
+		if locals, truncated, err = x.walkLocal(t, hashUpTo, true); err != nil {
 			return err
 		}
 		if truncated {
@@ -255,7 +260,7 @@ func (x *transfer) batchPush(t execenv.Target, st execenv.Info, dest string, rem
 		}
 	}
 	var items []uploadItem
-	var total int64
+	var total, same int64
 	for _, rel := range sortedRels(locals) {
 		l := locals[rel]
 		if x.tooLarge(l.size) {
@@ -268,29 +273,40 @@ func (x *transfer) batchPush(t execenv.Target, st execenv.Info, dest string, rem
 		if err := x.sc.PathPolicy.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, p.String()); err != nil {
 			return err
 		}
-		items = append(items, uploadItem{local: l, path: p})
 		total += l.size
+		if remote, exists := remotes[p.String()]; exists && l.sum != nil && l.size == remote.Size && bytes.Equal(l.sum, remote.Hash[:]) {
+			x.stats.same()
+			same += l.size
+			continue
+		}
+		items = append(items, uploadItem{local: l, path: p})
 	}
+	if len(locals) == 0 {
+		return nil
+	}
+	x.progress = newProgress(x.sc, x.d.Clock, len(locals), total)
+	x.progress.add(x.stats.unchanged, same)
+	defer x.progress.finish()
 	if len(items) == 0 {
 		return nil
 	}
-	x.progress = newProgress(x.sc, x.d.Clock, len(items), total)
-	defer x.progress.finish()
 	return runBatches(x.ctx, domain.SplitBatches(items, uploadSize), uploadSize, func(ctx context.Context, batch []uploadItem) error {
 		g, gctx := errgroup.WithContext(ctx)
 		g.SetLimit(domain.BulkConcurrency / domain.BatchConcurrency)
 		for _, it := range batch {
-			data, err := x.readLocal(it.local.t)
-			if err != nil {
-				return err
-			}
-			remote, exists := remotes[it.path.String()]
-			if exists && remote.Size == int64(len(data)) && remote.Hash == filesdomain.HashOf(data) {
-				x.stats.same()
-				x.progress.add(1, int64(len(data)))
-				continue
-			}
-			g.Go(func() error { return x.put(gctx, it.path, path.Base(it.local.t.Path), data, exists) })
+			g.Go(func() error {
+				data, err := x.readLocal(gctx, it.local.t)
+				if err != nil {
+					return err
+				}
+				remote, exists := remotes[it.path.String()]
+				if exists && remote.Size == int64(len(data)) && remote.Hash == filesdomain.HashOf(data) {
+					x.stats.same()
+					x.progress.add(1, int64(len(data)))
+					return nil
+				}
+				return x.put(gctx, it.path, path.Base(it.local.t.Path), data, exists)
+			})
 		}
 		return g.Wait()
 	})

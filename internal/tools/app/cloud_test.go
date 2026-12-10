@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -413,8 +414,9 @@ func TestSplitBatches(t *testing.T) {
 	}
 }
 
-// A world that moves files one at a time reads each file once, uploads
-// only those whose content differs, and on a re-push uploads nothing.
+// A world that moves files one at a time skips unchanged files hashed by Walk,
+// reads each remaining file once, uploads only those whose content differs,
+// and on a re-push reads and uploads nothing.
 func TestBatchPush_ReadsEachFileOnce(t *testing.T) {
 	files := map[string]string{"/root/proj/same.txt": "same"}
 	for i := range 50 {
@@ -427,12 +429,12 @@ func TestBatchPush_ReadsEachFileOnce(t *testing.T) {
 	if out := push(t, cat, f, `{"path":"/root/proj","dest":"proj"}`); out.New != 50 || out.Unchanged != 1 {
 		t.Fatalf("push = %+v", out)
 	}
-	if n := f.reads.Load(); n != 51 {
-		t.Fatalf("%d reads for 51 files", n)
+	if n := f.reads.Load(); n != 50 {
+		t.Fatalf("%d reads for 50 changed/new files (1 unchanged skipped)", n)
 	}
 	space.puts.Store(0)
-	if out := push(t, cat, f, `{"path":"/root/proj","dest":"proj"}`); out.Unchanged != 51 || space.puts.Load() != 0 {
-		t.Fatalf("re-push = %+v, %d puts", out, space.puts.Load())
+	if out := push(t, cat, f, `{"path":"/root/proj","dest":"proj"}`); out.Unchanged != 51 || space.puts.Load() != 0 || f.reads.Load() != 50 {
+		t.Fatalf("re-push = %+v, %d puts, %d reads", out, space.puts.Load(), f.reads.Load())
 	}
 }
 
@@ -689,4 +691,258 @@ func TestCloudPushFailsOnUnreadableSubdir(t *testing.T) {
 	if !o.IsError {
 		t.Fatalf("cloud_push succeeded despite unreadable subdir: %q", text(o))
 	}
+}
+
+// Incremental batchPush hashes local files in Walk up to MaxFileSize and skips
+// unchanged entries without reading them, reading only the modified file and
+// reporting progress through N/N.
+func TestBatchPush_IncrementalSkipsUnchangedReads(t *testing.T) {
+	const maxFile = 1 << 20
+	space := newMemSpace()
+	cat := cloudCatalog(t, space, maxFile, false)
+	f := newMemFS(false, bigTree(200))
+	if out := push(t, cat, f, `{"path":"/root/proj","dest":"proj"}`); out.New != 200 {
+		t.Fatalf("initial push = %+v", out)
+	}
+	f.mu.Lock()
+	f.files["/root/proj/d0/f0.txt"] = []byte("modified-0")
+	f.mu.Unlock()
+	f.reads.Store(0)
+	space.puts.Store(0)
+
+	log := &progressLog{}
+	out := decodeOut[app.PushOutput](t, runCloud(t, cat, domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, memWorld{f}, log))
+	if got := f.lastWalkSpec(t).HashUpTo; got != maxFile {
+		t.Fatalf("Walk HashUpTo = %d, want %d", got, maxFile)
+	}
+	if n := f.reads.Load(); n != 1 {
+		t.Fatalf("reads = %d, want 1", n)
+	}
+	if out.New != 0 || out.Updated != 1 || out.Unchanged != 199 || space.puts.Load() != 1 {
+		t.Fatalf("incremental push = %+v, puts=%d", out, space.puts.Load())
+	}
+	if got := log.last(t); got.Done != 200 || got.Total != 200 || got.Bytes != got.TotalBytes || got.TotalBytes == 0 {
+		t.Fatalf("final progress = %+v, want 200/200 complete", got)
+	}
+	log.monotonic(t)
+}
+
+// When every file in a batchPush is unchanged, no files are read and progress
+// still advances monotonically from 0/N to N/N.
+func TestBatchPush_AllUnchangedZeroReadsAndProgress(t *testing.T) {
+	space := newMemSpace()
+	cat := cloudCatalog(t, space, 1<<20, false)
+	f := newMemFS(false, bigTree(200))
+	if out := push(t, cat, f, `{"path":"/root/proj","dest":"proj"}`); out.New != 200 {
+		t.Fatalf("initial push = %+v", out)
+	}
+	f.reads.Store(0)
+	space.puts.Store(0)
+
+	log := &progressLog{}
+	out := decodeOut[app.PushOutput](t, runCloud(t, cat, domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, memWorld{f}, log))
+	if n := f.reads.Load(); n != 0 {
+		t.Fatalf("reads = %d, want 0", n)
+	}
+	if space.puts.Load() != 0 || out.Unchanged != 200 || out.New != 0 || out.Updated != 0 {
+		t.Fatalf("re-push = %+v, puts=%d", out, space.puts.Load())
+	}
+	if len(log.got) < 2 || log.got[0].Done != 0 || log.got[0].Total != 200 {
+		t.Fatalf("initial progress = %+v, want 0/200", log.got)
+	}
+	if got := log.last(t); got.Done != 200 || got.Total != 200 || got.Bytes != got.TotalBytes || got.TotalBytes == 0 {
+		t.Fatalf("final progress = %+v, want 200/200 complete", got)
+	}
+	log.monotonic(t)
+}
+
+// Pushing into an empty cloud prefix passes HashUpTo == 0 so Walk does not
+// hash files that must all be uploaded anyway.
+func TestBatchPush_EmptyRemoteSkipsWalkHash(t *testing.T) {
+	space := newMemSpace()
+	cat := cloudCatalog(t, space, 1<<20, false)
+	f := newMemFS(false, bigTree(50))
+	out := push(t, cat, f, `{"path":"/root/proj","dest":"proj"}`)
+	if got := f.lastWalkSpec(t).HashUpTo; got != 0 {
+		t.Fatalf("Walk HashUpTo = %d, want 0 for empty remote", got)
+	}
+	if out.New != 50 || out.Updated != 0 || out.Unchanged != 0 || f.reads.Load() != 50 || len(space.data) != 50 {
+		t.Fatalf("push = %+v, reads=%d, stored=%d", out, f.reads.Load(), len(space.data))
+	}
+}
+
+// batchPush falls back to reading when Walk omits a file's SHA-256 (or for a
+// single-file push), propagates read errors without swallowing them, and still
+// enforces MaxFileSize and PathPolicy before skipping unchanged files.
+func TestBatchPush_UnhashedFallbackAndValidation(t *testing.T) {
+	t.Run("unhashed_walk_entries", func(t *testing.T) {
+		space := newMemSpace()
+		space.seed("proj/same.txt", "same")
+		space.seed("proj/changed.txt", "old")
+		space.seed("proj/hashed.txt", "keep")
+		f := newMemFS(false, map[string]string{
+			"/root/proj/same.txt":    "same",
+			"/root/proj/changed.txt": "new!",
+			"/root/proj/hashed.txt":  "keep",
+		})
+		f.omitHash = map[string]bool{"same.txt": true, "changed.txt": true}
+		out := push(t, cloudCatalog(t, space, 1<<20, false), f, `{"path":"/root/proj","dest":"proj"}`)
+		if out.Updated != 1 || out.Unchanged != 2 || out.New != 0 {
+			t.Fatalf("push = %+v", out)
+		}
+		if f.reads.Load() != 2 || space.puts.Load() != 1 {
+			t.Fatalf("reads=%d puts=%d, want 2 reads and 1 put", f.reads.Load(), space.puts.Load())
+		}
+		if got, _ := space.contentOf("proj/changed.txt"); got != "new!" {
+			t.Fatalf("changed.txt = %q, want %q", got, "new!")
+		}
+	})
+
+	t.Run("single_file_fallback", func(t *testing.T) {
+		space := newMemSpace()
+		space.seed("docs/one.txt", "same")
+		cat := cloudCatalog(t, space, 1<<20, false)
+		f := newMemFS(false, map[string]string{"/root/one.txt": "same"})
+		if out := push(t, cat, f, `{"path":"/root/one.txt","dest":"docs/one.txt"}`); out.Unchanged != 1 || f.reads.Load() != 1 || space.puts.Load() != 0 {
+			t.Fatalf("unchanged single file = %+v, reads=%d, puts=%d", out, f.reads.Load(), space.puts.Load())
+		}
+		f.files["/root/one.txt"] = []byte("diff")
+		if out := push(t, cat, f, `{"path":"/root/one.txt","dest":"docs/one.txt"}`); out.Updated != 1 || space.puts.Load() != 1 {
+			t.Fatalf("updated single file = %+v, puts=%d", out, space.puts.Load())
+		}
+	})
+
+	t.Run("unhashed_read_error_not_swallowed", func(t *testing.T) {
+		space := newMemSpace()
+		space.seed("proj/bad.txt", "same")
+		f := newMemFS(false, map[string]string{"/root/proj/bad.txt": "same"})
+		f.omitHash = map[string]bool{"bad.txt": true}
+		f.readErr = map[string]error{"/root/proj/bad.txt": errors.New("disk read error")}
+		o := runCloud(t, cloudCatalog(t, space, 1<<20, false), domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, memWorld{f}, nil)
+		if !o.IsError || !strings.Contains(text(o), "disk read error") {
+			t.Fatalf("want read error, got %q", text(o))
+		}
+	})
+
+	t.Run("oversize_rejected_even_when_matching_remote", func(t *testing.T) {
+		big := strings.Repeat("x", 2048)
+		space := newMemSpace()
+		space.seed("proj/big.bin", big)
+		f := newMemFS(false, map[string]string{"/root/proj/big.bin": big})
+		o := runCloud(t, cloudCatalog(t, space, 1024, false), domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, memWorld{f}, nil)
+		if !o.IsError || !strings.Contains(text(o), "file too large") || f.reads.Load() != 0 {
+			t.Fatalf("got %q, reads=%d; want file too large before reading", text(o), f.reads.Load())
+		}
+	})
+
+	t.Run("path_policy_rejected_even_when_unchanged", func(t *testing.T) {
+		space := newMemSpace()
+		space.seed("proj/ok.txt", "ok")
+		space.seed("proj/secret.txt", "secret")
+		f := newMemFS(false, map[string]string{
+			"/root/proj/ok.txt":     "ok",
+			"/root/proj/secret.txt": "secret",
+		})
+		pol := toolrt.AllowOnlyPaths(
+			toolrt.PathRule{Space: toolrt.PathSpaceCloud, Prefix: "proj"},
+			toolrt.PathRule{Space: toolrt.PathSpaceWorld, Prefix: "/root/proj"},
+		)
+		pol.DenyWrite = []toolrt.PathRule{
+			{Space: toolrt.PathSpaceCloud, Prefix: "proj/secret.txt"},
+		}
+		inv := cloudCall(domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, memWorld{f}, nil, nil)
+		inv.Scope.PathPolicy = pol
+		o, err := cloudCatalog(t, space, 1<<20, false).Execute(t.Context(), inv)
+		if err != nil {
+			t.Fatalf("execute error: %v", err)
+		}
+		if !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) || f.reads.Load() != 0 {
+			t.Fatalf("got %+v, reads=%d; want ErrPathDenied before reading", o, f.reads.Load())
+		}
+	})
+}
+
+// Within a batch, batchPush reads multiple files concurrently; when one Read
+// fails, sibling reads have their context cancelled and all goroutines exit
+// before batchPush returns.
+func TestBatchPush_ConcurrentReadAndCancel(t *testing.T) {
+	t.Run("concurrent_reads_in_batch", func(t *testing.T) {
+		const n = 4
+		files := make(map[string]string, n)
+		for i := range n {
+			files[fmt.Sprintf("/root/proj/f%d.txt", i)] = fmt.Sprintf("body-%d", i)
+		}
+		f := newMemFS(false, files)
+		var arrived atomic.Int32
+		allArrived := make(chan struct{})
+		f.onRead = func(ctx context.Context, _ string) error {
+			if arrived.Add(1) == n {
+				close(allArrived)
+			}
+			select {
+			case <-allArrived:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		o, err := cloudCatalog(t, newMemSpace(), 1<<20, false).Execute(ctx,
+			cloudCall(domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, memWorld{f}, nil, nil))
+		if err != nil {
+			t.Fatalf("execute error: %v", err)
+		}
+		out := decodeOut[app.PushOutput](t, o)
+		if out.New != n || f.reads.Load() != n {
+			t.Fatalf("push = %+v, reads=%d, want %d", out, f.reads.Load(), n)
+		}
+	})
+
+	t.Run("read_error_cancels_siblings_and_waits", func(t *testing.T) {
+		files := map[string]string{
+			"/root/proj/a.txt": "a",
+			"/root/proj/b.txt": "b",
+			"/root/proj/c.txt": "c",
+			"/root/proj/d.txt": "d",
+		}
+		f := newMemFS(false, files)
+		var inFlight, cancelled atomic.Int32
+		entered := make(chan struct{}, 3)
+		readBoom := errors.New("read boom")
+		f.onRead = func(ctx context.Context, p string) error {
+			if p == "/root/proj/d.txt" {
+				for range 3 {
+					select {
+					case <-entered:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				return readBoom
+			}
+			inFlight.Add(1)
+			defer inFlight.Add(-1)
+			entered <- struct{}{}
+			<-ctx.Done()
+			cancelled.Add(1)
+			return ctx.Err()
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		o, err := cloudCatalog(t, newMemSpace(), 1<<20, false).Execute(ctx,
+			cloudCall(domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, memWorld{f}, nil, nil))
+		if err != nil {
+			t.Fatalf("execute error: %v", err)
+		}
+		if !o.IsError || !strings.Contains(text(o), "read boom") {
+			t.Fatalf("want read boom, got %q", text(o))
+		}
+		if got := cancelled.Load(); got != 3 {
+			t.Fatalf("cancelled siblings = %d, want 3", got)
+		}
+		if got := inFlight.Load(); got != 0 {
+			t.Fatalf("in-flight reads after return = %d, want 0", got)
+		}
+	})
 }

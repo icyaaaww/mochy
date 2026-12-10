@@ -140,12 +140,12 @@ func child(t execenv.Target, rel string) execenv.Target {
 }
 
 // readLocal reads a whole local file, refusing one over the size limit.
-func (x *transfer) readLocal(t execenv.Target) ([]byte, error) {
+func (x *transfer) readLocal(ctx context.Context, t execenv.Target) ([]byte, error) {
 	limit := x.d.MaxFileSize
 	if limit <= 0 {
 		limit = 1<<63 - 2
 	}
-	data, _, err := execenv.ReadFile(x.ctx, x.fs, t, limit)
+	data, _, err := execenv.ReadFile(ctx, x.fs, t, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", t.DisplayPath, err)
 	}
@@ -164,7 +164,7 @@ func (x *transfer) sameAs(l localFile, remote filesdomain.EntryView) bool {
 	}
 	sum := l.sum
 	if sum == nil {
-		data, err := x.readLocal(l.t)
+		data, err := x.readLocal(x.ctx, l.t)
 		if err != nil {
 			return false
 		}

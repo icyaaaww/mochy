@@ -56,6 +56,10 @@ type memFS struct {
 	archiveErr error
 	extractErr error
 	writeErr   error
+	walkSpecs  []execenv.WalkSpec
+	omitHash   map[string]bool
+	readErr    map[string]error
+	onRead     func(ctx context.Context, path string) error
 	reads      atomic.Int32 // files read from the start
 	writes     atomic.Int32
 	walks      atomic.Int32
@@ -106,12 +110,33 @@ func (f *memFS) Stat(_ context.Context, t execenv.Target) (execenv.Info, error) 
 	return execenv.Info{}, fmt.Errorf("%s: %w", t.Path, fs.ErrNotExist)
 }
 
-func (f *memFS) Read(_ context.Context, t execenv.Target, off, max int64) ([]byte, execenv.Version, error) {
+func (f *memFS) lastWalkSpec(t *testing.T) execenv.WalkSpec {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.walkSpecs) == 0 {
+		t.Fatal("Walk was not called")
+	}
+	return f.walkSpecs[len(f.walkSpecs)-1]
+}
+
+func (f *memFS) Read(ctx context.Context, t execenv.Target, off, max int64) ([]byte, execenv.Version, error) {
 	if off == 0 {
 		f.reads.Add(1) // one per file read, however many chunks
+		f.mu.Lock()
+		hook := f.onRead
+		f.mu.Unlock()
+		if hook != nil {
+			if err := hook(ctx, t.Path); err != nil {
+				return nil, "", err
+			}
+		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.readErr[t.Path]; err != nil {
+		return nil, "", err
+	}
 	b, ok := f.files[t.Path]
 	if !ok {
 		return nil, "", fmt.Errorf("%s: %w", t.Path, fs.ErrNotExist)
@@ -182,6 +207,7 @@ func (f *memFS) Walk(_ context.Context, t execenv.Target, spec execenv.WalkSpec)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.walkSpecs = append(f.walkSpecs, spec)
 	if !f.isDir(t.Path) {
 		return execenv.WalkResult{}, fmt.Errorf("%s: %w", t.Path, fs.ErrNotExist)
 	}
@@ -207,7 +233,7 @@ func (f *memFS) Walk(_ context.Context, t execenv.Target, spec execenv.WalkSpec)
 		}
 		b := f.files[p]
 		entry := execenv.WalkEntry{Rel: rel, Size: int64(len(b))}
-		if spec.HashUpTo > 0 && int64(len(b)) <= spec.HashUpTo {
+		if spec.HashUpTo > 0 && int64(len(b)) <= spec.HashUpTo && !f.omitHash[rel] {
 			sum := sha256.Sum256(b)
 			entry.SHA256 = sum[:]
 		}
