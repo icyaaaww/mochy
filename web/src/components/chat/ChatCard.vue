@@ -31,7 +31,11 @@ import { provideLatestTurn } from './image/imageFold'
 import ShareCheckMark from './ShareCheckMark.vue'
 import { EnterGroup } from './EnterGroup'
 import MessageTimeSeparator from './MessageTimeSeparator.vue'
-import { conversationLabels } from '@/features/chat/utils/conversationLabels'
+import { splitMarkdownImages } from './messageBubble/markdownImageSegments'
+import {
+  conversationLabels,
+  isTightlyFollowedByTool,
+} from '@/features/chat/utils/conversationLabels'
 import BackToBottomButton from './BackToBottomButton.vue'
 import { useRenderedActivity } from './messageBubble/useRenderedActivity'
 import { useConversationReadReceipt } from '@/features/chat/composables/useConversationReadReceipt'
@@ -593,17 +597,32 @@ const turnNeighbor = (messages: Message[], idx: number, direction: -1 | 1) => {
   while (messages[next]?.hidden && messages[next]?.continuesRun) next += direction
   return next
 }
-// Tools continue the assistant's preceding explanation; the conclusion gets 8px. A round
-// that thinks first opens on its thought, not its tools: that gets 8px too.
-const followedByTool = (messages: Message[], idx: number) => {
-  const next = messages[turnNeighbor(messages, idx, 1)]
-  return (
-    messages[idx]?.role === 'assistant' &&
-    next?.role === 'assistant' &&
-    !!next.tool_calls?.length &&
-    !next.reasoning_content?.trim() &&
-    !next.compactedAbove &&
-    !compaction.isCompactingBoundary(next)
+const endsWithMarkdownImage = (msg: Message | undefined) =>
+  !!msg?.content && splitMarkdownImages(msg.content).segments.at(-1)?.kind === 'images'
+
+// Tools tighten to 4px only when two assistant bubbles sit directly edge-to-edge;
+// intervening pills, timestamps, dividers, labels, trouble lines, images, or thoughts keep 8px.
+const followedByTool = (idx: number) => {
+  const cur = displayMessages.value[idx]
+  const next = displayMessages.value[idx + 1]
+  return isTightlyFollowedByTool(cur, next, displayLabels.value[idx + 1], {
+    hideTimestamp: hideTimestamp.value,
+    hideRetries: showSharePreview.value && !shareShowRetries.value,
+    hasDivider: !showSharePreview.value && !!next && !!compaction.dividerStateOf(next),
+    endsWithImage: endsWithMarkdownImage(cur),
+  })
+}
+const shareFollowedByTool = (idx: number) => {
+  const cur = selectedShareMessages.value[idx]
+  return isTightlyFollowedByTool(
+    cur,
+    selectedShareMessages.value[idx + 1],
+    shareLabels.value[idx + 1],
+    {
+      hideTimestamp: hideTimestamp.value,
+      hideRetries: !shareShowRetries.value,
+      endsWithImage: endsWithMarkdownImage(cur),
+    }
   )
 }
 const isAssistantRunEnd = (idx: number) =>
@@ -1604,7 +1623,7 @@ const chooseMenuAction = (action: MessageMenuAction) => {
                       :is-new="popsIn(row.msg)"
                       :auto-expanded-tool-ids="autoExpandedToolIds"
                       :hide-label="displayLabels[row.idx]?.hideLabel"
-                      :followed-by-tool="followedByTool(displayMessages, row.idx)"
+                      :followed-by-tool="followedByTool(row.idx)"
                       :branch-info="branchForMessage(row.msg, row.idx)"
                       :stalled="stallsAt(row.idx)"
                       :stall-handed-off="
@@ -1724,7 +1743,7 @@ const chooseMenuAction = (action: MessageMenuAction) => {
                         :message="msg"
                         :is-new="false"
                         :hide-label="shareLabels[idx]?.hideLabel"
-                        :followed-by-tool="followedByTool(selectedShareMessages, idx)"
+                        :followed-by-tool="shareFollowedByTool(idx)"
                         :hide-actions="true"
                         :hide-retries="!shareShowRetries"
                         :theme-override="shareExportTheme"

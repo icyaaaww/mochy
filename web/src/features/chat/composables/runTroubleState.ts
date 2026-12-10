@@ -84,6 +84,27 @@ export const keepsWaitingDots = (message: Pick<Message, 'trouble' | 'retryHint'>
   (!message.trouble && !message.retryHint) || isWaitingTrouble(message.trouble)
 
 /**
+ * The trouble line actually shown on a row: an assistant error without a run record
+ * reads as a stopped run, and a share export with `hideRetries` keeps only stopped
+ * outcomes.
+ */
+export const shownTroubleOf = (
+  message: Pick<Message, 'role' | 'status' | 'timestamp' | 'errorText' | 'trouble'>,
+  hideRetries = false
+): RunTrouble | undefined => {
+  const trouble =
+    message.trouble ??
+    (message.role !== 'user' && message.status === 'error'
+      ? {
+          state: 'stopped' as const,
+          channel: '',
+          attempts: [{ at: message.timestamp, channel: '', error: message.errorText ?? '' }],
+        }
+      : undefined)
+  return hideRetries && trouble?.state !== 'stopped' ? undefined : trouble
+}
+
+/**
  * Places a trouble line under content already shown on its row, or heading an
  * empty row (`above: true`) — except active waiting lines (`isWaitingTrouble`,
  * i.e. slow-TTFT and post-switch waits), which stay below the waiting dots so

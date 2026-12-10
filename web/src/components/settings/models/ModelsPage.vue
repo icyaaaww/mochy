@@ -59,6 +59,7 @@
       :id="hasBothBuckets && !q ? `models-panel-${activeTab}` : undefined"
       :role="hasBothBuckets && !q ? 'tabpanel' : undefined"
       :aria-labelledby="hasBothBuckets && !q ? `models-tab-${activeTab}` : undefined"
+      class="ms-group"
     >
       <!-- Dragging is off while filtered: positions would be of the filtered list. -->
       <MotionList

@@ -162,12 +162,12 @@ Edit 先按行裁剪首尾相同的上下文行、各保留一行中性上下文
 - 代码：`src/components/chat/messageBubble/reasoningLabel.ts` 的 `reasoningLabel`；`agUiStreamHandler.ts`（`reasoning_duration` 分支）
 - 测试：`src/components/chat/MessageBubble.retained.test.ts`「shows the recorded time once folded, and 思考过程 without one」；`agUiStreamHandler.test.ts`「moves with the thought when the round's text arrives after its tool call」
 
-### 一轮以工具开头时贴近上一行，以思考开头时用正常间距
+### 只有紧挨着的助手气泡以工具续接时才用窄间距，中间隔着任何元素都用正常间距
 
-工具紧接工具才用窄间距；下一轮先显示思考的，和正文后接的一样用正常间距。判定与 `MessageBubble` 是否显示思考一致（`reasoning_content` 非空）。间距数值见 [../design-system.md](../design-system.md)。
+只有上一行以助手气泡结尾、且紧邻的下一行直接以工具气泡开头时才用窄间距（4px）；中间插着系统提示药丸（Monitor、后台任务、技能更新等隐藏通知，即便 `continuesRun` 也不跳过）、时间分隔、压缩分隔线、新发言者/新 run/已中断边界、思考过程、故障/重试提示行或末尾图片（含 Markdown 顶层附件图片）时，一律用正常间距（8px），避免上下间距长短不一。间距数值见 [../design-system.md](../design-system.md)。
 
-- 代码：`ChatCard.vue` 的 `followedByTool`
-- 测试：`src/components/chat/ChatCard.rowSkip.test.ts`「only a round opening on its tools sits close under the row above, not one that thinks first」
+- 代码：`src/features/chat/utils/conversationLabels.ts` 的 `isTightlyFollowedByTool`；`src/features/chat/composables/runTroubleState.ts` 的 `shownTroubleOf`；`ChatCard.vue` 的 `followedByTool` / `shareFollowedByTool`
+- 测试：`src/features/chat/utils/conversationLabels.test.ts`「tight tool bubble spacing」；`src/components/chat/ChatCard.rowSkip.test.ts`「only a round opening on its tools sits close under the row above, not one that thinks first」「keeps full spacing when a monitor notice pill, time separator, or trailing attachment image sits between bubbles」
 
 ## 6. 系统注入消息
 

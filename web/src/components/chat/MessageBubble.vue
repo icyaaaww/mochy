@@ -17,7 +17,7 @@ import { Lightbulb, ChevronLeft, ChevronRight, ChevronDown, ChevronUp } from '@/
 import ModelAvatar from './ModelAvatar.vue'
 import RunTrouble from './RunTrouble.vue'
 import { RUN_TROUBLE } from './runTrouble'
-import { keepsWaitingDots } from '@/features/chat/composables/runTroubleState'
+import { keepsWaitingDots, shownTroubleOf } from '@/features/chat/composables/runTroubleState'
 import { MdPreview } from 'md-editor-v3'
 import { markdownIcons } from '@/shared/icons/markdownIcons'
 import 'md-editor-v3/lib/preview.css'
@@ -40,7 +40,7 @@ import {
   type ToolCallRenderItem,
   type ToolCallRunInput,
 } from './messageBubble/toolCallRenderItems'
-import type { RunTrouble as RunTroubleRecord, ToolCallState } from '@/features/chat/types'
+import type { ToolCallState } from '@/features/chat/types'
 import { responderAvatars } from '@/features/chat/utils/responders'
 import { useBubbleResizeMotion } from './useBubbleResizeMotion'
 import { useToolBubbleWidthMotion } from './useToolBubbleWidthMotion'
@@ -203,19 +203,9 @@ const isBusy = computed(
 // 错误消息：已产出的内容照常显示，报错原因在其下的请求失败行里
 const isError = computed(() => message.value.status === 'error')
 const troubleHost = inject(RUN_TROUBLE, undefined)
-// The run's own record while the page has it; an error without one (history,
-// a failed request) reads as a run that stopped on it.
-const trouble = computed<RunTroubleRecord | undefined>(() => {
-  const m = message.value
-  if (m.trouble || m.role === 'user' || !isError.value) return m.trouble
-  const attempt = { at: m.timestamp, channel: '', error: m.errorText ?? '' }
-  return { state: 'stopped', channel: '', attempts: [attempt] }
-})
 // The line as shown: a screenshot may leave out the retries (any line but how the
 // reply stopped, which is its outcome).
-const shownTrouble = computed(() =>
-  props.hideRetries && trouble.value?.state !== 'stopped' ? undefined : trouble.value
-)
+const shownTrouble = computed(() => shownTroubleOf(message.value, props.hideRetries))
 // Only the run's own record offers actions, and only while the page can act on it.
 const troubleActionable = computed(
   () =>

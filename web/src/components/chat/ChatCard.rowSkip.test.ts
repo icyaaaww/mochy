@@ -177,6 +177,40 @@ describe('message rows as their own components', () => {
     wrapper.unmount()
   })
 
+  it('keeps full spacing when a monitor notice pill, time separator, or trailing attachment image sits between bubbles', async () => {
+    setChatLayout({ viewport: 800, row: 100 })
+    const tools = [{ id: 't', name: 'WebSearch', arguments: '{}', status: 'success' } as never]
+    const base = 1_700_000_000_000
+    const messages = [
+      message(0, { timestamp: base }),
+      message(1, { content: '', tool_calls: tools, timestamp: base + 60_000 }),
+      message(2, {
+        role: 'user',
+        hidden: true,
+        notice: true,
+        continuesRun: true,
+        content: '<monitor-notification>fired</monitor-notification>',
+        timestamp: base + 90_000,
+      }),
+      message(3, { content: '', tool_calls: tools, timestamp: base + 120_000 }),
+      message(5, { content: '', tool_calls: tools, timestamp: base + 120_000 + 10 * 60_000 }),
+      message(7, {
+        content: '看图\n\n![pic](attachment:/n1/0)',
+        timestamp: base + 120_000 + 11 * 60_000,
+      }),
+      message(9, { content: '', tool_calls: tools, timestamp: base + 120_000 + 12 * 60_000 }),
+    ]
+    const wrapper = mountList(messages, {})
+    await flushPromises()
+    const spacing = Object.fromEntries(
+      wrapper
+        .findAllComponents({ name: 'ChatMessageRow' })
+        .map((row) => [(row.props('message') as Message).id, row.props('followedByTool')])
+    )
+    expect(spacing).toMatchObject({ m1: false, m2: false, m3: false, m5: false, m7: false })
+    wrapper.unmount()
+  })
+
   it('an image dropped on the card while editing goes to the composer being edited', async () => {
     setChatLayout({ viewport: 800, row: 100 })
     const { mixin } = tracking()

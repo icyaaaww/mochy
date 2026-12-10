@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { Message } from '../types'
-import { conversationLabels } from './conversationLabels'
+import {
+  conversationLabels,
+  isTightlyFollowedByTool,
+  type TightToolSpacingOptions,
+} from './conversationLabels'
 import { conversationDisplayMessages } from './conversationDisplayMessages'
 
 const at = (time: string) => new Date(`2026-11-16T${time}`).getTime()
@@ -146,5 +150,121 @@ describe('conversation time and attribution', () => {
       [true, false],
       [false, true],
     ])
+  })
+})
+
+describe('tight tool bubble spacing', () => {
+  const tool = (id: string, time: string, extra: Partial<Message> = {}): Message =>
+    message(id, time, {
+      content: '',
+      tool_calls: [{ id, name: 'WebSearch', status: 'done' }],
+      ...extra,
+    })
+  const tightAt = (rows: Message[], idx: number, options?: TightToolSpacingOptions) =>
+    isTightlyFollowedByTool(rows[idx], rows[idx + 1], conversationLabels(rows)[idx + 1], options)
+
+  it('tightens only when two directly adjacent assistant bubbles lead into tools', () => {
+    const rows = [
+      message('lead', '10:00:00'),
+      tool('t1', '10:00:05'),
+      tool('t2', '10:00:10'),
+      message('tail', '10:00:15'),
+    ]
+    expect([0, 1, 2, 3].map((i) => tightAt(rows, i))).toEqual([true, true, false, false])
+  })
+
+  it('keeps full spacing around an intervening system notice pill such as a monitor notice', () => {
+    const rows = [
+      tool('t1', '10:00:00'),
+      message('monitor', '10:00:05', {
+        role: 'user',
+        hidden: true,
+        notice: true,
+        continuesRun: true,
+        content: '<monitor-notification>fired</monitor-notification>',
+      }),
+      tool('t2', '10:00:06'),
+    ]
+    expect([0, 1, 2].map((i) => tightAt(rows, i))).toEqual([false, false, false])
+  })
+
+  it('keeps full spacing across a visible time separator, but tightens when timestamps are hidden', () => {
+    const rows = [tool('t1', '10:00:00'), tool('t2', '10:10:00')]
+    expect(tightAt(rows, 0)).toBe(false)
+    expect(tightAt(rows, 0, { hideTimestamp: true })).toBe(true)
+  })
+
+  it('keeps full spacing when chrome separates the two bubble edges', () => {
+    // Speaker, run, or superseded boundary introduces attribution or toggle chrome.
+    expect(tightAt([tool('a', '10:00:00'), tool('b', '10:00:05', { model: 'other' })], 0)).toBe(
+      false
+    )
+    expect(tightAt([tool('a', '10:00:00'), tool('b', '10:00:05', { replyRun: 'next' })], 0)).toBe(
+      false
+    )
+    expect(tightAt([tool('a', '10:00:00'), tool('b', '10:00:05', { superseded: true })], 0)).toBe(
+      false
+    )
+    // Next row opens on thought or compaction divider.
+    expect(
+      tightAt([tool('a', '10:00:00'), tool('b', '10:00:05', { reasoning_content: 'think' })], 0)
+    ).toBe(false)
+    expect(tightAt([tool('a', '10:00:00'), tool('b', '10:00:05')], 0, { hasDivider: true })).toBe(
+      false
+    )
+    // Current row ends on bare thought or trailing images rather than a bubble.
+    expect(
+      tightAt(
+        [
+          message('a', '10:00:00', { content: '', reasoning_content: 'think' }),
+          tool('b', '10:00:05'),
+        ],
+        0
+      )
+    ).toBe(false)
+    expect(
+      tightAt(
+        [
+          message('a', '10:00:00', { images: ['data:image/png;base64,AA=='] }),
+          tool('b', '10:00:05'),
+        ],
+        0
+      )
+    ).toBe(false)
+    expect(
+      tightAt(
+        [message('a', '10:00:00', { imageGen: { oversized_count: 1 } }), tool('b', '10:00:05')],
+        0
+      )
+    ).toBe(false)
+    expect(
+      tightAt([message('a', '10:00:00', { imageGen: { model: 'img' } }), tool('b', '10:00:05')], 0)
+    ).toBe(true)
+    expect(
+      tightAt([message('a', '10:00:00'), tool('b', '10:00:05')], 0, { endsWithImage: true })
+    ).toBe(false)
+  })
+
+  it('keeps full spacing around visible trouble lines and respects hideRetries', () => {
+    const recoveredBelow = tool('a', '10:00:00', {
+      trouble: { state: 'recovered', channel: 'c1', attempts: [] },
+    })
+    const recoveredAbove = tool('b', '10:00:05', {
+      trouble: { state: 'recovered', channel: 'c1', attempts: [], above: true },
+    })
+    const stoppedBelow = tool('c', '10:00:00', {
+      status: 'error',
+      errorText: 'boom',
+    })
+    const plain = tool('next', '10:00:05')
+
+    expect(tightAt([recoveredBelow, plain], 0)).toBe(false)
+    expect(tightAt([recoveredBelow, plain], 0, { hideRetries: true })).toBe(true)
+
+    expect(tightAt([tool('prev', '10:00:00'), recoveredAbove], 0)).toBe(false)
+    expect(tightAt([tool('prev', '10:00:00'), recoveredAbove], 0, { hideRetries: true })).toBe(true)
+
+    // Stopped errors remain visible even when retry lines are hidden.
+    expect(tightAt([stoppedBelow, plain], 0, { hideRetries: true })).toBe(false)
   })
 })
