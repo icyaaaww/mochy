@@ -20,6 +20,7 @@ const (
 	OpFSRemove       = "fs.remove"
 	OpFSReadDir      = "fs.readdir"
 	OpFSWalk         = "fs.walk"
+	OpFSPut          = "fs.put"
 	OpProcessStart   = "process.start"
 	OpProcessRead    = "process.read"
 	OpProcessWait    = "process.wait"
@@ -149,6 +150,22 @@ type FSRemoveReq struct {
 
 type ReadDirRes struct {
 	Entries []Info `json:"entries"`
+}
+
+// FSPutHead is the JSON header line of an fs.put payload (<head>\n<raw>).
+// Root names the target directory to create even when Segs is empty.
+type FSPutHead struct {
+	World World      `json:"world"`
+	Root  string     `json:"root"`
+	Segs  []FSPutSeg `json:"segs,omitempty"`
+}
+
+// FSPutSeg addresses one contiguous byte slice of the trailing raw bytes in
+// an fs.put payload, written at Off in Path (resolved like fs.write).
+type FSPutSeg struct {
+	Path string `json:"path"`
+	Off  int64  `json:"off,omitempty"`
+	Len  int64  `json:"len"`
 }
 
 // StartReq claims Key and starts Argv (not through a shell) or Script (in

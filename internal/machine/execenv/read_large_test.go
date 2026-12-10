@@ -120,7 +120,7 @@ func newReadEnv(t *testing.T, db store.DB) *readEnv {
 
 func (e *readEnv) openWorld(t *testing.T, m machineenv.Machines) execenv.World {
 	t.Helper()
-	p := machineenv.New(m, clock{}, 0)
+	p := machineenv.New(m, clock{}, 0, 32<<20)
 	ref, err := p.Ensure(t.Context(), machineenv.WorldKey(e.id, "m-"+randHex(4)), execenv.Spec{Owner: e.owner, Root: e.root})
 	if err != nil {
 		t.Fatal(err)

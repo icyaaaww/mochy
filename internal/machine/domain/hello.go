@@ -19,6 +19,11 @@ func (v ProtocolVersion) less(o ProtocolVersion) bool {
 	return v.Major < o.Major || (v.Major == o.Major && v.Minor < o.Minor)
 }
 
+// AtLeast reports whether v is at or above o.
+func (v ProtocolVersion) AtLeast(o ProtocolVersion) bool {
+	return !v.less(o)
+}
+
 // SupportedThrough is the range a server speaks when it writes current:
 // every minor of that major up to current.
 func SupportedThrough(current ProtocolVersion) Supported {

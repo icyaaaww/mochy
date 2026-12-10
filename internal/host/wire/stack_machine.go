@@ -74,7 +74,15 @@ func buildMachine(db store.DB, keys Keys, clk kernel.Clock, cfg *Machines, siteU
 	if err != nil {
 		return nil, err
 	}
-	m := &machineStack{Store: st, Service: svc, Provider: machineexec.New(svc, clk, 0), cfg: cfg}
+	var maxMsg int64
+	if cfg != nil {
+		maxMsg = cfg.MaxMessageBytes
+	}
+	m := &machineStack{
+		Store: st, Service: svc,
+		Provider: machineexec.New(svc, clk, 0, machinews.MessageLimit(maxMsg)),
+		cfg:      cfg,
+	}
 	if cfg != nil {
 		log := slog.Default()
 		peers := machinehttp.Peers(cfg.TrustedProxies)

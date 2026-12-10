@@ -19,16 +19,17 @@ func (p *Provider) AttachTerminal(ctx context.Context, ref execenv.Ref, t execen
 	if len(t.Argv) == 0 {
 		return nil, fmt.Errorf("machine: terminal needs argv")
 	}
-	h, caps, err := p.check(ctx, ref)
+	h, st, err := p.check(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
+	caps := execenv.Capabilities{FS: st.Capabilities.FS, Process: st.Capabilities.Process}
 	if !caps.Process {
 		return nil, execenv.ErrUnsupported
 	}
 	b := make([]byte, 8)
 	rand.Read(b)
-	w := &world{p: p, h: h, caps: caps}
+	w := &world{p: p, h: h, caps: caps, proto: st.ProtocolVersion}
 	key := "term-" + hex.EncodeToString(b)
 	req := startReq{World: h.world(), Key: key, Argv: t.Argv, Env: t.Env, TTY: true, Rows: t.Rows, Cols: t.Cols}
 	if err := w.call(ctx, opProcessStart, req, nil, 0); err != nil {

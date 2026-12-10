@@ -29,9 +29,10 @@ type Machines interface {
 
 // Provider implements execenv.Provisioner over Machines.
 type Provider struct {
-	m       Machines
-	clock   kernel.Clock
-	timeout time.Duration
+	m        Machines
+	clock    kernel.Clock
+	timeout  time.Duration
+	putBytes int64
 }
 
 var (
@@ -43,11 +44,14 @@ var (
 const DefaultCallTimeout = 30 * time.Second
 
 // New returns the provider; timeout bounds each call and defaults when 0.
-func New(m Machines, clock kernel.Clock, timeout time.Duration) *Provider {
+// maxMessageBytes is the daemon WS message limit (at least proto.MinMessageBytes)
+// used to size batched fs.put payloads.
+func New(m Machines, clock kernel.Clock, timeout time.Duration, maxMessageBytes int64) *Provider {
 	if timeout == 0 {
 		timeout = DefaultCallTimeout
 	}
-	return &Provider{m: m, clock: clock, timeout: timeout}
+	putBytes := min(domain.RelayBodyBudget(maxMessageBytes)-putHeadBudget, maxPutBytes)
+	return &Provider{m: m, clock: clock, timeout: timeout, putBytes: putBytes}
 }
 
 // WorldKey names the world of an approved mount on a machine.
@@ -120,11 +124,12 @@ func (p *Provider) DeferRelease(ctx context.Context, ref execenv.Ref, key execen
 }
 
 func (p *Provider) Open(ctx context.Context, ref execenv.Ref) (execenv.World, error) {
-	h, caps, err := p.check(ctx, ref)
+	h, st, err := p.check(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
-	return &world{p: p, h: h, caps: caps}, nil
+	caps := execenv.Capabilities{FS: st.Capabilities.FS, Process: st.Capabilities.Process}
+	return &world{p: p, h: h, caps: caps, proto: st.ProtocolVersion}, nil
 }
 
 // owned decodes ref and re-checks its owner against the machine's.
@@ -141,15 +146,15 @@ func (p *Provider) owned(ctx context.Context, ref execenv.Ref) (handle, domain.S
 }
 
 // check is owned plus a confirmation that the incarnation still exists.
-func (p *Provider) check(ctx context.Context, ref execenv.Ref) (handle, execenv.Capabilities, error) {
+func (p *Provider) check(ctx context.Context, ref execenv.Ref) (handle, domain.StatusView, error) {
 	h, st, err := p.owned(ctx, ref)
 	if err != nil {
-		return handle{}, execenv.Capabilities{}, err
+		return handle{}, domain.StatusView{}, err
 	}
 	if err := p.call(ctx, h, opWorldEnsure, ensureReq{Key: h.Key, Check: h.Inc}, nil, 0); err != nil {
-		return handle{}, execenv.Capabilities{}, err
+		return handle{}, domain.StatusView{}, err
 	}
-	return h, execenv.Capabilities{FS: st.Capabilities.FS, Process: st.Capabilities.Process}, nil
+	return h, st, nil
 }
 
 // status maps a machine the owner does not own, or a revoked one, to

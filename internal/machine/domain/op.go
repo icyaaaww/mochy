@@ -14,10 +14,19 @@ const (
 	OpWorldEnsure  OpKind = "world.ensure"
 	OpWorldDestroy OpKind = "world.destroy"
 	OpFSWalk       OpKind = "fs.walk"
+	OpFSPut        OpKind = "fs.put"
 )
 
 // ProtoWalk is the minimum negotiated protocol version that supports fs.walk.
 var ProtoWalk = ProtocolVersion{Major: 1, Minor: 1}
+
+// ProtoPut is the minimum negotiated protocol version that supports fs.put.
+var ProtoPut = ProtocolVersion{Major: 1, Minor: 2}
+
+var minProto = map[OpKind]ProtocolVersion{
+	OpFSWalk: ProtoWalk,
+	OpFSPut:  ProtoPut,
+}
 
 // Op is one bounded primitive: a kind plus a payload only the daemon reads.
 type Op struct {

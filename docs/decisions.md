@@ -487,3 +487,13 @@
 - **没选什么**：保留 `NoopVectorIndex` 挂在运行路径上（只有单实现的空壳接口既无行为又误导读者以为向量索引已接线）；为 LRU 另建新表或新迁移；在 `Read` 热路径上入队 `memory.refresh`；继续靠历史会话漂移模型（`last_tool_model`）决定后台提取模型。
 - **为什么**：在真正的语义向量嵌入方案落地前，把空壳实现从组合根和业务路径彻底撤线，既能保持领域接口契约清晰可读，又能避免每次重置或刷新都多维护一层无意义调用；基于 `last_used_at` 与 `ModTime` 兜底的轻量 LRU 零新表即可让冷卡被再次读取后自然回到首页，单步 `OnRead` 省去热路径双事务与行锁竞争；固定防抖、停写 `branch_episodes` 与基于分支记录的四层选模链减少隐式状态与漂移，三种部署形态行为一致可预期。
 - **何时重新考虑**：确定引入真实嵌入模型与向量检索后端时，重新实现 `VectorIndex` 并接入运行时装配。
+
+## 远端批量写入协议 `fs.put`（协议 1.2）、`Trees.Extract` 门控与非持久调用载荷派发清空
+
+- **选了什么**：
+  1. **非持久调用派发时清空 `op_payload`（`machine/domain`、`machine/app`）**：非持久调用至多派发一次、不会从数据库重发，因此在 `Call.Dispatch` 于 `!c.durable` 时清空 `c.op.Payload`（`RouteLocal` 直接写入 `NULL`，`RouteRemote` 随 `SaveCall` 清空 `op_payload`），仅持久延期指令保留载荷用于重试，避免多兆字节的批量文件载荷滞留膨胀 `machine_calls` 表。
+  2. **协议升级到 `1.2`、无状态 `fs.put` 与 `Trees.Extract` 门控（`machine/proto`、`machine/hostexec`、`machine/execenv`）**：`proto.Current` 升至 `1.2`（`ProtoPut = 1.2`），通过 `minProto` 表与 `ProtocolVersion.AtLeast` 在 `NewCall` 门控新操作；新增单层无状态 `fs.put`（线格式 `<FSPutHead JSON>\n<raw>`，省去流式会话状态与 tar/base64 双重编码），由 `hostexec.putFiles` 预检全部段后再加锁按 `e.target`/`resolveIn` 落盘（`Off == 0` 走 `writeRegular` 截断覆写，`Off > 0` 走 `WriteAt` 续写，空 `Segs` 仍建 `Root`），`calllog` 零拷贝仅解析首行记录为 `write`。`machine/execenv.New` 接收 WS `MessageLimit` 计算单次原始字节上限 `putBytes`（并按真实 `json.Marshal` 长度计 64 KiB 头部预算），仅在协商协议 `>= 1.2` 时通过 `treeFS` 暴露 `execenv.Trees`（`Extract` 走 `fs.put`，`Archive` 返回 `ErrUnsupported`），老客户端自动退回原有逐文件 `fs.write` 拉取路径。
+  3. **多段大文件原地写入取舍（已确认接受）**：大于 `putBytes`（32 MiB WS 下 4 MiB，1 MiB WS 下 640 KiB）的文件拆成多次 `fs.put` 传输，首段 `Off == 0` 先截断再由后续段 `WriteAt` 续写；若传输中途断线、超时或取消，目标位置会留下已截断的不完整文件（与 `fs.write` 原地写保留 inode/硬链接/符号链接目标、以及 Docker `CopyToContainer` 语义一致），且重新执行 `cloud_pull` 会按哈希差异自动补齐重下。
+- **没选什么**：在守护进程维护有状态的流式写入会话（需要处理断线恢复、超时回收与多段去重，复杂度高）；在协议层传 tar 流或把文件正文塞进 JSON 字段（会引入双重 base64 膨胀）；对多段大文件改用同目录临时文件再 `rename`（会破坏既有 inode、硬链接、符号链接跟随与只读目录内覆写语义）；让 `machine_calls` 继续长期留存非持久大载荷。
+- **为什么**：此前 `cloud_pull` 同步到用户电脑只能逐文件发 `fs.write`，数百个小文件要串行或小并发走数百次 WAN 往返。引入无状态单层 `fs.put` 并仅在 `>= 1.2` 暴露 `Trees.Extract` 后，小文件合并成极少数 RPC、大文件平滑分片适配 1 MiB 与 32 MiB 两种 WS 帧上限，同时老版守护进程零破坏平滑回退；派发清空 `op_payload` 保证单机 SQLite 与多实例 PG 都不因大批量写入而数据库膨胀。
+- **何时重新考虑**：若后续需要面向跨广域网断线恢复的断点续传，或明确要求多段大文件具备写入原子性（且可接受改变符号链接/硬链接覆写语义），再评估显式分阶段上传与原子切换协议。

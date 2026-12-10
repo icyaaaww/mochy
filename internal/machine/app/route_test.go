@@ -147,3 +147,78 @@ func TestCrossProcessQueuesRowAndHints(t *testing.T) {
 		t.Fatal("body not stored")
 	}
 }
+
+// Non-durable calls drop op_payload on dispatch (both RouteLocal on insert
+// and RouteRemote on dispatch SaveCall) while the daemon still receives the
+// full original payload; durable deferred orders keep op_payload for retry.
+func TestDispatchClearsStoredPayloadUnlessDurable(t *testing.T) {
+	onEngines(t, func(t *testing.T, w *world) {
+		a, b := w.process("pa"), w.process("pb")
+		id := w.local(a)
+		c := &conn{}
+		daemon(a, id, c, "ok")
+		w.hold(a, id, w.connect(a, id, c))
+
+		localPayload := []byte(`{"path":"local.txt","data":"abc"}`)
+		data, end, err := collect(a.Invoke(t.Context(), app.InvokeRequest{
+			Owner: "alice", Machine: id, CallID: "c-local-payload",
+			Op:       domain.Op{Kind: "fs.write", Payload: localPayload},
+			Deadline: t0.Add(time.Minute),
+		}))
+		if err != nil || data != "ok" || end == nil || *end != domain.Completed() {
+			t.Fatalf("local invoke: %q %v %v", data, end, err)
+		}
+		if got := w.call("c-local-payload"); got.Op().Payload != nil {
+			t.Fatalf("local stored payload = %q, want nil", got.Op().Payload)
+		}
+		if w.sql != nil && !w.sql.payloadIsNull("c-local-payload") {
+			t.Fatal("local op_payload column is not NULL")
+		}
+
+		remotePayload := []byte(`{"path":"remote.txt","data":"xyz"}`)
+		data, end, err = collect(b.Invoke(t.Context(), app.InvokeRequest{
+			Owner: "alice", Machine: id, CallID: "c-remote-payload",
+			Op:       domain.Op{Kind: "fs.write", Payload: remotePayload},
+			Deadline: t0.Add(time.Minute),
+		}))
+		if err != nil || data != "ok" || end == nil || *end != domain.Completed() {
+			t.Fatalf("remote invoke: %q %v %v", data, end, err)
+		}
+		if got := w.call("c-remote-payload"); got.Op().Payload != nil {
+			t.Fatalf("remote stored payload = %q, want nil", got.Op().Payload)
+		}
+		if w.sql != nil && !w.sql.payloadIsNull("c-remote-payload") {
+			t.Fatal("remote op_payload column is not NULL")
+		}
+
+		deferPayload := []byte(`{"world":{"key":"w","inc":"i"},"key":"k1"}`)
+		if err := a.Defer(t.Context(), "alice", id, "c-defer-payload", domain.Op{Kind: "process.release", Payload: deferPayload}); err != nil {
+			t.Fatalf("defer: %v", err)
+		}
+		if got := w.call("c-defer-payload"); string(got.Op().Payload) != string(deferPayload) {
+			t.Fatalf("deferred stored payload = %q, want %q", got.Op().Payload, deferPayload)
+		}
+		if w.sql != nil && w.sql.payloadIsNull("c-defer-payload") {
+			t.Fatal("deferred op_payload column is unexpectedly NULL")
+		}
+
+		calls, _, _, _ := c.snapshot()
+		wantSent := map[domain.CallID][]byte{
+			"c-local-payload":  localPayload,
+			"c-remote-payload": remotePayload,
+			"c-defer-payload":  deferPayload,
+		}
+		if len(calls) != len(wantSent) {
+			t.Fatalf("daemon received %d calls, want %d", len(calls), len(wantSent))
+		}
+		for _, sc := range calls {
+			want, ok := wantSent[sc.ID]
+			if !ok {
+				t.Fatalf("unexpected call %q sent to daemon", sc.ID)
+			}
+			if string(sc.Op.Payload) != string(want) {
+				t.Fatalf("daemon received payload for %s = %q, want %q", sc.ID, sc.Op.Payload, want)
+			}
+		}
+	})
+}

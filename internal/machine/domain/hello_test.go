@@ -142,3 +142,21 @@ func TestSupportedThrough(t *testing.T) {
 		}
 	}
 }
+
+func TestProtocolVersionAtLeast(t *testing.T) {
+	for _, tt := range []struct {
+		a, b ProtocolVersion
+		want bool
+	}{
+		{ProtocolVersion{1, 2}, ProtocolVersion{1, 2}, true},
+		{ProtocolVersion{1, 3}, ProtocolVersion{1, 2}, true},
+		{ProtocolVersion{2, 0}, ProtocolVersion{1, 9}, true},
+		{ProtocolVersion{1, 1}, ProtocolVersion{1, 2}, false},
+		{ProtocolVersion{1, 0}, ProtocolVersion{1, 1}, false},
+		{ProtocolVersion{0, 9}, ProtocolVersion{1, 0}, false},
+	} {
+		if got := tt.a.AtLeast(tt.b); got != tt.want {
+			t.Errorf("%+v.AtLeast(%+v) = %v, want %v", tt.a, tt.b, got, tt.want)
+		}
+	}
+}

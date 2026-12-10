@@ -3,6 +3,7 @@
 package hostexec
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,6 +69,16 @@ func callVerbAndLevel(c proto.Call) (string, slog.Level) {
 		}
 		return "read", slog.LevelInfo
 	case OpFSWrite:
+		return "write", slog.LevelInfo
+	case OpFSPut:
+		if head, _, ok := bytes.Cut(c.Payload, []byte{'\n'}); ok {
+			var r struct {
+				Segs []struct{ Off int64 }
+			}
+			if json.Unmarshal(head, &r) == nil && len(r.Segs) == 1 && r.Segs[0].Off > 0 {
+				return "write", slog.LevelDebug
+			}
+		}
 		return "write", slog.LevelInfo
 	case OpFSRemove:
 		return "remove", slog.LevelInfo
@@ -137,6 +148,21 @@ func callArgs(c proto.Call) string {
 	case OpHTTPRelay:
 		line, _, _ := strings.Cut(string(p), "\n")
 		return describe([]byte(line), func(r relayRequest) string { return r.Method + " " + relayURL(r.URL) })
+	case OpFSPut:
+		head, _, ok := bytes.Cut(p, []byte{'\n'})
+		if !ok {
+			return ""
+		}
+		return describe(head, func(r FSPutHead) string {
+			switch len(r.Segs) {
+			case 0:
+				return r.Root
+			case 1:
+				return r.Segs[0].Path
+			default:
+				return fmt.Sprintf("%s (%d files)", r.Root, len(r.Segs))
+			}
+		})
 	}
 	// fs.* name a path; a write's data is not decoded.
 	return describe(p, func(r struct{ Path string }) string { return r.Path })

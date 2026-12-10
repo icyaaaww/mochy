@@ -8,14 +8,16 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/machine/domain"
 )
 
 // world is an opened machine world. It holds only the handle, so it keeps
 // working across holder moves and provider restarts.
 type world struct {
-	p    *Provider
-	h    handle
-	caps execenv.Capabilities
+	p     *Provider
+	h     handle
+	caps  execenv.Capabilities
+	proto domain.ProtocolVersion
 }
 
 func (w *world) Capabilities() execenv.Capabilities { return w.caps }
@@ -25,7 +27,11 @@ func (w *world) FS() execenv.FS {
 	if !w.caps.FS {
 		return unsupportedFS{}
 	}
-	return fsys{w}
+	f := fsys{w}
+	if w.proto.AtLeast(domain.ProtoPut) {
+		return treeFS{f}
+	}
+	return f
 }
 
 func (w *world) Process() execenv.Process {

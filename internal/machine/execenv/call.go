@@ -28,21 +28,12 @@ func (p *Provider) call(ctx context.Context, h handle, kind string, req, out any
 	if err != nil {
 		return err
 	}
-	var body []byte
-	for retried := false; ; {
-		body, err = p.collect(ctx, app.InvokeRequest{
-			Owner: h.Owner, Machine: h.Machine, CallID: newCallID(),
-			Op:       domain.Op{Kind: domain.OpKind(kind), Payload: payload},
-			Deadline: p.clock.Now().Add(wait + p.timeout),
-		})
-		if retried || !errors.Is(err, app.ErrConnClosed) || ctx.Err() != nil {
-			break
-		}
-		retried = true
-		if !pause(ctx, domain.UnsentRetry) {
-			break
-		}
-	}
+	return p.callJSON(ctx, h, kind, payload, out, wait)
+}
+
+// callJSON sends a pre-encoded op payload and decodes the standard JSON Reply.
+func (p *Provider) callJSON(ctx context.Context, h handle, kind string, payload []byte, out any, wait time.Duration) error {
+	body, err := p.invokeRaw(ctx, h, kind, payload, wait)
 	if err != nil {
 		return err
 	}
@@ -60,6 +51,30 @@ func (p *Provider) call(ctx context.Context, h handle, kind string, req, out any
 		return fmt.Errorf("machine: %s result: %w", kind, err)
 	}
 	return nil
+}
+
+// invokeRaw sends a pre-encoded op payload, retrying once on ErrConnClosed,
+// and returns the raw completed response body.
+func (p *Provider) invokeRaw(ctx context.Context, h handle, kind string, payload []byte, wait time.Duration) ([]byte, error) {
+	var (
+		body []byte
+		err  error
+	)
+	for retried := false; ; {
+		body, err = p.collect(ctx, app.InvokeRequest{
+			Owner: h.Owner, Machine: h.Machine, CallID: newCallID(),
+			Op:       domain.Op{Kind: domain.OpKind(kind), Payload: payload},
+			Deadline: p.clock.Now().Add(wait + p.timeout),
+		})
+		if retried || !errors.Is(err, app.ErrConnClosed) || ctx.Err() != nil {
+			break
+		}
+		retried = true
+		if !pause(ctx, domain.UnsentRetry) {
+			break
+		}
+	}
+	return body, err
 }
 
 // pause waits d, false when ctx ends first.

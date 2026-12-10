@@ -13,7 +13,7 @@ var allCaps = Capabilities{Exec: true, FS: true, Process: true, HTTPRelay: true}
 func capableMachine() *Machine {
 	m := NewLocalMachine("alice", "i", Metadata{})
 	m.caps = allCaps
-	m.proto = ProtoWalk
+	m.proto = ProtoPut
 	return m
 }
 
@@ -25,6 +25,8 @@ func connectedView(m *Machine, epoch Epoch) HolderView {
 
 func TestNewCallValidates(t *testing.T) {
 	m := capableMachine()
+	walkProto := capableMachine()
+	walkProto.proto = ProtoWalk
 	oldProto := capableMachine()
 	oldProto.proto = ProtocolVersion{Major: 1, Minor: 0}
 	bare := NewLocalMachine("alice", "j", Metadata{})
@@ -39,8 +41,12 @@ func TestNewCallValidates(t *testing.T) {
 		want   error
 	}{
 		{"exec", m, "exec.run", kernel.LeaseRef{}, local, nil},
-		{"walk on 1.1", m, OpFSWalk, kernel.LeaseRef{}, local, nil},
+		{"walk on 1.1", walkProto, OpFSWalk, kernel.LeaseRef{}, local, nil},
+		{"walk on 1.2", m, OpFSWalk, kernel.LeaseRef{}, local, nil},
 		{"walk rejected on 1.0", oldProto, OpFSWalk, kernel.LeaseRef{}, local, ErrCapabilityMissing},
+		{"put on 1.2", m, OpFSPut, kernel.LeaseRef{}, local, nil},
+		{"put rejected on 1.1", walkProto, OpFSPut, kernel.LeaseRef{}, local, ErrCapabilityMissing},
+		{"put rejected on 1.0", oldProto, OpFSPut, kernel.LeaseRef{}, local, ErrCapabilityMissing},
 		{"relay with caller", m, "httprelay.request", relayCaller, local, nil},
 		{"relay without caller (a probe)", m, "httprelay.request", kernel.LeaseRef{}, local, nil},
 		{"relay with a half caller", m, "httprelay.request", kernel.LeaseRef{Key: "egress/req1"}, local, ErrCallerInvalid},
@@ -162,5 +168,37 @@ func TestCancel(t *testing.T) {
 	}
 	if _, ok := d.AbortCallerLost(t0); ok {
 		t.Fatal("abort after end")
+	}
+}
+
+func TestDispatchClearsPayloadUnlessDurable(t *testing.T) {
+	m := capableMachine()
+	hv := connectedView(m, 5)
+	payload := []byte(`{"path":"a.txt"}`)
+
+	c, _, err := NewCall("c-non-durable", m, Route{Kind: RouteLocal, Epoch: 5},
+		Op{Kind: "fs.write", Payload: payload}, kernel.LeaseRef{}, SealedHeaders("h"), t0.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Dispatch(hv, t0); err != nil {
+		t.Fatal(err)
+	}
+	if c.Op().Payload != nil || c.Op().Kind != "fs.write" {
+		t.Fatalf("non-durable after dispatch: op=%+v, want Kind=fs.write Payload=nil", c.Op())
+	}
+
+	d, _, err := NewDeferredCall("c-durable", m, Op{Kind: "process.release", Payload: payload}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d.Durable() {
+		t.Fatal("deferred call is not durable")
+	}
+	if _, _, err := d.Dispatch(hv, t0); err != nil {
+		t.Fatal(err)
+	}
+	if string(d.Op().Payload) != string(payload) || d.Op().Kind != "process.release" {
+		t.Fatalf("durable after dispatch: op=%+v, want payload preserved", d.Op())
 	}
 }

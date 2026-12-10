@@ -82,7 +82,7 @@ func TestScriptUsesStartupLoginEnvWithoutRelogin(t *testing.T) {
 
 		root := filepath.Join(t.TempDir(), "mount")
 		mustMkdir(t, root)
-		prov := machineenv.New(svc, clock{}, 0)
+		prov := machineenv.New(svc, clock{}, 0, 32<<20)
 		ref, err := prov.Ensure(ctx, machineenv.WorldKey(link.Machine(), "m-"+randHex(6)), execenv.Spec{Owner: owner, Root: root})
 		if err != nil {
 			t.Fatalf("Ensure: %v", err)

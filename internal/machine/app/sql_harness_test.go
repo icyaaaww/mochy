@@ -6,6 +6,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/machine/app"
 	machinesql "github.com/mochyai/mochy/internal/machine/data/sql"
+	"github.com/mochyai/mochy/internal/machine/domain"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/pg"
 	"github.com/mochyai/mochy/internal/store/query"
@@ -74,6 +75,17 @@ func (w *sqlWorld) bodyCount() int {
 		w.t.Fatal(err)
 	}
 	return count
+}
+
+func (w *sqlWorld) payloadIsNull(id domain.CallID) bool {
+	w.t.Helper()
+	var isNull bool
+	if err := w.db.Read(w.t.Context(), func(_ context.Context, s store.Snapshot) error {
+		return query.Of(s).QueryRow("SELECT op_payload IS NULL FROM machine_calls WHERE id = ?", string(id)).Scan(&isNull)
+	}); err != nil {
+		w.t.Fatal(err)
+	}
+	return isNull
 }
 
 // onEngines runs body in memory, then on SQLite and PG. A race rule is

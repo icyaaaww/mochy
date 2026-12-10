@@ -55,9 +55,9 @@ func NewCall(id CallID, m *Machine, route Route, op Op, caller kernel.LeaseRef, 
 	if err := m.caps.Supports(op.Kind); err != nil {
 		return nil, CallQueued{}, err
 	}
-	if op.Kind == OpFSWalk && m.proto.less(ProtoWalk) {
+	if need, ok := minProto[op.Kind]; ok && m.proto.less(need) {
 		return nil, CallQueued{}, fmt.Errorf("%w: %s requires protocol %d.%d (client %d.%d); upgrade the mochy client",
-			ErrCapabilityMissing, op.Kind, ProtoWalk.Major, ProtoWalk.Minor, m.proto.Major, m.proto.Minor)
+			ErrCapabilityMissing, op.Kind, need.Major, need.Minor, m.proto.Major, m.proto.Minor)
 	}
 	if caller != (kernel.LeaseRef{}) && (caller.Key == "" || caller.Gen <= 0) {
 		return nil, CallQueued{}, ErrCallerInvalid
@@ -119,6 +119,9 @@ func (c *Call) Dispatch(hv HolderView, now time.Time) (SealedHeaders, CallDispat
 	}
 	h := c.sealed
 	c.sealed, c.state, c.dispEpoch, c.dispatched = nil, CallDispatchedState, hv.Epoch, true
+	if !c.durable {
+		c.op.Payload = nil
+	}
 	return h, CallDispatched{CallID: c.id, Epoch: hv.Epoch}, nil
 }
 

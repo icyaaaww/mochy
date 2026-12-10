@@ -50,7 +50,7 @@ func (m *unsent) Invoke(context.Context, app.InvokeRequest) iter.Seq2[domain.Bod
 // so an op that never reached the machine is not the tool's failure.
 func TestAnUnsentCallIsSentAgain(t *testing.T) {
 	m := &unsent{}
-	p := machineenv.New(m, wallClock{}, time.Minute)
+	p := machineenv.New(m, wallClock{}, time.Minute, 32<<20)
 	ref, err := p.Ensure(context.Background(), machineenv.WorldKey(kernel.MachineID("m1"), "mount"), execenv.Spec{Owner: "o1"})
 	if err != nil || ref.Handle == "" {
 		t.Fatalf("Ensure = %+v, %v", ref, err)

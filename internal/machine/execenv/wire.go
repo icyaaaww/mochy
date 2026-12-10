@@ -19,6 +19,7 @@ const (
 	opFSRemove       = "fs.remove"
 	opFSReadDir      = "fs.readdir"
 	opFSWalk         = "fs.walk"
+	opFSPut          = "fs.put"
 	opFSGrep         = "fs.grep"
 	opProcessStart   = "process.start"
 	opProcessRead    = "process.read"
@@ -130,6 +131,16 @@ type (
 	walkRes struct {
 		Entries   []walkEntry `json:"entries,omitempty"`
 		Truncated bool        `json:"truncated,omitempty"`
+	}
+	fsPutHead struct {
+		World worldRef   `json:"world"`
+		Root  string     `json:"root"`
+		Segs  []fsPutSeg `json:"segs,omitempty"`
+	}
+	fsPutSeg struct {
+		Path string `json:"path"`
+		Off  int64  `json:"off,omitempty"`
+		Len  int64  `json:"len"`
 	}
 	grepReq struct {
 		World       worldRef `json:"world"`

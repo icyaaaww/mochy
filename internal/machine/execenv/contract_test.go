@@ -94,7 +94,7 @@ func newSubject(t *testing.T, db store.DB) execenvtest.Subject {
 		d.mu.Unlock()
 		cancel()
 	})
-	provider := func(i int) execenv.Provisioner { return machineenv.New(d.svcs[i], clock{}, 0) }
+	provider := func(i int) execenv.Provisioner { return machineenv.New(d.svcs[i], clock{}, 0, 32<<20) }
 	peers := 0
 	return execenvtest.Subject{
 		Provisioner: provider(0),
@@ -102,7 +102,7 @@ func newSubject(t *testing.T, db store.DB) execenvtest.Subject {
 			peers++
 			return provider(peers % 2)
 		},
-		Crashing: func() execenv.Provisioner { return machineenv.New(crashing{d.svcs[1]}, clock{}, 0) },
+		Crashing: func() execenv.Provisioner { return machineenv.New(crashing{d.svcs[1]}, clock{}, 0, 32<<20) },
 		NewWorld: func(label execenv.Label) (execenv.WorldKey, execenv.Spec) {
 			root := filepath.Join(t.TempDir(), "mount")
 			mustMkdir(t, root)

@@ -128,7 +128,7 @@ func (s *scripted) world(t *testing.T) execenv.World { return s.worldTimeout(t, 
 // own wait; zero is the provider's default.
 func (s *scripted) worldTimeout(t *testing.T, timeout time.Duration) execenv.World {
 	t.Helper()
-	p := machineenv.New(s, s.clock, timeout)
+	p := machineenv.New(s, s.clock, timeout, 32<<20)
 	const owner = kernel.OwnerID("o1")
 	ref, err := p.Ensure(t.Context(), machineenv.WorldKey("m1", "mount"), execenv.Spec{Owner: owner, Root: "/mount"})
 	if err != nil {

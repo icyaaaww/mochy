@@ -26,7 +26,7 @@ type Version struct {
 }
 
 // Current is the version this package writes.
-var Current = Version{Major: 1, Minor: 1}
+var Current = Version{Major: 1, Minor: 2}
 
 // Type names a message.
 type Type string

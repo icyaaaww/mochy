@@ -52,6 +52,7 @@ func (s *Service) dispatchOne(ctx context.Context, conn Conn, id kernel.MachineI
 		if !s.clock.Now().Before(c.Deadline()) {
 			return s.settleCall(ctx, tx, cid, hv)
 		}
+		opBefore := c.Op()
 		sealed, _, err := c.Dispatch(hv, s.clock.Now())
 		if err != nil {
 			return err
@@ -61,7 +62,7 @@ func (s *Service) dispatchOne(ctx context.Context, conn Conn, id kernel.MachineI
 				return err
 			}
 		}
-		send, op, call = true, c.Op(), c
+		send, op, call = true, opBefore, c
 		tx.Emit(CallTopic(cid))
 		return tx.SaveCall(c, ver)
 	})

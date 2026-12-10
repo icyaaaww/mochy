@@ -162,7 +162,7 @@ func TestRunHeadlessCapturesLoginEnv(t *testing.T) {
 	if len(ms) != 1 {
 		t.Fatalf("machines = %v, want 1", ms)
 	}
-	prov := machineenv.New(svc, wallclock.Clock{}, 0)
+	prov := machineenv.New(svc, wallclock.Clock{}, 0, 32<<20)
 	root := t.TempDir()
 	ref, err := prov.Ensure(t.Context(), machineenv.WorldKey(kernel.MachineID(ms[0]), "w1"), execenv.Spec{Owner: owner, Root: root})
 	if err != nil {

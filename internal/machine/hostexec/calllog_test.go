@@ -203,3 +203,75 @@ func TestLogCallsOff(t *testing.T) {
 		}
 	}
 }
+
+func TestLogCallsFSPutLevelsAndArgs(t *testing.T) {
+	h, buf := newLoggedHostLevel(t, true, slog.LevelDebug)
+	w, _ := h.world()
+
+	// Raw binary bytes after '\n' are invalid JSON; calllog must never decode them.
+	rawSecret := []byte("\xff\xfeSECRET_RAW_PAYLOAD")
+	h.putOK(hostexec.FSPutHead{
+		World: w, Root: "dir",
+		Segs: []hostexec.FSPutSeg{
+			{Path: "dir/a.txt", Off: 0, Len: int64(len(rawSecret))},
+		},
+	}, rawSecret)
+	testkit.Eventually(t, "single-seg info write log", testkit.Patience, func() bool {
+		for _, l := range buf.lines() {
+			if strings.Contains(l, "msg=write ") && strings.Contains(l, "level=INFO") && strings.Contains(l, "args=dir/a.txt") {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Multi-segment write logs "<root> (N files)" at INFO.
+	h.putOK(hostexec.FSPutHead{
+		World: w, Root: "batch",
+		Segs: []hostexec.FSPutSeg{
+			{Path: "batch/1.txt", Off: 0, Len: 1},
+			{Path: "batch/2.txt", Off: 0, Len: 1},
+		},
+	}, []byte("ab"))
+	testkit.Eventually(t, "multi-seg info write log", testkit.Patience, func() bool {
+		for _, l := range buf.lines() {
+			if strings.Contains(l, "msg=write ") && strings.Contains(l, "level=INFO") && strings.Contains(l, `args="batch (2 files)"`) {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Empty-segment write logs root at INFO.
+	h.putOK(hostexec.FSPutHead{World: w, Root: "emptydir"}, nil)
+	testkit.Eventually(t, "empty-seg info write log", testkit.Patience, func() bool {
+		for _, l := range buf.lines() {
+			if strings.Contains(l, "msg=write ") && strings.Contains(l, "level=INFO") && strings.Contains(l, "args=emptydir") {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Continuation chunk (single segment with Off > 0) logs at DEBUG.
+	h.putOK(hostexec.FSPutHead{
+		World: w, Root: "dir",
+		Segs: []hostexec.FSPutSeg{
+			{Path: "dir/a.txt", Off: int64(len(rawSecret)), Len: 3},
+		},
+	}, []byte("end"))
+	testkit.Eventually(t, "continuation debug write log", testkit.Patience, func() bool {
+		for _, l := range buf.lines() {
+			if strings.Contains(l, "msg=write ") && strings.Contains(l, "level=DEBUG") && strings.Contains(l, "args=dir/a.txt") {
+				return true
+			}
+		}
+		return false
+	})
+
+	for _, l := range buf.lines() {
+		if strings.Contains(l, "SECRET_RAW_PAYLOAD") {
+			t.Fatalf("fs.put log leaked raw payload: %q", l)
+		}
+	}
+}
