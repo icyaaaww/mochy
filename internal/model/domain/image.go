@@ -358,7 +358,7 @@ var officialImageRegistry = map[string]officialImageSpec{
 			Backgrounds:    bgModes,
 			MaxN:           4,
 			MaxInputImages: 16,
-			SizeSpec:       &ImageSizeSpec{Step: 16, MaxEdge: 3840, MaxPixels: 16777216},
+			SizeSpec:       &ImageSizeSpec{Step: 16, MinPixels: 655360, MaxEdge: 3840, MaxPixels: 8294400},
 		},
 	},
 	"gpt-image-2.6-flare": {
@@ -371,7 +371,7 @@ var officialImageRegistry = map[string]officialImageSpec{
 			Backgrounds:    bgModes,
 			MaxN:           4,
 			MaxInputImages: 16,
-			SizeSpec:       &ImageSizeSpec{Step: 16, MaxEdge: 3840, MaxPixels: 16777216},
+			SizeSpec:       &ImageSizeSpec{Step: 16, MinPixels: 655360, MaxEdge: 3840, MaxPixels: 8294400},
 		},
 	},
 	"minimax-h3-image": {

@@ -3,6 +3,8 @@ package domain
 import (
 	"errors"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -160,9 +162,21 @@ func TestResolveWireSize(t *testing.T) {
 		want string
 	}{
 		{"gpt-image-2.6-sunburst", ImageParams{}, ""},
+		{"gpt-image-2.6-sunburst", ImageParams{AspectRatio: "3:4"}, "960x1280"},
+		{"gpt-image-2.6-sunburst", ImageParams{AspectRatio: "3:4", Resolution: "1K"}, "960x1280"},
 		{"gpt-image-2.6-sunburst", ImageParams{AspectRatio: "16:9", Resolution: "2K"}, "2560x1440"},
 		{"gpt-image-2.6-sunburst", ImageParams{AspectRatio: "16:9", Resolution: "4K"}, "3840x2160"},
 		{"gpt-image-2.6-sunburst", ImageParams{Resolution: "2K"}, "2048x2048"},
+		{"gpt-image-2.6-sunburst", ImageParams{AspectRatio: "1:1", Resolution: "4K"}, "2880x2880"},
+		{"gpt-image-2.6-sunburst", ImageParams{AspectRatio: "3:2", Resolution: "4K"}, "3520x2352"},
+		{"gpt-image-2.6-sunburst", ImageParams{AspectRatio: "2:3", Resolution: "4K"}, "2352x3520"},
+		{"gpt-image-2.6-sunburst", ImageParams{AspectRatio: "4:3", Resolution: "4K"}, "3312x2496"},
+		{"gpt-image-2.6-sunburst", ImageParams{AspectRatio: "3:4", Resolution: "4K"}, "2496x3312"},
+		{"gpt-image-2.6-sunburst", ImageParams{AspectRatio: "4:5", Resolution: "4K"}, "2576x3216"},
+		{"gpt-image-2.6-sunburst", ImageParams{AspectRatio: "5:4", Resolution: "4K"}, "3216x2576"},
+		{"gpt-image-2.6-sunburst", ImageParams{AspectRatio: "21:9", Resolution: "4K"}, "3840x1600"},
+		{"gpt-image-2.6-flare", ImageParams{AspectRatio: "1:1", Resolution: "4K"}, "2880x2880"},
+		{"gpt-image-2.6-flare", ImageParams{AspectRatio: "3:4", Resolution: "4K"}, "2496x3312"},
 		{"glm-image", ImageParams{AspectRatio: "16:9"}, "1728x960"},
 		{"glm-image", ImageParams{AspectRatio: "1:1"}, "1280x1280"},
 		{"qwen-image-3.0-pro", ImageParams{AspectRatio: "16:9", Resolution: "2K"}, "2048x1152"},
@@ -176,6 +190,41 @@ func TestResolveWireSize(t *testing.T) {
 			t.Errorf("%s %+v: ResolveWireSize = %q, want %q", tc.key, tc.p, got, tc.want)
 		}
 	}
+
+	// Verify every ratio x resolution tier for gpt-image-2.6 models stays within
+	// the official pixel budget [655360, 8294400], max edge 3840, and step 16.
+	// Note: baseSizes' 1K minimum is 983,040 px (21:9), so MinPixels is guarded
+	// separately via clampSize below for custom/non-preset ratios.
+	for _, key := range []string{"gpt-image-2.6-sunburst", "gpt-image-2.6-flare"} {
+		caps := EffectiveCapabilities(key, Capabilities{}).Image
+		if caps.SizeSpec == nil || caps.SizeSpec.MinPixels != 655360 || caps.SizeSpec.MaxPixels != 8294400 {
+			t.Fatalf("%s SizeSpec = %+v, want MinPixels=655360 MaxPixels=8294400", key, caps.SizeSpec)
+		}
+		for _, ar := range caps.AspectRatios {
+			for _, res := range caps.Resolutions {
+				got := ResolveWireSize(ImageParams{AspectRatio: ar, Resolution: res}, caps)
+				w, h, ok := parseDim(got)
+				if !ok || w%16 != 0 || h%16 != 0 || max(w, h) > 3840 || w*h < 655360 || w*h > 8294400 {
+					t.Errorf("%s (%s, %s) -> %q violates official bounds", key, ar, res, got)
+				}
+			}
+		}
+		// Directly exercise clampSize's MinPixels lower-bound scaling.
+		w, h := clampSize(512, 512, caps.SizeSpec)
+		if w%16 != 0 || h%16 != 0 || w*h < 655360 {
+			t.Errorf("%s clampSize(512,512) = %dx%d (%d px), want >= 655360 px aligned to 16", key, w, h, w*h)
+		}
+	}
+}
+
+func parseDim(s string) (int, int, bool) {
+	a, b, ok := strings.Cut(s, "x")
+	if !ok {
+		return 0, 0, false
+	}
+	w, err1 := strconv.Atoi(a)
+	h, err2 := strconv.Atoi(b)
+	return w, h, err1 == nil && err2 == nil && w > 0 && h > 0
 }
 
 func TestFormatSelectionByOutputModality(t *testing.T) {
