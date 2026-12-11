@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -490,5 +491,54 @@ func TestClaudeGenerateUsesFinalPromptUsage(t *testing.T) {
 	}
 	if streamed.ResponseMeta == nil || streamed.ResponseMeta.Usage == nil || *streamed.ResponseMeta.Usage != *gen.ResponseMeta.Usage {
 		t.Fatalf("Stream usage = %+v, Generate usage = %+v", streamed.ResponseMeta, gen.ResponseMeta)
+	}
+}
+
+var claudeUserIDPattern = regexp.MustCompile(`^user_[0-9a-f]{32}_session_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+func TestClaudeMetadataUserID(t *testing.T) {
+	n := newNative(t, claudeText("ok"), claudeText("ok"), claudeText("ok"), claudeText("ok"))
+
+	a1 := claudeCfg("claude-sonnet-5-5", "", false)
+	a1.UserID = "0123456789abcdef0123456789abcdef"
+	if _, err := call(t, n.attempt(domain.FormatAnthropic, a1), true, hi()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := call(t, n.attempt(domain.FormatAnthropic, a1), true, hi()); err != nil {
+		t.Fatal(err)
+	}
+
+	b := claudeCfg("claude-sonnet-5-5", "", false)
+	b.UserID = "fedcba9876543210fedcba9876543210"
+	if _, err := call(t, n.attempt(domain.FormatAnthropic, b), true, hi()); err != nil {
+		t.Fatal(err)
+	}
+
+	withoutID := claudeCfg("claude-sonnet-5-5", "", false)
+	if _, err := call(t, n.attempt(domain.FormatAnthropic, withoutID), true, hi()); err != nil {
+		t.Fatal(err)
+	}
+
+	reqs := n.requests()
+	meta1, _ := reqs[0].Body["metadata"].(map[string]any)
+	meta2, _ := reqs[1].Body["metadata"].(map[string]any)
+	meta3, _ := reqs[2].Body["metadata"].(map[string]any)
+	uid1, _ := meta1["user_id"].(string)
+	uid2, _ := meta2["user_id"].(string)
+	uid3, _ := meta3["user_id"].(string)
+	if !claudeUserIDPattern.MatchString(uid1) || len(uid1) > 256 {
+		t.Fatalf("metadata.user_id = %q, want user_<32hex>_session_<uuidv4>", uid1)
+	}
+	if !strings.HasPrefix(uid1, "user_"+a1.UserID+"_session_") {
+		t.Fatalf("metadata.user_id = %q, want prefix for %s", uid1, a1.UserID)
+	}
+	if uid1 != uid2 {
+		t.Fatalf("metadata.user_id not deterministic: %q vs %q", uid1, uid2)
+	}
+	if uid1 == uid3 {
+		t.Fatalf("distinct users collided: %q", uid1)
+	}
+	if _, ok := reqs[3].Body["metadata"]; ok {
+		t.Fatalf("unexpected metadata when UserID is empty: %v", reqs[3].Body["metadata"])
 	}
 }

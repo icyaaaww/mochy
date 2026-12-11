@@ -87,3 +87,28 @@ func TestSystemChannelSendsUserHash(t *testing.T) {
 		t.Fatalf("own %s, plain %s", a1["a"], a1["managed:plain"])
 	}
 }
+
+func TestAttemptPassesUserID(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	s := &SystemChannels{hashKey: key}
+	if got := s.userID(""); got != "" {
+		t.Fatalf("empty owner = %q, want empty", got)
+	}
+	if got := (&SystemChannels{}).userID("alice"); got != "" {
+		t.Fatalf("empty key = %q, want empty", got)
+	}
+
+	e := hashEnv(t, "alice")
+	if _, err := e.run(t, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.chats.configs) == 0 {
+		t.Fatal("expected at least one model config")
+	}
+	want := userHash(key, "alice")
+	for i, cfg := range e.chats.configs {
+		if cfg.UserID != want {
+			t.Fatalf("cfg[%d].UserID = %q, want %q", i, cfg.UserID, want)
+		}
+	}
+}

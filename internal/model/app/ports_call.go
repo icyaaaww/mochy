@@ -67,6 +67,7 @@ type ModelConfig struct {
 	Family            domain.Family
 	CustomThinking    bool
 	Origin            string
+	UserID            string
 	MaxOutput         int
 	// Effort, when set, is sent as the format's own effort, over Thinking;
 	// Output, when set, constrains the reply to one strict JSON schema.

@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,12 +66,27 @@ func (m *claudeModel) build(in []*schema.Message, o *einomodel.Options, conf *ei
 			return p, "", err
 		}
 	}
+	if m.cfg.UserID != "" {
+		p.Metadata.UserID = param.NewOpt(claudeUserID(m.cfg.UserID))
+	}
 	claudeThinking(m.cfg, &p)
 	if m.schema != nil {
 		p.OutputConfig.Format = anthropic.JSONOutputFormatParam{Schema: m.schema}
 	}
 	claudeBreakpoints(&p)
 	return p, prefix, nil
+}
+
+// claudeUserID formats an opaque end-user hash into Anthropic's metadata.user_id
+// value, carrying a deterministic RFC 4122 v4-shaped session UUID derived from
+// the same user hash so upstream gateways keying cache stickiness on either the
+// full user_id or a session UUID keep the user's requests on one cache domain.
+func claudeUserID(id string) string {
+	sum := sha256.Sum256([]byte("mochy/anthropic-user-id/v1:" + id))
+	sum[6] = (sum[6] & 0x0f) | 0x40
+	sum[8] = (sum[8] & 0x3f) | 0x80
+	return fmt.Sprintf("user_%s_session_%08x-%04x-%04x-%04x-%012x",
+		id, sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
 }
 
 // claudeBreakpoints marks the request's cache breakpoints, the API's four,

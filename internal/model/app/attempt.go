@@ -192,6 +192,7 @@ func (m *candidateModel) start(ctx context.Context, cand domain.Candidate, input
 	}
 	cfg := ModelConfig{BaseURL: cand.BaseURL, Endpoint: cand.Endpoint, Upstream: cand.Upstream, Params: cand.Params,
 		Thinking: cand.Thinking, Family: cand.Family, CustomThinking: cand.CustomThinking, Origin: a.origin(),
+		UserID:    system.userID(c.spec.Owner),
 		MaxOutput: maxOutput, Effort: c.spec.Effort, Output: c.spec.Output, Search: c.spec.Search,
 		Caps: c.caps, ImageParams: c.spec.ImageParams, FetchImage: fetchImage}
 	if a.client, err = r.models.New(a.watched, cand.Format, cfg, rt); err != nil {

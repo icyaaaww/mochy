@@ -204,6 +204,15 @@ func (s *SystemChannels) transport(rt http.RoundTripper, ch domain.ChannelID, ow
 	return withUserField(rt, e.UserIDField, userHash(s.hashKey, owner))
 }
 
+// userID returns the stable opaque end-user hash for owner under the
+// deployment's hash key, or "" when no key or owner is present.
+func (s *SystemChannels) userID(owner kernel.OwnerID) string {
+	if owner == "" || len(s.hashKey) == 0 {
+		return ""
+	}
+	return userHash(s.hashKey, owner)
+}
+
 func (s *SystemChannels) entry(ch domain.ChannelID) *systemEntry {
 	for i := range s.entries {
 		if s.entries[i].id == ch {
