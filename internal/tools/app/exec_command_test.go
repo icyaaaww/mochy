@@ -771,7 +771,9 @@ func TestExecCommandHintsOnlyInBackground(t *testing.T) {
 	}
 	for _, tty := range []bool{true, false} {
 		gate := fmt.Sprintf("go-%v", tty)
-		inv, o := e.backgroundAt(t, "seen", `echo seen; `+gated(gate)+`; printf 'Continue? [y/N] '; sleep 1`, "tty", tty)
+		// printf avoids a trailing newline that can arrive after "seen" triggers
+		// the yield and leak into the unread prompt tail.
+		inv, o := e.backgroundAt(t, "seen", `printf 'seen'; `+gated(gate)+`; printf 'Continue? [y/N] '; sleep 1`, "tty", tty)
 		if !strings.Contains(text(o), "seen") {
 			t.Fatalf("receipt %q lacks the output so far", text(o))
 		}
@@ -795,7 +797,7 @@ func TestExecCommandHintsOnlyInBackground(t *testing.T) {
 	}
 	// Port of 910e189 TestDetectSkipsWhileInteracting: while a read is in
 	// flight the model is already watching; no hint.
-	inv, o := e.backgroundAt(t, "seen", `echo seen; `+gated("go-read")+`; printf 'Continue? [y/N] '; sleep 1`, "tty", true)
+	inv, o := e.backgroundAt(t, "seen", `printf 'seen'; `+gated("go-read")+`; printf 'Continue? [y/N] '; sleep 1`, "tty", true)
 	if _, err := e.s.BeginRead(testCtx(t), execapp.ToolScope{}, inv.Exec, "reader"); err != nil {
 		t.Fatal(err)
 	}

@@ -195,6 +195,9 @@ func TestDispatchClearsStoredPayloadUnlessDurable(t *testing.T) {
 		if err := a.Defer(t.Context(), "alice", id, "c-defer-payload", domain.Op{Kind: "process.release", Payload: deferPayload}); err != nil {
 			t.Fatalf("defer: %v", err)
 		}
+		// Defer dispatches asynchronously through the holder; wait for the
+		// daemon to receive it before checking post-dispatch storage and calls.
+		waitSent(t, c, 3)
 		if got := w.call("c-defer-payload"); string(got.Op().Payload) != string(deferPayload) {
 			t.Fatalf("deferred stored payload = %q, want %q", got.Op().Payload, deferPayload)
 		}
