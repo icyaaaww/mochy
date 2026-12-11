@@ -46,6 +46,8 @@ vi.mock('@/features/agent/composables/useAgentSession', () => ({
     save: vi.fn(),
     resetCurrent: vi.fn(),
     newSession: vi.fn(),
+    resume: vi.fn(),
+    bindBranch: vi.fn(),
     settings: () => ({ kind: 'temporary', chat: false }),
     load: vi.fn(),
   }),

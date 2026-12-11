@@ -64,11 +64,12 @@ type wakePlan struct {
 // WakeOnFacts admits a wake run when the branch is idle and inbox items
 // wait, as domain.DecideWake decides; its admission moves them into
 // history. The run starts with the config of the earliest pending
-// Turn that carries one, else the last run's; a branch with neither is
-// left alone and its items stay pending. item is the run.wake item's ID,
-// stable across retries, so a retried admission replays instead of
-// opening a second run. A writer key the last run still holds is
-// ErrBranchHeld, which the run.wake item retries after its backoff.
+// Turn that carries one, else resolves the branch's effective selection
+// (falling back to last.Config on legacy snapshots or unavailable presets).
+// A branch with neither is left alone and its items stay pending. item is
+// the run.wake item's ID, stable across retries, so a retried admission
+// replays instead of opening a second run. A writer key the last run still
+// holds is ErrBranchHeld, which the run.wake item retries after its backoff.
 func (u *Wakes) WakeOnFacts(ctx context.Context, j WakeJob, item string) error {
 	// Nothing pending decides WakeNone whatever the runs are, so they are
 	// not read.
@@ -95,7 +96,7 @@ func (u *Wakes) WakeOnFacts(ctx context.Context, j WakeJob, item string) error {
 		if err != nil || len(items) == 0 {
 			return err
 		}
-		plan, ok := planWakeBatch(items, last)
+		plan, ok := planWakeBatch(items)
 		if !ok {
 			return nil
 		}
@@ -110,9 +111,39 @@ func (u *Wakes) WakeOnFacts(ctx context.Context, j WakeJob, item string) error {
 		if domain.DecideWake(s) != domain.WakeAdmit {
 			return nil
 		}
-		cfg, sendMount, err := wakeConfig(j.Owner, plan.config, last)
-		if err != nil {
-			return err
+		var (
+			cfg       domain.ConfigSnapshot
+			sendMount *envapp.SendMount
+		)
+		if plan.config != nil {
+			cfg, sendMount, err = wakeConfig(j.Owner, plan.config)
+			if err != nil {
+				return err
+			}
+		} else {
+			// Read branch selection / re-resolve preset only after DecideWake
+			// commits to waking and no pending Turn carries its own config, so
+			// idle wakes and turn-config wakes add zero DB queries.
+			cfg, err = a.config.ResolveWithLast(ctx, j.Owner, j.Branch, last)
+			if err != nil {
+				return err
+			}
+			if pureImage(cfg) {
+				// Never wake a pure-image model for TaskNotices alone; if a
+				// pending Turn waits behind them, wake that Turn alone with
+				// its own config (if any).
+				tp, hasTurn := planFirstTurn(items, plan.newest)
+				if !hasTurn {
+					return nil
+				}
+				plan = tp
+				if plan.config != nil {
+					cfg, sendMount, err = wakeConfig(j.Owner, plan.config)
+					if err != nil {
+						return err
+					}
+				}
+			}
 		}
 		_, err = a.admit(ctx, admission{
 			owner:      j.Owner,
@@ -145,9 +176,9 @@ func (u *Wakes) WakeOnFacts(ctx context.Context, j WakeJob, item string) error {
 // wake run will claim (wokenFor), the expected head item, and the frozen turn
 // config for this wake batch. An isolated pure-image turn wakes alone
 // (wokenFor = its own Seq) so subsequent queued items still wake via
-// DecideWake even if the first item fails. Background TaskNotices alone never
-// wake a pure-image model.
-func planWakeBatch(items []inboxdomain.Item, last *domain.Record) (wakePlan, bool) {
+// DecideWake even if the first item fails. Pure-image notice guarding happens
+// in WakeOnFacts once the effective config is resolved.
+func planWakeBatch(items []inboxdomain.Item) (wakePlan, bool) {
 	if len(items) == 0 {
 		return wakePlan{}, false
 	}
@@ -174,43 +205,11 @@ func planWakeBatch(items []inboxdomain.Item, last *domain.Record) (wakePlan, boo
 		batch = append(batch, items[idx])
 	}
 	var config []byte
-	var firstTurn *inboxdomain.Item
 	for i := range batch {
-		if batch[i].Kind() == inboxdomain.Turn {
-			if firstTurn == nil {
-				firstTurn = &batch[i]
-			}
-			if config == nil && len(batch[i].Config()) > 0 {
-				config = batch[i].Config()
-			}
+		if batch[i].Kind() == inboxdomain.Turn && len(batch[i].Config()) > 0 {
+			config = batch[i].Config()
+			break
 		}
-	}
-	// When no pending Turn in the prefix carries its own config, wakeConfig
-	// would inherit last.Config. Never inherit a pure-image model for
-	// TaskNotices alone; if an isolated pure-image Turn waits behind a notice,
-	// wake that exact Turn alone so the notice remains pending for an LLM.
-	if config == nil && last != nil && pureImage(last.Config) {
-		if firstTurn != nil {
-			return wakePlan{
-				newest:   newest,
-				wokenFor: firstTurn.Seq(),
-				config:   firstTurn.Config(),
-				headID:   firstTurn.ID(),
-				headSeq:  firstTurn.Seq(),
-			}, true
-		}
-		for _, it := range items {
-			if it.Kind() == inboxdomain.Turn {
-				return wakePlan{
-					newest:   newest,
-					wokenFor: it.Seq(),
-					config:   it.Config(),
-					headID:   it.ID(),
-					headSeq:  it.Seq(),
-				}, true
-			}
-		}
-		return wakePlan{}, false
 	}
 	return wakePlan{
 		newest:   newest,
@@ -221,18 +220,31 @@ func planWakeBatch(items []inboxdomain.Item, last *domain.Record) (wakePlan, boo
 	}, true
 }
 
-// wakeConfig is the earliest pending Turn's config and prepared mount intent,
-// else last's config; DecideWake admitted only when one of them exists.
-func wakeConfig(owner kernel.OwnerID, config []byte, last *domain.Record) (domain.ConfigSnapshot, *envapp.SendMount, error) {
-	if config != nil {
-		cfg, mount, err := domain.DecodeTurnConfig(config)
-		if err != nil || mount == nil {
-			return cfg, nil, err
+// planFirstTurn picks the earliest pending Turn item so a pure-image branch
+// never wakes on TaskNotices alone while still letting a queued Turn wake.
+func planFirstTurn(items []inboxdomain.Item, newest inboxdomain.Seq) (wakePlan, bool) {
+	for _, it := range items {
+		if it.Kind() == inboxdomain.Turn {
+			return wakePlan{
+				newest:   newest,
+				wokenFor: it.Seq(),
+				config:   it.Config(),
+				headID:   it.ID(),
+				headSeq:  it.Seq(),
+			}, true
 		}
-		if *mount == "" {
-			return cfg, &envapp.SendMount{Detach: true}, nil
-		}
-		return cfg, &envapp.SendMount{Info: envdomain.MachineInfo{Machine: *mount, Owner: owner}}, nil
 	}
-	return last.Config, nil, nil
+	return wakePlan{}, false
+}
+
+// wakeConfig decodes a pending Turn's frozen config and prepared mount intent.
+func wakeConfig(owner kernel.OwnerID, config []byte) (domain.ConfigSnapshot, *envapp.SendMount, error) {
+	cfg, mount, err := domain.DecodeTurnConfig(config)
+	if err != nil || mount == nil {
+		return cfg, nil, err
+	}
+	if *mount == "" {
+		return cfg, &envapp.SendMount{Detach: true}, nil
+	}
+	return cfg, &envapp.SendMount{Info: envdomain.MachineInfo{Machine: *mount, Owner: owner}}, nil
 }

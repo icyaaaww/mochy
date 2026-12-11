@@ -118,6 +118,13 @@ func (r *rig) Resolve(_ context.Context, _ kernel.OwnerID, b kernel.BranchID, se
 	return r.config, nil
 }
 
+func (r *rig) ResolveWithLast(ctx context.Context, o kernel.OwnerID, b kernel.BranchID, last *rundomain.Record) (rundomain.ConfigSnapshot, error) {
+	if last != nil {
+		return last.Config, nil
+	}
+	return r.Resolve(ctx, o, b, nil)
+}
+
 func (r *rig) Drive(_ context.Context, in loop.DriveInput) (loop.DriveResult, error) {
 	if r.drive == nil {
 		return ended(ldomain.OutcomeDone), nil

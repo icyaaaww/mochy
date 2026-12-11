@@ -100,6 +100,7 @@ interface NativeSearchJSON {
 }
 
 const BUILTIN_AGENT_PREFIX = 'builtin:'
+const BRANCH_SELECTION_TOPIC_PREFIX = 'agent.branch_selection:'
 
 const isPreferenceTopic = (value: unknown): value is PreferenceTopic =>
   value === 'memory' || value === 'capture' || value === 'model' || value === '*'
@@ -275,7 +276,8 @@ export async function streamActivity(
   alive?: () => void,
   onPrefChanged?: (topic: PreferenceTopic) => void,
   onPresetsChanged?: () => void,
-  params?: ActivityStreamParams
+  params?: ActivityStreamParams,
+  onBranchSelectionChanged?: (branchId: string) => void
 ) {
   const body: { limit: number; known?: Record<string, number> } = {
     limit: params?.limit ?? ACTIVITY_PAGE_LIMIT,
@@ -312,9 +314,18 @@ export async function streamActivity(
           const payload = JSON.parse(message.data) as { topic?: unknown }
           if (payload.topic === 'agent.presets') {
             onPresetsChanged?.()
+          } else if (
+            typeof payload.topic === 'string' &&
+            payload.topic.startsWith(BRANCH_SELECTION_TOPIC_PREFIX)
+          ) {
+            const branchId = payload.topic.slice(BRANCH_SELECTION_TOPIC_PREFIX.length)
+            if (branchId) onBranchSelectionChanged?.(branchId)
           } else if (isPreferenceTopic(payload.topic)) {
             onPrefChanged?.(payload.topic)
-            if (payload.topic === '*') onPresetsChanged?.()
+            if (payload.topic === '*') {
+              onPresetsChanged?.()
+              onBranchSelectionChanged?.('*')
+            }
           }
         }
       },

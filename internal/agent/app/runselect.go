@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 
 	"github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -46,6 +47,51 @@ type RunConfig struct {
 	Mode domain.Mode
 }
 
+// Clone returns a deep copy of sel so persisted or shared selections do not
+// alias caller slices or pointers.
+func (sel RunSelection) Clone() RunSelection {
+	out := sel
+	if sel.ImageModel != nil {
+		v := *sel.ImageModel
+		out.ImageModel = &v
+	}
+	if sel.ImageParams != nil {
+		cp := *sel.ImageParams
+		out.ImageParams = &cp
+	}
+	if sel.Thinking != nil {
+		v := *sel.Thinking
+		out.Thinking = &v
+	}
+	if sel.Tools != nil {
+		cp := slices.Clone(*sel.Tools)
+		if cp == nil {
+			cp = []string{}
+		}
+		out.Tools = &cp
+	}
+	if sel.Skills != nil {
+		cp := slices.Clone(*sel.Skills)
+		if cp == nil {
+			cp = []string{}
+		}
+		out.Skills = &cp
+	}
+	if sel.Inline != nil {
+		cp := *sel.Inline
+		cp.Tools = slices.Clone(sel.Inline.Tools)
+		if cp.Tools == nil {
+			cp.Tools = []string{}
+		}
+		cp.Skills = slices.Clone(sel.Inline.Skills)
+		if cp.Skills == nil {
+			cp.Skills = []string{}
+		}
+		out.Inline = &cp
+	}
+	return out
+}
+
 // ForRun freezes the agent sel chooses for one of owner's runs.
 func (u *ResolveRunConfig) ForRun(ctx context.Context, owner kernel.OwnerID, sel RunSelection) (RunConfig, error) {
 	ov := domain.RunOverrides{
@@ -75,7 +121,7 @@ func (u *ResolveRunConfig) ForRun(ctx context.Context, owner kernel.OwnerID, sel
 		}
 		ov.Skills = &skills
 	}
-	res, err := u.Do(ctx, owner, choiceOf(sel), ov)
+	res, err := u.do(ctx, owner, choiceOf(sel), ov, &sel)
 	if err != nil {
 		return RunConfig{}, err
 	}

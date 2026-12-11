@@ -117,7 +117,8 @@ func (ov PresetOverrides) IsEmpty() bool {
 	return ov.Model == nil && ov.ImageModel == nil && ov.Thinking == nil && ov.ToolGroups == nil && ov.Skills == nil
 }
 
-// RunOverrides are the composer's per-request choices; never persisted.
+// RunOverrides are the per-request or per-branch agent choices layered on top
+// of a preset when resolving a run.
 // Chat runs the chosen agent as a chat: its instructions, model and
 // thinking, without its tools, skills or identity (old resolveRunConfig in
 // chat mode).

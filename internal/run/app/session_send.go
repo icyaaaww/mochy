@@ -70,12 +70,12 @@ func (u *Attempts) messagePlan(ctx context.Context, parent domain.Record, call D
 	}
 	var cfg domain.ConfigSnapshot
 	if last != nil {
-		cfg = last.Config
+		cfg, err = u.config.ResolveWithLast(ctx, parent.Owner, in.To, last)
 	} else {
 		cfg, err = u.config.Resolve(ctx, parent.Owner, in.To, &AgentSelection{PresetID: agentdomain.BuiltinPrefix + string(agentdomain.ModeChat)})
-		if err != nil {
-			return AdmissionPlan{}, err
-		}
+	}
+	if err != nil {
+		return AdmissionPlan{}, err
 	}
 	return AdmissionPlan{Owner: parent.Owner, Tree: st.Tree, Branch: in.To, Target: domain.ExistingBranch(in.To), Key: domain.AdmitKey("session-message:" + string(call.Deferred.Exec)), Config: cfg, RequestHash: hashBytes(call.Deferred.Intent), Message: &msg.Message{Role: "user", Content: in.Message}, Peer: &inboxdomain.PeerSource{Session: parent.Branch, Run: parent.ID}}, nil
 }

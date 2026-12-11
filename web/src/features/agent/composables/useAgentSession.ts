@@ -39,8 +39,14 @@ import {
   type ImageParams,
   type ModelCapabilityLike,
 } from '@/shared/models/imageCapabilities'
-import type { NativeAgentSelection } from '@/shared/types'
+import type { NativeAgentSelection, WireAgentSelection } from '@/shared/types'
+import { sessionFromSelection } from '../selectionCodec'
 import { readThinking } from '../thinking'
+import { useBranchSelectionSync, type BindBranchOptions } from './useBranchSelectionSync'
+
+export interface UseAgentSessionOptions {
+  onBranchSyncError?: (message: string) => void
+}
 
 export const TEMPORARY_ID = 'temporary'
 
@@ -77,7 +83,8 @@ function setMapEntry<T>(target: Ref<Record<string, T>>, key: string, value: T | 
  */
 export function useAgentSession(
   models: Readonly<Ref<(Model & { catalogId?: string })[]>>,
-  firstUsable: () => string
+  firstUsable: () => string,
+  options: UseAgentSessionOptions = {}
 ) {
   const management = useAgentManagement()
   const store = useAgentStore()
@@ -273,11 +280,30 @@ export function useAgentSession(
     writeRememberedSelection(remembered)
   }
 
+  let pendingServerWire: WireAgentSelection | undefined
+  let legacyFallbackCb: (() => void) | undefined
+
+  const branchSync = useBranchSelectionSync({
+    getSessionVersion: () => sessionVersion,
+    isTouched: () => touched,
+    isReady: () => ready.value,
+    readSettings: () => settings(),
+    applyServerWire: (wire) => applyServerWire(wire),
+    onLegacyFallback: () => legacyFallbackCb?.(),
+    onError: options.onBranchSyncError,
+  })
+
+  function persistCurrentSelection() {
+    if (branchSync.isBound()) branchSync.scheduleSave()
+    else remember()
+  }
+
   function recordUserChange() {
     if (quiet) return
     touched = true
     pendingModel = undefined
-    remember()
+    pendingServerWire = undefined
+    persistCurrentSelection()
   }
 
   function setPresetOverride(id: string, next: PresetOverride | undefined) {
@@ -332,7 +358,10 @@ export function useAgentSession(
         ? { ...next }
         : undefined
     setMapEntry(imageParamsByModel, modelId, sanitized)
-    remember()
+    if (!quiet) {
+      touched = true
+      persistCurrentSelection()
+    }
   }
 
   const effectiveImageModel = computed(() => {
@@ -401,7 +430,48 @@ export function useAgentSession(
   // A resumed conversation's model (key or catalogId) may wait for the catalog to load.
   let pendingModel: string | undefined
 
+  function applyServerWire(wire: WireAgentSelection) {
+    const decoded = sessionFromSelection(wire, {
+      savedAgents: store.agents,
+      agentsLoaded: store.loaded || store.agents.length > 0,
+      defaultConfig: store.defaultConfig,
+      resolveModelKey,
+      firstUsable,
+    })
+    touched = false
+    pendingServerWire = decoded.pendingAgent ? wire : undefined
+    pendingAgent = decoded.pendingAgent
+    pendingModel = decoded.pendingModel
+    quietly(() => {
+      mode.value = decoded.mode
+      activeId.value = decoded.activeId
+      if (decoded.temporaryModel !== undefined) temporaryModel.value = decoded.temporaryModel
+      temporaryUntouched = decoded.temporaryUntouched
+      temporaryOverride.value = decoded.temporaryOverride
+      overrides.value =
+        decoded.presetOverride?.override && !isOverrideEmpty(decoded.presetOverride.override)
+          ? { [decoded.presetOverride.id]: decoded.presetOverride.override }
+          : {}
+      rememberedImageModel.value = decoded.rememberedImageModel
+      imageParamsByModel.value = decoded.imageParams
+        ? { [decoded.imageParams.modelId]: decoded.imageParams.params }
+        : {}
+    })
+  }
+
+  function bindBranch(
+    branchId: string | undefined,
+    opts: BindBranchOptions & { onLegacyFallback?: () => void } = {}
+  ) {
+    legacyFallbackCb = opts.onLegacyFallback
+    branchSync.bind(branchId, opts)
+  }
+
   function applyPending() {
+    if (pendingServerWire && !touched) {
+      applyServerWire(pendingServerWire)
+      return
+    }
     const id = pendingAgent
     if (!id || touched || !findSaved(id)) return
     pendingAgent = undefined
@@ -450,7 +520,7 @@ export function useAgentSession(
     if (changed) overrides.value = nextOverrides
 
     if (touched) {
-      if (changed || fellBack) remember()
+      if ((changed || fellBack) && !branchSync.isBound()) remember()
     } else {
       // Never leak a resumed historical conversation's mode/model into localStorage;
       // only reconcile remembered overrides and deleted remembered agentId.
@@ -516,6 +586,9 @@ export function useAgentSession(
   // A conversation starts from what the user last chose.
   function newSession() {
     sessionVersion++
+    branchSync.reset()
+    legacyFallbackCb = undefined
+    pendingServerWire = undefined
     remembered = readRememberedSelection()
     imageParamsByModel.value = { ...(remembered.imageParamsByModel ?? {}) }
     rememberedImageModel.value = remembered.imageModelId ?? ''
@@ -635,7 +708,7 @@ export function useAgentSession(
           }
           setPresetOverride(agent.id, pruneOverrideAgainstBase(remaining, savedBase(agent)))
         }
-        if (activeId.value === snap.targetId) remember()
+        if (activeId.value === snap.targetId) persistCurrentSelection()
       }
       return agent
     }
@@ -673,7 +746,7 @@ export function useAgentSession(
           else setPresetOverride(originId, undefined)
           activeId.value = agent.id
         })
-        remember()
+        persistCurrentSelection()
       }
     }
     return agent
@@ -769,6 +842,7 @@ export function useAgentSession(
     resetCurrent,
     newSession,
     resume,
+    bindBranch,
     settings,
     currentName: computed(() => activeSaved.value?.name || '临时 Agent'),
     skills: computed(() => store.registrySkills),

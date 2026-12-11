@@ -7,6 +7,7 @@ import (
 	"time"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
+	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
@@ -35,6 +36,7 @@ type DeleteDeps struct {
 	Conversation *convapp.Service
 	Inbox        inboxapp.Binder
 	Exec         *execapp.Service
+	Agent        agentapp.Binder
 	Activity     actapp.Binder
 	Clock        kernel.Clock
 }
@@ -156,6 +158,11 @@ func (u DeleteBranch) deleteIn(ctx context.Context, l *actapp.Listing, owner ker
 	// old inbox.forget-branches tail, now in the deleting Tx).
 	if del.TreeDeleted {
 		if err := inboxapp.ForgetBranches(ctx, inbox, gone); err != nil {
+			return Deleted{}, err
+		}
+	}
+	if u.d.Agent != nil {
+		if err := agentapp.PurgeBranchSelections(u.d.Agent(tx), owner, gone); err != nil {
 			return Deleted{}, err
 		}
 	}

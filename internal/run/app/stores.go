@@ -4,6 +4,7 @@ import (
 	"context"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
+	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	envapp "github.com/mochyai/mochy/internal/environment/app"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
@@ -47,6 +48,9 @@ type Stores struct {
 	Claim workapp.ClaimLocal
 	// Env is environment's repositories in a Tx.
 	Env func(store.Tx) envapp.Repos
+	// Agent is agent's repositories in a Tx, used by DeleteBranch/PurgeDeleted
+	// to remove per-branch agent selections atomically.
+	Agent agentapp.Binder
 	// Activity is the list every writer Tx folds its changes into last.
 	Activity actapp.Binder
 	// RunEnded are the reactions host registers on run's "run ended" point.

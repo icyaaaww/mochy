@@ -44,6 +44,13 @@ func (c *spyConfig) Resolve(_ context.Context, _ kernel.OwnerID, _ kernel.Branch
 	return domain.ConfigSnapshot{Body: []byte(`{"v":1,"model":"m1","mode":"agent"}`), Mode: agentdomain.ModeAgent}, nil
 }
 
+func (c *spyConfig) ResolveWithLast(ctx context.Context, o kernel.OwnerID, b kernel.BranchID, last *domain.Record) (domain.ConfigSnapshot, error) {
+	if last != nil {
+		return last.Config, nil
+	}
+	return c.Resolve(ctx, o, b, nil)
+}
+
 type stubTool struct {
 	name  tool.ToolName
 	group string

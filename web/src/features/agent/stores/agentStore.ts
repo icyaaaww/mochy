@@ -14,6 +14,20 @@ export const useAgentStore = defineStore('agent', () => {
   const defaultConfig = ref<AgentConfiguration | null>(null)
   const registryTools = ref<string[]>([])
   const registrySkills = ref<SkillCatalogEntry[]>([])
+  const branchSelectionHintSeq = ref<Record<string, number>>({})
+  const branchSelectionWildcardSeq = ref(0)
+
+  const notifyBranchSelectionChanged = (branchId: string) => {
+    if (branchId === '*') {
+      branchSelectionWildcardSeq.value++
+      return
+    }
+    if (!branchId) return
+    branchSelectionHintSeq.value = {
+      ...branchSelectionHintSeq.value,
+      [branchId]: (branchSelectionHintSeq.value[branchId] ?? 0) + 1,
+    }
+  }
 
   // Coordinator state: coalesces concurrent loads, re-fetches when an invalidation
   // arrives mid-flight, drops responses older than local writes or account switches,
@@ -172,6 +186,8 @@ export const useAgentStore = defineStore('agent', () => {
     agents.value = []
     defaultConfig.value = null
     loaded.value = false
+    branchSelectionHintSeq.value = {}
+    branchSelectionWildcardSeq.value = 0
     resetSeq.value++
   }
 
@@ -191,6 +207,9 @@ export const useAgentStore = defineStore('agent', () => {
     defaultConfig,
     registryTools,
     registrySkills,
+    branchSelectionHintSeq,
+    branchSelectionWildcardSeq,
+    notifyBranchSelectionChanged,
     loadAgents,
     refreshInBackground,
     upsertAgent,

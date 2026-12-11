@@ -34,8 +34,9 @@ func sub(dir string) fs.FS {
 
 // Hint payload topics, telling a client which agent state to re-read.
 const (
-	topicPresets = "agent.presets"
-	topicDraft   = "agent.draft"
+	topicPresets               = "agent.presets"
+	topicDraft                 = "agent.draft"
+	topicBranchSelectionPrefix = "agent.branch_selection:"
 )
 
 // Store implements app.Presets, app.PresetOrder and app.Promotions; its
@@ -56,7 +57,10 @@ func New(db store.DB, clock kernel.Clock) *Store { return &Store{db: db, clock: 
 
 // Bind returns the Repos of tx; they live no longer than tx.
 func (s *Store) Bind(tx store.Tx) app.Repos {
-	return app.Repos{Drafts: drafts{tx: tx, hints: s.db.Hints()}}
+	return app.Repos{
+		Drafts:           drafts{tx: tx, hints: s.db.Hints()},
+		BranchSelections: branchSelections{tx: tx, hints: s.db.Hints()},
+	}
 }
 
 // publish registers the account-pref-changed Hint in tx; it is delivered

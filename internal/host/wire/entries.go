@@ -97,6 +97,7 @@ func (s *stack) registerRun(mux *http.ServeMux) {
 		Turns:        inboxapp.NewListTurns(s.Inbox),
 		Exec:         s.Exec,
 		Conversation: s.Conv,
+		Configs:      s.Configs,
 		Branches:     s.branchAccess(),
 		Log:          slog.Default(),
 	})

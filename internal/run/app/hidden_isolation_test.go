@@ -390,3 +390,7 @@ type staticCfg struct{ snap rundomain.ConfigSnapshot }
 func (s staticCfg) Resolve(context.Context, kernel.OwnerID, kernel.BranchID, *runapp.AgentSelection) (rundomain.ConfigSnapshot, error) {
 	return s.snap, nil
 }
+
+func (s staticCfg) ResolveWithLast(context.Context, kernel.OwnerID, kernel.BranchID, *rundomain.Record) (rundomain.ConfigSnapshot, error) {
+	return s.snap, nil
+}

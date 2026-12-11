@@ -104,6 +104,10 @@ func (s staticConfigErr) Resolve(context.Context, kernel.OwnerID, kernel.BranchI
 	return domain.ConfigSnapshot{}, s.err
 }
 
+func (s staticConfigErr) ResolveWithLast(context.Context, kernel.OwnerID, kernel.BranchID, *domain.Record) (domain.ConfigSnapshot, error) {
+	return domain.ConfigSnapshot{}, s.err
+}
+
 // A refused sub-agent configuration or target records a failed foreground
 // tool execution under the call's exec id and wakes the parent without
 // failing the parent attempt; storage errors, lost leases and parent stops

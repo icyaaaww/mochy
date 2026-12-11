@@ -64,6 +64,7 @@ type InlineAgent = agentapp.InlineAgent
 // outside tests.
 type ConfigResolver interface {
 	Resolve(ctx context.Context, o kernel.OwnerID, b kernel.BranchID, sel *AgentSelection) (domain.ConfigSnapshot, error)
+	ResolveWithLast(ctx context.Context, o kernel.OwnerID, b kernel.BranchID, last *domain.Record) (domain.ConfigSnapshot, error)
 }
 
 // BranchReader is conversation's committed state: its store outside a Tx,

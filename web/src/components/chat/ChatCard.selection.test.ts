@@ -8,6 +8,7 @@ import ThinkingControl from './agent/ThinkingControl.vue'
 import ChatCard from './ChatCard.vue'
 import { readAppStorage, writeAppStorage } from '@/shared/lib/storage/appStorage'
 import { fetchAgents } from '@/features/agent/api/agentApi'
+import { putBranchAgentSelection } from '@/features/agent/api/branchSelectionApi'
 import type { Message } from '@/features/chat/types'
 import { useDraftStore } from '@/features/chat/stores/draftStore'
 import { useChatStore } from '@/features/chat/stores/chatStore'
@@ -42,6 +43,13 @@ vi.mock('@/features/agent/api/agentApi', () => ({
   updateAgent: vi.fn(),
   patchAgentOverrides: vi.fn(),
   reorderAgents: vi.fn(),
+}))
+vi.mock('@/features/agent/api/branchSelectionApi', () => ({
+  getBranchAgentSelection: vi.fn(async () => ({ from: 'legacy', version: 0 })),
+  putBranchAgentSelection: vi.fn(async (_id: string, _sel: unknown, version: number) => ({
+    from: 'branch',
+    version: version + 1,
+  })),
 }))
 // The model list as the rules read it: the same models, no channels, so the first is used.
 vi.mock('@/features/settings/models/useModelWorld', async () => {
@@ -107,12 +115,27 @@ describe('Agent chat configuration ownership', () => {
     HTMLDialogElement.prototype.close = vi.fn()
     HTMLDialogElement.prototype.showModal = vi.fn()
   })
-  it('uses and remembers the last explicitly selected model, with one Agent load', async () => {
+  it('uses and remembers the last explicitly selected model on new drafts, with one Agent load', async () => {
     writeAppStorage(
       'lastManualChatSelection',
       JSON.stringify({ type: 'model', modelId: 'second-model', modelName: 'Second Model' })
     )
-    const w = mountCard()
+    const w = mount(AgentChatCard, {
+      props: {
+        messages: [],
+        conversationId: null,
+        draftKey: 'draft-new',
+        conversationTitle: 'Test',
+      },
+      global: {
+        stubs: {
+          MessageBubble: true,
+          ModelAvatar: true,
+          AgentAvatar: true,
+          ChatInput: { template: '<div><slot name="toolbar" /></div>' },
+        },
+      },
+    })
     await flushPromises()
     expect(w.get('[data-testid="responder-label"]').text()).toBe('Second Model')
     expect(fetchAgents).toHaveBeenCalledTimes(1)
@@ -154,7 +177,7 @@ describe('Agent chat configuration ownership', () => {
     expect(again.findComponent(ComposerResponder).props('activeId')).toBe('temporary')
     again.unmount()
   })
-  it('retains list round trips and a draft becoming its branch; carries edits to another conversation and destination', async () => {
+  it('retains list round trips and a draft becoming its branch; keeps bound-branch edits scoped to the branch', async () => {
     const w = mount(AgentChatCard, {
       props: { messages: [], conversationId: null, draftKey: 'draft-1' },
       global: {
@@ -186,16 +209,29 @@ describe('Agent chat configuration ownership', () => {
       conversationId: 'tree_2',
       conversation: { id: 'tree_2', title: 'Other', updatedAt: 0, unreadCount: 0 },
     })
+    await flushPromises()
     expect(controls.props('draft')).toMatchObject({ thinking: 'low', tools: [] })
     expect(w.findComponent(ComposerResponder).props('modified')).toBe(true)
     thinking().vm.$emit('update:modelValue', 'off')
     await flushPromises()
+    expect(putBranchAgentSelection).toHaveBeenCalledWith('tree_2', expect.anything(), 0)
+    // Bound-branch edits do not overwrite the global new-conversation default in localStorage.
     await w.setProps({ configurationActive: false })
-    expect(controls.props('draft').thinking).toBe('off')
+    expect(controls.props('draft').thinking).toBe('low')
     w.unmount()
   })
-  it("an existing conversation continues with its last reply, keeping that instance's edits", async () => {
-    const w = mountCard()
+  it("an existing conversation continues with its last reply, keeping a new draft's preset edits", async () => {
+    const w = mount(AgentChatCard, {
+      props: { messages: [], conversationId: null, draftKey: 'draft-0', conversationTitle: 'Test' },
+      global: {
+        stubs: {
+          MessageBubble: true,
+          ModelAvatar: true,
+          AgentAvatar: true,
+          ChatInput: { template: '<div><slot name="toolbar" /></div>' },
+        },
+      },
+    })
     await flushPromises()
     const responder = w.findComponent(ComposerResponder)
     responder.vm.$emit('select', 'reviewer')
@@ -204,6 +240,7 @@ describe('Agent chat configuration ownership', () => {
     w.findComponent(ThinkingControl).vm.$emit('update:modelValue', 'low')
     await flushPromises()
     await w.setProps({
+      draftKey: null,
       conversationId: 'tree_existing',
       conversation: { id: 'tree_existing', title: 'Existing', updatedAt: 0, unreadCount: 0 },
       messages: [reply({ conversationId: 'tree_existing', mode: 'chat', model: 'first-model' })],
@@ -366,6 +403,7 @@ describe('Agent chat configuration ownership', () => {
     await flushPromises()
     expect(w.findComponent(ComposerResponder).props('mode')).toBe('agent')
     await w.setProps({ configurationActive: true })
+    await flushPromises()
     expect(w.findComponent(ComposerResponder).props('mode')).toBe('chat')
     w.unmount()
   })

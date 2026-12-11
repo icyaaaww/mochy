@@ -35,7 +35,11 @@ type snapshotWire struct {
 	// MemorySections are the sections whose summaries the run loads; an
 	// older snapshot has none, as a run then loaded none.
 	MemorySections []string `json:"memory_sections,omitempty"`
-	Hidden         bool     `json:"hidden,omitempty"`
+	// Selection records the RunSelection that produced this snapshot so a
+	// later wake/continue/compact can re-resolve against the live preset
+	// without bumping snapshotVersion; older servers ignore this field.
+	Selection *RunSelection `json:"selection,omitempty"`
+	Hidden    bool          `json:"hidden,omitempty"`
 	// LegacySkills are the frozen skill pins that preceded SkillNames:
 	// decoded from older snapshots, and written at admission so an older
 	// server that reads only these still offers the selected skills. The
@@ -112,6 +116,12 @@ type legacyPinWire struct {
 // selected skill found in catalog, the skills c was resolved against, is
 // also pinned, as an older server reads it.
 func EncodeRunConfig(c domain.RunConfig, catalog []domain.Skill) ([]byte, error) {
+	return EncodeRunConfigWithSelection(c, catalog, nil)
+}
+
+// EncodeRunConfigWithSelection encodes c like EncodeRunConfig and optionally
+// records the RunSelection that produced it without bumping snapshotVersion.
+func EncodeRunConfigWithSelection(c domain.RunConfig, catalog []domain.Skill, sel *RunSelection) ([]byte, error) {
 	var imgParams *domain.ImageParams
 	if c.ImageParams != nil && !c.ImageParams.IsZero() {
 		cp := *c.ImageParams
@@ -124,6 +134,7 @@ func EncodeRunConfig(c domain.RunConfig, catalog []domain.Skill) ([]byte, error)
 		Instructions: c.Instructions, Model: string(c.Model), ModelFacts: factsWireOf(c.ModelFacts),
 		ImageModel: string(c.ImageModel), ImageParams: imgParams, Thinking: c.Thinking,
 		Mode: string(c.Mode), ToolGroups: c.ToolGroups, MemorySections: c.MemorySections, Hidden: c.Hidden,
+		Selection: sel,
 	}
 	for _, n := range c.SkillNames {
 		w.SkillNames = append(w.SkillNames, string(n))
@@ -142,29 +153,36 @@ func EncodeRunConfig(c domain.RunConfig, catalog []domain.Skill) ([]byte, error)
 // snapshotVersion adds the upcast from the version it replaces.
 var upcasts = map[int]func(snapshot []byte) ([]byte, error){}
 
-// DecodeRunConfig reads back what EncodeRunConfig writes; the skill pins
-// it also writes for older servers are ignored here. A snapshot of an older
-// version is upcast to snapshotVersion first, and a legacy v1 snapshot
-// carrying only frozen "skills" pins takes its skill names from them.
-func DecodeRunConfig(snapshot []byte) (domain.RunConfig, error) {
+func upcastSnapshot(snapshot []byte) ([]byte, error) {
 	for {
 		var h struct {
 			V int `json:"v"`
 		}
 		if err := json.Unmarshal(snapshot, &h); err != nil {
-			return domain.RunConfig{}, fmt.Errorf("%w: %w", ErrInvalidSnapshot, err)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidSnapshot, err)
 		}
 		if h.V == snapshotVersion {
-			break
+			return snapshot, nil
 		}
 		up, ok := upcasts[h.V]
 		if !ok {
-			return domain.RunConfig{}, fmt.Errorf("%w: version %d", ErrInvalidSnapshot, h.V)
+			return nil, fmt.Errorf("%w: version %d", ErrInvalidSnapshot, h.V)
 		}
 		var err error
 		if snapshot, err = up(snapshot); err != nil {
-			return domain.RunConfig{}, fmt.Errorf("%w: version %d: %w", ErrInvalidSnapshot, h.V, err)
+			return nil, fmt.Errorf("%w: version %d: %w", ErrInvalidSnapshot, h.V, err)
 		}
+	}
+}
+
+// DecodeRunConfig reads back what EncodeRunConfig writes; the skill pins
+// it also writes for older servers are ignored here. A snapshot of an older
+// version is upcast to snapshotVersion first, and a legacy v1 snapshot
+// carrying only frozen "skills" pins takes its skill names from them.
+func DecodeRunConfig(snapshot []byte) (domain.RunConfig, error) {
+	var err error
+	if snapshot, err = upcastSnapshot(snapshot); err != nil {
+		return domain.RunConfig{}, err
 	}
 	var w snapshotWire
 	if err := json.Unmarshal(snapshot, &w); err != nil {
@@ -199,6 +217,26 @@ func DecodeRunConfig(snapshot []byte) (domain.RunConfig, error) {
 		}
 	}
 	return c, nil
+}
+
+// DecodeRunSelection extracts the RunSelection recorded on a snapshot, or nil
+// when the snapshot predates selection recording.
+func DecodeRunSelection(snapshot []byte) (*RunSelection, error) {
+	var err error
+	if snapshot, err = upcastSnapshot(snapshot); err != nil {
+		return nil, err
+	}
+	var w struct {
+		Selection *RunSelection `json:"selection,omitempty"`
+	}
+	if err := json.Unmarshal(snapshot, &w); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidSnapshot, err)
+	}
+	if w.Selection == nil {
+		return nil, nil
+	}
+	cp := w.Selection.Clone()
+	return &cp, nil
 }
 
 // SelectionOf maps the tool-facing part of a RunConfig into tool.Selection,

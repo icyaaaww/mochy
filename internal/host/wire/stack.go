@@ -105,6 +105,7 @@ type stack struct {
 	memoryDir string
 
 	Admission *runapp.Admission
+	Configs   *runapp.Configs
 	// Imports is conversation's import, at the deployment's limit.
 	Imports   *convapp.Import
 	SendNow   *runapp.SendNow
@@ -213,7 +214,7 @@ func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.Dep
 	tx := runapp.Stores{Tx: db, Leases: db.Leases(), Process: db.Process(), Hints: db.Hints(), Clock: s.Clock,
 		Away: askPolicy(plan.Timings()), Conversation: s.Conv,
 		Runs: s.Runs, BindRuns: s.Runs.Bind, Exec: s.Exec, Inbox: s.InboxSvc, Work: s.Queue, Models: s.Model.Router,
-		Claim: s.localClaim(), Env: environmentdata.Bind, Activity: s.Activity.Bind}
+		Claim: s.localClaim(), Env: environmentdata.Bind, Agent: s.Agents.Bind, Activity: s.Activity.Bind}
 	s.deleteBranch = BranchDelete{Tx: runapp.NewDeleteBranch(tx.DeleteDeps())}
 	s.memoryDir = opt.MemoryDir
 	if err = s.buildMemory(plan, opt.Memory, opt.MemoryDir, terminal); err != nil {

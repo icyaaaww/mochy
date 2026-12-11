@@ -148,6 +148,13 @@ func (config) Resolve(context.Context, kernel.OwnerID, kernel.BranchID, *app.Age
 	return domain.ConfigSnapshot{Body: []byte(`{"v":1}`), Mode: agentdomain.ModeAgent}, nil
 }
 
+func (c config) ResolveWithLast(ctx context.Context, o kernel.OwnerID, b kernel.BranchID, last *domain.Record) (domain.ConfigSnapshot, error) {
+	if last != nil {
+		return last.Config, nil
+	}
+	return c.Resolve(ctx, o, b, nil)
+}
+
 // images allows every key and lets every model take images: the routes'
 // tests send no stored image.
 type images struct{}

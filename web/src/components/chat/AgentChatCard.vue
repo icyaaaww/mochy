@@ -25,7 +25,7 @@ import { displaySources } from '@/features/chat/groupToolCallMessages'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { summarizeUsage } from '@/features/chat/usage'
 import { useChatStore } from '@/features/chat/stores/chatStore'
-import { goesOnAs, shownOn } from '@/features/chat/shownKey'
+import { useCardAgentLifecycle } from './agent/useCardAgentLifecycle'
 
 import AgentSymbol from './AgentSymbol.vue'
 import type { HeaderNotice } from './notice/ChatHeaderNotice.vue'
@@ -410,9 +410,12 @@ const {
   resetCurrent,
   newSession,
   resume,
+  bindBranch,
   settings,
   load,
-} = useAgentSession(models, () => firstUsableModel(modelWorld.value))
+} = useAgentSession(models, () => firstUsableModel(modelWorld.value), {
+  onBranchSyncError: (message) => showTopNotice(message, 'error'),
+})
 const composerImage = useAgentComposerImage({ models, activeModelId: () => draft.value.model })
 // One index of the branch's images serves the message views below and quoting.
 const branchAttachments = provideBranchAttachments(() => props.messages)
@@ -534,51 +537,23 @@ const compactionThreshold = computed(
   () => activeCatalogModel.value?.effectiveCompactionThreshold || undefined
 )
 onMounted(load)
-// Reopening a conversation continues with what it last used, so the title's history and the
-// composer agree. Decided once per conversation, and never over a choice the user already made.
-let restorePending = true
-function startSession() {
-  newSession()
-  restorePending = true
-  saveSnapshot.value = null
-  saveDialog.value?.close()
-}
-watch(
-  () => props.configurationActive,
-  (active) => {
-    if (active === false) startSession()
-  }
-)
-watch(
-  () =>
-    [
-      props.conversation ?? props.conversationId ?? props.draftKey,
-      shownOn(props.draftKey ?? props.conversationId),
-    ] as const,
-  ([conversation, shown], [was, wasShown]) => {
-    // What the card showed going on as the same screen (a held send as the branch its 202
-    // named) is still the same session: what was chosen for it goes on.
-    if (conversation === was || goesOnAs(wasShown, shown)) return
-    startSession()
-  }
-)
-const lastRun = computed(() =>
-  props.messages.findLast((m) => m.role === 'assistant' && m.mode && !m.hidden)
-)
-watch(
-  () => [ready.value, props.configurationActive, lastRun.value] as const,
-  ([isReady, active, last]) => {
-    if (!isReady || !active || !last || !restorePending) return
-    restorePending = false
-    resume({
-      mode: last.mode!,
-      agent: last.agent,
-      model: last.speakerModel ?? last.model,
-    })
+// Reopening a conversation hydrates its server branch selection (falling back to the last run's
+// model/agent for legacy branches), while draft-to-branch sends keep the active session.
+const { markCommitted } = useCardAgentLifecycle({
+  ready,
+  configurationActive: () => props.configurationActive,
+  conversation: () => props.conversation,
+  conversationId: () => props.conversationId,
+  draftKey: () => props.draftKey,
+  messages: () => props.messages,
+  newSession,
+  resume,
+  bindBranch,
+  onReset: () => {
+    saveSnapshot.value = null
+    saveDialog.value?.close()
   },
-  // After startSession: a switch can deliver the conversation and its cached messages together.
-  { immediate: true, flush: 'post' }
-)
+})
 // Before the first reply there is no history to show; in Agent mode the title already names the
 // form the conversation is about to take.
 const pendingAvatars = computed(() =>
@@ -588,7 +563,7 @@ function canSend() {
   return !blocked.value
 }
 function run<T extends object>(payload: T) {
-  restorePending = false
+  markCommitted()
   return { ...payload, selection: settings() }
 }
 function send(payload: { text: string; attachments?: ImageAttachment[] }) {

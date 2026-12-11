@@ -54,6 +54,7 @@ type UseCases struct {
 	Turns        *inboxapp.ListTurns
 	Exec         *execapp.Service
 	Conversation *convapp.Service
+	Configs      *app.Configs
 	Branches     *actapp.BranchAccess
 	Log          *slog.Logger
 }
@@ -72,6 +73,7 @@ type handler struct {
 	turns       *inboxapp.ListTurns
 	exec        *execapp.Service
 	conv        *convapp.Service
+	configs     *app.Configs
 	branches    *actapp.BranchAccess
 	log         *slog.Logger
 }
@@ -97,6 +99,7 @@ func Register(mux *http.ServeMux, u UseCases) {
 		turns:       u.Turns,
 		exec:        u.Exec,
 		conv:        u.Conversation,
+		configs:     u.Configs,
 		branches:    u.Branches,
 		log:         log,
 	}
@@ -122,6 +125,10 @@ func Register(mux *http.ServeMux, u UseCases) {
 	}
 	if h.setDelivery != nil && h.sendNow != nil {
 		mux.HandleFunc("PATCH /inbox/{item}/delivery", h.setInboxDelivery)
+	}
+	if h.configs != nil && h.configs.Selections != nil && h.conv != nil {
+		mux.HandleFunc("GET /branches/{id}/agent-selection", h.getBranchSelection)
+		mux.HandleFunc("PUT /branches/{id}/agent-selection", h.putBranchSelection)
 	}
 }
 
@@ -203,6 +210,8 @@ func classifyError(err error) (status int, code, msg string) {
 		return http.StatusNotFound, "preset_not_found", err.Error()
 	case errors.Is(err, agentdomain.ErrDraftNotFound):
 		return http.StatusNotFound, "draft_not_found", err.Error()
+	case errors.Is(err, modelapp.ErrNotFound):
+		return http.StatusNotFound, "model_not_found", err.Error()
 	case errors.Is(err, modeldomain.ErrUnknownChannel):
 		return http.StatusBadRequest, "unknown_channel", modeldomain.ErrUnknownChannel.Error()
 	case errors.Is(err, app.ErrUnsupportedContent):
@@ -239,7 +248,7 @@ func classifyError(err error) (status int, code, msg string) {
 	case errors.Is(err, inboxdomain.ErrNotPending), errors.Is(err, inboxdomain.ErrItemClaimed),
 		errors.Is(err, inboxdomain.ErrItemWithdrawn):
 		return http.StatusConflict, "inbox_not_pending", http.StatusText(http.StatusConflict)
-	case errors.Is(err, store.ErrVersionConflict):
+	case errors.Is(err, store.ErrVersionConflict), errors.Is(err, agentdomain.ErrConflict):
 		return http.StatusConflict, "conflict", http.StatusText(http.StatusConflict)
 	}
 	return http.StatusInternalServerError, "internal_error", http.StatusText(http.StatusInternalServerError)

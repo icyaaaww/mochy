@@ -1,0 +1,171 @@
+package httpapi_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"testing"
+
+	agentapp "github.com/mochyai/mochy/internal/agent/app"
+	"github.com/mochyai/mochy/internal/agent/data/skilldir"
+	agentsql "github.com/mochyai/mochy/internal/agent/data/sql"
+	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
+	"github.com/mochyai/mochy/internal/identity"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/kernel/wallclock"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
+	modelsql "github.com/mochyai/mochy/internal/model/data/sql"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/run/app"
+	"github.com/mochyai/mochy/internal/run/httpapi"
+	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/storetest/matrix"
+	"github.com/mochyai/mochy/internal/toolrt"
+	toolsapp "github.com/mochyai/mochy/internal/tools/app"
+)
+
+func TestBranchAgentSelectionHTTPAPI(t *testing.T) {
+	t.Parallel()
+	migs := append(richMigrations(), agentsql.Migrations())
+	matrix.One(t, migs, func(t *testing.T, db store.DB) {
+		ctx := t.Context()
+		w := newWorld(t, db)
+		w.seed(t)
+		clk := wallclock.Clock{}
+
+		chRepo := modelsql.NewChannels(db)
+		catRepo := modelsql.NewCatalog(db)
+		rtRepo := modelsql.NewRoutes(db)
+		catalog := modelapp.NewCatalog(catRepo, chRepo, rtRepo)
+		mvMain, err := catalog.CreateModel(ctx, modelapp.CreateModelInput{
+			Scope: modeldomain.OwnerScope("o1"),
+			Key:   "main-key",
+			Name:  "Main Model",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mvImg, err := catalog.CreateModel(ctx, modelapp.CreateModelInput{
+			Scope: modeldomain.OwnerScope("o1"),
+			Key:   "img-key",
+			Name:  "Image Model",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		toolCat, err := toolsapp.RegisterTools(ctx, toolsapp.Deps{}, []toolrt.Tool{
+			stubTool{name: "web_search", group: "web"},
+			stubTool{name: "generate_image", group: "image"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		agentSt := agentsql.New(db, clk)
+		p, _, err := agentdomain.NewPreset("o1", "p1", agentdomain.Spec{
+			Name:       "Helper",
+			Mode:       agentdomain.ModeAgent,
+			Model:      agentdomain.CatalogModelID(mvMain.ID),
+			ToolGroups: []string{"web"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := agentSt.Create(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+
+		resolve := agentapp.NewResolveRunConfig(agentSt, db, agentSt.Bind, catalog, toolCat, skilldir.Open(""), nil)
+		sels := agentapp.NewBranchSelectionService(resolve, db, agentSt.Bind, clk)
+		cfgs := &app.Configs{Agents: resolve, Selections: sels, Runs: w.runs}
+		admission := app.NewAdmission(w.runs, w.Stores.Conversation, cfgs, w.Stores, images{}, catalog)
+
+		mux := http.NewServeMux()
+		httpapi.Register(mux, httpapi.UseCases{
+			Admission:    admission,
+			SendNow:      app.NewSendNow(admission),
+			Queries:      app.NewQueries(w.runs),
+			Stop:         app.NewStopByKey(w.runs, turns{w}.Do, stopper{w}),
+			Delete:       app.NewDeleteBranch(w.DeleteDeps()),
+			Models:       catalog,
+			Tools:        toolCat,
+			Conversation: w.Stores.Conversation,
+			Configs:      cfgs,
+		})
+		srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			if o := r.Header.Get("X-Owner"); o != "" {
+				r = r.WithContext(identity.WithPrincipal(r.Context(), kernel.Principal{Owner: kernel.OwnerID(o)}))
+			}
+			mux.ServeHTTP(rw, r)
+		}))
+		t.Cleanup(srv.Close)
+		s := &server{Server: srv, w: w}
+
+		// Seed branch via POST /trees so last run records selection.
+		started := s.do(t, "POST", "/trees", "o1", `{"key":"k-start","message":{"content":"hi"},"agent":{"preset_id":"p1","model":"main-key"}}`)
+		if started.Code != http.StatusAccepted {
+			t.Fatalf("start = %d %v", started.Code, started.Body)
+		}
+		br := started.Body["branch"].(string)
+
+		// Foreign owner and missing branch get 404.
+		if r := s.do(t, "GET", "/branches/"+br+"/agent-selection", "o2", ""); r.Code != http.StatusNotFound {
+			t.Fatalf("foreign GET = %d, want 404", r.Code)
+		}
+		if r := s.do(t, "GET", "/branches/missing-branch/agent-selection", "o1", ""); r.Code != http.StatusNotFound {
+			t.Fatalf("missing GET = %d, want 404", r.Code)
+		}
+		if r := s.do(t, "PUT", "/branches/"+br+"/agent-selection", "o2", `{"expected_version":0,"selection":{"preset_id":"p1"}}`); r.Code != http.StatusNotFound {
+			t.Fatalf("foreign PUT = %d, want 404", r.Code)
+		}
+
+		// Initial GET returns from="run", version=0, and recorded selection.
+		r := s.do(t, "GET", "/branches/"+br+"/agent-selection", "o1", "")
+		if r.Code != http.StatusOK || r.Body["from"] != "run" || r.Body["version"] != float64(0) {
+			t.Fatalf("initial GET = %d %v", r.Code, r.Body)
+		}
+
+		// PUT missing selection -> 400.
+		if r := s.do(t, "PUT", "/branches/"+br+"/agent-selection", "o1", `{"expected_version":0}`); r.Code != http.StatusBadRequest {
+			t.Fatalf("missing selection PUT = %d, want 400", r.Code)
+		}
+
+		// PUT invalid preset -> 404; invalid inline+tools -> 400.
+		if r := s.do(t, "PUT", "/branches/"+br+"/agent-selection", "o1", `{"expected_version":0,"selection":{"preset_id":"nope"}}`); r.Code != http.StatusNotFound {
+			t.Fatalf("missing preset PUT = %d, want 404", r.Code)
+		}
+		if r := s.do(t, "PUT", "/branches/"+br+"/agent-selection", "o1", `{"expected_version":0,"selection":{"inline":{"instructions":"x"},"model":"main-key","tools":["web"]}}`); r.Code != http.StatusBadRequest {
+			t.Fatalf("inline+tools PUT = %d, want 400", r.Code)
+		}
+
+		// Valid PUT normalizes client keys via prepareAgent and saves version 1.
+		r = s.do(t, "PUT", "/branches/"+br+"/agent-selection", "o1",
+			`{"expected_version":0,"selection":{"preset_id":"p1","model":"main-key","tools":["web","image"],"image_model":"img-key"}}`)
+		if r.Code != http.StatusOK || r.Body["version"] != float64(1) || r.Body["from"] != "branch" {
+			t.Fatalf("valid PUT = %d %v", r.Code, r.Body)
+		}
+		rawSel, _ := json.Marshal(r.Body["selection"])
+		var gotSel app.AgentSelection
+		if err := json.Unmarshal(rawSel, &gotSel); err != nil {
+			t.Fatal(err)
+		}
+		if gotSel.Model != string(mvMain.ID) || gotSel.ImageModel == nil || *gotSel.ImageModel != string(mvImg.ID) ||
+			gotSel.Tools == nil || !slices.Equal(*gotSel.Tools, []string{"web", "image"}) {
+			t.Fatalf("normalized PUT selection = %+v", gotSel)
+		}
+
+		// Stale expected_version -> 409 conflict.
+		if r := s.do(t, "PUT", "/branches/"+br+"/agent-selection", "o1",
+			`{"expected_version":0,"selection":{"preset_id":"p1","chat":true}}`); r.Code != http.StatusConflict {
+			t.Fatalf("stale CAS PUT = %d, want 409", r.Code)
+		}
+
+		// GET now returns from="branch", version=1.
+		r = s.do(t, "GET", "/branches/"+br+"/agent-selection", "o1", "")
+		if r.Code != http.StatusOK || r.Body["from"] != "branch" || r.Body["version"] != float64(1) {
+			t.Fatalf("GET after PUT = %d %v", r.Code, r.Body)
+		}
+	})
+}

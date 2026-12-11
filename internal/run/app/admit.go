@@ -359,7 +359,7 @@ func (a *Admission) buildAdmissionPlan(ctx context.Context, in admission, hash, 
 		}
 	}
 	// A message queued on a busy branch keeps the config its request
-	// resolved, for the wake run that may deliver it (commits-5#23).
+	// resolved, for the wake run that may deliver it.
 	if req.Config, err = a.configOf(ctx, in, configBranch(in.target, at.Branch), active); err != nil {
 		return builtAdmission{}, err
 	}
@@ -449,8 +449,8 @@ func (a *Admission) configOf(ctx context.Context, in admission, b kernel.BranchI
 		if err := domain.CanContinue(tail, active); err != nil {
 			return domain.ConfigSnapshot{}, err
 		}
-		if in.agent == nil && last != nil {
-			return last.Config, nil
+		if in.agent == nil {
+			return a.config.ResolveWithLast(ctx, in.owner, b, last)
 		}
 	}
 	if in.kind == domain.KindCompact && in.agent == nil {
@@ -458,12 +458,10 @@ func (a *Admission) configOf(ctx context.Context, in admission, b kernel.BranchI
 		if err != nil {
 			return domain.ConfigSnapshot{}, err
 		}
-		if last != nil {
-			if !last.Ended() {
-				return domain.ConfigSnapshot{}, domain.ErrSlotBusy
-			}
-			return last.Config, nil
+		if last != nil && !last.Ended() {
+			return domain.ConfigSnapshot{}, domain.ErrSlotBusy
 		}
+		return a.config.ResolveWithLast(ctx, in.owner, b, last)
 	}
 	return a.config.Resolve(ctx, in.owner, b, in.agent)
 }

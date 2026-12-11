@@ -35,6 +35,10 @@ func NewResolveRunConfig(p Presets, t Transactor, b Binder, m ModelCatalog, g To
 }
 
 func (u *ResolveRunConfig) Do(ctx context.Context, owner kernel.OwnerID, choice domain.AgentChoice, ov domain.RunOverrides) (Resolved, error) {
+	return u.do(ctx, owner, choice, ov, nil)
+}
+
+func (u *ResolveRunConfig) do(ctx context.Context, owner kernel.OwnerID, choice domain.AgentChoice, ov domain.RunOverrides, sel *RunSelection) (Resolved, error) {
 	if (ov.ToolGroups != nil || ov.Skills != nil) && (choice.PresetID == "" || choice.Inline != nil || choice.UseDraft != "") {
 		return Resolved{}, fmt.Errorf("%w: tools and skills overrides require preset_id without inline or use_draft", domain.ErrInvalidSpec)
 	}
@@ -69,7 +73,7 @@ func (u *ResolveRunConfig) Do(ctx context.Context, owner kernel.OwnerID, choice 
 			return Resolved{}, err
 		}
 	}
-	snap, err := EncodeRunConfig(cfg, catalog)
+	snap, err := EncodeRunConfigWithSelection(cfg, catalog, sel)
 	if err != nil {
 		return Resolved{}, err
 	}

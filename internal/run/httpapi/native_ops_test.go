@@ -42,6 +42,13 @@ type richConfig struct {
 	models    imgModels
 }
 
+func (c *richConfig) ResolveWithLast(ctx context.Context, o kernel.OwnerID, b kernel.BranchID, last *domain.Record) (domain.ConfigSnapshot, error) {
+	if last != nil {
+		return last.Config, nil
+	}
+	return c.Resolve(ctx, o, b, nil)
+}
+
 func (c *richConfig) Resolve(ctx context.Context, o kernel.OwnerID, _ kernel.BranchID, sel *app.AgentSelection) (domain.ConfigSnapshot, error) {
 	c.lastSel = sel
 	mode := c.mode

@@ -24,6 +24,13 @@ func (c *fixedConfig) Resolve(context.Context, kernel.OwnerID, kernel.BranchID, 
 	return rundomain.ConfigSnapshot{Body: body, Mode: agentdomain.ModeChat}, err
 }
 
+func (c *fixedConfig) ResolveWithLast(ctx context.Context, o kernel.OwnerID, b kernel.BranchID, last *rundomain.Record) (rundomain.ConfigSnapshot, error) {
+	if last != nil {
+		return last.Config, nil
+	}
+	return c.Resolve(ctx, o, b, nil)
+}
+
 // keyRig is the stack's stores under a real admission and stop by key.
 type keyRig struct {
 	s      *stack
