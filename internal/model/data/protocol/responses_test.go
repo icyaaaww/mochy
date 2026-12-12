@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -669,5 +670,58 @@ func TestResponsesStreamAcceptAndHeartbeat(t *testing.T) {
 	}
 	if got := up.requests()[0].Header.Get("Accept"); got != "text/event-stream" {
 		t.Fatalf("Accept = %q", got)
+	}
+}
+
+var responsesCacheKeyPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+func TestResponsesPromptCacheKey(t *testing.T) {
+	n := newNative(t, respText("ok"), respText("ok"), respText("ok"), respText("ok"), respText("ok"))
+
+	a := app.ModelConfig{UserID: "0123456789abcdef0123456789abcdef"}
+	if _, err := call(t, n.attempt(domain.FormatOpenAIResponses, a), true, hi()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := call(t, n.attempt(domain.FormatOpenAIResponses, a), true, hi()); err != nil {
+		t.Fatal(err)
+	}
+
+	b := app.ModelConfig{UserID: "fedcba9876543210fedcba9876543210"}
+	if _, err := call(t, n.attempt(domain.FormatOpenAIResponses, b), true, hi()); err != nil {
+		t.Fatal(err)
+	}
+
+	withoutID := app.ModelConfig{}
+	if _, err := call(t, n.attempt(domain.FormatOpenAIResponses, withoutID), true, hi()); err != nil {
+		t.Fatal(err)
+	}
+
+	override := app.ModelConfig{
+		UserID: a.UserID,
+		Params: domain.DialectParams{"prompt_cache_key": "custom-key"},
+	}
+	if _, err := call(t, n.attempt(domain.FormatOpenAIResponses, override), true, hi()); err != nil {
+		t.Fatal(err)
+	}
+
+	reqs := n.requests()
+	k1, _ := reqs[0].Body["prompt_cache_key"].(string)
+	k2, _ := reqs[1].Body["prompt_cache_key"].(string)
+	k3, _ := reqs[2].Body["prompt_cache_key"].(string)
+	k5, _ := reqs[4].Body["prompt_cache_key"].(string)
+	if !responsesCacheKeyPattern.MatchString(k1) {
+		t.Fatalf("prompt_cache_key = %q, want uuidv4", k1)
+	}
+	if k1 != k2 {
+		t.Fatalf("prompt_cache_key not deterministic: %q vs %q", k1, k2)
+	}
+	if k1 == k3 {
+		t.Fatalf("distinct users collided: %q", k1)
+	}
+	if _, ok := reqs[3].Body["prompt_cache_key"]; ok {
+		t.Fatalf("unexpected prompt_cache_key when UserID is empty: %v", reqs[3].Body["prompt_cache_key"])
+	}
+	if k5 != "custom-key" {
+		t.Fatalf("channel param override prompt_cache_key = %q, want custom-key", k5)
 	}
 }

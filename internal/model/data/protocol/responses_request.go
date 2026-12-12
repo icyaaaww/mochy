@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -96,6 +97,9 @@ func (m *responsesModel) build(in []*schema.Message, o *einomodel.Options, conf 
 	if instructions != "" {
 		p.Instructions = param.NewOpt(instructions)
 	}
+	if m.cfg.UserID != "" {
+		p.PromptCacheKey = param.NewOpt(responsesPromptCacheKey(m.cfg.UserID))
+	}
 	if p.Tools, err = responsesTools(o.Tools); err != nil {
 		return responses.ResponseNewParams{}, err
 	}
@@ -122,6 +126,17 @@ func (m *responsesModel) build(in []*schema.Message, o *einomodel.Options, conf 
 		p.TopP, conf.TopP = param.NewOpt(float64(*o.TopP)), *o.TopP
 	}
 	return p, nil
+}
+
+// responsesPromptCacheKey derives a deterministic RFC 4122 v4-shaped UUID from
+// the opaque end-user hash so OpenAI and upstream gateways bucket the user's
+// requests onto one prompt-cache domain without exposing the raw owner ID.
+func responsesPromptCacheKey(id string) string {
+	sum := sha256.Sum256([]byte("mochy/openai-prompt-cache-key/v1:" + id))
+	sum[6] = (sum[6] & 0x0f) | 0x40
+	sum[8] = (sum[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
 }
 
 // responsesReasoning sets the reasoning fields cfg asks for. A model is
