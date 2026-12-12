@@ -328,6 +328,16 @@ var (
 )
 
 var officialImageRegistry = map[string]officialImageSpec{
+	"gemini-nano-banana-3": {
+		modalities:    Modalities{In: []Modality{ModalityText, ModalityImage}, Out: []Modality{ModalityText, ModalityImage}},
+		supportsTools: false,
+		image: ImageCapabilities{
+			AspectRatios:   ratios14,
+			Resolutions:    res1K4K,
+			MaxN:           1,
+			MaxInputImages: 14,
+		},
+	},
 	"gemini-nano-banana-2.1": {
 		modalities:    Modalities{In: []Modality{ModalityText, ModalityImage}, Out: []Modality{ModalityText, ModalityImage}},
 		supportsTools: false,

@@ -94,7 +94,7 @@ func TestLadderUpdateKeepsStoredCapabilities(t *testing.T) {
 	runCompat(t, deployWith(nil, nil), func(t *testing.T, e *compatEnv) {
 		ctx, o := t.Context(), newOwner()
 		scope := domain.OwnerScope(o)
-		if _, err := e.settings.ModelByKey(ctx, o, "gemini-nano-banana-2.1"); err != nil {
+		if _, err := e.settings.ModelByKey(ctx, o, "gemini-nano-banana-3"); err != nil {
 			t.Fatal(err)
 		}
 		// A row that declares no modalities, as rows stored before they existed.

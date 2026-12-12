@@ -54,6 +54,7 @@ func TestFamilyLadders(t *testing.T) {
 		official []kernel.ThinkingLevel
 	}{
 		{"deepseek-v4-pro", l(off, low, high, max)},
+		{"gpt-6.3-astra", l(low, med, high, xhigh, max)},
 		{"gpt-6.2-astra", l(low, med, high, xhigh, max)},
 		{"gpt-6.2-sol", l(low, med, high, xhigh, max)},
 		{"gpt-6-astra", l(low, med, high, xhigh, max)},
@@ -63,10 +64,13 @@ func TestFamilyLadders(t *testing.T) {
 		{"gemini-4-argon", l(low, med, high)},
 		{"gemini-4-neon", l(low, med, high, xhigh)},
 		{"gemini-4-hydrogen", l(low, med, high, xhigh)},
+		{"gemini-nano-banana-3", l(kernel.ThinkingMinimal, med, high)},
 		{"grok-4.7", l(low, med, high, xhigh)},
 		{"qwen3.8-max", l(off, high)},
 		{"qwen4-max", l(off, high)},
 		{"glm-5.3", l(low, high, max)},
+		{"glm-5.4", l(low, high, max)},
+		{"minimax-m4", l(off, high)},
 		{"doubao-seed-2-1-pro", l(off, low, med, high)},
 		// minimal is a kernel level: official and selectable (main #151).
 		{"muse-wonder", l(kernel.ThinkingMinimal, low, med, high, xhigh, max)},

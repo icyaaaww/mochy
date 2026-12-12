@@ -86,7 +86,7 @@ func builtinCatalog() []DefaultModel {
 	return []DefaultModel{
 		m("deepseek-v4-pro", "DeepSeek V4 Pro", "Advanced reasoning model", 1_000_000),
 		m("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "Fast DeepSeek with thinking mode", 1_000_000),
-		m("gpt-6.2-astra", "GPT-6.2 Astra", "Complex reasoning and professional coding", 1_050_000),
+		m("gpt-6.3-astra", "GPT-6.3 Astra", "Complex reasoning and professional coding", 1_050_000),
 		m("gpt-6.2-sol", "GPT-6.2 Sol", "Fast coding and everyday agent workflows", 1_050_000),
 		m("gpt-6-luna", "GPT-6 Luna", "GPT 6 Luna model", 1_050_000),
 		m("gpt-6.1-terra", "GPT-6.1 Terra", "Fast visual reasoning and computer use", 1_050_000),
@@ -99,8 +99,7 @@ func builtinCatalog() []DefaultModel {
 		m("gemini-4-hydrogen", "Gemini 4 Hydrogen", "Fast reasoning for everyday coding and agents", 1_048_576),
 		m("gemini-4-argon", "Gemini 4 Argon", "Google flagship model", 1_048_576),
 		m("gemini-3.8-flash", "Gemini 3.8 Flash", "Fast frontier intelligence", 1_048_576),
-		img("gemini-3-pro-image", "Nano Banana Pro", "Gemini 3 Pro image generation", 65_536),
-		img("gemini-nano-banana-2.1", "Nano Banana 2.1", "Fast Gemini image generation", 65_536),
+		img("gemini-nano-banana-3", "Nano Banana 3", "Gemini image generation and editing", 131_072),
 		img("gpt-image-2.6-sunburst", "GPT Image 2.6 Sunburst", "High-precision image generation and editing", 0),
 		img("gpt-image-2.6-flare", "GPT Image 2.6 Flare", "Fast image generation and editing", 0),
 		img("minimax-h3-image", "MiniMax H3 Image", "High-resolution image generation and editing", 0),
@@ -110,14 +109,14 @@ func builtinCatalog() []DefaultModel {
 		img("qwen-image-3.0-pro", "Qwen-Image 3.0 Pro", "Long-prompt image generation and editing", 0),
 		m("grok-4.7", "Grok 4.7", "xAI's most intelligent and fastest model", 500_000),
 		m("qwen4-max", "Qwen4 Max", "Multimodal reasoning for coding and complex agents", 1_000_000),
-		m("glm-5.3", "GLM 5.3", "Advanced ChatGLM model", 1_048_576),
+		m("glm-5.4", "GLM 5.4", "Advanced ChatGLM model", 1_000_000),
 		m("doubao-seed-2-1-pro", "Doubao Seed 2.1 Pro", "ByteDance flagship model", 256_000),
 		m("kimi-k3.1-pro", "Kimi K3.1 Pro", "Moonshot AI flagship model", 1_048_576),
 		m("mimo-v2.6-pro", "MiMo V2.6 Pro", "Xiaomi flagship model", 1_048_576),
 		m("mimo-v2.6-flash", "MiMo V2.6 Flash", "Fast Xiaomi reasoning model", 1_048_576),
+		m("minimax-m4", "MiniMax M4", "Multimodal reasoning and agents", 1_000_000),
 		m("minimax-m3.1-flash", "MiniMax M3.1 Flash", "Fast multimodal reasoning and agents", 1_000_000),
 		m("muse-wonder", "Muse Wonder", "Meta flagship model", 1_048_576),
-		m("muse-spark-1.3", "Muse Spark 1.3", "Fast Meta reasoning model", 1_048_576),
 	}
 }
 

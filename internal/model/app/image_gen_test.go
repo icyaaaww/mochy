@@ -25,8 +25,7 @@ import (
 func TestCatalogBuiltinImageModelsAndOverlay(t *testing.T) {
 	presets := DefaultCatalog(nil)
 	wantImageKeys := []string{
-		"gemini-nano-banana-2.1",
-		"gemini-3-pro-image",
+		"gemini-nano-banana-3",
 		"gpt-image-2.6-sunburst",
 		"gpt-image-2.6-flare",
 		"minimax-h3-image",

@@ -223,9 +223,9 @@
 
 ## OpenAI
 
-### GPT-6.2 Astra 和 Sol
+### GPT-6.3 Astra、GPT-6.2 Astra 和 Sol
 
-两者的上下文窗口均为 1,050,000 tokens，支持 low、medium、high、xhigh、max 五档思考。使用工具调用时走 Responses API。[OpenAI 模型目录](https://developers.openai.com/api/docs/models) · [迁移指南](https://developers.openai.com/api/docs/guides/latest-model)
+上下文窗口均为 1,050,000 tokens，支持 low、medium、high、xhigh、max 五档思考。使用工具调用时走 Responses API。[OpenAI 模型目录](https://developers.openai.com/api/docs/models) · [迁移指南](https://developers.openai.com/api/docs/guides/latest-model)
 
 ### GPT-6 Luna 的 Chat Completions 有两个限制
 
@@ -271,6 +271,10 @@
 - 适用：2026-10 观察。
 
 ## Gemini
+
+### Nano Banana 3 的上下文与思考档位
+
+`gemini-nano-banana-3` 输入上下文窗口为 131,072 tokens，支持 minimal、medium、high 三档思考（默认 medium），支持 14 种宽高比及 1K/2K/4K 分辨率。
 
 ### Neon 的上下文与思考档位
 

@@ -73,8 +73,9 @@ var families = []Family{
 	family("gpt-6.1-sol", `^gpt-6\.1-sol`, lowToMax),
 	// Chat Completions rejects max for Luna.
 	{Name: "gpt-6-luna", match: regexp.MustCompile(`^gpt-6-luna`), official: offToMax, chat: offToMax[:len(offToMax)-1]},
-	family("openai", `^gpt-6\.2-(astra|sol)($|-)`, lowToMax),
+	family("openai", `^gpt-6\.[23]-(astra|sol)($|-)`, lowToMax),
 	family("openai", `^o[134]|gpt-[567]`, offToMax),
+	family("gemini", `^gemini-nano-banana-3($|-)`, ladder(kernel.ThinkingMinimal, kernel.ThinkingMedium, kernel.ThinkingHigh)),
 	family("gemini", `^gemini-4-(hydrogen|neon)($|-)`, ladder(kernel.ThinkingLow, kernel.ThinkingMedium, kernel.ThinkingHigh, kernel.ThinkingXhigh)),
 	family("gemini", `gemini`, lowToHigh),
 }

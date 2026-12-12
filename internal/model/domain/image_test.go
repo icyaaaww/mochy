@@ -55,7 +55,7 @@ func TestOfficialImageRegistryReadTimeOverlay(t *testing.T) {
 
 	// Legacy multimodal image rows stored with Out=["text"] gain image output,
 	// official capabilities, and SupportsTools=false at read time.
-	for _, key := range []string{"gemini-nano-banana-2.1", "gemini-3-pro-image", "google/gemini-nano-banana-2.1"} {
+	for _, key := range []string{"gemini-nano-banana-3", "gemini-nano-banana-2.1", "gemini-3-pro-image", "google/gemini-nano-banana-3", "google/gemini-nano-banana-2.1"} {
 		eff := EffectiveCapabilities(key, legacyTextCaps)
 		if !eff.OutputsText() || !eff.OutputsImage() || eff.IsPureImage() {
 			t.Errorf("%s: modalities = %+v, want [text,image]", key, eff.Modalities)

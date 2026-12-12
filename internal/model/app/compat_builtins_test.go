@@ -168,9 +168,14 @@ func TestPresets(t *testing.T) {
 func TestBuiltinModelPresets(t *testing.T) {
 	presets := app.NewCatalog(nil, nil, nil).Presets()
 	for id, window := range map[string]int{
-		"gpt-6.2-astra": 1_050_000,
-		"gpt-6.2-sol":   1_050_000,
-		"gemini-4-neon": 1_048_576,
+		"gpt-6.3-astra":        1_050_000,
+		"gpt-6.2-sol":          1_050_000,
+		"gemini-4-neon":        1_048_576,
+		"gemini-nano-banana-3": 131_072,
+		"glm-5.4":              1_000_000,
+		"minimax-m4":           1_000_000,
+		"minimax-m3.1-flash":   1_000_000,
+		"muse-wonder":          1_048_576,
 	} {
 		i := slices.IndexFunc(presets, func(m app.DefaultModel) bool { return m.ID == id })
 		if i < 0 || presets[i].ContextWindow != window {
@@ -178,7 +183,10 @@ func TestBuiltinModelPresets(t *testing.T) {
 		}
 	}
 	for _, m := range presets {
-		if m.ID == "gpt-6-astra" || m.ID == "gpt-6.1-sol" {
+		switch m.ID {
+		case "gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra",
+			"gemini-3-pro-image", "gemini-nano-banana-2.1",
+			"glm-5.3", "muse-spark-1.3":
 			t.Errorf("superseded preset %s still listed", m.ID)
 		}
 	}

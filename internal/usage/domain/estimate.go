@@ -6,8 +6,9 @@ package domain
 // server-owned so every client shows the same numbers (old
 // modelPricePerMTok).
 var usdPerMTok = map[string]float64{
-	"gpt-6.1-sol":            6, // midpoint of $2 input / $10 output per MTok
-	"claude-sonnet-5-5":      6, // midpoint of $2 input / $10 output per MTok
+	"gpt-6.3-astra":          24, // midpoint of $8 input / $40 output per MTok
+	"gpt-6.1-sol":            6,  // midpoint of $2 input / $10 output per MTok
+	"claude-sonnet-5-5":      6,  // midpoint of $2 input / $10 output per MTok
 	"gpt-5.5":                10,
 	"gpt-5.4-mini":           1,
 	"claude-opus-4-8":        15,
@@ -31,6 +32,8 @@ var usdPerMTok = map[string]float64{
 	"qwen3.8-max":            0.34,
 	"glm-5.2":                1,
 	"glm-5.3":                1,
+	"glm-5.4":                1,
+	"minimax-m4":             1.95, // midpoint of $0.80 input / $3.10 output per MTok
 	"kimi-k2.6":              1,
 	"muse-spark-1.3":         2.75, // midpoint of $1.25 input / $4.25 output per MTok
 	"muse-wonder":            12,   // midpoint of $4 input / $20 output per MTok

@@ -55,12 +55,12 @@ func TestModelPresetsAndListExposeImageCapabilitiesAndSuppressPureImageThinking(
 		}
 	}
 	// Multimodal image model keeps thinking levels, sets supports_tools=false, and exposes image capabilities.
-	if i, ok := byID["gemini-nano-banana-2.1"]; !ok {
-		t.Fatal("gemini-nano-banana-2.1 missing from presets")
+	if i, ok := byID["gemini-nano-banana-3"]; !ok {
+		t.Fatal("gemini-nano-banana-3 missing from presets")
 	} else {
 		p := presets[i]
 		if len(p.OfficialThinkingLevels) == 0 || p.SupportsTools || p.OfficialImageCapabilities == nil {
-			t.Errorf("gemini-nano-banana-2.1 preset = %+v", p)
+			t.Errorf("gemini-nano-banana-3 preset = %+v", p)
 		}
 	}
 	// Normal LLM has supports_tools=true and official_image_capabilities=null.
