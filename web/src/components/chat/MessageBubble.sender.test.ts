@@ -5,15 +5,10 @@ import { ref } from 'vue'
 import MessageBubble from './MessageBubble.vue'
 import AgentIcon from './AgentIcon.vue'
 import type { Message } from '@/features/chat'
+import { useModelCatalogStore } from '@/features/provider/stores/modelCatalogStore'
 
 vi.mock('@/composables/useTheme', () => ({
   useTheme: () => ({ isDark: ref(false) }),
-}))
-
-vi.mock('@/features/chat/composables/useModelManagement', () => ({
-  useModelManagement: () => ({
-    getModelById: (id: string) => (id === 'gpt-4o' ? { name: 'GPT-4o' } : undefined),
-  }),
 }))
 
 vi.mock('@/features/agent', () => ({
@@ -34,13 +29,29 @@ const assistant = (overrides: Partial<Message>): Message => ({
   ...overrides,
 })
 
-function sender(message: Message, props: Record<string, unknown> = {}) {
+function mountBubble(message: Message, props: Record<string, unknown> = {}) {
   setActivePinia(createPinia())
-  const wrapper = mount(MessageBubble, {
+  useModelCatalogStore().models = [
+    {
+      id: 'gpt-4o',
+      catalogId: 'mdl_1',
+      name: 'GPT-4o',
+      description: '',
+      providerPriorityEnabled: false,
+      thinkingLevels: null,
+      officialThinkingLevels: null,
+      position: 0,
+      createdAt: '',
+      updatedAt: '',
+    },
+  ]
+  return mount(MessageBubble, {
     props: { message, isNew: false, ...props },
     global: { stubs: { MdPreview: mdPreviewStub } },
   })
-  return wrapper.find('[data-testid="message-sender"]')
+}
+function sender(message: Message, props: Record<string, unknown> = {}) {
+  return mountBubble(message, props).find('[data-testid="message-sender"]')
 }
 const texts = (row: ReturnType<typeof sender>) => row.findAll('span.truncate').map((s) => s.text())
 
@@ -50,6 +61,29 @@ describe('MessageBubble sender label', () => {
     expect(texts(row)).toEqual(['Writer', 'GPT-4o'])
     const avatar = row.findComponent(AgentIcon)
     expect(avatar.props()).toMatchObject({ size: 'sm', modelId: 'gpt-4o' })
+  })
+
+  it.each(['agent', 'chat'] as const)(
+    'keeps the %s sender when history adds an upstream alias',
+    async (mode) => {
+      const reply = assistant({ mode, agent_name: 'Writer', model: 'gpt-4o', status: 'streaming' })
+      const wrapper = mountBubble(reply)
+      const row = wrapper.find('[data-testid="message-sender"]')
+      const expected = mode === 'agent' ? ['Writer', 'GPT-4o'] : ['GPT-4o']
+      expect(texts(row)).toEqual(expected)
+      await wrapper.setProps({
+        message: { ...reply, status: 'sent', speakerModel: 'mdl_1', model: 'route/alias' },
+      })
+      expect(texts(row)).toEqual(expected)
+      expect(row.getComponent(AgentIcon).props('modelId')).toBe('gpt-4o')
+    }
+  )
+
+  it('falls back to the upstream ID when the selected model has been removed', () => {
+    const row = sender(
+      assistant({ mode: 'chat', speakerModel: 'mdl_removed', model: 'route/alias' })
+    )
+    expect(texts(row)).toEqual(['route/alias'])
   })
 
   it('falls back to "Agent" and drops the subtitle when the Agent has no model', () => {

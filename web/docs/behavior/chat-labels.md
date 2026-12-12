@@ -14,7 +14,7 @@
 
 首次 AI 内容、用户发言之后、Agent 或模型身份变化、主 AI 本次执行结束后重新启动，显示名称。同一执行中的正文、思考和工具卡共用署名；时间分隔、跨日、渠道切换、内部重试、网络重连和执行接管本身不触发署名。
 
-模型身份按所选模型识别，渠道上游别名不构成新身份。被替代输出单独折叠，其署名不能替后面的当前回复署名。
+模型身份按所选模型识别，渠道上游别名不构成新身份。流式和历史消息的气泡头像、模型署名和 Agent 副标题都按所选模型查目录，查不到时沿用消息里的上游 ID。被替代输出单独折叠，其署名不能替后面的当前回复署名。
 
 运行中插入的系统通知保留署名连续性；唤醒已结束主 AI 的通知开启新的发言。长等待后先出现通知，时间放在通知前；随后立即出现的 AI 回复不重复时间。
 
@@ -25,4 +25,4 @@
 内容首末时间由服务端记录，流式、历史与重放共用；传输时间和客户端接收时间不作为新记录的内容时间。时间随现有消息和事件保存，不增加逐 token 数据库写入，不增加请求往返。旧记录缺少内容时间时沿用原有创建时间。
 
 - 代码：`features/chat/utils/conversationLabels.ts`、`conversationDisplayMessages.ts`、`contentTiming.ts`；`components/chat/ChatCard.vue`；后端 `run/app/loop/content_timing.go`、`msg/wire/timing.go`。
-- 测试：`conversationLabels.test.ts`、`chatLabels.integration.test.ts`；后端 `TestContentTimingSurvivesRecovery`、`TestContentTimeSurvivesStreamEncoding`、`TestDeliveredNoticeKeepsTimingAndContinuity`。
+- 测试：`conversationLabels.test.ts`、`chatLabels.integration.test.ts`、`MessageBubble.sender.test.ts`；后端 `TestContentTimingSurvivesRecovery`、`TestContentTimeSurvivesStreamEncoding`、`TestDeliveredNoticeKeepsTimingAndContinuity`。

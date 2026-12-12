@@ -27,7 +27,7 @@ export interface ConversationLabel {
   hideLabel: boolean
 }
 
-const speakerModelOf = (m: Message, resolveModel?: ModelResolver) => {
+export const speakerModelOf = (m: Message, resolveModel?: ModelResolver) => {
   const raw = m.speakerModel ?? m.model
   return resolveModel ? resolveModel(raw) : raw
 }

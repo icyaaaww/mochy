@@ -41,6 +41,7 @@ import {
   type ToolCallRunInput,
 } from './messageBubble/toolCallRenderItems'
 import type { ToolCallState } from '@/features/chat/types'
+import { speakerModelOf } from '@/features/chat/utils/conversationLabels'
 import { responderAvatars } from '@/features/chat/utils/responders'
 import { useBubbleResizeMotion } from './useBubbleResizeMotion'
 import { useToolBubbleWidthMotion } from './useToolBubbleWidthMotion'
@@ -88,7 +89,7 @@ import { useReplySplit } from './messageBubble/replySplit'
 import { useHiddenContextFold } from './messageBubble/useHiddenContextFold'
 
 const { isDark } = useTheme()
-const { getModelById, resolveModelKey } = useModelManagement()
+const { getModelById } = useModelManagement()
 const { agents } = useAgentManagement()
 
 const props = defineProps<{
@@ -766,17 +767,17 @@ const agentInfo = computed(() => {
   const found = agents.value.find((a) => a.id === message.value.agent)?.name
   return { name: found || message.value.agent_name || 'Agent' }
 })
-const modelDisplayName = computed(() =>
-  message.value.model ? (getModelById(message.value.model)?.name ?? message.value.model) : ''
-)
+const senderModel = computed(() => {
+  const ref = speakerModelOf(message.value)
+  if (!ref) return
+  const fallback = message.value.model ?? ref
+  return getModelById(ref) ?? { id: fallback, name: fallback }
+})
 
-// The sender, by the same rule as the conversation's avatars: an Agent over its model, else the model.
 const senderAvatars = computed(() =>
-  responderAvatars(
-    [{ mode: message.value.mode, model: message.value.model, agent_id: message.value.agent }],
-    4,
-    resolveModelKey
-  )
+  responderAvatars([
+    { mode: message.value.mode, model: senderModel.value?.id, agent_id: message.value.agent },
+  ])
 )
 
 const BUBBLE_BASE_CLASS = 'relative px-4 py-2 text-sm shadow-bubble'
@@ -914,7 +915,7 @@ watch(
   <div ref="rootRef" :class="containerClass">
     <!-- Agent / Model Label (only for assistant messages) -->
     <div
-      v-if="!isUser && !hideLabel && (agentInfo || message.model)"
+      v-if="!isUser && !hideLabel && (agentInfo || senderModel)"
       data-message-chrome
       data-testid="message-sender"
       :class="[
@@ -926,10 +927,10 @@ watch(
       <!-- Name and model share a baseline; the model is the quieter second voice. -->
       <div class="flex min-w-0 items-baseline gap-2">
         <span class="truncate text-sm font-medium text-ink-soft">{{
-          agentInfo?.name ?? modelDisplayName
+          agentInfo?.name ?? senderModel?.name
         }}</span>
-        <span v-if="agentInfo && modelDisplayName" class="truncate text-xs text-ink-3">{{
-          modelDisplayName
+        <span v-if="agentInfo && senderModel?.name" class="truncate text-xs text-ink-3">{{
+          senderModel.name
         }}</span>
       </div>
     </div>
