@@ -1,23 +1,17 @@
 // Color rule: one hue in, every color token out.
 //
-// Neutrals are a near-grey slate in the preset's hue: their chroma stays under a fixed ceiling
-// (light 0.006, dark 0.005, graphite none), so surfaces read as one clean material and the hue
-// shows in the accent and the window light alone. The accent is the preset's pigment at 80% of
-// its hue's gamut edge, capped in absolute chroma (light 0.142, dark 0.100) so no preset is
-// louder than another.
-// Shadows carry no hue at all.
+// Neutrals carry a trace of the preset's hue (light chroma ≤ 0.006, dark ≤ 0.005,
+// graphite none). The accent uses 80% of the hue's gamut, capped at 0.142 in light
+// and 0.100 in dark. Shadows have no hue.
 //
-// The main pane is glass over a lit canvas. The window light lives on the body only (a white
-// key at the top-left, an ambient in the hue at the top-right, a shade at the bottom-right), so
-// every pane shows the same scene through its glass. The hue it lets through is wide
-// and slow, so it reads as the colour of the light rather than of anything on the glass, and
-// everything on the glass stays neutral. Tokens that sit on the pane are fitted at its
-// brightest and darkest corner, not only at its centre.
+// The main pane is glass over a lit canvas. The window light lives on the body only,
+// so every pane shares one scene. Fit the inks at its brightest and darkest corners.
 //
 // Modern tokens are emitted as oklch(); the shadcn roles (--background, --primary, ...) are
 // emitted as HSL triplets of the composited color, so `hsl(var(--x) / a)` keeps working.
 
 export type Scheme = 'light' | 'dark'
+export type LightStyle = 'clear' | 'classic'
 export type AccentPresetId =
   | 'violet'
   | 'indigo'
@@ -221,11 +215,44 @@ function surfaceChroma(
       : Math.min(0.095 * Math.max(0, 1 - L) * scale, 0.006, maxChroma(L, preset.h) * 0.8)
 }
 
-export function derivePalette(preset: AccentPreset, scheme: Scheme): PaletteTokens {
+// The canvas is also the status bar and the opaque backing of the mobile sheet.
+function windowColors(preset: AccentPreset, scheme: Scheme, lightStyle: LightStyle) {
+  const H = preset.h
+  const L = CANVAS[scheme]
+  const law = surfaceChroma(preset, scheme)
+  if (scheme === 'dark') {
+    const canvas = { L, C: law(L), H, a: 1 }
+    const ambient = preset.neutral
+      ? 'oklch(0.220 0.0000 0 / 0.12)'
+      : ok({ L: 0.25, C: Math.min(0.045, maxChroma(0.25, H) * 0.8), H, a: 0.3 })
+    return { canvas, ambient, gain: 1, materialChroma: law, law }
+  }
+
+  // Warm tints read as coloured sooner than cool ones. Scale the canvas, glass and
+  // light together, but project only the light onto the warm/cool axis.
+  const warm = 80
+  const warmth = Math.cos(((H - warm) * Math.PI) / 180)
+  const strength = lightStyle === 'classic' ? 1 : 0.4 + 0.6 * ((1 - warmth) / 2) ** 2
+  const gain = preset.neutral ? 0 : strength
+  // Scale the base swatch at the same precision as its CSS token.
+  const materialChroma = (level: number) => Number(law(level).toFixed(4)) * gain
+  const canvas = { L, C: materialChroma(L), H, a: 1 }
+  const tint = 0.012 * gain * warmth
+  const ambient = preset.neutral
+    ? 'oklch(0.930 0.0000 0 / 0.20)'
+    : ok({ L: 0.9, C: Math.abs(tint), H: tint >= 0 ? warm : warm + 180, a: 0.5 })
+  return { canvas, ambient, gain, materialChroma, law }
+}
+
+export function derivePalette(
+  preset: AccentPreset,
+  scheme: Scheme,
+  lightStyle: LightStyle = 'clear'
+): PaletteTokens {
   const H = preset.h
   const dark = scheme === 'dark'
   const k = preset.neutral ? 0 : 1
-  const law = surfaceChroma(preset, scheme)
+  const { canvas, ambient, gain, materialChroma, law } = windowColors(preset, scheme, lightStyle)
   const m = (L: number, a = 1, scale = 1): Lch => ({ L, C: law(L, scale), H, a })
   const ink = (L: number, cScale = 1): Lch => ({ L, C: k * 0.0045 * cScale, H, a: 1 })
   const accC = (L: number) =>
@@ -257,7 +284,6 @@ export function derivePalette(preset: AccentPreset, scheme: Scheme): PaletteToke
   // after compositing, since dark has no outlines and separates by lightness alone.
   const s = dark
     ? {
-        canvas: m(CANVAS.dark),
         pane: { L: 0.215, C: k ? Math.min(0.004, maxChroma(0.215, H) * 0.8) : 0, H, a: 0.72 },
         tray: m(0.172, 0.72, 0.9),
         traySolid: m(0.181, 1, 0.9),
@@ -280,8 +306,7 @@ export function derivePalette(preset: AccentPreset, scheme: Scheme): PaletteToke
         bubbleAssistant: m(0.92, 0.042, 0.35),
       }
     : {
-        canvas: m(CANVAS.light),
-        pane: { L: 0.99, C: k ? Math.min(0.0005, maxChroma(0.99, H) * 0.8) : 0, H, a: 0.6 },
+        pane: { L: 0.99, C: Math.min(0.002 * gain, maxChroma(0.99, H) * 0.8), H, a: 0.6 },
         tray: m(0.946, 0.62, 0.9),
         traySolid: m(0.958, 1, 0.85),
         surface: { L: 1, C: 0, H, a: 1 },
@@ -302,36 +327,30 @@ export function derivePalette(preset: AccentPreset, scheme: Scheme): PaletteToke
         bubbleAssistant: m(0.32, 0.052, 0.45),
       }
 
-  const canvasRgb = toRgb(s.canvas)
+  const canvasRgb = toRgb(canvas)
   const paneRgb = over(s.pane, canvasRgb)
   const paneLch = rgbToOklch(paneRgb)
   // the pane with nothing to show through: its composited centre
   const paneSolid: Lch = preset.neutral
     ? { L: paneLch.L, C: 0, H: 0, a: 1 }
-    : { L: paneLch.L, C: Math.min(paneLch.C, law(paneLch.L)), H, a: 1 }
+    : { L: paneLch.L, C: Math.min(paneLch.C, materialChroma(paneLch.L)), H, a: 1 }
   const cardRgb = toRgb(s.surface)
   const raisedRgb = toRgb(s.raisedSolid)
 
-  // The window light on the body (base.css): key at the top-left, ambient at the top-right,
-  // shade at the bottom-right. The ambient, and in light the shade, carry the hue: the air the
-  // glass lets through. Graphite's light has none.
+  // Keep the three lights' positions, lightness and opacity independent of the tint.
   const lightKey: Lch = dark
     ? { L: 0.44, C: k ? Math.min(0.022, maxChroma(0.44, H) * 0.45) : 0, H: k ? H : 0, a: 0.12 }
     : { L: 1, C: 0, H: 0, a: 0.88 }
-  const lightShade: Lch = dark
-    ? { L: 0, C: 0, H: 0, a: 0.22 }
-    : { L: 0.62, C: k ? Math.min(0.04, maxChroma(0.62, H) * 0.8) : 0, H, a: 0.15 }
-  const lightAmbient = dark
-    ? k
-      ? ok({ L: 0.25, C: Math.min(0.045, maxChroma(0.25, H) * 0.8), H, a: 0.3 })
-      : 'oklch(0.220 0.0000 0 / 0.12)'
-    : k
-      ? ok({ L: 0.9, C: Math.min(0.045, maxChroma(0.9, H) * 0.8), H, a: 0.5 })
-      : 'oklch(0.930 0.0000 0 / 0.20)'
+  const lightShade: Lch = dark ? { L: 0, C: 0, H: 0, a: 0.22 } : { L: 0.62, C: 0, H: 0, a: 0.15 }
   // the pane's worst corner for dark text (light: under the shade) or light text (dark: under the key)
   const worstPaneRgb = over(s.pane, over(dark ? lightKey : lightShade, canvasRgb))
 
-  const bubbleTarget = tintFromAccent(toRgb(accent), USER_BUBBLE[scheme].k, USER_BUBBLE[scheme].L)
+  // Increase the share of paler accents so the tint grows with the square root
+  // of accent chroma, preserving the hue and target lightness.
+  const bubble = USER_BUBBLE[scheme]
+  const share =
+    !dark && accent.C > 0 ? bubble.k * Math.sqrt(ACCENT_CHROMA_CAP.light / accent.C) : bubble.k
+  const bubbleTarget = tintFromAccent(toRgb(accent), share, bubble.L)
   const bubbleLayer = rgbToOklch(layer(bubbleTarget, paneRgb, TINT_ALPHA))
   const bubbleUser: Lch = preset.neutral
     ? { L: bubbleLayer.L, C: 0, H: 0, a: TINT_ALPHA }
@@ -385,12 +404,14 @@ export function derivePalette(preset: AccentPreset, scheme: Scheme): PaletteToke
     '--accent-color': ok(accent),
     '--accent-hover': ok(acc(hoverL)),
     '--on-accent': ok(onAccent),
+    // The knob signals state by position. Keep it white even on pale light-mode tracks.
+    '--switch-thumb-on': ok(dark ? onAccent : ink(ON.light, 0)),
     '--mark': ok(mark),
     '--accent-ink': ok(accentInk),
     '--accent-fill-1': ok(accentFill1),
     '--accent-fill-2': ok(accentFill2),
     '--tint-bubble': ok(bubbleUser),
-    '--canvas': ok(s.canvas),
+    '--canvas': ok(canvas),
     '--plate': pane,
     '--plate-solid': ok(paneSolid),
     '--surface-pane': pane,
@@ -425,7 +446,7 @@ export function derivePalette(preset: AccentPreset, scheme: Scheme): PaletteToke
     '--tag-bg': ok(ink(dark ? 0.92 : 0.22, 0.5)),
     '--tag-fg': ok(m(dark ? 0.18 : 0.99, 1, 0.5)),
     '--light-key': ok(lightKey),
-    '--light-ambient': lightAmbient,
+    '--light-ambient': ambient,
     '--light-shade': ok(lightShade),
     // Replies are translucent, so they read the same over the pane, the canvas and every corner
     // of the light field; neither carries an outline.
@@ -525,9 +546,12 @@ const hex = (c: Rgb) =>
     .join('')
 
 /** Status-bar color for <meta name="theme-color">: the canvas, as hex. */
-export function themeColor(preset: AccentPreset, scheme: Scheme): string {
-  const L = CANVAS[scheme]
-  return hex(toRgb({ L, C: surfaceChroma(preset, scheme)(L), H: preset.h, a: 1 }))
+export function themeColor(
+  preset: AccentPreset,
+  scheme: Scheme,
+  lightStyle: LightStyle = 'clear'
+): string {
+  return hex(toRgb(windowColors(preset, scheme, lightStyle).canvas))
 }
 
 // Pie slices for mermaid's dark theme, whose own fills are near-blacks that vanish into a dark
@@ -557,9 +581,13 @@ const STRONG_LIGHT_SCOPE = 'html:root, html .chat-share-theme-light'
 const STRONG_DARK_SCOPE = 'html.dark:root, html .chat-share-theme-dark, html .media-theme-dark'
 
 /** Both schemes for one preset. `strong` outranks the static default stylesheet. */
-export function paletteCss(preset: AccentPreset, strong = false): string {
+export function paletteCss(
+  preset: AccentPreset,
+  strong = false,
+  lightStyle: LightStyle = 'clear'
+): string {
   return (
-    block(strong ? STRONG_LIGHT_SCOPE : LIGHT_SCOPE, derivePalette(preset, 'light')) +
+    block(strong ? STRONG_LIGHT_SCOPE : LIGHT_SCOPE, derivePalette(preset, 'light', lightStyle)) +
     block(strong ? STRONG_DARK_SCOPE : DARK_SCOPE, derivePalette(preset, 'dark'))
   )
 }

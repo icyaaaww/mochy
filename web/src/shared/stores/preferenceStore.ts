@@ -9,6 +9,7 @@ import {
   presetById,
   themeColor,
   type AccentPresetId,
+  type LightStyle,
 } from '@/shared/theme/palette'
 import { readAppStorage, writeAppStorage } from '@/shared/lib/storage/appStorage'
 import {
@@ -32,6 +33,7 @@ const isThemeMode = (value: string): value is ThemeMode =>
 export const usePreferenceStore = defineStore('preference', () => {
   const theme = ref<ThemeMode>('system')
   const accentPreset = ref<AccentPresetId>(DEFAULT_ACCENT)
+  const lightStyle = ref<LightStyle>('clear')
   const isDark = ref(false)
   const mediaQuery = ref<MediaQueryList | null>(null)
   const secondaryLongContentAutoCollapse = ref(true)
@@ -108,17 +110,16 @@ export const usePreferenceStore = defineStore('preference', () => {
     const meta = document.querySelector('meta[name="theme-color"]')
     meta?.setAttribute(
       'content',
-      themeColor(presetById(accentPreset.value), isDark.value ? 'dark' : 'light')
+      themeColor(presetById(accentPreset.value), isDark.value ? 'dark' : 'light', lightStyle.value)
     )
   }
 
-  // The default preset ships as static CSS (palette-default.css); any other one is
-  // generated once per change and outranks it.
+  // Only the default preset in the clear style ships as static CSS.
   const applyAccent = (): void => {
     if (typeof document === 'undefined') return
     const id = 'accent-preset'
     let style = document.getElementById(id)
-    if (accentPreset.value === DEFAULT_ACCENT) {
+    if (accentPreset.value === DEFAULT_ACCENT && lightStyle.value === 'clear') {
       style?.remove()
     } else {
       if (!style) {
@@ -126,7 +127,7 @@ export const usePreferenceStore = defineStore('preference', () => {
         style.id = id
         document.head.appendChild(style)
       }
-      style.textContent = paletteCss(presetById(accentPreset.value), true)
+      style.textContent = paletteCss(presetById(accentPreset.value), true, lightStyle.value)
     }
     applyThemeColor()
   }
@@ -145,6 +146,7 @@ export const usePreferenceStore = defineStore('preference', () => {
 
   const initTheme = (): void => {
     theme.value = getStoredTheme() ?? 'system'
+    lightStyle.value = readAppStorage('lightStyle') === 'classic' ? 'classic' : 'clear'
     const storedAccent = readAppStorage('accentPreset')
     accentPreset.value =
       storedAccent && isAccentPresetId(storedAccent) ? storedAccent : DEFAULT_ACCENT
@@ -202,6 +204,12 @@ export const usePreferenceStore = defineStore('preference', () => {
   const setAccentPreset = (id: AccentPresetId): void => {
     accentPreset.value = id
     writeAppStorage('accentPreset', id)
+    applyAccent()
+  }
+
+  const setLightStyle = (style: LightStyle): void => {
+    lightStyle.value = style
+    writeAppStorage('lightStyle', style)
     applyAccent()
   }
 
@@ -468,6 +476,7 @@ export const usePreferenceStore = defineStore('preference', () => {
     reloadPreferenceTopic,
     theme,
     accentPreset,
+    lightStyle,
     isDark,
     secondaryLongContentAutoCollapse,
     reasoningShowHeader,
@@ -495,6 +504,7 @@ export const usePreferenceStore = defineStore('preference', () => {
     loadServerPreferences,
     setTheme,
     setAccentPreset,
+    setLightStyle,
     cycleTheme,
     setSecondaryLongContentAutoCollapse,
     setReasoningShowHeader,

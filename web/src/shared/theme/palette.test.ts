@@ -19,6 +19,7 @@ import {
   type AccentPreset,
   type AccentPresetId,
   type Scheme,
+  type LightStyle,
 } from './palette'
 
 const SCHEMES: Scheme[] = ['light', 'dark']
@@ -138,8 +139,8 @@ const hex = (rgb: Rgb) =>
     .join('')
 
 // One theme's tokens by name; a missing token fails loudly instead of reading as black.
-function tokens(preset: AccentPreset, scheme: Scheme) {
-  const t = derivePalette(preset, scheme)
+function tokens(preset: AccentPreset, scheme: Scheme, style?: LightStyle) {
+  const t = derivePalette(preset, scheme, style)
   return (key: string): string => {
     const value = t[key]
     if (value === undefined) throw new Error(`${preset.id} ${scheme} has no ${key}`)
@@ -465,7 +466,7 @@ describe('palette', () => {
     }
     expect(onPane('violet', 'light')).toBe('#e7e4f8')
     expect(onPane('violet', 'dark')).toBe('#26253a')
-    expect(onPane('champagne', 'light')).toBe('#eee5dd')
+    expect(onPane('champagne', 'light')).toBe('#f1e4d8')
     expect(onPane('champagne', 'dark')).toBe('#312519')
     expect(onPane('graphite', 'light')).toBe('#e7e7e7')
     expect(onPane('graphite', 'dark')).toBe('#282828')
@@ -620,6 +621,7 @@ describe('palette', () => {
   it('gives a hex status-bar color per scheme', () => {
     for (const preset of ACCENT_PRESETS) {
       expect(themeColor(preset, 'light')).toMatch(/^#[0-9a-f]{6}$/)
+      expect(themeColor(preset, 'light')).toBe(hex(surfaces(tokens(preset, 'light')).canvas))
       expect(themeColor(preset, 'dark')).toMatch(/^#[0-9a-f]{6}$/)
     }
     expect(themeColor(presetById('violet'), 'light')).toBe('#ededf1')
@@ -657,8 +659,10 @@ describe('palette on the lit glass', () => {
     for (const scheme of SCHEMES)
       for (const preset of ACCENT_PRESETS) {
         const tk = tokens(preset, scheme)
-        const { k, L } = USER_BUBBLE[scheme]
+        const { k: base, L } = USER_BUBBLE[scheme]
         const accent = oklchRgb(tk('--accent-color')).rgb
+        const k =
+          scheme === 'light' && !preset.neutral ? base * Math.sqrt(0.142 / chroma(accent)) : base
         const { pane } = surfaces(tk)
         // b by bisection on the clamped tint, so a target that only reaches L by clipping is caught below
         let lo = -1
@@ -693,9 +697,53 @@ describe('palette on the lit glass', () => {
       }
   })
 
-  it('softens the light champagne user bubble to a near-neutral tint (C <= 0.018)', () => {
-    const tk = tokens(presetById('champagne'), 'light')
-    expect(chroma(layOver(tk('--bubble-user'), surfaces(tk).pane))).toBeLessThanOrEqual(0.018)
+  it('keeps light user bubbles close in chroma while preserving the paler accents', () => {
+    for (const preset of ACCENT_PRESETS) {
+      if (preset.neutral) continue
+      const tk = tokens(preset, 'light')
+      const c = chroma(layOver(tk('--bubble-user'), surfaces(tk).pane))
+      expect(c, preset.id).toBeGreaterThan(0.021)
+      expect(c, preset.id).toBeLessThan(0.029)
+    }
+    const gold = tokens(presetById('champagne'), 'light')
+    expect(chroma(layOver(gold('--bubble-user'), surfaces(gold).pane))).toBeCloseTo(0.0212, 4)
+  })
+
+  it('lights tinted glass with warm or cool white and a neutral shade', () => {
+    for (const preset of ACCENT_PRESETS) {
+      const tk = tokens(preset, 'light')
+      expect(tk('--light-key')).toBe('oklch(1.000 0.0000 0 / 0.88)')
+      expect(tk('--light-shade')).toBe('oklch(0.620 0.0000 0 / 0.15)')
+      if (preset.neutral) continue
+      const cool = (1 + Math.cos(((preset.h - 260) * Math.PI) / 180)) / 2
+      const gain = 0.4 + 0.6 * cool ** 2
+      expect(tk('--plate')).toBe(`oklch(0.990 ${(0.002 * gain).toFixed(4)} ${preset.h} / 0.6)`)
+      expect(tk('--canvas')).toBe(`oklch(0.948 ${(0.0049 * gain).toFixed(4)} ${preset.h})`)
+      const ambient = tk('--light-ambient')
+      expect(ambient).toMatch(/^oklch\(0\.900 [\d.]+ (80|260) \/ 0\.5\)$/)
+      expect(chroma(oklchRgb(ambient).rgb)).toBeLessThanOrEqual(0.0121)
+    }
+    expect(tokens(presetById('champagne'), 'light')('--light-ambient')).toContain('0.0047 80 ')
+    expect(tokens(presetById('pine'), 'light')('--light-ambient')).toContain('0.0002 80 ')
+    expect(tokens(presetById('violet'), 'light')('--light-ambient')).toContain('0.0101 260 ')
+  })
+
+  it('keeps full tint in classic with the same light, switch and composited bubble targets', () => {
+    const gold = tokens(presetById('champagne'), 'light', 'classic')
+    expect(gold('--canvas')).toBe('oklch(0.948 0.0049 66)')
+    expect(gold('--plate')).toBe('oklch(0.990 0.0020 66 / 0.6)')
+    expect(gold('--light-ambient')).toBe('oklch(0.900 0.0116 80 / 0.5)')
+    for (const preset of ACCENT_PRESETS) {
+      const clear = tokens(preset, 'light')
+      const classic = tokens(preset, 'light', 'classic')
+      for (const key of ['--accent-color', '--switch-thumb-on', '--light-key', '--light-shade'])
+        expect(classic(key), preset.id).toBe(clear(key))
+      const target = layOver(clear('--bubble-user'), surfaces(clear).pane)
+      layOver(classic('--bubble-user'), surfaces(classic).pane).forEach((channel, i) =>
+        expect(channel, preset.id).toBeCloseTo(target[i] as number, 3)
+      )
+      expect(derivePalette(preset, 'dark', 'classic')).toEqual(derivePalette(preset, 'dark'))
+    }
   })
 
   it('shades the glass from its lit corner to its shaded one by 8-13 code values in light, 2-4 in dark', () => {
@@ -731,6 +779,19 @@ describe('palette on the lit glass', () => {
           ).toBeGreaterThan(margin[scheme][name])
         }
       }
+  })
+
+  it('keeps checked knobs white in light mode without changing the ink on pale tracks', () => {
+    for (const preset of ACCENT_PRESETS) {
+      const light = tokens(preset, 'light')
+      const dark = tokens(preset, 'dark')
+      expect(hex(oklchRgb(light('--switch-thumb-on')).rgb), preset.id).toBe('#fdfdfd')
+      expect(dark('--switch-thumb-on'), preset.id).toBe(dark('--on-accent'))
+    }
+    const gold = tokens(presetById('champagne'), 'light')
+    expect(
+      contrastRgb(oklchRgb(gold('--on-accent')).rgb, oklchRgb(gold('--accent-color')).rgb)
+    ).toBeGreaterThanOrEqual(4.5)
   })
 
   it('draws the switch off knob clearly brighter than its fill-2 track on the glass, 9:1 in dark', () => {

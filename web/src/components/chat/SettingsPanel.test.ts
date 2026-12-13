@@ -31,7 +31,7 @@ it('refreshes grouped display toggles on entry and re-entry without runtime erro
   try {
     await flushPromises()
     // Theme plus the two-mode choices stay segmented; yes/no items are switches.
-    expect(wrapper.findAll('.settings-toggle')).toHaveLength(10)
+    expect(wrapper.findAll('.settings-toggle')).toHaveLength(11)
     expect(wrapper.findAll('[role="switch"]')).toHaveLength(5)
     expect(errorHandler).not.toHaveBeenCalled()
     await wrapper.setProps({ section: 'features' })
@@ -39,6 +39,14 @@ it('refreshes grouped display toggles on entry and re-entry without runtime erro
     await wrapper.setProps({ section: 'display' })
     await flushPromises()
     expect(errorHandler).not.toHaveBeenCalled()
+    const style = wrapper.get('[role="radiogroup"][aria-label="浅色风格"]')
+    const choices = style.findAll('[role="radio"]')
+    expect(choices.map((choice) => choice.text())).toEqual(['清透', '经典'])
+    expect(choices[0]?.attributes('aria-checked')).toBe('true')
+    await choices[1]?.trigger('click')
+    expect(choices[1]?.attributes('aria-checked')).toBe('true')
+    await choices[0]?.trigger('click')
+    expect(choices[0]?.attributes('aria-checked')).toBe('true')
     const theme = wrapper.get('[role="radiogroup"][aria-label="主题"]')
     const options = theme.findAll('[role="radio"]')
     await options[1]?.trigger('click')

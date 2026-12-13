@@ -35,7 +35,7 @@
     overscroll-behavior-y: none;
   }
   /* The one window light of the scene: a broad key from the top-left, a faint ambient
-   * in the preset's hue toward the top-right, the material deepening toward the
+   * toward the top-right, the material deepening toward the
    * bottom-right. Every glass pane shows it through. Explicit ellipse sizes keep the
    * light broad on tall mobile windows, too. */
   body {

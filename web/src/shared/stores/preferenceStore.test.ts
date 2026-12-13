@@ -185,6 +185,7 @@ describe('usePreferenceStore', () => {
     const store = usePreferenceStore()
     store.initTheme()
     expect(store.accentPreset).toBe('violet')
+    expect(store.lightStyle).toBe('clear')
     expect(document.getElementById('accent-preset')).toBeNull()
     expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe(
       '#ededf1'
@@ -217,6 +218,29 @@ describe('usePreferenceStore', () => {
     expect(document.getElementById('accent-preset')).toBeNull()
   })
 
+  it('restores classic independently of the accent and removes the override on return to clear', () => {
+    const store = usePreferenceStore()
+    store.initTheme()
+    store.setLightStyle('classic')
+    expect(document.getElementById('accent-preset')?.textContent).toContain('0.0049 286)')
+    expect(readAppStorage('lightStyle')).toBe('classic')
+    store.setAccentPreset('champagne')
+    const meta = () => document.querySelector('meta[name="theme-color"]')?.getAttribute('content')
+    expect(meta()).toBe('#f0edea')
+
+    document.getElementById('accent-preset')?.remove()
+    setActivePinia(createPinia())
+    const reloaded = usePreferenceStore()
+    reloaded.initTheme()
+    expect(reloaded.lightStyle).toBe('classic')
+    expect(document.getElementById('accent-preset')?.textContent).toContain('0.0049 66)')
+    reloaded.setLightStyle('clear')
+    expect(meta()).toBe('#efedec')
+    expect(readAppStorage('lightStyle')).toBe('clear')
+    reloaded.setAccentPreset('violet')
+    expect(document.getElementById('accent-preset')).toBeNull()
+  })
+
   it('keeps the status-bar color on the current scheme and preset', () => {
     const store = usePreferenceStore()
     store.initTheme()
@@ -226,7 +250,7 @@ describe('usePreferenceStore', () => {
     store.setAccentPreset('champagne')
     expect(meta()).toBe('#0e0d0c')
     store.setTheme('light')
-    expect(meta()).toBe('#f0edea')
+    expect(meta()).toBe('#efedec')
   })
 
   it('preserves confirmed consent when a partial load omits capture', async () => {

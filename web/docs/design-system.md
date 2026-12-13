@@ -8,11 +8,11 @@
 
 ## 1. 颜色：一个色相生成全部颜色
 
-**规则：不手调颜色。** 所有颜色 token 都由 `src/shared/theme/palette.ts` 的 `derivePalette(preset, scheme)` 根据一个色相算出来。
+**规则：不手调颜色。** 所有颜色 token 都由 `src/shared/theme/palette.ts` 的 `derivePalette(preset, scheme, lightStyle)` 根据一个色相算出来。
 
-- 为什么：整个页面应该像同一种干净的材质被左上方的光照亮，色相只在两处出现：主题色，和窗口的光（见第 5 节「材质与玻璃」）。中性色、线、填充是带一丝预设色相的灰：彩度有固定上限（`surfaceChroma`：浅色 ≤ 0.006，深色 ≤ 0.005，graphite 为 0）。主题色彩度取该色相在这个亮度下 sRGB 上限的 80%（`ACCENT_SHARE`），再加一个绝对上限（`ACCENT_CHROMA_CAP`：浅 0.142，深 0.100），所以 9 个预设一样响，没有哪个更扎眼。阴影完全不带色相。文字（ink）的彩度不超过 0.0045，接近中性。
+- 为什么：整个页面应该像同一种干净的材质被左上方的光照亮，浅色下玻璃微带主题色，窗光只随主题调冷暖（见第 5 节「材质与玻璃」）。中性色、线、填充是带一丝预设色相的灰：彩度有固定上限（`surfaceChroma`：浅色 ≤ 0.006，深色 ≤ 0.005，graphite 为 0）。主题色彩度取该色相在这个亮度下 sRGB 上限的 80%（`ACCENT_SHARE`），再加一个绝对上限（`ACCENT_CHROMA_CAP`：浅 0.142，深 0.100），所以 9 个预设一样响，没有哪个更扎眼。阴影完全不带色相。文字（ink）的彩度不超过 0.0045，接近中性。
 - 预设：`ACCENT_PRESETS` 一共 9 个，默认是 `violet`（h=286），`iris` 是 h=318。`champagne` 固定 L 0.76、C 0.07，因为黄色只在高亮度下存在；`graphite` 完全无色相。
-- 默认预设会写成静态文件 `src/assets/styles/tokens/palette-default.css`，保证首帧就有颜色。其他预设由 `src/shared/stores/preferenceStore.ts` 在运行时用 `paletteCss(preset, true)` 注入。
+- 默认预设的清透风格会写成静态文件 `src/assets/styles/tokens/palette-default.css`，保证首帧就有颜色。其他组合由 `src/shared/stores/preferenceStore.ts` 在运行时用 `paletteCss(preset, true, lightStyle)` 注入。
 - 改了 `palette.ts` 以后要跑 `bun scripts/gen-palette.ts` 重新生成，不要手改生成的文件。`palette.test.ts` 会逐字节比对静态文件，同时检查对比度、ink 之间的间距、graphite 无色相等规则。
 
 **颜色 token 按用途分组**（Tailwind 类名由 `design-tokens.css` 的 `@theme inline` 映射）：
@@ -158,8 +158,8 @@ Jakarta 的字体文件不直接用 `@fontsource-variable/plus-jakarta-sans`，�
 - 玻璃是磨砂，不做透明亚克力：`--glass-filter` 由 `palette.ts` 生成，浅色 `blur(20px) saturate(1.08)`，深色 `blur(20px) saturate(1.04)`，模糊半径是固定像素。玻璃上不叠 dither 纹理。
 - 边缘是一条在 135° 方向受光的连续 1px 亮边，画在 `::after` 上，不用原生 `border`：左上最亮（`--spec-start`，浅色白 0.86，深色白 0.14），到 45% 处降到 `--spec-mid`（0.32 / 0.05），一整圈不断开，右下角是透过玻璃回来的光 `--rim-far`。为什么画在 `::after` 上：原生 border 会把亮边往里推，圆角窗格上会露出第二条轮廓。为什么不断开：连续的一圈亮边读成玻璃板的切面；中段断开时，读成左上和右下两笔高光，更像一块被打了光的板子。
 - 沉在凹槽（`--track` + `--elev-well`）里的可拖动磨砂玻璃滑块走 `.glass-thumb`（同在 `workspace-material.css`）：纯材质类，不抢占调用方的定位（`relative` / `absolute`）与过渡；底色取 `--thumb`（输入层 `--raised-solid` 45% 透底，悬停 `--thumb-hover` 72%），让更暗的无彩凹槽透出来，从而在明暗上落在「凹槽 < 滑块 < 输入栏」之间、呈现齐平的磨砂玻璃感；不加模糊滤镜，共用同一套 `::after` 1px 切边遮罩，渐变取 `--thumb-rim`（左上同为 `--spec-start`，向右下方渐暗隐去，不显凸），配 `--elev-thumb` 贴面影。`prefers-reduced-transparency` 下退回不透明的 `--raised-solid`，强制色下画 1px `CanvasText` 内轮廓。
-- 窗口的光只打在 body 上（`base.css`）：左上一束主光 `--light-key`，右上一层带预设色相的环境光 `--light-ambient`，右下渐暗 `--light-shade`（浅色带同一色相，深色是无色的暗）。所以每个窗格透过玻璃看到的是同一个被照亮的场景。
-- 预设色相放在光里，不放在窗格上的东西里。玻璃透进来的颜色面积大、变化缓，眼睛会把它当成光的颜色；放在窗格上的灰、线、阴影、选中态仍是中性的，色相留给主题色去表示「可点、选中」。graphite 的光没有色相。
+- 三束窗光只画在 body 上（`base.css`），各窗格透出同一片光。左上主光、右上环境光、右下暗部共同塑造明暗渐变。换色保留渐变的位置、范围和强度。
+- 浅色下，同样的彩度更容易让暖色底面显得有色。画布和玻璃保留主题色相，右上环境光只取暖白（80°）到冷白（260°）轴上的分量。三者的彩度共用一个系数（`windowColors`）。默认「清透」从最暖处的 40% 连续过渡到最冷处的 100%，「经典」统一保留 100%。两种风格共用相同的气泡目标色和光影渐变。左上是白光，右下是无彩色的暗部。手机聊天页的不透明底色和系统状态栏也跟随画布。深色的主光和环境光沿用主题色相，暗部无色。石墨的玻璃和光都无色。
 - `prefers-reduced-transparency` 下关掉模糊和 body 的光：窗格退回 `--plate-solid`（和玻璃中心等亮），输入层和浮层退回 `--raised-solid`；浏览器不支持 `backdrop-filter` 时，窗格和浮层按同样的规则退回。`html.no-shadow` 只去掉外投影，焦点环不受影响（见下文「阴影」），亮边和底色不变。
 
 **带滤镜的祖先会变成 backdrop root**：祖先上有 `backdrop-filter`、`filter`、`opacity < 1`、`mask` 或 `clip-path` 时，它内部的玻璃只能模糊这个祖先自己画出来的内容。由此推出下面几条：
@@ -205,6 +205,7 @@ Jakarta 的字体文件不直接用 `@fontsource-variable/plus-jakarta-sans`，�
 结构约束（每条都对应现有代码）：
 
 - **气泡**：`MessageBubble.vue` 的 `BUBBLE_BASE_CLASS` 是 `px-4 py-2 text-sm shadow-bubble`。圆角是 `rounded-lg` 加尾角 `-sm`：AI 气泡的尾角在左上（`rounded-tl-sm`），用户气泡在右下（`rounded-br-sm`）。底色写 `--bubble-fill`，不直接写 `background`（会话地图的叠层节点和小地图也读它）：AI 是 `--bubble-assistant`，用户是 `--bubble-user`（`message-bubble-surface.css`）。静止时没有描边：1px 边框取调色板的 `--bubble-assistant-border` / `--bubble-user-border`（透明），底色铺到边框下面，气泡的边界就是底色和 `shadow-bubble`。分享导出图和应用内用同一条气泡规则（`message-bubble-surface`），由导出区的 `chat-share-theme-*` 重新给 token 取值，不另写分享专用的底色和边框。
+- **用户气泡的颜色**跟随强调色。同一模式共用目标明度，再反推透明度为 30% 的色层。浅色下，强调色越淡，染色比例越高（`0.22 × √(0.142 / 强调色彩度)`），让金色和绿色气泡也能从玻璃上分辨出来。深色沿用 0.3，石墨保持无彩。
 - **居中 = 系统发生的事**：时间分隔居中，在首条内容、跨日或超过五分钟没有实质内容后出现；署名单独按身份和执行连续性判断，详见 [时间与署名规则](behavior/chat-labels.md)。系统注入的消息显示成居中的提示药丸（`SystemNoticePill.vue`）。位置本身就是语义。
 - **操作进菜单**：PC 上右键、手机上长按唤出菜单（`src/components/chat/messageMenu/`）。气泡下面不放复制、重试、编辑按钮。菜单键盘可达。链接和代码块选区保留原生菜单。
 - **渠道重试、切换、报错** 显示在回复下方的同一行，不另起系统卡片。独立卡片只留给需要填表单的情况（缺 key、没配渠道）。
@@ -233,7 +234,7 @@ Jakarta 的字体文件不直接用 `@fontsource-variable/plus-jakarta-sans`，�
 | --- | --- | --- |
 | 文字按钮 | `.ms-btn`（`utilities/button.css`） | 色调 `-primary` `-quiet` `-ghost` `-ghost-danger` `-danger` `-danger-solid`；尺寸 `-sm` 28px、默认 32px、`-lg` 40px，粗指针下一律至少 40px，`-lg` 44px。淡红 `-danger` 是破坏性操作的入口，实心 `-danger-solid` 是不可撤销的终局确认 |
 | 文字链接 | `.ms-link`（同上） | 12 号主题色文字，字色 `--accent-ink`（色板把它调到在会出现的每种底上 ≥ 4.65:1），点击区向外扩到 28px 高 |
-| 开关 | `.ui-switch`（`utilities/switch.css`） | 36×20，开关本身就是 `<button role="switch" :aria-checked>`。`.ui-switch--sm` 28×16 只用作整行 `<button role="switch">` 里的 `aria-hidden` 状态标记，是这一行的直接子元素，状态从这一行读，没有自己的触控扩展区 |
+| 开关 | `.ui-switch`（`utilities/switch.css`） | 36×20，开关本身就是 `<button role="switch" :aria-checked>`。`.ui-switch--sm` 28×16 只用作整行 `<button role="switch">` 里的 `aria-hidden` 状态标记，是这一行的直接子元素，状态从这一行读，没有自己的触控扩展区。开启时，浅色模式统一用白色圆钮，香槟金轨道上靠位置和轨道颜色区分状态。深色模式沿用 `--on-accent` |
 | 状态灯 | `.ms-lamp`（`utilities/lamp.css`） | 6px，`-lg` 8px；`-ok` `-warn` `-err`，`-off` 是空心圈。运行灯写成 `ms-lamp ms-lamp-run`，光和呼吸来自 `tool-call.css`（和 `.tool-status-running` 同一条规则），不另写一种运行光。强制色下 `-ok` `-run` `-warn` `-err` 画成 CanvasText 实心点，`-off` 仍是 1.5px CanvasText 空心圈，开和关靠实心和空心区分 |
 | 徽章、标签 | `.ms-badge` / `.ms-chip`（`utilities/badge.css`） | 徽章用品牌淡底 `--accent-fill-1`、字色 `--accent-ink`（色板把它调到在会出现的每种底上 ≥ 4.65:1）标一种状态（官方、已覆盖），标签用中性底写一个事实（默认、已保存、本机） |
 | 设备的系统 | `src/features/machines/components/DeviceOsTag.vue` | 设备行副标题的开头：系统标志（Apple、Windows、Linux 三枚同为 13px 填充剪影，第 6 节）加「macOS · arm64」，画成 `.ms-chip`，不收缩，后面的主机名才截断。按设备上报的 `os`、`arch` 字段画，不猜硬件形态 |

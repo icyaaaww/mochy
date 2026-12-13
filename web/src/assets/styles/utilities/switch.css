@@ -1,5 +1,5 @@
 /* --- Switch: a pill, the one control that earns full rounding. Two sizes share one paint:
- * off is the fill-2 track with the off knob, on is the accent track with the on-accent knob.
+ * off uses the fill-2 track, on uses the accent track.
  *   .ui-switch                36x20, knob 16. The switch is the control: use it on a
  *                             <button role="switch" :aria-checked>; the state is drawn from
  *                             aria-checked.
@@ -37,7 +37,7 @@
 }
 .ui-switch[aria-checked='true']::after,
 [role='switch'][aria-checked='true'] > .ui-switch--sm::after {
-  background: var(--on-accent);
+  background: var(--switch-thumb-on);
 }
 .ui-switch[aria-checked='true']::after {
   transform: translateX(16px);

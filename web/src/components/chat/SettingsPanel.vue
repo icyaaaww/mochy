@@ -437,6 +437,7 @@ interface ToggleItem {
   setter: (v: boolean) => void
 }
 
+const classicLight = computed(() => preferenceStore.lightStyle === 'classic')
 const sessionPanelTiles = computed(() => sessionPanelLayout.value === 'tiles')
 
 const featureError = ref('')
@@ -602,6 +603,16 @@ const displayItems = computed<ToggleItem[]>(() => [
     setter: (value: boolean) => preferenceStore.setHideTimestamp(!value),
   },
   {
+    key: 'lightStyle',
+    label: '浅色风格',
+    value: classicLight,
+    options: [
+      { value: false, label: '清透' },
+      { value: true, label: '经典' },
+    ],
+    setter: (classic: boolean) => preferenceStore.setLightStyle(classic ? 'classic' : 'clear'),
+  },
+  {
     key: 'shadow',
     label: '界面阴影',
     value: showShadow,
@@ -711,6 +722,7 @@ const displayGroups = computed(() =>
       id: 'appearance',
       label: '外观',
       keys: [
+        'lightStyle',
         'shadow',
         'immersive',
         'headerFade',
