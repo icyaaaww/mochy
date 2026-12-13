@@ -12,9 +12,9 @@ import { useChatStore } from '../stores/chatStore'
  */
 export type ActivityFeedState = 'live' | 'syncing' | 'offline'
 
-// The server writes a keepalive every 2s; three missed mean the connection is dead
-// even when the device never told us (a network switch without an `online` event).
-export const ACTIVITY_SILENCE_MS = 6000
+// Allow ten 2s keepalive intervals for transient delays while still detecting
+// a stalled feed after a network switch without an `online` event.
+export const ACTIVITY_SILENCE_MS = 20_000
 // The most a dropped connection waits before trying again: this feed and the run stream.
 export const MAX_RECONNECT_DELAY_MS = 4000
 

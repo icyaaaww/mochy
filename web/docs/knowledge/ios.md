@@ -104,5 +104,5 @@ iOS 上所有浏览器都是 WebKit。这里收 iOS 特有的输入、键盘、�
 ### 部分 iPhone 网络路径会扣住 SSE 的上一帧
 - 事实：部分 iPhone 网络路径会把 SSE 响应的上一帧扣住，直到下一次写入才放行，最坏要等 30s。Mac 上的 Chrome 没有这个现象。具体是哪一层（系统、运营商还是代理）在缓冲：待核实。
 - 后果：流式回复的最后一段迟迟不出现，界面看起来卡住了。
-- 我们的处理：服务端每 2 秒写一次 keepalive 注释帧，把被扣住的帧顶出去。前端 `src/features/chat/composables/useConversationActivity.ts` 连续三次没收到 keepalive 就判定连接已断。
+- 我们的处理：服务端每 2 秒写一次 keepalive 注释帧，把被扣住的帧顶出去。前端 `src/features/chat/composables/useConversationActivity.ts` 在页面可见时，连续 20 秒没收到活动流的任何字节才判定连接已断。
 - 观察：线上录制统计，2026-10。

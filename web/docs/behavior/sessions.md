@@ -7,7 +7,7 @@
 出处是旧后端仓库的前端契约文档第 11 节和第 18 节。
 
 - 列表只来自 activity：`GET /sessions/activity` 快照加 `GET /sessions/activity/events` 推送流，不轮询。推送流连上后第一条是完整快照，之后只发变化的树；每棵树带递增的 `version`，一次更新整组替换它的条目。
-- 推送流每 2 秒一条保活注释。前端的 6 秒静默判断依赖它；保活变长，前端会每 6 秒误判重连一次。
+- 活动流每 2 秒一条保活注释。前端允许连续 20 秒没有收到字节，相当于 10 个保活间隔。
 - 列表报"空闲"比流里的 `RUN_FINISHED` 晚约 20ms。每个跑过的分支都带 `latest_run`，可能是很久以前的。
 
 ## 1. 列表数据
@@ -56,13 +56,15 @@
 
 ## 3. 推送流、断线与刷新
 
-### 6 秒收不到字节就判断线并重连，页面隐藏时不判
+### 活动流连续静默 20 秒才判定断线，页面隐藏时不判
 
-任何字节（含保活注释）都算活着；6 秒（`ACTIVITY_SILENCE_MS`）没有字节就标离线并重连，页面不可见时不判。服务端正常关流算重连，不算故障。重连间隔 1 秒起翻倍，封顶 `MAX_RECONNECT_DELAY_MS`（4 秒），收到数据就重置。页面变可见、`online`、切换源站时立即重连；新连接自带快照，不再额外发 GET。
+从发起连接开始计时，收到任何字节（含保活注释）都重新计时。页面可见时，连续 20 秒（`ACTIVITY_SILENCE_MS`）没收到字节就标离线并重连。网络报错立即标离线，服务端正常关流则直接进入同步状态。重连间隔从 1 秒起翻倍，封顶 `MAX_RECONNECT_DELAY_MS`（4 秒），收到快照后重置。
+
+页面恢复可见或触发 `online` 时检查上次收包时间。仍在静默窗口内的正常连接只等剩余时间，已过期、离线或没有连接时立即重连。切换源站会取消旧连接，在页面可见时连接新源站。新连接自带快照，无需额外发 GET。
 
 - 为什么：手机切网常不触发 `online`，连接假活、列表不更新；部分 iPhone 网络还会扣住 SSE 尾帧，见 [../knowledge/ios.md](../knowledge/ios.md)「部分 iPhone 网络路径会扣住 SSE 的上一帧」。列表的运行状态决定"继续"和"发送还是排队"，后端重启后要尽快恢复。
 - 代码：`src/features/chat/composables/useConversationActivity.ts` 的 `useConversationActivity`
-- 测试：`src/features/chat/composables/useConversationActivity.test.ts`「reconnects a connection silent past the limit, not one kept alive」「retries an outage at most every 4s, so run states return soon after the server」
+- 测试：`src/features/chat/composables/useConversationActivity.test.ts`「allows 20s of silence after each activity update or keepalive」「retries an outage at most every 4s, so run states return soon after the server」
 
 ### 手机下拉刷新；标题旁的收取状态，自动重连超过 1 秒才显示
 

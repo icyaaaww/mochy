@@ -148,6 +148,25 @@ describe('feed state, silence and manual sync', () => {
     wrapper.unmount()
   })
 
+  it('allows 20s of silence after each activity update or keepalive', async () => {
+    const wrapper = mountFeed()
+    const first = connections[0]!
+    first.apply(snapshot)
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(first.signal.aborted).toBe(false)
+    first.apply({ activities: {} })
+    await vi.advanceTimersByTimeAsync(19_999)
+    expect(first.signal.aborted).toBe(false)
+    first.alive()
+    await vi.advanceTimersByTimeAsync(19_999)
+    expect(feed.state.value).toBe('live')
+    expect(connections).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(first.signal.aborted).toBe(true)
+    expect(feed.state.value).toBe('offline')
+    wrapper.unmount()
+  })
+
   it('reconnects a connection silent past the limit with backoff, not one kept alive', async () => {
     const wrapper = mountFeed()
     connections[0]!.apply(snapshot)
@@ -225,7 +244,7 @@ describe('feed state, silence and manual sync', () => {
     expect(connections).toHaveLength(1)
     expect(connections[0]!.signal.aborted).toBe(false)
 
-    await vi.advanceTimersByTimeAsync(2499)
+    await vi.advanceTimersByTimeAsync(20_000 - 3500 - 1)
     expect(connections[0]!.signal.aborted).toBe(false)
     await vi.advanceTimersByTimeAsync(1)
     expect(connections[0]!.signal.aborted).toBe(true)
@@ -233,12 +252,12 @@ describe('feed state, silence and manual sync', () => {
     wrapper.unmount()
   })
 
-  it('keeps an in-flight syncing connection alive on visibilitychange within 6s and re-arms silence', async () => {
+  it('keeps a pending connection on return within 20s and re-arms the remaining time', async () => {
     const wrapper = mountFeed()
     expect(feed.state.value).toBe('syncing')
 
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
-    await vi.advanceTimersByTimeAsync(3000)
+    await vi.advanceTimersByTimeAsync(12_000)
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
     document.dispatchEvent(new Event('visibilitychange'))
     await flushPromises()
@@ -247,7 +266,7 @@ describe('feed state, silence and manual sync', () => {
     expect(connections[0]!.signal.aborted).toBe(false)
     expect(feed.state.value).toBe('syncing')
 
-    await vi.advanceTimersByTimeAsync(2999)
+    await vi.advanceTimersByTimeAsync(20_000 - 12_000 - 1)
     expect(connections[0]!.signal.aborted).toBe(false)
     await vi.advanceTimersByTimeAsync(1)
     expect(connections[0]!.signal.aborted).toBe(true)
@@ -279,12 +298,13 @@ describe('feed state, silence and manual sync', () => {
     wrapper.unmount()
   })
 
-  it('reconnects immediately on visibilitychange when a hidden stream went stale past 6s', async () => {
+  it('reconnects immediately on return after 20s of silence while hidden', async () => {
     const wrapper = mountFeed()
     connections[0]!.apply(snapshot)
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
-    await vi.advanceTimersByTimeAsync(ACTIVITY_SILENCE_MS)
+    await vi.advanceTimersByTimeAsync(20_000)
     expect(connections).toHaveLength(1)
+    expect(connections[0]!.signal.aborted).toBe(false)
 
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
     document.dispatchEvent(new Event('visibilitychange'))
