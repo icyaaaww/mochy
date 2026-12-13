@@ -31,6 +31,7 @@ type FoldedState struct {
 	InstructionsHash string
 	Skills           []wire.SkillSummary
 	SavedAgents      []wire.PresetSummary
+	ImageModels      []wire.ImageModelSummary
 	CloudSpace       wire.CloudSpaceState
 	ReadCloudHinted  bool
 	WebMonth         string
@@ -141,6 +142,7 @@ func FoldContext(entries []wire.PathEntry) FoldedState {
 		InstructionsHash: instrHash,
 		Skills:           normalizeSkills(ep.Env.Skills),
 		SavedAgents:      normalizePresets(ep.Env.SavedAgents),
+		ImageModels:      normalizeImageModels(ep.Env.ImageModels),
 		CloudSpace:       normalizeCloudSpace(ep.Env.CloudSpace),
 		WebMonth:         ep.Env.WebMonth,
 		MemorySections:   slices.Clone(ep.Env.MemorySections),
@@ -232,6 +234,22 @@ func applyContextDelta(st *FoldedState, d wire.ContextDelta) {
 		}
 		st.SavedAgents = sortedPresets(byID)
 	}
+	if len(d.ImageModelsAdded) > 0 || len(d.ImageModelsUpdated) > 0 || len(d.ImageModelsRemoved) > 0 {
+		byID := map[string]wire.ImageModelSummary{}
+		for _, m := range st.ImageModels {
+			byID[m.ID] = m
+		}
+		for _, id := range d.ImageModelsRemoved {
+			delete(byID, id)
+		}
+		for _, m := range d.ImageModelsUpdated {
+			byID[m.ID] = m
+		}
+		for _, m := range d.ImageModelsAdded {
+			byID[m.ID] = m
+		}
+		st.ImageModels = sortedImageModels(byID)
+	}
 	if d.CloudSpace != nil {
 		cs := *d.CloudSpace
 		if cs.SpaceID != "" && cs.LastSpaceID == "" {
@@ -281,6 +299,7 @@ func cloneFolded(f FoldedState) FoldedState {
 	}
 	out.Skills = slices.Clone(f.Skills)
 	out.SavedAgents = slices.Clone(f.SavedAgents)
+	out.ImageModels = slices.Clone(f.ImageModels)
 	out.MemorySections = slices.Clone(f.MemorySections)
 	out.HistoricalTools = maps.Clone(f.HistoricalTools)
 	if out.HistoricalTools == nil {
@@ -346,6 +365,31 @@ func sortedPresets(byID map[string]wire.PresetSummary) []wire.PresetSummary {
 		out = append(out, p)
 	}
 	slices.SortFunc(out, func(a, b wire.PresetSummary) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
+	})
+	return out
+}
+
+func normalizeImageModels(in []wire.ImageModelSummary) []wire.ImageModelSummary {
+	if len(in) == 0 {
+		return nil
+	}
+	byID := make(map[string]wire.ImageModelSummary, len(in))
+	for _, m := range in {
+		byID[m.ID] = m
+	}
+	return sortedImageModels(byID)
+}
+
+func sortedImageModels(byID map[string]wire.ImageModelSummary) []wire.ImageModelSummary {
+	if len(byID) == 0 {
+		return nil
+	}
+	out := make([]wire.ImageModelSummary, 0, len(byID))
+	for _, m := range byID {
+		out = append(out, m)
+	}
+	slices.SortFunc(out, func(a, b wire.ImageModelSummary) int {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
 	})
 	return out
@@ -431,6 +475,29 @@ func diffPresets(oldList, newList []wire.PresetSummary) (added, updated []wire.P
 	return added, updated, removed
 }
 
+func diffImageModels(oldList, newList []wire.ImageModelSummary) (added, updated []wire.ImageModelSummary, removed []string) {
+	oldByID := make(map[string]wire.ImageModelSummary, len(oldList))
+	for _, m := range oldList {
+		oldByID[m.ID] = m
+	}
+	newByID := make(map[string]wire.ImageModelSummary, len(newList))
+	for _, m := range newList {
+		newByID[m.ID] = m
+		prev, ok := oldByID[m.ID]
+		if !ok {
+			added = append(added, m)
+		} else if prev.Name != m.Name || prev.Description != m.Description {
+			updated = append(updated, m)
+		}
+	}
+	for _, m := range oldList {
+		if _, ok := newByID[m.ID]; !ok {
+			removed = append(removed, m.ID)
+		}
+	}
+	return added, updated, removed
+}
+
 func isDeltaEmpty(d wire.ContextDelta) bool {
 	return len(d.AddTools) == 0 &&
 		len(d.DisableTools) == 0 &&
@@ -442,6 +509,9 @@ func isDeltaEmpty(d wire.ContextDelta) bool {
 		len(d.AgentsAdded) == 0 &&
 		len(d.AgentsUpdated) == 0 &&
 		len(d.AgentsRemoved) == 0 &&
+		len(d.ImageModelsAdded) == 0 &&
+		len(d.ImageModelsUpdated) == 0 &&
+		len(d.ImageModelsRemoved) == 0 &&
 		d.CloudSpace == nil &&
 		d.WebMonth == "" &&
 		len(d.AddNotes) == 0

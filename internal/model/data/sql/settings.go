@@ -122,49 +122,98 @@ func (r *Settings) ChannelByKey(ctx context.Context, scope domain.Scope, key str
 }
 
 func (r *Settings) ManualSwitch(ctx context.Context, owner kernel.OwnerID) (bool, error) {
-	var on int64
-	err := read(ctx, r.db, func(q query.Q) error {
-		err := q.QueryRow(`SELECT manual_channel_switch FROM model_settings WHERE owner = ?`, string(owner)).Scan(&on)
-		if errors.Is(err, store.ErrNotFound) {
-			return nil
-		}
-		return err
-	})
-	return on != 0, err
+	st, err := r.OwnerSettings(ctx, owner)
+	if err != nil {
+		return false, err
+	}
+	return st.ManualChannelSwitch, nil
 }
 
 // SetManualSwitch stores the switch and publishes a pref hint after commit
 // when it changed.
 func (r *Settings) SetManualSwitch(ctx context.Context, owner kernel.OwnerID, on bool) error {
-	return write(ctx, r.db, func(tx store.Tx) error { return r.SetManualSwitchIn(tx, owner, on) })
+	_, err := r.UpdateOwnerSettings(ctx, owner, app.OwnerSettingsPatch{ManualChannelSwitch: &on})
+	return err
 }
 
 // SetManualSwitchIn is SetManualSwitch inside tx.
 func (r *Settings) SetManualSwitchIn(tx store.Tx, owner kernel.OwnerID, on bool) error {
-	var cur int64
-	err := query.Of(tx).QueryRow(`SELECT manual_channel_switch FROM model_settings WHERE owner = ?`, string(owner)).Scan(&cur)
+	_, err := r.updateOwnerSettingsIn(tx, owner, app.OwnerSettingsPatch{ManualChannelSwitch: &on})
+	return err
+}
+
+func (r *Settings) OwnerSettings(ctx context.Context, owner kernel.OwnerID) (app.OwnerSettings, error) {
+	var out app.OwnerSettings
+	err := read(ctx, r.db, func(q query.Q) error {
+		out = app.OwnerSettings{}
+		var (
+			on  int64
+			img string
+		)
+		err := q.QueryRow(`SELECT manual_channel_switch, default_image_model FROM model_settings WHERE owner = ?`, string(owner)).Scan(&on, &img)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		out = app.OwnerSettings{ManualChannelSwitch: on != 0, DefaultImageModel: img}
+		return nil
+	})
+	return out, err
+}
+
+func (r *Settings) UpdateOwnerSettings(ctx context.Context, owner kernel.OwnerID, patch app.OwnerSettingsPatch) (app.OwnerSettings, error) {
+	var out app.OwnerSettings
+	err := write(ctx, r.db, func(tx store.Tx) error {
+		next, err := r.updateOwnerSettingsIn(tx, owner, patch)
+		if err != nil {
+			return err
+		}
+		tx.OnCommit(func() { out = next })
+		return nil
+	})
+	return out, err
+}
+
+func (r *Settings) updateOwnerSettingsIn(tx store.Tx, owner kernel.OwnerID, patch app.OwnerSettingsPatch) (app.OwnerSettings, error) {
+	if err := lockOwner(tx, r.db.Engine(), string(owner)); err != nil {
+		return app.OwnerSettings{}, err
+	}
+	var (
+		curOn  int64
+		curImg string
+	)
+	err := query.Of(tx).QueryRow(`SELECT manual_channel_switch, default_image_model FROM model_settings WHERE owner = ?`, string(owner)).Scan(&curOn, &curImg)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return err
+		return app.OwnerSettings{}, err
 	}
-	if (cur != 0) == on && err == nil {
-		return nil
+	cur := app.OwnerSettings{ManualChannelSwitch: curOn != 0, DefaultImageModel: curImg}
+	next := cur
+	if patch.ManualChannelSwitch != nil {
+		next.ManualChannelSwitch = *patch.ManualChannelSwitch
 	}
-	if _, err := query.Of(tx).Exec(`INSERT INTO model_settings (owner, manual_channel_switch) VALUES (?, ?)
-		ON CONFLICT (owner) DO UPDATE SET manual_channel_switch = excluded.manual_channel_switch`,
-		string(owner), boolInt(on)); err != nil {
-		return err
+	if patch.DefaultImageModel != nil {
+		next.DefaultImageModel = *patch.DefaultImageModel
 	}
-	if (cur != 0) == on {
-		return nil
+	if next == cur && err == nil {
+		return next, nil
 	}
-	b, err := actdomain.PrefHint{Owner: owner, Topic: HintTopic}.Encode()
-	if err != nil {
-		return err
+	if _, err := query.Of(tx).Exec(`INSERT INTO model_settings (owner, manual_channel_switch, default_image_model) VALUES (?, ?, ?)
+		ON CONFLICT (owner) DO UPDATE SET manual_channel_switch = excluded.manual_channel_switch, default_image_model = excluded.default_image_model`,
+		string(owner), boolInt(next.ManualChannelSwitch), next.DefaultImageModel); err != nil {
+		return app.OwnerSettings{}, err
 	}
-	if err := r.db.Hints().Publish(tx, actdomain.PrefTopic, b); err != nil {
-		return fmt.Errorf("model: publish pref hint: %w", err)
+	if next != cur {
+		b, err := actdomain.PrefHint{Owner: owner, Topic: HintTopic}.Encode()
+		if err != nil {
+			return app.OwnerSettings{}, err
+		}
+		if err := r.db.Hints().Publish(tx, actdomain.PrefTopic, b); err != nil {
+			return app.OwnerSettings{}, fmt.Errorf("model: publish pref hint: %w", err)
+		}
 	}
-	return nil
+	return next, nil
 }
 
 func encodeRoutingOverrides(ov domain.RoutingOverrides) (string, error) {

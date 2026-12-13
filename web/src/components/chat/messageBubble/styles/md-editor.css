@@ -500,10 +500,10 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
-  padding: 6px 6px 8px;
-  /* The padding is room for the message-menu surface; the margins give it back, so an
-     image sits 4px from its own text bubble, above or below. */
-  margin: -2px -4px -4px;
+  padding: 8px 6px;
+  /* Horizontal negative margins align with the message-menu surface while vertical
+     margins keep comfortable breathing room from adjacent bubbles. */
+  margin: 4px -4px;
 }
 
 .image-strip-animate {

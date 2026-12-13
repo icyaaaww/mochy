@@ -70,6 +70,13 @@ type CloudSpace interface {
 	SpaceID(ctx context.Context, owner kernel.OwnerID) (string, error)
 }
 
+// ImageModelCatalog lists the owner's model catalog so the Reconciler can
+// expose currently available image-generation models in ambient context when
+// generate_image is active. Satisfied by model/app.Catalog.
+type ImageModelCatalog interface {
+	List(ctx context.Context, owner kernel.OwnerID) ([]modelapp.ModelEntry, error)
+}
+
 // WorldResolver is environment's ResolveWorld, called once per round that
 // has ordinary calls, after CommitRound. Its ErrNoFocus means the branch
 // has no world.

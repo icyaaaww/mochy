@@ -71,8 +71,14 @@ describe('ToolCallImageGenView and ToolCallBubble image tools', () => {
       expect(wrapper.text()).toContain('生成图片')
       expect(wrapper.text()).toContain('GPT Image')
 
-      // Full-size images must be mounted and visible even while details are collapsed.
+      // Full-size images must be mounted and visible even while details are collapsed,
+      // and details (prompt/params) sit before the image preview in document order.
+      const details = wrapper.get('[data-tool-details]')
       const imagesWrap = wrapper.get('[data-testid="tool-image-gen-images"]')
+      expect(
+        details.element.compareDocumentPosition(imagesWrap.element) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy()
       expect(imagesWrap.find('[data-testid="chat-image-list"]').exists()).toBe(true)
       expect(imagesWrap.find('img').attributes('src')).toBe(
         'https://signed.example.test/sunset.png'

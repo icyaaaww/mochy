@@ -70,6 +70,8 @@ export const usePreferenceStore = defineStore('preference', () => {
   const memoryRetryAt = ref('')
   const experienceImprovementEnabled = ref(false)
   const manualChannelSwitch = ref(false)
+  // '' auto-selects the first available image-capable model when generate_image runs.
+  const defaultImageModel = ref('')
   // Whether the server has answered for memoryEnabled; until then its false says nothing.
   const memoryLoaded = ref(false)
 
@@ -329,7 +331,7 @@ export const usePreferenceStore = defineStore('preference', () => {
   const rereadOnDroppedWrite: Record<ServerPreferenceTopic, boolean> = {
     memory: true,
     capture: false,
-    model: false,
+    model: true,
   }
   const droppedWrite: Record<ServerPreferenceTopic, boolean> = {
     memory: false,
@@ -368,6 +370,7 @@ export const usePreferenceStore = defineStore('preference', () => {
     }
     if (prefs.manual_channel_switch === undefined) return false
     applyManualChannelSwitch(prefs.manual_channel_switch)
+    if (prefs.default_image_model !== undefined) defaultImageModel.value = prefs.default_image_model
     return true
   }
   // Account switch: the previous account's values must not show. Recording
@@ -387,6 +390,7 @@ export const usePreferenceStore = defineStore('preference', () => {
     memoryRetryAt.value = ''
     experienceImprovementEnabled.value = false
     manualChannelSwitch.value = false
+    defaultImageModel.value = ''
     memoryLoaded.value = false
   }
   /** Re-read one preference domain or all three ('*'); partial failures or superseded topics preserve newer values. */
@@ -469,6 +473,8 @@ export const usePreferenceStore = defineStore('preference', () => {
     updateServerPreference('capture', { experience_improvement_enabled: value })
   const setManualChannelSwitch = (value: boolean): Promise<void> =>
     updateServerPreference('model', { manual_channel_switch: value })
+  const setDefaultImageModel = (model: string): Promise<void> =>
+    updateServerPreference('model', { default_image_model: model })
   return {
     experienceImprovementEnabled,
     setExperienceImprovementEnabled,
@@ -500,6 +506,7 @@ export const usePreferenceStore = defineStore('preference', () => {
     memoryDefaultModel,
     memoryRetryAt,
     manualChannelSwitch,
+    defaultImageModel,
     initTheme,
     loadServerPreferences,
     setTheme,
@@ -525,5 +532,6 @@ export const usePreferenceStore = defineStore('preference', () => {
     setMemoryEnabled,
     setMemoryModel,
     setManualChannelSwitch,
+    setDefaultImageModel,
   }
 })

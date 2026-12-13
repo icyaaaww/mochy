@@ -15,7 +15,8 @@ describe('preferencesApi', () => {
       if (url === '/api/memory/settings')
         return { data: { enabled: true, model: 'claude-opus-5-5', default_model: '' } }
       if (url === '/api/experience/consent') return { data: { enabled: true } }
-      if (url === '/api/model/settings') return { data: { manual_channel_switch: false } }
+      if (url === '/api/model/settings')
+        return { data: { manual_channel_switch: false, default_image_model: 'gpt-image' } }
       throw new Error(`unexpected url ${url}`)
     })
 
@@ -26,6 +27,7 @@ describe('preferencesApi', () => {
       memory_retry_at: '',
       experience_improvement_enabled: true,
       manual_channel_switch: false,
+      default_image_model: 'gpt-image',
     })
     expect(api.get).toHaveBeenCalledWith('/api/memory/settings')
     expect(api.get).toHaveBeenCalledWith('/api/experience/consent')
@@ -133,12 +135,26 @@ describe('preferencesApi', () => {
     ).resolves.toEqual({ experience_improvement_enabled: true })
     expect(api.put).toHaveBeenLastCalledWith('/api/experience/consent', { enabled: true })
 
-    api.put.mockResolvedValueOnce({ data: { manual_channel_switch: true } })
+    api.put.mockResolvedValueOnce({
+      data: { manual_channel_switch: true, default_image_model: '' },
+    })
     await expect(prefs.updatePreferences({ manual_channel_switch: true })).resolves.toEqual({
       manual_channel_switch: true,
+      default_image_model: '',
     })
     expect(api.put).toHaveBeenLastCalledWith('/api/model/settings', {
       manual_channel_switch: true,
+    })
+
+    api.put.mockResolvedValueOnce({
+      data: { manual_channel_switch: true, default_image_model: 'gpt-image' },
+    })
+    await expect(prefs.updatePreferences({ default_image_model: 'gpt-image' })).resolves.toEqual({
+      manual_channel_switch: true,
+      default_image_model: 'gpt-image',
+    })
+    expect(api.put).toHaveBeenLastCalledWith('/api/model/settings', {
+      default_image_model: 'gpt-image',
     })
   })
 

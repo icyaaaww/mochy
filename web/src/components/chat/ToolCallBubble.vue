@@ -374,11 +374,12 @@ const isSingleLine = computed(
     !failureText.value &&
     !(imageGenView.value && (toolImageItems.value.length > 0 || displayStatus.value === 'running'))
 )
+const detailsInFlow = computed(() => autoDetailsManaged.value || !!imageGenView.value)
 useBubbleResizeMotion(toolRoot, [
   () => showGate.value,
   // The gate collapses to one line once answered.
   () => showGate.value && askUserCard.pending.value,
-  () => (!autoDetailsManaged.value ? detailsVisible.value : undefined),
+  () => (!detailsInFlow.value ? detailsVisible.value : undefined),
 ])
 const toggleDetails = () => {
   if (canToggleDetails.value) toggleAutoDetails()
@@ -724,23 +725,6 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
           :label="readView.filePath"
           :conversation-id="activeConversationId"
         />
-        <div
-          v-if="imageGenView && (toolImageItems.length > 0 || displayStatus === 'running')"
-          class="pt-2"
-          data-testid="tool-image-gen-images"
-        >
-          <ChatImages
-            :items="shownToolImageItems"
-            :generated-count="toolImageItems.length"
-            source="tool_gen"
-            :is-streaming="displayStatus === 'running'"
-            :expect-generating="displayStatus === 'running'"
-            :generating-params="imageGenView.params"
-            :image-gen="toolCall.meta?.imageGen"
-            :conversation-id="activeConversationId"
-            :label="imageGenView.modelName || '生成图片'"
-          />
-        </div>
         <ToolCallFailureBar
           v-if="failureText"
           :id="hasBodyDetails ? undefined : detailsId"
@@ -750,7 +734,7 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
         />
         <ToolCallDetailsTransition
           v-if="hasBodyDetails"
-          :flow="autoDetailsManaged"
+          :flow="detailsInFlow"
           @after-leave="afterDetailsLeave"
         >
           <div v-show="detailsVisible" :id="detailsId" class="tool-details" data-tool-details>
@@ -844,6 +828,23 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
             <ToolOutputNotice v-if="toolCall.meta?.toolOutput" :output="toolCall.meta.toolOutput" />
           </div>
         </ToolCallDetailsTransition>
+        <div
+          v-if="imageGenView && (toolImageItems.length > 0 || displayStatus === 'running')"
+          class="tool-image-gen-images pt-2"
+          data-testid="tool-image-gen-images"
+        >
+          <ChatImages
+            :items="shownToolImageItems"
+            :generated-count="toolImageItems.length"
+            source="tool_gen"
+            :is-streaming="displayStatus === 'running'"
+            :expect-generating="displayStatus === 'running'"
+            :generating-params="imageGenView.params"
+            :image-gen="toolCall.meta?.imageGen"
+            :conversation-id="activeConversationId"
+            :label="imageGenView.modelName || '生成图片'"
+          />
+        </div>
       </div>
     </template>
 
@@ -919,6 +920,11 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
   border: 1px solid var(--edge);
   background: hsl(var(--background));
   padding: 9px 12px;
+}
+
+/* Tool-bubble image previews stay compact; clicking opens the full lightbox. */
+.tool-image-gen-images {
+  --chat-image-box: min(148px, 60cqw);
 }
 
 /* The gate opening under its call; the bubble's resize motion grows the height. */

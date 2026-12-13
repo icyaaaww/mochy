@@ -25,7 +25,7 @@
 
     <!-- Content -->
     <div class="flex-1 min-h-0 flex flex-col relative z-20 overflow-hidden">
-      <!-- 渠道, 模型 and Agent: pages of their own, each with its header. -->
+      <!-- 功能, 渠道, 模型 and Agent: pages of their own, each with its header. -->
       <SettingsPages
         v-if="paged"
         :key="paged"
@@ -47,73 +47,6 @@
 
           <!-- How WebSearch searches -->
           <WebSearchSettings v-else-if="section === 'search'" />
-
-          <!-- Features -->
-          <div v-else-if="section === 'features'" class="py-5 md:py-6">
-            <template v-for="item in featureItems" :key="item.key">
-              <div class="features-row">
-                <div class="min-w-0">
-                  <span class="text-sm" :class="item.veil ? 'text-ink-3' : 'text-ink'">{{
-                    item.label
-                  }}</span>
-                  <p v-if="item.veil" class="text-xs text-ink-3 mt-1 max-w-md">
-                    {{ item.veil }}
-                  </p>
-                  <p v-else-if="item.description" class="text-xs text-ink-2 mt-1 max-w-md">
-                    {{ item.description }}
-                  </p>
-                </div>
-                <NotificationSwitch
-                  v-if="item.key === 'notifications'"
-                  :label="item.label"
-                  :checked="item.value.value"
-                  :prompt="notificationPrompt"
-                  @toggle="item.setter"
-                  @dismiss="dismissNotificationPrompt"
-                />
-                <button
-                  v-else-if="!item.options"
-                  type="button"
-                  role="switch"
-                  class="ui-switch"
-                  :aria-checked="item.value.value"
-                  :aria-label="item.label"
-                  @click="item.setter(!item.value.value)"
-                />
-                <PillToggle
-                  v-else
-                  :ref="(el) => setPillToggleRef(item.key, el)"
-                  class="settings-toggle"
-                  :aria-label="item.label"
-                  :model-value="item.value.value"
-                  :options="item.options"
-                  :disabled="!!item.veil"
-                  :data-veiled="item.veil ? 'true' : undefined"
-                  @update:model-value="item.setter($event as boolean)"
-                />
-              </div>
-              <div v-if="item.key === 'memory'" class="features-row">
-                <MemoryModelSetting @save="saveFeature" />
-              </div>
-              <RoutingPolicySection v-if="item.key === 'channelSwitch'" />
-            </template>
-            <!-- A row pads only 4px below its content; the notice adds 8px so it reads as a
-                 paragraph of its own, not a note on the row above it. -->
-            <p v-if="featureError" role="alert" class="mt-2 text-sm text-danger-ink">
-              {{ featureError }}
-            </p>
-            <p v-if="recordingError" role="alert" class="mt-2 text-sm text-danger-ink">
-              {{ recordingError }}
-            </p>
-            <div v-if="isAdmin" class="features-row">
-              <span class="min-w-0 text-sm text-ink">Motion Lab 开发分析工具</span>
-              <RouterLink
-                to="/chat/experience"
-                class="inline-flex items-center gap-1 h-6 px-2 shrink-0 rounded-md bg-fill-1 hover:bg-fill-2 text-xs font-medium text-ink transition-colors duration-150"
-                >打开<ChevronRight class="w-3.5 h-3.5"
-              /></RouterLink>
-            </div>
-          </div>
 
           <!-- Display: related preferences share a compact group, not another glass layer. -->
           <div v-else-if="section === 'display'" class="settings-display">
@@ -293,29 +226,12 @@
 </template>
 
 <script setup lang="ts">
-import { recordingError } from '@/shared/experience/recorder'
-import {
-  ref,
-  computed,
-  nextTick,
-  onMounted,
-  onScopeDispose,
-  watch,
-  type Ref,
-  type Component,
-} from 'vue'
-import { ChevronRight, Sun, Moon, Monitor, Loader2, LogOut, Camera, User } from '@/shared/icons'
+import { ref, computed, nextTick, onMounted, watch, type Ref, type Component } from 'vue'
+import { Sun, Moon, Monitor, Loader2, LogOut, Camera, User } from '@/shared/icons'
 import { storeToRefs } from 'pinia'
 import { useTheme } from '@/shared/composables/useTheme'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
-import { useEventListener } from '@/shared/composables/useEventListener'
-import { hostUi, loadHostUi } from '@/shared/services/hostUi'
-import NotificationSwitch from '@/components/settings/ui/NotificationSwitch.vue'
 import PageHeader from '@/components/settings/ui/PageHeader.vue'
-import {
-  requestSystemNotificationAccess,
-  systemNotificationAccess,
-} from '@/shared/services/systemNotification'
 import { useAuth } from '@/features/auth/composables/useAuth'
 import { useUserProfile } from '@/features/auth/composables/useUserProfile'
 import { uploadAvatar } from '@/shared/api/auth'
@@ -325,8 +241,6 @@ import type { SettingsSection } from '@/shared/composables/useDestinationNav'
 import PillToggle from './PillToggle.vue'
 import type { PillOption } from './PillToggle.vue'
 import SettingsPages from '@/components/settings/SettingsPages.vue'
-import RoutingPolicySection from '@/components/settings/RoutingPolicySection.vue'
-import MemoryModelSetting from '@/components/settings/MemoryModelSetting.vue'
 import StoreSyncOverlay from './StoreSyncOverlay.vue'
 import UsageStatsView from './UsageStatsView.vue'
 import DevicesView from '@/features/machines/components/DevicesView.vue'
@@ -362,7 +276,7 @@ const SECTION_TITLES: Record<SettingsSection, string> = {
 }
 const sectionTitle = computed(() => SECTION_TITLES[props.section])
 // The sections with pages of their own; each draws its own header.
-const PAGED = ['channels', 'models', 'agents'] as const
+const PAGED = ['features', 'channels', 'models', 'agents'] as const
 const paged = computed(() =>
   (PAGED as readonly string[]).includes(props.section)
     ? (props.section as (typeof PAGED)[number])
@@ -387,11 +301,6 @@ const {
   headerFade,
   autoExpandStreamingTools,
   sessionPanelLayout,
-  systemNotifications,
-  openLinksInNewTab,
-  memoryEnabled,
-  experienceImprovementEnabled,
-  manualChannelSwitch,
   accentPreset,
   isDark,
 } = storeToRefs(preferenceStore)
@@ -405,7 +314,7 @@ const accentOptions = computed(() =>
   }))
 )
 
-const { isAuthEnabled, isAdmin, logout, login, isLoading: authLoading } = useAuth()
+const { isAuthEnabled, logout, login, isLoading: authLoading } = useAuth()
 const { user, userDisplayName, userInitials, avatarUrl, bumpAvatarVersion } = useUserProfile()
 
 const loggingOut = ref(false)
@@ -427,9 +336,6 @@ const themeOptions: ThemeOption[] = [
 // Yes/no items render as a switch; options are only for two named modes.
 interface ToggleItem {
   description?: string
-  // Why the choice does not apply here: the control stays in place, disabled,
-  // and this shows instead of the description.
-  veil?: string
   key: string
   label: string
   value: Readonly<Ref<boolean>>
@@ -439,140 +345,7 @@ interface ToggleItem {
 
 const classicLight = computed(() => preferenceStore.lightStyle === 'classic')
 const sessionPanelTiles = computed(() => sessionPanelLayout.value === 'tiles')
-
-const featureError = ref('')
-// Server-backed switches: the toggle moves once the server confirms; a failure
-// leaves it where it was and says so.
-const saveFeature = (save: Promise<void>) => {
-  featureError.value = ''
-  void save.catch(() => {
-    featureError.value = '设置保存失败，请重试'
-  })
-}
 const showTimestamp = computed(() => !hideTimestamp.value)
-
-// On only while this browser or host also allows it; the permission can change
-// in the browser's or OS's own settings, so it is read again whenever the page
-// regains focus.
-const notificationFocusTick = ref(0)
-const notificationAccess = computed(() => {
-  void notificationFocusTick.value
-  return systemNotificationAccess()
-})
-useEventListener(window, 'focus', () => {
-  notificationFocusTick.value++
-  if (hostUi.available) void loadHostUi()
-})
-const notificationsOn = computed(
-  () => systemNotifications.value && notificationAccess.value === 'granted'
-)
-// While the system asks the person, the switch says to answer there; once
-// allowed it shows so for a moment, then the switch is simply on. Giving up
-// the wait leaves it off even if the system is answered later.
-const notificationPrompt = ref<'asking' | 'granted' | null>(null)
-const GRANTED_SHOWN_MS = 1200
-let notificationAsk = 0
-let notificationGrantTimer: ReturnType<typeof setTimeout> | undefined
-const clearNotificationGrantTimer = () => {
-  if (notificationGrantTimer !== undefined) {
-    clearTimeout(notificationGrantTimer)
-    notificationGrantTimer = undefined
-  }
-}
-const dismissNotificationPrompt = () => {
-  notificationAsk++
-  clearNotificationGrantTimer()
-  notificationPrompt.value = null
-}
-onScopeDispose(dismissNotificationPrompt)
-const setNotifications = async (value: boolean) => {
-  featureError.value = ''
-  dismissNotificationPrompt()
-  // Off until the system says yes, so an earlier choice cannot come back on
-  // by itself once access is given after the wait was given up.
-  preferenceStore.setSystemNotifications(false)
-  if (!value) return
-  const ask = notificationAsk
-  if (notificationAccess.value === 'default') notificationPrompt.value = 'asking'
-  // Asked from inside the click: a browser ignores a request made later. A
-  // request that fails answers null.
-  const access = await requestSystemNotificationAccess().catch(() => null)
-  notificationFocusTick.value++
-  if (ask !== notificationAsk) return
-  if (access === 'granted') {
-    preferenceStore.setSystemNotifications(true)
-    if (notificationPrompt.value === 'asking') {
-      notificationPrompt.value = 'granted'
-      clearNotificationGrantTimer()
-      notificationGrantTimer = setTimeout(() => {
-        notificationGrantTimer = undefined
-        notificationPrompt.value = null
-      }, GRANTED_SHOWN_MS)
-    }
-    return
-  }
-  // Closing the prompt without choosing ('default') is no refusal: the next
-  // press asks again, so there is nothing to explain.
-  notificationPrompt.value = null
-  if (access === null) featureError.value = '请求通知权限失败，请重试'
-  else if (access === 'unsupported')
-    featureError.value = hostUi.available
-      ? '这台电脑发不了系统通知'
-      : '这个浏览器不支持通知；iPhone 上需先添加到主屏幕'
-  else if (access === 'denied')
-    featureError.value = hostUi.available
-      ? '系统未允许通知，请在系统设置的“通知”里允许 Mochy'
-      : '浏览器未允许通知，请在浏览器的网站设置里允许'
-}
-
-const featureItems = computed<ToggleItem[]>(() => [
-  {
-    key: 'experience',
-    label: '参与体验改进计划',
-    description: '开启后，将长期保存会话的模型请求、响应和聊天流原文，用于问题分析与体验改进。',
-    value: experienceImprovementEnabled,
-    setter: (value: boolean) => saveFeature(preferenceStore.setExperienceImprovementEnabled(value)),
-  },
-  {
-    key: 'memory',
-    label: 'Agent 记忆',
-    value: memoryEnabled,
-    setter: (value: boolean) => saveFeature(preferenceStore.setMemoryEnabled(value)),
-  },
-  {
-    key: 'channelSwitch',
-    label: '渠道切换',
-    description: '请求失败先在当前渠道重试，重试用完后换下一个渠道。',
-    value: manualChannelSwitch,
-    options: [
-      { value: false, label: '自动' },
-      { value: true, label: '手动' },
-    ],
-    setter: (value: boolean) => saveFeature(preferenceStore.setManualChannelSwitch(value)),
-  },
-  {
-    key: 'notifications',
-    label: '系统通知',
-    description:
-      '任务完成、提问或请求授权时通知你；正在看这个会话时不通知。只对这台设备生效，页面需保持打开。',
-    value: notificationsOn,
-    setter: (value: boolean) => void setNotifications(value),
-  },
-  {
-    key: 'externalLinks',
-    label: '外部链接',
-    description: '点开指向其他网站的链接时，在新标签页打开还是替换当前页面。只对这台设备生效。',
-    // Where the server's own host has a screen, links open in its browser
-    // whatever this says.
-    veil: hostUi.available ? '这个窗口里，其他网站的链接都用电脑的默认浏览器打开。' : undefined,
-    value: openLinksInNewTab,
-    options: [
-      { value: true, label: '新标签页' },
-      { value: false, label: '当前页' },
-    ],
-    setter: preferenceStore.setOpenLinksInNewTab,
-  },
-])
 
 const displayItems = computed<ToggleItem[]>(() => [
   {
@@ -842,8 +615,7 @@ onMounted(() => {
 }
 /* One setting per row: its label on the left, its control on the right. A row is not a
    control itself, so it has no hover. */
-.display-row,
-.features-row {
+.display-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -898,8 +670,7 @@ onMounted(() => {
   }
 }
 @media (pointer: coarse) {
-  .display-row,
-  .features-row {
+  .display-row {
     min-height: 48px;
   }
   :deep(.settings-toggle > button) {

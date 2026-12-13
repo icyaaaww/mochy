@@ -80,8 +80,8 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-describe('AgentDetailPage image model picker', () => {
-  it('reveals image model picker when image tool is enabled and saves image_model', async () => {
+describe('AgentDetailPage image tool toggle', () => {
+  it('enables image tool without exposing a per-agent image model override row', async () => {
     const router = await settingsRouter('/chat/settings/agents/a-design')
     const Page = defineComponent(() => () => [
       h(AgentDetailPage, { id: 'a-design' }),
@@ -90,8 +90,6 @@ describe('AgentDetailPage image model picker', () => {
     wrapper = mount(Page, { attachTo: document.body, global: { plugins: [router] } })
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="agent-image-model-row"]').exists()).toBe(false)
-
     const imageToolBox = wrapper
       .findAll('[role="checkbox"]')
       .find((el) => el.text().trim() === 'image')
@@ -99,30 +97,8 @@ describe('AgentDetailPage image model picker', () => {
     await imageToolBox?.trigger('click')
     await flushPromises()
 
-    const row = wrapper.get('[data-testid="agent-image-model-row"]')
-    expect(row.text()).toContain('跟随上次选用')
-
-    await row.trigger('click')
-    await flushPromises()
-
-    // The sheet is named by its visible title.
-    const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find(
-      (d) =>
-        document.getElementById(d.getAttribute('aria-labelledby') ?? '')?.textContent ===
-        '选择画图模型'
-    )
-    expect(dialog).toBeDefined()
-    expect(dialog?.textContent).toContain('GPT Image')
-    expect(dialog?.textContent).not.toContain('Claude Opus 5.5')
-
-    const gptImageBtn = Array.from(dialog?.querySelectorAll('button') ?? []).find((btn) =>
-      btn.textContent?.includes('GPT Image')
-    )
-    expect(gptImageBtn).toBeDefined()
-    gptImageBtn?.click()
-    await flushPromises()
-
-    expect(wrapper.get('[data-testid="agent-image-model-row"]').text()).toContain('GPT Image')
+    expect(wrapper.find('[data-testid="agent-image-model-row"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="agent-legacy-image-model"]').exists()).toBe(false)
 
     const saveBtn = Array.from(document.querySelectorAll('button')).find(
       (btn) => btn.textContent?.trim() === '保存'
@@ -134,9 +110,49 @@ describe('AgentDetailPage image model picker', () => {
     expect(updateAgent).toHaveBeenCalledWith(
       'a-design',
       expect.objectContaining({
-        image_model: 'gpt-image',
         tools: expect.arrayContaining(['image']),
       })
     )
+  })
+
+  it('allows clearing a legacy per-agent image_model so the agent falls back to global default', async () => {
+    const store = fillStores([
+      agent({
+        id: 'a-legacy',
+        name: '旧版设计助手',
+        tools: ['web', 'image'],
+        image_model: 'gpt-image',
+      }),
+    ])
+    store.registryTools = ['web', 'runner', 'image']
+    useModelCatalogStore().models.push(
+      model('gpt-image', 'GPT Image', {
+        modalities: { in: ['text', 'image'], out: ['image'] },
+        supportsTools: false,
+      })
+    )
+
+    const router = await settingsRouter('/chat/settings/agents/a-legacy')
+    const Page = defineComponent(() => () => [
+      h(AgentDetailPage, { id: 'a-legacy' }),
+      h(ConfirmDialog),
+    ])
+    wrapper = mount(Page, { attachTo: document.body, global: { plugins: [router] } })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="agent-legacy-image-model"]').text()).toContain('GPT Image')
+    await wrapper.get('[data-testid="clear-legacy-image-model"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-legacy-image-model"]').exists()).toBe(false)
+
+    const saveBtn = Array.from(document.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === '保存'
+    )
+    expect(saveBtn).toBeDefined()
+    saveBtn?.click()
+    await flushPromises()
+
+    expect(updateAgent).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(updateAgent).mock.calls[0]?.[1].image_model).toBeUndefined()
   })
 })

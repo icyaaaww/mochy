@@ -37,6 +37,7 @@ import { useNativeTraversal } from '@/shared/composables/useNativeTraversal'
 import PageHeader from './ui/PageHeader.vue'
 import ConfirmDialog from './ui/ConfirmDialog.vue'
 import { useSettingsNav } from './useSettingsNav'
+import { useFeaturePages } from './features/pages'
 import { useChannelPages } from './channels/pages'
 import { useModelPages } from './models/pages'
 import { useAgentPages } from './agents/pages'
@@ -44,7 +45,7 @@ import type { PageResolver } from './pages'
 import './ui/settings.css'
 
 const props = defineProps<{
-  section: 'channels' | 'models' | 'agents'
+  section: 'features' | 'channels' | 'models' | 'agents'
   sub: string[]
   mobile: boolean
   /** The page reaches the top of the screen: its header clears the status bar. */
@@ -56,6 +57,7 @@ const emit = defineEmits<{ (e: 'back'): void }>()
 const nav = useSettingsNav()
 // The parent keys this component by section, so the resolver is the section's for good.
 const resolvers: Record<typeof props.section, () => PageResolver> = {
+  features: useFeaturePages,
   channels: useChannelPages,
   models: useModelPages,
   agents: useAgentPages,

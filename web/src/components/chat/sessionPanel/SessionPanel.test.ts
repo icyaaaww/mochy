@@ -188,9 +188,9 @@ describe('SessionPanel drawer', () => {
   it('switches capabilities and skills on the draft', async () => {
     const { w, draft } = await render()
     await tile(w, '能力').trigger('click')
-    await button(w, '工作环境').trigger('click')
+    await w.get('[role="switch"][aria-label="工作环境"]').trigger('click')
     expect(draft().tools).toEqual(['web', 'runner'])
-    await button(w, '联网搜索').trigger('click')
+    await w.get('[role="switch"][aria-label="联网搜索"]').trigger('click')
     expect(draft().tools).toEqual(['runner'])
     await tile(w, 'Skills').trigger('click')
     await button(w, 'deploy-check').trigger('click')

@@ -1,28 +1,45 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
 import {
+  AlertCircle,
   Check,
   ChevronDown,
+  ChevronRight,
   Code2,
   Eye,
   FileText,
   Globe2,
   Image,
+  Info,
   Loader2,
   Square,
   TerminalSquare,
 } from '@/shared/icons'
 import AgentSymbol from '../AgentSymbol.vue'
+import ModelAvatar from '../ModelAvatar.vue'
 import UsageDetails from '../UsageDetails.vue'
 import Collapse from '@/shared/ui/Collapse.vue'
 import { useMachineStore } from '@/features/machines/stores/machineStore'
+import { usePreferenceStore } from '@/shared/stores/preferenceStore'
+import { useModelWorld } from '@/features/settings/models/useModelWorld'
+import { sendProblem } from '@/features/settings/models/modelRules'
+import { modelNameOf } from '@/features/settings/agents/agentRules'
+import { outputsImage } from '@/shared/models/imageCapabilities'
 import { useConversationMount } from './conversationMount'
 import type { DraftConfig, ToolOption } from '@/features/agent/sessionTypes'
 import type { ConversationUsage } from '@/features/chat/usage'
 import type { SessionResource } from './sessionResources'
 import type { MonitorRow } from './sessionMonitors'
 
-export type PanelSection = 'machine' | 'tools' | 'skills' | 'running' | 'monitor' | 'usage'
+export type PanelSection =
+  | 'machine'
+  | 'tools'
+  | 'imageModel'
+  | 'skills'
+  | 'running'
+  | 'monitor'
+  | 'usage'
 
 const props = defineProps<{
   draft: DraftConfig
@@ -30,8 +47,6 @@ const props = defineProps<{
   conversationId?: string | null
   tools: ToolOption[]
   skills: { name: string; description: string }[]
-  imageModels?: { id: string; name: string }[]
-  selectedImageModel?: string
   usage?: ConversationUsage
   canCompact?: boolean
   compacting?: boolean
@@ -46,7 +61,7 @@ const emit = defineEmits<{
   'update-tools': [tools: string[]]
   'update-skills': [skills: string[]]
   compact: []
-  'select-image-model': [modelId: string]
+  'open-image-model': []
 }>()
 
 const machines = useMachineStore()
@@ -83,19 +98,53 @@ const kindIcon: Record<SessionResource['kind'], unknown> = {
   agent: AgentSymbol,
 }
 const showEnded = ref(false)
-const imageModelMenuOpen = ref(false)
-const activeImageModelId = computed(() => props.selectedImageModel ?? props.draft.imageModel)
-const activeImageModelName = computed(() => {
-  const id = activeImageModelId.value
-  if (!id) return '未选择'
-  return props.imageModels?.find((m) => m.id === id)?.name ?? id
-})
-function chooseImageModel(id: string) {
-  imageModelMenuOpen.value = false
-  emit('select-image-model', id)
+const openInfoId = ref<string | null>(null)
+watch(
+  () => props.section,
+  () => {
+    openInfoId.value = null
+  }
+)
+const toggleToolInfo = (id: string) => {
+  openInfoId.value = openInfoId.value === id ? null : id
+}
+const preferenceStore = usePreferenceStore()
+const { defaultImageModel } = storeToRefs(preferenceStore)
+const world = useModelWorld()
+const imageModelOptions = computed(() =>
+  world.value.catalog.filter(outputsImage).map((m) => ({
+    id: m.id,
+    name: m.name,
+    problem: sendProblem(world.value, m.id),
+  }))
+)
+const defaultImageModelName = computed(() =>
+  defaultImageModel.value ? modelNameOf(world.value, defaultImageModel.value) : '自动'
+)
+const savingImageModel = ref(false)
+const imageModelError = ref('')
+async function chooseGlobalImageModel(id: string) {
+  if (id === defaultImageModel.value || savingImageModel.value) return
+  imageModelError.value = ''
+  savingImageModel.value = true
+  try {
+    await preferenceStore.setDefaultImageModel(id)
+  } catch {
+    imageModelError.value = '保存默认画图模型失败，请重试'
+  } finally {
+    savingImageModel.value = false
+  }
 }
 const toolIcon = (id: string) =>
-  id === 'web' ? Globe2 : id === 's3' ? FileText : id === 'image' ? Image : Code2
+  id === 'agent'
+    ? AgentSymbol
+    : id === 'web'
+      ? Globe2
+      : id === 's3'
+        ? FileText
+        : id === 'image'
+          ? Image
+          : Code2
 </script>
 
 <template>
@@ -164,70 +213,103 @@ const toolIcon = (id: string) =>
   <!-- Capabilities -->
   <div v-else-if="section === 'tools'" class="section-list">
     <template v-for="tool in tools" :key="tool.id">
-      <button
-        type="button"
-        role="switch"
-        class="row"
-        :data-cap="tool.id"
-        :aria-checked="draft.tools.includes(tool.id)"
-        @click="toggleTool(tool.id)"
-      >
+      <div class="row cap-row" :data-cap="tool.id" @click="toggleTool(tool.id)">
         <component :is="toolIcon(tool.id)" :size="16" class="row-icon" />
-        <span class="row-main"
-          ><strong>{{ tool.name }}</strong
-          ><small>{{ tool.description }}</small></span
-        >
-        <span class="ui-switch ui-switch--sm" aria-hidden="true" />
-      </button>
-      <div
-        v-if="tool.id === 'image' && draft.tools.includes('image')"
-        class="pl-7 pr-1 pb-1"
-        data-testid="session-image-model"
-      >
+        <span class="row-main">
+          <span class="cap-title-line">
+            <strong>{{ tool.name }}</strong>
+            <button
+              v-if="tool.description"
+              type="button"
+              class="cap-info-btn"
+              :data-cap-info="tool.id"
+              :aria-expanded="openInfoId === tool.id"
+              :aria-label="`查看 ${tool.name} 说明`"
+              :title="tool.description"
+              @click.stop="toggleToolInfo(tool.id)"
+            >
+              <Info :size="13" aria-hidden="true" />
+            </button>
+          </span>
+          <button
+            v-if="tool.id === 'image' && draft.tools.includes('image')"
+            type="button"
+            class="cap-sub-link"
+            data-testid="session-image-model-trigger"
+            aria-label="选择默认画图模型"
+            @click.stop="emit('open-image-model')"
+          >
+            <span class="truncate">全局默认 · {{ defaultImageModelName }}</span>
+            <ChevronRight :size="12" class="shrink-0" aria-hidden="true" />
+          </button>
+        </span>
         <button
           type="button"
-          class="row !min-h-9"
-          data-testid="session-image-model-trigger"
-          :aria-expanded="imageModelMenuOpen"
-          aria-label="选择画图模型"
-          @click="imageModelMenuOpen = !imageModelMenuOpen"
-        >
-          <span class="row-main">
-            <strong>画图模型 · {{ activeImageModelName }}</strong>
-          </span>
-          <ChevronDown
-            :size="14"
-            class="row-icon transition-transform"
-            :class="{ 'rotate-180': imageModelMenuOpen }"
-          />
-        </button>
-        <Collapse :open="imageModelMenuOpen" lazy>
-          <div
-            v-if="imageModels?.length || activeImageModelId"
-            class="section-list pt-0.5"
-            role="radiogroup"
-            aria-label="可用画图模型"
-          >
-            <button
-              v-for="m in [{ id: '', name: '未选择' }, ...(imageModels ?? [])]"
-              :key="m.id"
-              type="button"
-              role="radio"
-              class="row !min-h-9"
-              :data-image-model="m.id"
-              :aria-checked="activeImageModelId === m.id"
-              @click="chooseImageModel(m.id)"
-            >
-              <span class="row-main"
-                ><strong>{{ m.name }}</strong></span
-              >
-              <Check v-if="activeImageModelId === m.id" :size="14" class="row-check" />
-            </button>
-          </div>
-          <p v-else class="note">还没有可用的画图模型，请先在模型设置中启用。</p>
-        </Collapse>
+          role="switch"
+          class="ui-switch ui-switch--sm"
+          :aria-checked="draft.tools.includes(tool.id)"
+          :aria-label="tool.name"
+          @click.stop="toggleTool(tool.id)"
+        />
       </div>
+      <Collapse v-if="tool.description" :open="openInfoId === tool.id" lazy>
+        <p class="cap-info-note" :data-cap-desc="tool.id">{{ tool.description }}</p>
+      </Collapse>
     </template>
+  </div>
+
+  <!-- Global default image model (Level 3) -->
+  <div
+    v-else-if="section === 'imageModel'"
+    class="section-list"
+    role="menu"
+    aria-label="默认画图模型"
+    :aria-busy="savingImageModel || undefined"
+  >
+    <p class="note">全局默认，所有 Agent 共用；留空则自动选用首个可用模型。</p>
+    <p v-if="imageModelError" role="alert" class="note is-error">{{ imageModelError }}</p>
+    <button
+      type="button"
+      role="menuitemradio"
+      class="row"
+      data-image-model=""
+      :aria-checked="!defaultImageModel"
+      :disabled="savingImageModel"
+      @click="chooseGlobalImageModel('')"
+    >
+      <span class="image-auto-avatar" aria-hidden="true">
+        <Image :size="13" />
+      </span>
+      <span class="row-main">
+        <strong>自动</strong>
+        <small>自动选用首个可用的画图模型</small>
+      </span>
+      <Check v-if="!defaultImageModel" :size="14" class="row-check" />
+    </button>
+    <button
+      v-for="m in imageModelOptions"
+      :key="m.id"
+      type="button"
+      role="menuitemradio"
+      class="row"
+      :data-image-model="m.id"
+      :aria-checked="defaultImageModel === m.id"
+      :disabled="savingImageModel"
+      @click="chooseGlobalImageModel(m.id)"
+    >
+      <ModelAvatar :avatars="[{ id: m.id, type: 'model' }]" size="message" class="shrink-0" />
+      <span class="row-main">
+        <strong>{{ m.name }}</strong>
+        <small v-if="m.problem" class="is-warn">
+          <AlertCircle :size="11" class="inline-block shrink-0 align-[-1px]" aria-hidden="true" />
+          {{ m.problem }}
+        </small>
+      </span>
+      <Check v-if="defaultImageModel === m.id" :size="14" class="row-check" />
+    </button>
+    <p v-if="!imageModelOptions.length" class="note">
+      还没有可用的画图模型，请先在模型设置中启用。
+    </p>
   </div>
 
   <!-- Skills -->

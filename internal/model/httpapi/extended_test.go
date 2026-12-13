@@ -71,11 +71,12 @@ func TestModelSettingsAndLargeBody(t *testing.T) {
 		settingsRepo := modelsql.NewSettings(db)
 		sealed := credtest.NewMemory()
 		creds := app.NewCredentials(sealed, envCreds{}, nil, sealed)
+		catalogSvc := app.NewCatalog(cat, chans, routes)
 		h := newTestMux(Services{
 			Channels: app.NewChannels(chans, creds, nil),
-			Catalog:  app.NewCatalog(cat, chans, routes),
+			Catalog:  catalogSvc,
 			Router:   app.NewRouter(routes, routes, readySender{}, nil, creds, nil, app.UsageLog{}, true),
-			Settings: app.NewSettings(settingsRepo),
+			Settings: app.NewSettings(settingsRepo, app.WithCatalog(catalogSvc)),
 		})
 
 		w := do(t, h, nil, "GET", "/model/settings", "")
@@ -101,6 +102,50 @@ func TestModelSettingsAndLargeBody(t *testing.T) {
 		w = do(t, h, alice, "GET", "/model/settings", "")
 		if w.Code != http.StatusOK || !jsonOf[modelSettingsJSON](t, w).ManualChannelSwitch {
 			t.Fatalf("re-read GET /model/settings = %d %s", w.Code, w.Body)
+		}
+
+		// Create an image-capable model and a text-only model to verify default_image_model validation and partial updates.
+		w = do(t, h, alice, "POST", "/catalog", `{"key":"gemini-3-pro-image","name":"Nano Banana Pro"}`)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("POST /catalog image = %d %s", w.Code, w.Body)
+		}
+		imgID := jsonOf[struct {
+			ID string `json:"id"`
+		}](t, w).ID
+		w = do(t, h, alice, "POST", "/catalog", `{"key":"txt-one","name":"Txt One"}`)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("POST /catalog text = %d %s", w.Code, w.Body)
+		}
+		w = do(t, h, alice, "PUT", "/model/settings", `{"default_image_model":"txt-one"}`)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("non-image default_image_model = %d %s", w.Code, w.Body)
+		}
+		w = do(t, h, alice, "PUT", "/model/settings", `{"default_image_model":"missing-model"}`)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("missing default_image_model = %d %s", w.Code, w.Body)
+		}
+		// Setting by catalog ID canonicalizes to client key and preserves manual_channel_switch=true.
+		w = do(t, h, alice, "PUT", "/model/settings", fmt.Sprintf(`{"default_image_model":%q}`, imgID))
+		if w.Code != http.StatusOK {
+			t.Fatalf("PUT default_image_model = %d %s", w.Code, w.Body)
+		}
+		got := jsonOf[modelSettingsJSON](t, w)
+		if !got.ManualChannelSwitch || got.DefaultImageModel != "gemini-3-pro-image" {
+			t.Fatalf("PUT default_image_model got %+v, want manual=true default_image_model=gemini-3-pro-image", got)
+		}
+		// Updating manual_channel_switch alone preserves default_image_model.
+		w = do(t, h, alice, "PUT", "/model/settings", `{"manual_channel_switch":false}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("PUT manual_channel_switch = %d %s", w.Code, w.Body)
+		}
+		got = jsonOf[modelSettingsJSON](t, w)
+		if got.ManualChannelSwitch || got.DefaultImageModel != "gemini-3-pro-image" {
+			t.Fatalf("PUT manual_channel_switch got %+v, want manual=false default_image_model=gemini-3-pro-image", got)
+		}
+		// Clearing with empty string succeeds.
+		w = do(t, h, alice, "PUT", "/model/settings", `{"default_image_model":""}`)
+		if w.Code != http.StatusOK || jsonOf[modelSettingsJSON](t, w).DefaultImageModel != "" {
+			t.Fatalf("clear default_image_model = %d %s", w.Code, w.Body)
 		}
 
 		// Large body > 1 MiB accepted under 16 MiB write cap.

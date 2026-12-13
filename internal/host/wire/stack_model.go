@@ -95,8 +95,8 @@ func buildModel(db store.DB, keys Keys, plan hostdomain.DeploymentPlan, clk kern
 	}
 	creds := modelapp.NewCredentials(sealed, credenv.New(credenv.Allow{Prefixes: []string{CredEnvPrefix}}), system, sealed)
 	m.Creds = creds
-	m.Settings = modelapp.NewSettings(settings, opts...)
 	m.Models = modelapp.NewCatalog(m.Catalog, m.Channels, m.Routes, opts...)
+	m.Settings = modelapp.NewSettings(settings, append(opts, modelapp.WithCatalog(m.Models))...)
 	m.ChannelOps = modelapp.NewChannels(m.Channels, sealed, machines, opts...)
 	m.Keyring = modelapp.NewKeyringCheck(m.Channels, creds)
 	usage := modelapp.UsageLog{Begin: usageapp.NewBegin(db, usagedata.Bind, clk), Finish: usageapp.NewFinish(db, usagedata.Bind, clk)}

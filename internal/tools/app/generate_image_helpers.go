@@ -29,8 +29,54 @@ const (
 )
 
 var errImageModelNotConfigured error = modelChoiceError{errors.New(
-	"no image generation model is configured for this run; ask the user to pick an image model in the session capabilities panel or agent settings",
+	"no available image generation model is configured; ask the user to enable an image model and bind a channel in model settings",
 )}
+
+func formatAvailableImageModels(avail []modelapp.ModelEntry) string {
+	if len(avail) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(avail))
+	for i := range avail {
+		key := modelapp.ModelDisplayKey(&avail[i])
+		if avail[i].Name != "" && avail[i].Name != key {
+			parts = append(parts, fmt.Sprintf("%s (%s)", key, avail[i].Name))
+		} else {
+			parts = append(parts, key)
+		}
+	}
+	return "; available image models: " + strings.Join(parts, ", ")
+}
+
+func imageModelResolutionError(res modelapp.ImageModelResolution) error {
+	availHint := formatAvailableImageModels(res.Available)
+	switch res.Failure {
+	case modelapp.ImageFailureCallNotFound:
+		err := fmt.Errorf("image model %q is not in the catalog%s", res.Requested, availHint)
+		if len(res.Available) == 0 {
+			return modelChoiceError{err}
+		}
+		return err
+	case modelapp.ImageFailureCallNotImage:
+		err := fmt.Errorf("model %q does not support image generation%s", res.Requested, availHint)
+		if len(res.Available) == 0 {
+			return modelChoiceError{err}
+		}
+		return err
+	case modelapp.ImageFailureCallUnavailable:
+		err := fmt.Errorf("image model %q has no available channel%s", res.Requested, availHint)
+		if len(res.Available) == 0 {
+			return modelChoiceError{err}
+		}
+		return err
+	case modelapp.ImageFailureRunNotFound:
+		return modelChoiceError{fmt.Errorf("configured image model %q is not available; ask the user to select a default image model in model settings or the session capabilities panel%s", res.Requested, availHint)}
+	case modelapp.ImageFailureRunNotImage:
+		return modelChoiceError{fmt.Errorf("configured model %q does not support image generation; ask the user to select an image-capable default model in model settings or the session capabilities panel%s", res.Requested, availHint)}
+	default:
+		return errImageModelNotConfigured
+	}
+}
 
 // modelChoiceError is a failure the user resolves by choosing another image
 // model; its text stays what the model reads.
@@ -60,14 +106,14 @@ func resolveReferenceImages(ctx context.Context, d ImageDeps, sc toolrt.Scope, e
 		return nil, nil
 	}
 	if !entry.Caps.AcceptsImage() || (entry.Caps.Image != nil && entry.Caps.Image.MaxInputImages == 0) {
-		return nil, modelChoiceError{fmt.Errorf("image model %q only supports text-to-image generation and does not accept reference_images; omit reference_images or ask the user to switch to a reference-capable image model", modelDisplayKey(entry))}
+		return nil, modelChoiceError{fmt.Errorf("image model %q only supports text-to-image generation and does not accept reference_images; omit reference_images or ask the user to switch to a reference-capable image model", modelapp.ModelDisplayKey(entry))}
 	}
 	maxRefs := defaultMaxRefImages
 	if entry.Caps.Image != nil && entry.Caps.Image.MaxInputImages > 0 {
 		maxRefs = entry.Caps.Image.MaxInputImages
 	}
 	if len(refs) > maxRefs {
-		return nil, fmt.Errorf("too many reference_images: got %d, model %q supports at most %d", len(refs), modelDisplayKey(entry), maxRefs)
+		return nil, fmt.Errorf("too many reference_images: got %d, model %q supports at most %d", len(refs), modelapp.ModelDisplayKey(entry), maxRefs)
 	}
 	// Reference images up to MaxFitSourceBytes are accepted here; the model
 	// boundary fits them in-place to the model's MaxInputImageBytes cap when
@@ -263,9 +309,9 @@ func waitBackoff(ctx context.Context, clock kernel.Clock, d time.Duration) error
 func noImagesGeneratedError(entry *modelapp.ModelEntry, reply *schema.Message) error {
 	note := strings.TrimSpace(replyText(reply))
 	if note != "" {
-		return fmt.Errorf("image model %q returned no images: %s", modelDisplayKey(entry), note)
+		return fmt.Errorf("image model %q returned no images: %s", modelapp.ModelDisplayKey(entry), note)
 	}
-	return fmt.Errorf("image model %q returned no images", modelDisplayKey(entry))
+	return fmt.Errorf("image model %q returned no images", modelapp.ModelDisplayKey(entry))
 }
 
 func replyText(reply *schema.Message) string {

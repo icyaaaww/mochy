@@ -35,13 +35,14 @@ const defaultMaxRefImages = 4
 // references; Conversation resolves attachment:/ references; Clock times
 // the retries of storing a generated image.
 type ImageDeps struct {
-	Images       ImageStore
-	CloudSpace   CloudSpace
-	Conversation ConversationImages
-	Models       ModelCatalog
-	Runner       ImageModelRunner
-	Clock        kernel.Clock
-	MaxCalls     int
+	Images        ImageStore
+	CloudSpace    CloudSpace
+	Conversation  ConversationImages
+	Models        ModelCatalog
+	ImageSettings ImageModelSettings
+	Runner        ImageModelRunner
+	Clock         kernel.Clock
+	MaxCalls      int
 }
 
 // ImageTools returns generate_image (GroupImage). Its results are read
@@ -50,10 +51,11 @@ func ImageTools(d ImageDeps) []toolrt.Tool {
 	return []toolrt.Tool{generateImageTool(d)}
 }
 
-const generateImageDesc = `Generate or edit images using the run's configured image model.
+const generateImageDesc = `Generate or edit images using an image generation model.
 - prompt is required and should clearly describe the desired image or edit.
+- model is optional: omit it to use the default image model, or pass an id or name from the available image models listed in the conversation context.
 - reference_images accepts attachment:/<node_id>/<n> handles from conversation history for image-to-image editing or fusion; workspace paths or space:/ paths are accepted only when file tools are enabled.
-- aspect_ratio, resolution, quality, background, and n are optional; omit any parameter to let the configured image model use its default.
+- aspect_ratio, resolution, quality, background, and n are optional; omit any parameter to let the image model use its default.
 - Returns a plain-text receipt with an attachment:/<node_id>/<n> reference for each image. The images show only inside this tool call, not in your reply: to show one to the user, write it on its own line in your reply as Markdown ![](attachment:/<node_id>/<n>); to examine one visually, Read its attachment:/ reference.`
 
 // imageReceiptTail ends the receipt: where the images show, and how the
@@ -62,6 +64,7 @@ const imageReceiptTail = "\nThese images show only inside this tool call. To sho
 
 type generateImageArgs struct {
 	Prompt          string   `json:"prompt"`
+	Model           string   `json:"model,omitempty"`
 	ReferenceImages []string `json:"reference_images,omitempty"`
 	AspectRatio     string   `json:"aspect_ratio,omitempty"`
 	Resolution      string   `json:"resolution,omitempty"`
@@ -103,6 +106,7 @@ func generateImageTool(d ImageDeps) toolrt.Tool {
 	return outcomeTool{
 		info: info(ToolGenerateImage, generateImageDesc, map[string]*schema.ParameterInfo{
 			"prompt":           str("Detailed prompt describing the image to generate or edit"),
+			"model":            str("Optional image model ID or name from the available image models listed in context; omit to use the default"),
 			"reference_images": strs("Optional reference image handles (attachment:/<node_id>/<n>, or workspace/space:/ paths when file tools are enabled)"),
 			"aspect_ratio":     str("Optional aspect ratio such as 1:1, 16:9, 3:4"),
 			"resolution":       str("Optional output resolution such as 1K, 2K, 4K"),
@@ -126,10 +130,6 @@ func runGenerateImage(ctx context.Context, d ImageDeps, maxCalls int, sc toolrt.
 	if prompt == "" {
 		return errorOutcome(errors.New("prompt is required")), nil
 	}
-	modelRef := strings.TrimSpace(sc.Selection.ImageModel)
-	if modelRef == "" {
-		return imageErrorOutcome(errImageModelNotConfigured)
-	}
 	if d.Models == nil || d.Runner == nil || d.Images == nil {
 		return errorOutcome(errNoImageStore), nil
 	}
@@ -137,13 +137,20 @@ func runGenerateImage(ctx context.Context, d ImageDeps, maxCalls int, sc toolrt.
 	if err != nil {
 		return settle(ctx, err)
 	}
-	entry := modelapp.FindModel(entries, modelRef)
-	if entry == nil {
-		return imageErrorOutcome(modelChoiceError{fmt.Errorf("configured image model %q is not available; ask the user to select an image model in the session capabilities panel or agent settings", modelRef)})
+	callModel := strings.TrimSpace(a.Model)
+	runModel := strings.TrimSpace(sc.Selection.ImageModel)
+	var globalDefault string
+	if callModel == "" && runModel == "" && d.ImageSettings != nil {
+		globalDefault, err = d.ImageSettings.DefaultImageModel(ctx, sc.Owner)
+		if err != nil {
+			return settle(ctx, err)
+		}
 	}
-	if !entry.Caps.OutputsImage() {
-		return imageErrorOutcome(modelChoiceError{fmt.Errorf("configured model %q does not support image generation; ask the user to select an image-capable model in the session capabilities panel or agent settings", modelDisplayKey(entry))})
+	resolved := modelapp.ResolveImageModel(entries, callModel, runModel, globalDefault)
+	if resolved.Failure != modelapp.ImageFailureNone {
+		return imageErrorOutcome(imageModelResolutionError(resolved))
 	}
+	entry := resolved.Entry
 	params := modeldomain.ImageParams{
 		AspectRatio: strings.TrimSpace(a.AspectRatio),
 		Resolution:  strings.TrimSpace(a.Resolution),
@@ -187,7 +194,7 @@ func runGenerateImage(ctx context.Context, d ImageDeps, maxCalls int, sc toolrt.
 		if ctx.Err() != nil {
 			return settle(ctx, err)
 		}
-		return imageErrorOutcome(formatImageGenRunError(entry, err))
+		return imageErrorOutcome(formatImageGenRunError(entry, resolved.Available, err))
 	}
 	reply := replies[len(replies)-1]
 	generated, err := storeGeneratedImages(ctx, d.Images, d.Clock, sc.Owner, reply)
@@ -216,13 +223,6 @@ func callLease(sc toolrt.Scope) kernel.LeaseSource {
 	return nil
 }
 
-func modelDisplayKey(e *modelapp.ModelEntry) string {
-	if e.Key != "" {
-		return e.Key
-	}
-	return string(e.ID)
-}
-
 func formatImageParamError(err error, caps *modeldomain.ImageCapabilities) error {
 	if caps == nil {
 		return err
@@ -249,12 +249,12 @@ func formatImageParamError(err error, caps *modeldomain.ImageCapabilities) error
 	return fmt.Errorf("%w (supported: %s)", err, strings.Join(hints, "; "))
 }
 
-func formatImageGenRunError(entry *modelapp.ModelEntry, err error) error {
+func formatImageGenRunError(entry *modelapp.ModelEntry, available []modelapp.ModelEntry, err error) error {
 	var ce *modelapp.CallError
 	if errors.Is(err, modeldomain.ErrNoCandidate) || (errors.As(err, &ce) && ce.Kind == "no_model_channel") {
-		return modelChoiceError{fmt.Errorf("image model %q has no available channel; ask the user to configure a channel or pick another image model in the session capabilities panel: %w", modelDisplayKey(entry), err)}
+		return modelChoiceError{fmt.Errorf("image model %q has no available channel; ask the user to configure a channel or pick another default image model in model settings or the session capabilities panel%s: %w", modelapp.ModelDisplayKey(entry), formatAvailableImageModels(available), err)}
 	}
-	return fmt.Errorf("image generation failed (%s): %w", modelDisplayKey(entry), err)
+	return fmt.Errorf("image generation failed (%s): %w", modelapp.ModelDisplayKey(entry), err)
 }
 
 func buildImageGenPromptMessage(prompt string, refParts []schema.MessageInputPart) *schema.Message {
@@ -276,7 +276,7 @@ func buildImageGenOutcome(
 	generated []storedGeneratedImage,
 ) (toolrt.Outcome, error) {
 	meta := modelapp.ImageReplyOf(reply)
-	key := modelDisplayKey(entry)
+	key := modelapp.ModelDisplayKey(entry)
 	name := entry.Name
 	if name == "" {
 		name = key

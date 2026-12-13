@@ -132,6 +132,9 @@ type Ports struct {
 	// Catalog reads live saved-agent presets and live skills for the
 	// Reconciler; nil treats both catalogs as empty.
 	Catalog LiveCatalog
+	// ImageModels reads the owner's catalog when generate_image is active so
+	// available image models appear in ambient context; nil skips it.
+	ImageModels ImageModelCatalog
 	// CloudSpace identifies the deployment's cloud space; nil means cloud
 	// space is disabled on this deployment.
 	CloudSpace CloudSpace

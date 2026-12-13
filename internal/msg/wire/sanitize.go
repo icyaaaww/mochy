@@ -153,6 +153,9 @@ func sanitizeContextDelta(d *ContextDelta) *ContextDelta {
 	c.AgentsAdded = sanitizePresetSummaries(c.AgentsAdded)
 	c.AgentsUpdated = sanitizePresetSummaries(c.AgentsUpdated)
 	c.AgentsRemoved = sanitizeStrings(c.AgentsRemoved)
+	c.ImageModelsAdded = sanitizeImageModelSummaries(c.ImageModelsAdded)
+	c.ImageModelsUpdated = sanitizeImageModelSummaries(c.ImageModelsUpdated)
+	c.ImageModelsRemoved = sanitizeStrings(c.ImageModelsRemoved)
 	if c.CloudSpace != nil {
 		cs := sanitizeCloudSpace(*c.CloudSpace)
 		c.CloudSpace = &cs
@@ -168,6 +171,7 @@ func SanitizedEnv(e EnvState) EnvState {
 	return EnvState{
 		Skills:         sanitizeSkillSummaries(e.Skills),
 		SavedAgents:    sanitizePresetSummaries(e.SavedAgents),
+		ImageModels:    sanitizeImageModelSummaries(e.ImageModels),
 		CloudSpace:     sanitizeCloudSpace(e.CloudSpace),
 		WebMonth:       kernel.SanitizeText(e.WebMonth),
 		MemorySections: sanitizeStrings(e.MemorySections),
@@ -240,6 +244,17 @@ func sanitizePresetSummaries(in []PresetSummary) []PresetSummary {
 	out := make([]PresetSummary, len(in))
 	for i, p := range in {
 		out[i] = PresetSummary{ID: kernel.SanitizeText(p.ID), Name: kernel.SanitizeText(p.Name), Description: kernel.SanitizeText(p.Description)}
+	}
+	return out
+}
+
+func sanitizeImageModelSummaries(in []ImageModelSummary) []ImageModelSummary {
+	if in == nil {
+		return nil
+	}
+	out := make([]ImageModelSummary, len(in))
+	for i, m := range in {
+		out[i] = ImageModelSummary{ID: kernel.SanitizeText(m.ID), Name: kernel.SanitizeText(m.Name), Description: kernel.SanitizeText(m.Description)}
 	}
 	return out
 }

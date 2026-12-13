@@ -68,6 +68,14 @@ type PresetSummary struct {
 	Description string `json:"description"`
 }
 
+// ImageModelSummary is the model-visible directory entry of an available
+// image-generation model.
+type ImageModelSummary struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
 // CloudSpaceState tracks whether the user's cloud space is available and which
 // deployment space identity is mounted. LastSpaceID retains the most recent
 // non-empty SpaceID across offline periods so cross-deployment switches
@@ -96,12 +104,13 @@ type CloudSpaceState struct {
 // open a new epoch when they change, never shown. An epoch without them
 // loaded no section and holds the guide for a run that can write.
 type EnvState struct {
-	Skills         []SkillSummary  `json:"skills,omitempty"`
-	SavedAgents    []PresetSummary `json:"saved_agents,omitempty"`
-	CloudSpace     CloudSpaceState `json:"cloud_space"`
-	WebMonth       string          `json:"web_month,omitempty"`
-	MemorySections []string        `json:"memory_sections,omitempty"`
-	MemoryReadOnly bool            `json:"memory_read_only,omitempty"`
+	Skills         []SkillSummary      `json:"skills,omitempty"`
+	SavedAgents    []PresetSummary     `json:"saved_agents,omitempty"`
+	ImageModels    []ImageModelSummary `json:"image_models,omitempty"`
+	CloudSpace     CloudSpaceState     `json:"cloud_space"`
+	WebMonth       string              `json:"web_month,omitempty"`
+	MemorySections []string            `json:"memory_sections,omitempty"`
+	MemoryReadOnly bool                `json:"memory_read_only,omitempty"`
 }
 
 // ContextEpoch is the immutable prefix baseline of one compaction epoch:
@@ -130,20 +139,23 @@ type ContextEpoch struct {
 // in older history, whose Parts freeze the prose (nil when only
 // SetInstructions changed).
 type ContextDelta struct {
-	AddTools         []ToolRef        `json:"add_tools,omitempty"`
-	DisableTools     []string         `json:"disable_tools,omitempty"`
-	EnableTools      []string         `json:"enable_tools,omitempty"`
-	SetInstructions  *string          `json:"set_instructions,omitempty"`
-	InstructionsHash string           `json:"instructions_hash,omitempty"`
-	SkillsAdded      []SkillSummary   `json:"skills_added,omitempty"`
-	SkillsUpdated    []SkillSummary   `json:"skills_updated,omitempty"`
-	SkillsRemoved    []string         `json:"skills_removed,omitempty"`
-	AgentsAdded      []PresetSummary  `json:"agents_added,omitempty"`
-	AgentsUpdated    []PresetSummary  `json:"agents_updated,omitempty"`
-	AgentsRemoved    []string         `json:"agents_removed,omitempty"`
-	CloudSpace       *CloudSpaceState `json:"cloud_space,omitempty"`
-	WebMonth         string           `json:"web_month,omitempty"`
-	AddNotes         []string         `json:"add_notes,omitempty"`
+	AddTools           []ToolRef           `json:"add_tools,omitempty"`
+	DisableTools       []string            `json:"disable_tools,omitempty"`
+	EnableTools        []string            `json:"enable_tools,omitempty"`
+	SetInstructions    *string             `json:"set_instructions,omitempty"`
+	InstructionsHash   string              `json:"instructions_hash,omitempty"`
+	SkillsAdded        []SkillSummary      `json:"skills_added,omitempty"`
+	SkillsUpdated      []SkillSummary      `json:"skills_updated,omitempty"`
+	SkillsRemoved      []string            `json:"skills_removed,omitempty"`
+	AgentsAdded        []PresetSummary     `json:"agents_added,omitempty"`
+	AgentsUpdated      []PresetSummary     `json:"agents_updated,omitempty"`
+	AgentsRemoved      []string            `json:"agents_removed,omitempty"`
+	ImageModelsAdded   []ImageModelSummary `json:"image_models_added,omitempty"`
+	ImageModelsUpdated []ImageModelSummary `json:"image_models_updated,omitempty"`
+	ImageModelsRemoved []string            `json:"image_models_removed,omitempty"`
+	CloudSpace         *CloudSpaceState    `json:"cloud_space,omitempty"`
+	WebMonth           string              `json:"web_month,omitempty"`
+	AddNotes           []string            `json:"add_notes,omitempty"`
 }
 
 // ContextEpochEntry is a ContextEpoch stored as a log entry of its own: a

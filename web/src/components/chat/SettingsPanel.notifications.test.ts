@@ -14,6 +14,7 @@ vi.mock('@/shared/api/hostUiApi', () => hostApi)
 import SettingsPanel from './SettingsPanel.vue'
 import { hostUi } from '@/shared/services/hostUi'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
+import { settingsRouter } from '@/components/settings/agents/agentPages.testkit'
 
 // The browser's notification permission, as the 系统通知 switch sees it.
 const browser = {
@@ -25,10 +26,11 @@ const mountFeatures = async () => {
   const pinia = createPinia()
   setActivePinia(pinia)
   const store = usePreferenceStore()
+  const router = await settingsRouter('/chat/settings/features')
   const wrapper = mount(SettingsPanel, {
     props: { section: 'features' },
     global: {
-      plugins: [pinia],
+      plugins: [pinia, router],
       // Render enter/leave synchronously; the motion itself is CSS only.
       stubs: { transition: true },
     },
@@ -358,10 +360,11 @@ it('invalidates a pending permission request on unmount so a late grant cannot o
   setActivePinia(pinia)
   const store = usePreferenceStore()
   const mountOnSharedPinia = async () => {
+    const router = await settingsRouter('/chat/settings/features')
     const wrapper = mount(SettingsPanel, {
       props: { section: 'features' },
       global: {
-        plugins: [pinia],
+        plugins: [pinia, router],
         stubs: { transition: true },
       },
     })

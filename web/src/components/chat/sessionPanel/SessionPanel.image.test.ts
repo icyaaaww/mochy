@@ -2,24 +2,43 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
+const machineApi = vi.hoisted(() => ({
+  fetchMachines: vi.fn(),
+  fetchSessionMachine: vi.fn(),
+  putSessionMachine: vi.fn(),
+  fetchDefaultMachine: vi.fn(),
+  putDefaultMachine: vi.fn(),
+}))
 vi.mock('@/features/machines/api/machineApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/machines/api/machineApi')>()),
-  fetchMachines: vi.fn().mockResolvedValue([]),
-  fetchSessionMachine: vi.fn().mockResolvedValue({ machine_id: '' }),
-  putSessionMachine: vi.fn(),
-  fetchDefaultMachine: vi.fn().mockResolvedValue({ machine_id: '' }),
-  putDefaultMachine: vi.fn(),
+  ...machineApi,
 }))
 
 import SessionPanel from './SessionPanel.vue'
 import { summarizeUsage } from '@/features/chat/usage'
 import type { DraftConfig } from '@/features/agent/sessionTypes'
+import { usePreferenceStore } from '@/shared/stores/preferenceStore'
+import { useModelCatalogStore } from '@/features/provider'
+import { model as catalogModel } from '@/components/settings/agents/agentPages.testkit'
 import { draft as makeDraft } from './testSupport'
 
 let wrapper: VueWrapper | undefined
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  machineApi.fetchMachines.mockResolvedValue([])
+  machineApi.fetchSessionMachine.mockResolvedValue('')
+  machineApi.putSessionMachine.mockResolvedValue('')
+  machineApi.fetchDefaultMachine.mockResolvedValue({ machineId: '', hostId: '', sandbox: true })
+  machineApi.putDefaultMachine.mockResolvedValue('')
+  useModelCatalogStore().models = [
+    catalogModel('gpt-image', 'GPT Image', {
+      modalities: { in: ['text'], out: ['image'] },
+    }),
+    catalogModel('nano-banana', 'Nano Banana', {
+      modalities: { in: ['text'], out: ['image'] },
+    }),
+  ]
 })
 
 afterEach(() => {
@@ -34,19 +53,23 @@ const openToolsSection = async (w: VueWrapper) => {
   await flushPromises()
 }
 
-describe('SessionPanel image tool model selector', () => {
-  it('shows compact image model picker when image tool group is enabled and emits select-image-model', async () => {
+describe('SessionPanel capabilities and global default image model drill-in', () => {
+  it('shows info on demand, drills into level-3 global default image model, and saves through preferenceStore', async () => {
+    const prefs = usePreferenceStore()
+    const save = vi.spyOn(prefs, 'setDefaultImageModel').mockImplementation(async (id: string) => {
+      prefs.defaultImageModel = id
+    })
     let model: DraftConfig = makeDraft({ tools: ['web', 'image'] })
     wrapper = mount(SessionPanel, {
       attachTo: document.body,
       props: {
-        layout: 'drawer',
+        layout: 'tiles',
         open: true,
         conversationId: 'thread-img',
         mode: 'agent',
         tools: [
-          { id: 'web', name: '联网搜索', description: '' },
-          { id: 'image', name: '生成与查看图片', description: '' },
+          { id: 'web', name: '联网搜索', description: '搜索与读取网页' },
+          { id: 'image', name: '画图', description: '按需生成与编辑图片' },
         ],
         skills: [],
         usage: summarizeUsage([], 128_000),
@@ -55,11 +78,6 @@ describe('SessionPanel image tool model selector', () => {
         running: [],
         ended: [],
         monitors: { active: [], ended: [] },
-        imageModels: [
-          { id: 'gpt-image', name: 'GPT Image' },
-          { id: 'nano-banana', name: 'Nano Banana' },
-        ],
-        selectedImageModel: 'gpt-image',
         draft: model,
         onUpdateTools: (nextTools: string[]) => {
           model = { ...model, tools: nextTools }
@@ -75,25 +93,33 @@ describe('SessionPanel image tool model selector', () => {
 
     await openToolsSection(wrapper)
 
+    // Descriptions stay hidden until the info button is toggled.
+    expect(wrapper.find('[data-cap-desc="web"]').exists()).toBe(false)
+    await wrapper.get('[data-cap-info="web"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-cap-desc="web"]').text()).toBe('搜索与读取网页')
+
+    // Image row shows current global default and drills into level-3 picker page.
     const trigger = wrapper.get('[data-testid="session-image-model-trigger"]')
-    expect(trigger.text()).toContain('画图模型 · GPT Image')
+    expect(trigger.text()).toContain('全局默认 · 自动')
 
     await trigger.trigger('click')
     await flushPromises()
+    expect(wrapper.text()).toContain('默认画图模型')
 
-    const nanoOption = wrapper.get('[data-image-model="nano-banana"]')
-    await nanoOption.trigger('click')
-    expect(wrapper.emitted('select-image-model')).toEqual([['nano-banana']])
-
-    // Reopen picker and explicitly clear image model selection.
-    await trigger.trigger('click')
+    await wrapper.get('[data-image-model="nano-banana"]').trigger('click')
     await flushPromises()
-    const clearOption = wrapper.get('[data-image-model=""]')
-    await clearOption.trigger('click')
-    expect(wrapper.emitted('select-image-model')?.[1]).toEqual([''])
+    expect(save).toHaveBeenCalledWith('nano-banana')
+
+    // Back returns to Capabilities showing the updated global default.
+    await wrapper.get('button[aria-label="返回"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="session-image-model-trigger"]').text()).toContain(
+      '全局默认 · Nano Banana'
+    )
   })
 
-  it('hides the image model picker while the image tool group is turned off', async () => {
+  it('hides the default image model shortcut while the image tool group is turned off', async () => {
     const model: DraftConfig = makeDraft({ tools: ['web'] })
     wrapper = mount(SessionPanel, {
       attachTo: document.body,
@@ -104,7 +130,7 @@ describe('SessionPanel image tool model selector', () => {
         mode: 'agent',
         tools: [
           { id: 'web', name: '联网搜索', description: '' },
-          { id: 'image', name: '生成与查看图片', description: '' },
+          { id: 'image', name: '画图', description: '' },
         ],
         skills: [],
         usage: summarizeUsage([], 128_000),
@@ -113,8 +139,6 @@ describe('SessionPanel image tool model selector', () => {
         running: [],
         ended: [],
         monitors: { active: [], ended: [] },
-        imageModels: [{ id: 'gpt-image', name: 'GPT Image' }],
-        selectedImageModel: 'gpt-image',
         draft: model,
       },
     })
@@ -122,6 +146,51 @@ describe('SessionPanel image tool model selector', () => {
 
     await openToolsSection(wrapper)
 
-    expect(wrapper.find('[data-testid="session-image-model"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="session-image-model-trigger"]').exists()).toBe(false)
+  })
+
+  it('steps back from level-3 image model to tools on Escape and close in drawer layout', async () => {
+    const model: DraftConfig = makeDraft({ tools: ['web', 'image'] })
+    wrapper = mount(SessionPanel, {
+      attachTo: document.body,
+      props: {
+        layout: 'drawer',
+        open: true,
+        conversationId: 'thread-drawer',
+        mode: 'agent',
+        tools: [
+          { id: 'web', name: '联网搜索', description: '' },
+          { id: 'image', name: '画图', description: '' },
+        ],
+        skills: [],
+        usage: summarizeUsage([], 128_000),
+        canShare: false,
+        manageLabel: '管理 Agent',
+        running: [],
+        ended: [],
+        monitors: { active: [], ended: [] },
+        draft: model,
+      },
+    })
+    await flushPromises()
+
+    await openToolsSection(wrapper)
+    await wrapper.get('[data-testid="session-image-model-trigger"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="menu"][aria-label="默认画图模型"]').exists()).toBe(true)
+
+    // Escape steps back to tools without closing the drawer.
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(wrapper.find('[data-testid="session-image-model-trigger"]').exists()).toBe(true)
+
+    // Closing while on level-3 resets expanded back to tools for next open.
+    await wrapper.get('[data-testid="session-image-model-trigger"]').trigger('click')
+    await flushPromises()
+    await wrapper.setProps({ open: false })
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="session-image-model-trigger"]').exists()).toBe(true)
   })
 })

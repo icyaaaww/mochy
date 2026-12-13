@@ -26,6 +26,7 @@ type options struct {
 	defaults  *Defaults
 	system    *SystemChannels
 	refresher BundleRefresher
+	catalog   *Catalog
 	site      string
 	clock     kernel.Clock
 	policy    domain.RetryPolicy
@@ -69,6 +70,10 @@ func WithBundleRefresher(r BundleRefresher) Option {
 // merges them into each model they list, and the channel order places
 // them; without it there are none.
 func WithSystem(s *SystemChannels) Option { return func(o *options) { o.system = s } }
+
+// WithCatalog gives Settings read access to the owner's model catalog so
+// UpdateOwnerSettings validates and canonicalizes default_image_model.
+func WithCatalog(c *Catalog) Option { return func(o *options) { o.catalog = c } }
 
 // Machines is machine's service (MP-44): a machine the owner does not own
 // is its ErrNotOwner, an unknown one its ErrNotFound.

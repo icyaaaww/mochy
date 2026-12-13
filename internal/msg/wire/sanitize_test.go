@@ -90,6 +90,7 @@ func TestSanitizedEnvKeepsEveryField(t *testing.T) {
 	e := EnvState{
 		Skills:         []SkillSummary{{Name: "s", Description: "d"}},
 		SavedAgents:    []PresetSummary{{ID: "a", Name: "n", Description: "d"}},
+		ImageModels:    []ImageModelSummary{{ID: "im", Name: "Img", Description: "d"}},
 		CloudSpace:     CloudSpaceState{Available: true, SpaceID: "sp", LastSpaceID: "sp", HostScope: "h", ReadCloudOff: true},
 		WebMonth:       "May 2026",
 		MemorySections: []string{"home", "work"},

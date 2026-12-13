@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/domain"
@@ -33,12 +36,25 @@ type SettingsRepo interface {
 		plan func(existing []*domain.CatalogModel) (keep, drop []*domain.CatalogModel, err error)) error
 	ResetChannels(ctx context.Context, owner kernel.OwnerID, chans []*domain.Channel, placed []domain.ChannelID,
 		binds []ChannelModelBinding) error
-	ManualSwitch(ctx context.Context, owner kernel.OwnerID) (bool, error)
-	SetManualSwitch(ctx context.Context, owner kernel.OwnerID, on bool) error
 	SetManualSwitchIn(tx store.Tx, owner kernel.OwnerID, on bool) error
+	OwnerSettings(ctx context.Context, owner kernel.OwnerID) (OwnerSettings, error)
+	UpdateOwnerSettings(ctx context.Context, owner kernel.OwnerID, patch OwnerSettingsPatch) (OwnerSettings, error)
 	RoutingPolicy(ctx context.Context, owner kernel.OwnerID) (domain.RoutingOverrides, error)
 	UpdateRoutingPolicy(ctx context.Context, owner kernel.OwnerID,
 		update func(cur domain.RoutingOverrides) (domain.RoutingOverrides, error)) (domain.RoutingOverrides, error)
+}
+
+// OwnerSettings holds the owner-wide preference fields served by
+// /model/settings.
+type OwnerSettings struct {
+	ManualChannelSwitch bool
+	DefaultImageModel   string
+}
+
+// OwnerSettingsPatch updates any non-nil field of OwnerSettings atomically.
+type OwnerSettingsPatch struct {
+	ManualChannelSwitch *bool
+	DefaultImageModel   *string
 }
 
 // ChannelModelBinding binds the catalog model with client key Model to a
@@ -181,20 +197,67 @@ func (s *Settings) ResetChannels(ctx context.Context, owner kernel.OwnerID) erro
 	return s.repo.ResetChannels(ctx, owner, seed.Channels, seed.Placed, binds)
 }
 
-// ManualSwitch is the owner's manual_channel_switch preference; it is
-// inert until MP-27 reads it.
+// ManualSwitch is the owner's manual_channel_switch preference.
 func (s *Settings) ManualSwitch(ctx context.Context, owner kernel.OwnerID) (bool, error) {
-	return s.repo.ManualSwitch(ctx, owner)
+	st, err := s.repo.OwnerSettings(ctx, owner)
+	if err != nil {
+		return false, err
+	}
+	return st.ManualChannelSwitch, nil
 }
 
 func (s *Settings) SetManualSwitch(ctx context.Context, owner kernel.OwnerID, on bool) error {
-	return s.repo.SetManualSwitch(ctx, owner, on)
+	_, err := s.repo.UpdateOwnerSettings(ctx, owner, OwnerSettingsPatch{ManualChannelSwitch: &on})
+	return err
 }
 
 // SetManualSwitchIn is SetManualSwitch inside the caller's tx, so the
 // switch commits with the caller's other writes.
 func (s *Settings) SetManualSwitchIn(tx store.Tx, owner kernel.OwnerID, on bool) error {
 	return s.repo.SetManualSwitchIn(tx, owner, on)
+}
+
+// OwnerSettings returns the owner's model preference fields.
+func (s *Settings) OwnerSettings(ctx context.Context, owner kernel.OwnerID) (OwnerSettings, error) {
+	return s.repo.OwnerSettings(ctx, owner)
+}
+
+// DefaultImageModel returns the owner's configured global default image model
+// key (empty when unset).
+func (s *Settings) DefaultImageModel(ctx context.Context, owner kernel.OwnerID) (string, error) {
+	st, err := s.repo.OwnerSettings(ctx, owner)
+	if err != nil {
+		return "", err
+	}
+	return st.DefaultImageModel, nil
+}
+
+// UpdateOwnerSettings validates and applies a non-empty partial patch to the
+// owner's model preference fields atomically, canonicalizing default_image_model
+// against the owner's catalog and publishing a pref hint when any value changes.
+func (s *Settings) UpdateOwnerSettings(ctx context.Context, owner kernel.OwnerID, patch OwnerSettingsPatch) (OwnerSettings, error) {
+	if patch.ManualChannelSwitch == nil && patch.DefaultImageModel == nil {
+		return OwnerSettings{}, fmt.Errorf("%w: manual_channel_switch or default_image_model is required", ErrInvalid)
+	}
+	if patch.DefaultImageModel != nil {
+		trimmed := strings.TrimSpace(*patch.DefaultImageModel)
+		canonical := ""
+		if trimmed != "" {
+			if s.opts.catalog == nil {
+				return OwnerSettings{}, errors.New("model: catalog not configured on settings service")
+			}
+			entries, err := s.opts.catalog.List(ctx, owner)
+			if err != nil {
+				return OwnerSettings{}, err
+			}
+			canonical, err = validateDefaultImageModel(entries, trimmed)
+			if err != nil {
+				return OwnerSettings{}, err
+			}
+		}
+		patch.DefaultImageModel = &canonical
+	}
+	return s.repo.UpdateOwnerSettings(ctx, owner, patch)
 }
 
 // RoutingPolicy returns the owner's effective default routing policy.

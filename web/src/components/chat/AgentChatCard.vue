@@ -400,8 +400,6 @@ const {
   tools,
   skills,
   currentImageParams,
-  effectiveImageModel,
-  setImageModel,
   setField,
   switchMode,
   select,
@@ -883,8 +881,6 @@ function manageFromPanel() {
       :mode="mode"
       :tools="tools"
       :skills="skills"
-      :image-models="composerImage.imageModels.value"
-      :selected-image-model="effectiveImageModel"
       :manage-label="entry.short"
       @close="panelOpen = false"
       @share="shareFromPanel"
@@ -896,7 +892,6 @@ function manageFromPanel() {
       @open="openFromPanel"
       @update-tools="setField('tools', $event)"
       @update-skills="setField('skills', $event)"
-      @select-image-model="setImageModel"
     />
   </div>
   <component

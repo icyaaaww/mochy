@@ -183,6 +183,15 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 			return domain.CompiledPlan{}, err
 		}
 	}
+	var imageModels []wire.ImageModelSummary
+	var imageModelsLoaded bool
+	if hasToolSnapshot(desiredSnaps, toolsdomain.ToolGenerateImage) {
+		var err error
+		imageModels, imageModelsLoaded, err = a.liveImageModels(ctx)
+		if err != nil {
+			return domain.CompiledPlan{}, err
+		}
+	}
 	var cloudSpace wire.CloudSpaceState
 	if domain.HasActiveCloudSurface(desiredSnaps) {
 		var err error
@@ -205,6 +214,9 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 	if len(unresolvedSkills) > 0 {
 		skills = mergeUnresolvedSkills(skills, folded.Skills, unresolvedSkills)
 	}
+	if !imageModelsLoaded && hasToolSnapshot(desiredSnaps, toolsdomain.ToolGenerateImage) {
+		imageModels = folded.ImageModels
+	}
 	sections, readOnly := domain.LiveMemory(a.spec.Config.Mode, folded, a.spec.Config.MemorySections,
 		!hasToolSnapshot(desiredSnaps, toolsdomain.ToolWrite) && !hasToolSnapshot(desiredSnaps, toolsdomain.ToolEdit))
 	recIn := domain.ReconcileInput{
@@ -216,6 +228,7 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 		Env: wire.EnvState{
 			Skills:         skills,
 			SavedAgents:    presets,
+			ImageModels:    imageModels,
 			CloudSpace:     cloudSpace,
 			WebMonth:       webMonth,
 			MemorySections: sections,

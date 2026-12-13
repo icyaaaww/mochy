@@ -10,6 +10,7 @@ import (
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/inject"
 	"github.com/mochyai/mochy/internal/kernel"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/runevent"
@@ -100,6 +101,44 @@ func (a *attempt) liveSkills(ctx context.Context) (skills []wire.SkillSummary, u
 		return list, missing, nil
 	}
 	return list, nil, nil
+}
+
+// liveImageModels lists currently available image-generation models for the
+// run's owner. On transient catalog errors (ctx still live), loaded is false
+// so the caller retains folded summaries rather than emitting spurious removals.
+func (a *attempt) liveImageModels(ctx context.Context) (models []wire.ImageModelSummary, loaded bool, err error) {
+	if ctx.Err() != nil {
+		return nil, false, context.Cause(ctx)
+	}
+	if a.d.p.ImageModels == nil {
+		return nil, true, nil
+	}
+	entries, listErr := a.d.p.ImageModels.List(ctx, a.spec.Owner)
+	if ctx.Err() != nil {
+		return nil, false, context.Cause(ctx)
+	}
+	if listErr != nil {
+		a.d.log.WarnContext(ctx, "list image models failed; keeping folded summaries", "run", a.spec.Run, "err", listErr)
+		return nil, false, nil
+	}
+	avail := modelapp.AvailableImageModels(entries)
+	if len(avail) == 0 {
+		return nil, true, nil
+	}
+	out := make([]wire.ImageModelSummary, 0, len(avail))
+	for i := range avail {
+		id := modelapp.ModelDisplayKey(&avail[i])
+		name := avail[i].Name
+		if name == "" {
+			name = id
+		}
+		out = append(out, wire.ImageModelSummary{
+			ID:          id,
+			Name:        name,
+			Description: avail[i].Description,
+		})
+	}
+	return out, true, nil
 }
 
 // loadCompactedSkills batch-loads the live rendered content of skills invoked

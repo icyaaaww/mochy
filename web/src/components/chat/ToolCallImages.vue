@@ -43,7 +43,13 @@ function openPreview(index: number) {
 </script>
 
 <template>
-  <div class="flex flex-wrap gap-2 px-0.5 pb-1 pt-2">
+  <div
+    :class="
+      items.length
+        ? 'flex flex-wrap items-center gap-2 px-0.5 pb-1 pt-2'
+        : 'flex flex-wrap items-center px-0.5 pt-1.5 pb-0.5'
+    "
+  >
     <button
       v-for="(item, index) in items"
       :key="item.ref || index"
@@ -75,9 +81,9 @@ function openPreview(index: number) {
     <span
       v-if="repeated"
       data-testid="tool-image-repeated"
-      class="inline-flex items-center gap-1 self-start rounded-md bg-fill-1 px-2 py-1 text-meta text-ink-3"
+      class="inline-flex items-center gap-1.5 text-xs text-ink-3"
     >
-      <Image :size="12" aria-hidden="true" />
+      <Image :size="13" class="shrink-0 opacity-75" aria-hidden="true" />
       <span>图片已在上方显示</span>
     </span>
   </div>

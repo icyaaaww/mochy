@@ -116,6 +116,12 @@ type ImageModelRunner interface {
 	RunInternal(ctx context.Context, messages []*schema.Message, r modelapp.InternalRun) ([]*schema.Message, error)
 }
 
+// ImageModelSettings reads the owner's global default image model key.
+// model/app.Settings satisfies it.
+type ImageModelSettings interface {
+	DefaultImageModel(ctx context.Context, owner kernel.OwnerID) (string, error)
+}
+
 // Compile-time checks that the base functions and ports keep the signatures
 // their consumers and providers use.
 var (
@@ -124,6 +130,7 @@ var (
 	_ CloudSpace         = (*filesapp.Space)(nil)
 	_ ConversationImages = (*convapp.Service)(nil)
 	_ ImageModelRunner   = (*modelapp.Router)(nil)
+	_ ImageModelSettings = (*modelapp.Settings)(nil)
 	_ ModelCatalog       = (*modelapp.Catalog)(nil)
 	_ toolrt.Exec        = (&Catalog{}).Execute
 	_ toolrt.AwaitFunc   = (&Catalog{}).AwaitCall

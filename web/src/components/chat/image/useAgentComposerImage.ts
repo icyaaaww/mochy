@@ -28,7 +28,6 @@ export function useAgentComposerImage<
     requireText: pureImage.value,
     maxImages: maxImages.value,
   }))
-  const imageModels = computed(() => options.models.value.filter((m) => outputsImage(m)))
 
   const placeholder = computed(() => {
     if (!pureImage.value) return undefined
@@ -44,7 +43,6 @@ export function useAgentComposerImage<
     showThinking,
     maxImages,
     limits,
-    imageModels,
     placeholder,
   }
 }

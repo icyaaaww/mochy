@@ -811,7 +811,7 @@ describe('Remembered selection & poisoned storage self-healing', () => {
     expect(migrated.copies).toBeUndefined()
     expect(migrated.temporary?.instruction).toBeUndefined()
     expect(migrated.lastAgentModelId).toBe('model-a')
-    expect(migrated.imageModelId).toBe('img-1')
+    expect(migrated.imageModelId).toBeUndefined()
     expect(migrated.imageParamsByModel).toEqual({ 'img-1': { aspect_ratio: '16:9' } })
 
     // Selecting temporary Agent with model-b keeps normalized thinking ('on' -> 'high') & tools,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, reactive, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { AlertCircle, Image, Quote, RefreshCw } from '@/shared/icons'
 import {
   aspectRatioValue,
@@ -55,9 +55,22 @@ const turn = injectMessageTurn()
 const detachFromBottom = inject(detachFromBottomKey, () => {})
 
 const failedSrcs = reactive(new Set<string>())
+const loadedSrcs = reactive(new Set<string>())
 const refreshing = ref(false)
 // Natural sizes, known once each image loads: only they tell an extreme ratio apart.
 const naturalSizes = reactive(new Map<string, { width: number; height: number }>())
+// Keep height following active only while history images are still decoding/settling
+// so the 48px placeholder smoothly springs open without turning layout following on forever.
+const settlingLoad = ref(false)
+let settleFrameA = 0
+let settleFrameB = 0
+const cancelSettle = () => {
+  if (settleFrameA) cancelAnimationFrame(settleFrameA)
+  if (settleFrameB) cancelAnimationFrame(settleFrameB)
+  settleFrameA = 0
+  settleFrameB = 0
+}
+onBeforeUnmount(cancelSettle)
 
 watch(
   () => props.items.map((item) => item.src),
@@ -65,6 +78,9 @@ watch(
     const active = new Set(srcs)
     for (const key of failedSrcs) {
       if (!active.has(key)) failedSrcs.delete(key)
+    }
+    for (const key of loadedSrcs) {
+      if (!active.has(key)) loadedSrcs.delete(key)
     }
   }
 )
@@ -177,6 +193,31 @@ const { moving } = useImageFoldMotion({
 // follows. Clipped below, none paints past the conversation's end, under the composer.
 // The fold moves the root's height itself.
 const live = () => props.isStreaming || arrived.size > 0
+const hasPendingLoad = computed(() =>
+  shownItems.value.some(
+    (it) => it.src && !decoded.has(it.src) && !loadedSrcs.has(it.src) && !failedSrcs.has(it.src)
+  )
+)
+watch(
+  hasPendingLoad,
+  (pending) => {
+    cancelSettle()
+    if (pending) {
+      settlingLoad.value = true
+      return
+    }
+    if (!settlingLoad.value) return
+    // Stay active across the paint frames where ResizeObserver catches the decoded height.
+    settleFrameA = requestAnimationFrame(() => {
+      settleFrameA = 0
+      settleFrameB = requestAnimationFrame(() => {
+        settleFrameB = 0
+        settlingLoad.value = false
+      })
+    })
+  },
+  { immediate: true }
+)
 // Created shut while the reply streams: ChatCard measures a row as it mounts, before any
 // ref or hook here runs, and a new row must not count the pictures' full height.
 const createdShut =
@@ -189,7 +230,7 @@ const vShut = {
 const follower = useFollowHeight(
   shell,
   () => list.value,
-  () => live() && !folded.value && !moving.value,
+  () => (live() || settlingLoad.value) && !folded.value && !moving.value,
   {
     // A row opening on its own opens them with it. A shell morphing from the waiting dots
     // heads for what it holds without them, and a row that opened whole is carried up
@@ -258,13 +299,15 @@ function cutStyle(src: string) {
 }
 
 function imageClass(src: string) {
+  const loading = src && !decoded.has(src) && !loadedSrcs.has(src) ? 'is-loading' : ''
   const shape = shapeOf(src)
-  if (shape) return ['is-cut', `is-${shape}`]
-  return decoded.has(src) && naturalSizes.has(src) ? 'is-sized' : ''
+  if (shape) return ['is-cut', `is-${shape}`, loading]
+  return [decoded.has(src) && naturalSizes.has(src) ? 'is-sized' : '', loading]
 }
 
 function onImageLoad(src: string, event: Event) {
   const img = event.target as HTMLImageElement
+  if (src) loadedSrcs.add(src)
   if (src && img.naturalWidth > 0 && img.naturalHeight > 0) {
     naturalSizes.set(src, { width: img.naturalWidth, height: img.naturalHeight })
   }
@@ -550,6 +593,15 @@ function openLightbox(index: number) {
   max-width: 100%;
   max-height: var(--chat-image-box);
   object-fit: contain;
+  transition: opacity 200ms ease-out;
+}
+.chat-image-img.is-loading {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-image-img {
+    transition: none;
+  }
 }
 /* A live picture before its element has its bytes: the size the rule above gives it once
    loaded, from the size its decode found. */

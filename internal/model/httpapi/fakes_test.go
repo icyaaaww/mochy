@@ -292,10 +292,14 @@ func (r *memRoutes) Load(_ context.Context, owner kernel.OwnerID, model domain.M
 type memSettings struct {
 	recorder
 	policies map[kernel.OwnerID]domain.RoutingOverrides
+	owner    map[kernel.OwnerID]app.OwnerSettings
 }
 
 func newMemSettings() *memSettings {
-	return &memSettings{policies: map[kernel.OwnerID]domain.RoutingOverrides{}}
+	return &memSettings{
+		policies: map[kernel.OwnerID]domain.RoutingOverrides{},
+		owner:    map[kernel.OwnerID]app.OwnerSettings{},
+	}
 }
 
 func (m *memSettings) ChannelByKey(context.Context, domain.Scope, string) (*domain.Channel, error) {
@@ -319,9 +323,27 @@ func (m *memSettings) ResetChannels(context.Context, kernel.OwnerID, []*domain.C
 	[]app.ChannelModelBinding) error {
 	return nil
 }
-func (m *memSettings) ManualSwitch(context.Context, kernel.OwnerID) (bool, error)  { return false, nil }
-func (m *memSettings) SetManualSwitch(context.Context, kernel.OwnerID, bool) error { return nil }
-func (m *memSettings) SetManualSwitchIn(store.Tx, kernel.OwnerID, bool) error      { return nil }
+func (m *memSettings) SetManualSwitchIn(store.Tx, kernel.OwnerID, bool) error { return nil }
+
+func (m *memSettings) OwnerSettings(_ context.Context, owner kernel.OwnerID) (app.OwnerSettings, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.owner[owner], nil
+}
+
+func (m *memSettings) UpdateOwnerSettings(_ context.Context, owner kernel.OwnerID, patch app.OwnerSettingsPatch) (app.OwnerSettings, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur := m.owner[owner]
+	if patch.ManualChannelSwitch != nil {
+		cur.ManualChannelSwitch = *patch.ManualChannelSwitch
+	}
+	if patch.DefaultImageModel != nil {
+		cur.DefaultImageModel = *patch.DefaultImageModel
+	}
+	m.owner[owner] = cur
+	return cur, nil
+}
 
 func (m *memSettings) RoutingPolicy(_ context.Context, owner kernel.OwnerID) (domain.RoutingOverrides, error) {
 	if err := m.saw(call{method: "RoutingPolicy", owner: owner}); err != nil {

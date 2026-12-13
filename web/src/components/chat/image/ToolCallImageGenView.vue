@@ -11,7 +11,7 @@ const paramSummary = computed(() => formatImageParamsSummary(props.view.params))
 </script>
 
 <template>
-  <div class="tool-image-gen-details space-y-2 text-xs text-ink-soft">
+  <div class="tool-image-gen-details space-y-2 pt-2 text-xs text-ink-soft">
     <div v-if="view.prompt">
       <div class="text-meta text-ink-3">提示词</div>
       <p class="mt-0.5 whitespace-pre-wrap break-words leading-relaxed text-ink">

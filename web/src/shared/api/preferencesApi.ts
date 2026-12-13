@@ -13,6 +13,8 @@ export interface UserPreferences {
   experience_improvement_enabled: boolean
   // Off: once a channel's retries are spent the run moves on by itself.
   manual_channel_switch: boolean
+  // Owner-wide fallback image model key for generate_image; '' auto-selects.
+  default_image_model: string
 }
 
 export type PreferenceTopic = 'memory' | 'capture' | 'model' | '*'
@@ -82,17 +84,38 @@ export const updateExperienceConsent = async (enabled: boolean): Promise<boolean
   return requireBoolean(response.data?.enabled, 'enabled')
 }
 
-export const getModelSettings = async (): Promise<boolean> => {
-  const response = await chatApiClient.get<{ manual_channel_switch?: unknown }>(MODEL_SETTINGS_PATH)
-  return requireBoolean(response.data?.manual_channel_switch, 'manual_channel_switch')
+type ModelPreferences = Pick<UserPreferences, 'manual_channel_switch' | 'default_image_model'>
+interface ModelSettingsBody {
+  manual_channel_switch?: unknown
+  default_image_model?: unknown
+}
+const modelPreferences = (data: ModelSettingsBody | undefined): Partial<ModelPreferences> => {
+  const prefs: Partial<ModelPreferences> = {
+    manual_channel_switch: requireBoolean(data?.manual_channel_switch, 'manual_channel_switch'),
+  }
+  if (typeof data?.default_image_model === 'string') {
+    prefs.default_image_model = data.default_image_model
+  }
+  return prefs
 }
 
-export const updateModelSettings = async (manualChannelSwitch: boolean): Promise<boolean> => {
-  const response = await chatApiClient.put<{ manual_channel_switch?: unknown }>(
-    MODEL_SETTINGS_PATH,
-    { manual_channel_switch: manualChannelSwitch }
-  )
-  return requireBoolean(response.data?.manual_channel_switch, 'manual_channel_switch')
+export const getModelSettings = async (): Promise<Partial<ModelPreferences>> => {
+  const response = await chatApiClient.get<ModelSettingsBody>(MODEL_SETTINGS_PATH)
+  return modelPreferences(response.data)
+}
+
+export const updateModelSettings = async (
+  patch: Partial<ModelPreferences>
+): Promise<Partial<ModelPreferences>> => {
+  const body: { manual_channel_switch?: boolean; default_image_model?: string } = {}
+  if (patch.manual_channel_switch !== undefined) {
+    body.manual_channel_switch = patch.manual_channel_switch
+  }
+  if (patch.default_image_model !== undefined) {
+    body.default_image_model = patch.default_image_model
+  }
+  const response = await chatApiClient.put<ModelSettingsBody>(MODEL_SETTINGS_PATH, body)
+  return modelPreferences(response.data)
 }
 
 // Reads either one domain endpoint or all three in parallel via Promise.allSettled.
@@ -108,7 +131,7 @@ export const getPreferences = async (
     return { experience_improvement_enabled: await getExperienceConsent() }
   }
   if (topic === 'model') {
-    return { manual_channel_switch: await getModelSettings() }
+    return getModelSettings()
   }
   const [memory, capture, model] = await Promise.allSettled([
     getMemorySettings(),
@@ -118,7 +141,7 @@ export const getPreferences = async (
   const confirmed: Partial<UserPreferences> = {}
   if (memory.status === 'fulfilled') Object.assign(confirmed, memory.value)
   if (capture.status === 'fulfilled') confirmed.experience_improvement_enabled = capture.value
-  if (model.status === 'fulfilled') confirmed.manual_channel_switch = model.value
+  if (model.status === 'fulfilled') Object.assign(confirmed, model.value)
   if (Object.keys(confirmed).length === 0) {
     const firstRejection = [memory, capture, model].find((r) => r.status === 'rejected')
     throw firstRejection?.status === 'rejected'
@@ -142,9 +165,9 @@ export const updatePreferences = async (
       updateExperienceConsent(enabled).then((v) => ({ experience_improvement_enabled: v }))
     )
   }
-  if (prefs.manual_channel_switch !== undefined) {
-    const enabled = prefs.manual_channel_switch
-    writes.push(updateModelSettings(enabled).then((v) => ({ manual_channel_switch: v })))
+  if (prefs.manual_channel_switch !== undefined || prefs.default_image_model !== undefined) {
+    const { manual_channel_switch, default_image_model } = prefs
+    writes.push(updateModelSettings({ manual_channel_switch, default_image_model }))
   }
   if (writes.length === 0) {
     throw new Error('No preference field set')

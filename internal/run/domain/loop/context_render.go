@@ -134,6 +134,9 @@ func renderEpochText(ep wire.ContextEpoch, recovered []PlannedRecoveredSkill, om
 	if s := renderAgentsCatalog(ep.Env.SavedAgents); s != "" {
 		sections = append(sections, s)
 	}
+	if s := renderImageModelsCatalog(ep.Env.ImageModels); s != "" {
+		sections = append(sections, s)
+	}
 	if s := renderEpochCloudSpace(ep.Env.CloudSpace, prevCS, readActive, cloudActive); s != "" {
 		sections = append(sections, s)
 	}
@@ -187,6 +190,9 @@ func renderDeltaText(d wire.ContextDelta, prevCS wire.CloudSpaceState, readActiv
 		sections = append(sections, s)
 	}
 	if s := renderAgentsDelta(d.AgentsAdded, d.AgentsUpdated, d.AgentsRemoved); s != "" {
+		sections = append(sections, s)
+	}
+	if s := renderImageModelsDelta(d.ImageModelsAdded, d.ImageModelsUpdated, d.ImageModelsRemoved); s != "" {
 		sections = append(sections, s)
 	}
 	if d.CloudSpace != nil {
@@ -319,6 +325,52 @@ func renderAgentsDelta(added, updated []wire.PresetSummary, removed []string) st
 	}
 	if len(removed) > 0 {
 		parts = append(parts, fmt.Sprintf("Saved agents removed: %s.", strings.Join(removed, ", ")))
+	}
+	return strings.Join(parts, "\n")
+}
+
+func formatImageModelLine(m wire.ImageModelSummary) string {
+	if m.Description == "" {
+		return fmt.Sprintf("\n- %s: %s", m.ID, m.Name)
+	}
+	return fmt.Sprintf("\n- %s: %s: %s", m.ID, m.Name, m.Description)
+}
+
+func renderImageModelsCatalog(models []wire.ImageModelSummary) string {
+	if len(models) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Available image models (pass id as model to generate_image; omit model to use the default):")
+	for _, m := range models {
+		b.WriteString(formatImageModelLine(m))
+	}
+	return b.String()
+}
+
+func renderImageModelsDelta(added, updated []wire.ImageModelSummary, removed []string) string {
+	if len(added) == 0 && len(updated) == 0 && len(removed) == 0 {
+		return ""
+	}
+	var parts []string
+	if len(added) > 0 {
+		var b strings.Builder
+		b.WriteString("Image models added (pass id as model to generate_image):")
+		for _, m := range added {
+			b.WriteString(formatImageModelLine(m))
+		}
+		parts = append(parts, b.String())
+	}
+	if len(updated) > 0 {
+		var b strings.Builder
+		b.WriteString("Image models updated (pass id as model to generate_image):")
+		for _, m := range updated {
+			b.WriteString(formatImageModelLine(m))
+		}
+		parts = append(parts, b.String())
+	}
+	if len(removed) > 0 {
+		parts = append(parts, fmt.Sprintf("Image models removed (no longer available): %s.", strings.Join(removed, ", ")))
 	}
 	return strings.Join(parts, "\n")
 }

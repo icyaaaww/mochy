@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -19,19 +18,24 @@ func (h settingsRoutes) register(mux *http.ServeMux) {
 }
 
 type modelSettingsJSON struct {
-	ManualChannelSwitch bool `json:"manual_channel_switch"`
+	ManualChannelSwitch bool   `json:"manual_channel_switch"`
+	DefaultImageModel   string `json:"default_image_model"`
 }
 
 type modelSettingsPatchJSON struct {
-	ManualChannelSwitch *bool `json:"manual_channel_switch"`
+	ManualChannelSwitch *bool   `json:"manual_channel_switch"`
+	DefaultImageModel   *string `json:"default_image_model"`
 }
 
 func (h settingsRoutes) get(r *http.Request, c caller) (int, any, error) {
-	on, err := h.settings.ManualSwitch(r.Context(), c.owner)
+	st, err := h.settings.OwnerSettings(r.Context(), c.owner)
 	if err != nil {
 		return 0, nil, err
 	}
-	return http.StatusOK, modelSettingsJSON{ManualChannelSwitch: on}, nil
+	return http.StatusOK, modelSettingsJSON{
+		ManualChannelSwitch: st.ManualChannelSwitch,
+		DefaultImageModel:   st.DefaultImageModel,
+	}, nil
 }
 
 func (h settingsRoutes) put(r *http.Request, c caller) (int, any, error) {
@@ -39,11 +43,15 @@ func (h settingsRoutes) put(r *http.Request, c caller) (int, any, error) {
 	if err := decodeLimit(r, &in, maxSettingsBody); err != nil {
 		return 0, nil, err
 	}
-	if in.ManualChannelSwitch == nil {
-		return 0, nil, fmt.Errorf("%w: manual_channel_switch is required", errBadRequest)
-	}
-	if err := h.settings.SetManualSwitch(r.Context(), c.owner, *in.ManualChannelSwitch); err != nil {
+	st, err := h.settings.UpdateOwnerSettings(r.Context(), c.owner, app.OwnerSettingsPatch{
+		ManualChannelSwitch: in.ManualChannelSwitch,
+		DefaultImageModel:   in.DefaultImageModel,
+	})
+	if err != nil {
 		return 0, nil, err
 	}
-	return http.StatusOK, modelSettingsJSON{ManualChannelSwitch: *in.ManualChannelSwitch}, nil
+	return http.StatusOK, modelSettingsJSON{
+		ManualChannelSwitch: st.ManualChannelSwitch,
+		DefaultImageModel:   st.DefaultImageModel,
+	}, nil
 }

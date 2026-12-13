@@ -336,7 +336,7 @@ func TestGenerateImageSchemaTraitsAndHappyPath(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify traits and that no "model" parameter is exposed in the schema.
+	// Verify traits and that optional "model" parameter is exposed in the schema.
 	snaps, traits := cat.Select("alice", tool.Selection{Mode: "agent", Groups: []string{app.GroupImage}})
 	tr := traits[app.ToolGenerateImage]
 	if tr.Group != app.GroupImage || tr.Needs != (tool.Needs{}) || tr.Idempotent != tool.No || tr.Yieldable != tool.No || !tr.NoSpill {
@@ -344,12 +344,16 @@ func TestGenerateImageSchemaTraitsAndHappyPath(t *testing.T) {
 	}
 	var schemaDoc struct {
 		Properties map[string]any `json:"properties"`
+		Required   []string       `json:"required"`
 	}
 	if err := json.Unmarshal(snaps[0].ParamsJSON, &schemaDoc); err != nil {
 		t.Fatal(err)
 	}
-	if _, hasModel := schemaDoc.Properties["model"]; hasModel {
-		t.Fatalf("generate_image schema must not expose model parameter: %s", snaps[0].ParamsJSON)
+	if _, hasModel := schemaDoc.Properties["model"]; !hasModel {
+		t.Fatalf("generate_image schema must expose optional model parameter: %s", snaps[0].ParamsJSON)
+	}
+	if slices.Contains(schemaDoc.Required, "model") {
+		t.Fatalf("generate_image model parameter must be optional: %s", snaps[0].ParamsJSON)
 	}
 
 	lease := kernel.LeaseRef{Key: "writer:b1", Gen: 7}
@@ -485,9 +489,9 @@ func TestGenerateImageValidationAuthStatAndCallCap(t *testing.T) {
 		return o
 	}
 
-	// Missing configured image model instructs user to pick one.
+	// Missing available image model instructs user to enable one in model settings.
 	o := exec(tool.Selection{Mode: "agent", Groups: []string{app.GroupImage}}, 0, `{"prompt":"cat"}`)
-	if !o.IsError || !strings.Contains(o.Result.Parts[0].Text, "session capabilities") {
+	if !o.IsError || !strings.Contains(o.Result.Parts[0].Text, "model settings") {
 		t.Fatalf("missing model = %+v", o)
 	}
 
@@ -811,5 +815,122 @@ func TestGenerateImageReferenceBoundedByFitSourceLimit(t *testing.T) {
 	}
 	if blobs.openCount["u/alice/images/huge"] != 0 || runner.count() != 1 {
 		t.Fatalf("open=%d runner=%d, want 0 and 1", blobs.openCount["u/alice/images/huge"], runner.count())
+	}
+}
+
+type fakeImageModelSettings struct {
+	mu    sync.Mutex
+	model string
+	err   error
+	calls int
+}
+
+func (f *fakeImageModelSettings) DefaultImageModel(_ context.Context, _ kernel.OwnerID) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	return f.model, f.err
+}
+
+func TestGenerateImageModelSelectionAndFallback(t *testing.T) {
+	entries := testImageModels()
+	entries[0].Available = true // img-gen-pro
+	entries[1].Available = true // img-t2i-only
+
+	outPNG := makePNGBytes(t, 16, 16)
+	b64 := base64.StdEncoding.EncodeToString(outPNG)
+	var calledModels []modeldomain.ModelID
+	runner := &fakeImageRunner{
+		fn: func(_ context.Context, _ []*schema.Message, r modelapp.InternalRun) ([]*schema.Message, error) {
+			calledModels = append(calledModels, r.Spec.Model)
+			return []*schema.Message{{
+				Role: schema.Assistant,
+				AssistantGenMultiContent: []schema.MessageOutputPart{{
+					Type:  schema.ChatMessagePartTypeImageURL,
+					Image: &schema.MessageOutputImage{MessagePartCommon: schema.MessagePartCommon{Base64Data: &b64, MIMEType: "image/png"}},
+				}},
+			}}, nil
+		},
+	}
+	settings := &fakeImageModelSettings{model: "img-t2i-only"}
+	cat, err := app.RegisterTools(context.Background(), app.Deps{}, app.ImageTools(app.ImageDeps{
+		Images:        newFakeImageBlobs(),
+		Conversation:  &fakeConvImages{},
+		Models:        fakeImageCatalog{entries: entries},
+		ImageSettings: settings,
+		Runner:        runner,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	exec := func(runModel, args string) toolrt.Outcome {
+		t.Helper()
+		o, err := cat.Execute(context.Background(), toolrt.Invocation{
+			Scope: toolrt.Scope{Owner: "alice", Branch: "b1", Run: "r1",
+				Selection: tool.Selection{Mode: "agent", Groups: []string{app.GroupImage}, ImageModel: runModel}},
+			Name: app.ToolGenerateImage,
+			Args: args,
+		})
+		if err != nil {
+			t.Fatalf("Execute(%q, %s): %v", runModel, args, err)
+		}
+		return o
+	}
+
+	// 1. Explicit call model overrides run model and global default without reading global settings.
+	o := exec("img-gen-pro", `{"prompt":"cat","model":"Text-to-Image Only"}`)
+	if o.IsError || calledModels[len(calledModels)-1] != "mdl-img-t2i" {
+		t.Fatalf("call override failed: outcome=%+v called=%v", o, calledModels)
+	}
+	if settings.calls != 0 {
+		t.Fatalf("settings.calls = %d, want 0 when call model is set", settings.calls)
+	}
+
+	// 2. Run model overrides global default without reading global settings.
+	o = exec("img-gen-pro", `{"prompt":"dog"}`)
+	if o.IsError || calledModels[len(calledModels)-1] != "mdl-img-1" {
+		t.Fatalf("run selection failed: outcome=%+v called=%v", o, calledModels)
+	}
+	if settings.calls != 0 {
+		t.Fatalf("settings.calls = %d, want 0 when run model is set", settings.calls)
+	}
+
+	// 3. Empty call and run falls back to owner's global default image model.
+	o = exec("", `{"prompt":"bird"}`)
+	if o.IsError || calledModels[len(calledModels)-1] != "mdl-img-t2i" {
+		t.Fatalf("global default failed: outcome=%+v called=%v", o, calledModels)
+	}
+	if settings.calls != 1 {
+		t.Fatalf("settings.calls = %d, want 1", settings.calls)
+	}
+
+	// 4. Stale global default falls through to first available image model in catalog order.
+	settings.model = "deleted-model"
+	o = exec("", `{"prompt":"fish"}`)
+	if o.IsError || calledModels[len(calledModels)-1] != "mdl-img-1" {
+		t.Fatalf("auto fallback failed: outcome=%+v called=%v", o, calledModels)
+	}
+
+	// 5. Invalid call model returns error with available models list and does not fall back or set needs_model.
+	before := len(calledModels)
+	o = exec("img-gen-pro", `{"prompt":"hat","model":"nonexistent"}`)
+	if !o.IsError || len(calledModels) != before {
+		t.Fatalf("invalid call model should error without running: outcome=%+v", o)
+	}
+	msg := o.Result.Parts[0].Text
+	if !strings.Contains(msg, "available image models:") || !strings.Contains(msg, "img-gen-pro") {
+		t.Fatalf("error missing available models hint: %s", msg)
+	}
+	var disp struct {
+		ImageGen *app.ImageGenDisplay `json:"image_gen"`
+	}
+	if len(o.Display) > 0 {
+		if err := json.Unmarshal(o.Display, &disp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if disp.ImageGen != nil && disp.ImageGen.NeedsModel {
+		t.Fatalf("invalid call model with alternatives should not set needs_model: %s", o.Display)
 	}
 }

@@ -5,7 +5,7 @@ import SettingsPanel from './SettingsPanel.vue'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { hostUi } from '@/shared/services/hostUi'
 import { useModelCatalogStore } from '@/features/provider'
-import { model } from '@/components/settings/agents/agentPages.testkit'
+import { model, settingsRouter } from '@/components/settings/agents/agentPages.testkit'
 
 vi.mock('@/features/provider/api/providerApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/provider/api/providerApi')>()),
@@ -24,9 +24,10 @@ vi.mock('@/features/machines/api/machineApi', async (importOriginal) => ({
 
 it('refreshes grouped display toggles on entry and re-entry without runtime errors', async () => {
   const errorHandler = vi.fn()
+  const router = await settingsRouter('/chat/settings/display')
   const wrapper = mount(SettingsPanel, {
     props: { section: 'display' },
-    global: { plugins: [createPinia()], config: { errorHandler } },
+    global: { plugins: [createPinia(), router], config: { errorHandler } },
   })
   try {
     await flushPromises()
@@ -148,17 +149,26 @@ it('does not offer a stall indicator switch', async () => {
   }
 })
 
-it('offers channel switching as a named auto/manual choice, not an unlabeled switch', async () => {
+it('drills into routing subpage and offers channel switching as a named auto/manual choice', async () => {
   const pinia = createPinia()
   setActivePinia(pinia)
   const store = usePreferenceStore()
   const save = vi.spyOn(store, 'setManualChannelSwitch').mockResolvedValue()
+  const router = await settingsRouter('/chat/settings/features')
   const wrapper = mount(SettingsPanel, {
     props: { section: 'features' },
-    global: { plugins: [pinia] },
+    global: { plugins: [pinia, router] },
   })
   try {
     await flushPromises()
+    const entry = wrapper.get('[data-testid="features-routing-entry"]')
+    expect(entry.text()).toContain('自动切换')
+    await entry.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/chat/settings/features/routing')
+    await wrapper.setProps({ sub: ['routing'] })
+    await flushPromises()
+
     expect(wrapper.find('[role="switch"][aria-label="渠道切换"]').exists()).toBe(false)
     const choice = wrapper.get('[role="radiogroup"][aria-label="渠道切换"]')
     const options = choice.findAll('[role="radio"]')
@@ -184,9 +194,10 @@ it('reports a failed channel switching save', async () => {
   setActivePinia(pinia)
   const store = usePreferenceStore()
   vi.spyOn(store, 'setManualChannelSwitch').mockRejectedValue(new Error('offline'))
+  const router = await settingsRouter('/chat/settings/features/routing')
   const wrapper = mount(SettingsPanel, {
-    props: { section: 'features' },
-    global: { plugins: [pinia] },
+    props: { section: 'features', sub: ['routing'] },
+    global: { plugins: [pinia, router] },
   })
   try {
     await flushPromises()
@@ -211,9 +222,10 @@ it('puts the memory model under the memory switch and reports a failed save, kee
     model('claude-opus-5-5', 'Claude Opus 5.5'),
   ]
   const save = vi.spyOn(store, 'setMemoryModel').mockRejectedValue(new Error('offline'))
+  const router = await settingsRouter('/chat/settings/features')
   const wrapper = mount(SettingsPanel, {
     props: { section: 'features' },
-    global: { plugins: [pinia] },
+    global: { plugins: [pinia, router] },
     attachTo: document.body,
   })
   try {
@@ -245,9 +257,10 @@ it('offers the external links choice where this page opens links itself', async 
   const pinia = createPinia()
   setActivePinia(pinia)
   const store = usePreferenceStore()
+  const router = await settingsRouter('/chat/settings/features')
   const wrapper = mount(SettingsPanel, {
     props: { section: 'features' },
-    global: { plugins: [pinia] },
+    global: { plugins: [pinia, router] },
   })
   try {
     await flushPromises()
@@ -268,9 +281,10 @@ it('keeps the external links choice in place, veiled, where the host opens links
   const pinia = createPinia()
   setActivePinia(pinia)
   const store = usePreferenceStore()
+  const router = await settingsRouter('/chat/settings/features')
   const wrapper = mount(SettingsPanel, {
     props: { section: 'features' },
-    global: { plugins: [pinia] },
+    global: { plugins: [pinia, router] },
   })
   const rows = () => wrapper.findAll('[role="radiogroup"]').map((g) => g.attributes('aria-label'))
   try {

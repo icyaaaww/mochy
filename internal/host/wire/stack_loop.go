@@ -69,12 +69,13 @@ func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, 
 		delegatetool.New(runapp.NewDelegations(s.Runs, s.Conv)), delegatetool.SendMessage{})
 	tools = append(tools, toolsapp.EnvTools(env)...)
 	tools = append(tools, toolsapp.ImageTools(toolsapp.ImageDeps{
-		Images:       s.Files.Keys,
-		CloudSpace:   cloudSpace,
-		Conversation: s.Conv,
-		Models:       s.Model.Models,
-		Runner:       s.Model.Router,
-		Clock:        s.Clock,
+		Images:        s.Files.Keys,
+		CloudSpace:    cloudSpace,
+		Conversation:  s.Conv,
+		Models:        s.Model.Models,
+		ImageSettings: s.Model.Settings,
+		Runner:        s.Model.Router,
+		Clock:         s.Clock,
 	})...)
 	tools = append(tools, monitortool.Tools(s.Monitor)...)
 	s.Tools, err = toolsapp.RegisterTools(ctx, toolsapp.Deps{Clock: s.Clock, Worlds: s.Worlds, YieldAfter: toolsdomain.ExecYieldDefault}, tools)
@@ -110,6 +111,7 @@ func (s *stack) buildDriver(tx runapp.Stores, world *envapp.ResolveWorld) *loopa
 		Files:       s.Tools,
 		DB:          s.DB,
 		Catalog:     agentapp.NewLiveCatalog(s.Agents, s.AgentCfg.Global, s.AgentCfg.User),
+		ImageModels: s.Model.Models,
 		CloudSpace:  cloudSpace,
 		Usage:       usageapp.NewRunUsage(s.Model.Usage),
 	}

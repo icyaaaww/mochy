@@ -315,9 +315,14 @@ func openEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, segIdx int
 	if inDesired[ToolAgent] {
 		savedAgents = normalizePresets(in.Env.SavedAgents)
 	}
+	var imageModels []wire.ImageModelSummary
+	if inDesired[toolsdomain.ToolGenerateImage] {
+		imageModels = normalizeImageModels(in.Env.ImageModels)
+	}
 	env := wire.EnvState{
 		Skills:         skills,
 		SavedAgents:    savedAgents,
+		ImageModels:    imageModels,
 		CloudSpace:     cs,
 		WebMonth:       webMonth,
 		MemorySections: normalizeSections(in.Env.MemorySections),
@@ -419,6 +424,9 @@ func reconcileDelta(folded FoldedState, in ReconcileInput) ReconcileResult {
 	if desired[ToolAgent] {
 		delta.AgentsAdded, delta.AgentsUpdated, delta.AgentsRemoved = diffPresets(folded.SavedAgents, normalizePresets(in.Env.SavedAgents))
 	}
+	if desired[toolsdomain.ToolGenerateImage] {
+		delta.ImageModelsAdded, delta.ImageModelsUpdated, delta.ImageModelsRemoved = diffImageModels(folded.ImageModels, normalizeImageModels(in.Env.ImageModels))
+	}
 
 	readCloud := desired[toolsdomain.ToolRead] && !in.ReadCloudOff
 	if hasActiveCloudSurface(desired) {
@@ -489,6 +497,7 @@ func foldWithNext(prev FoldedState, ep wire.ContextEpoch, idx int, rendered stri
 		InstructionsHash: ep.InstructionsHash,
 		Skills:           slices.Clone(ep.Env.Skills),
 		SavedAgents:      slices.Clone(ep.Env.SavedAgents),
+		ImageModels:      slices.Clone(ep.Env.ImageModels),
 		CloudSpace:       ep.Env.CloudSpace,
 		WebMonth:         ep.Env.WebMonth,
 		MemorySections:   slices.Clone(ep.Env.MemorySections),

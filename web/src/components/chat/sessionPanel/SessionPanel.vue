@@ -43,8 +43,6 @@ const props = defineProps<{
   mode: WorkMode
   tools: ToolOption[]
   skills: { name: string; description: string }[]
-  imageModels?: { id: string; name: string }[]
-  selectedImageModel?: string
   running: SessionResource[]
   ended: SessionResource[]
   monitors: { active: MonitorRow[]; ended: MonitorRow[] }
@@ -62,7 +60,6 @@ const emit = defineEmits<{
   'cancel-monitor': [row: MonitorRow]
   'update-tools': [tools: string[]]
   'update-skills': [skills: string[]]
-  'select-image-model': [modelId: string]
 }>()
 
 const machines = useMachineStore()
@@ -133,8 +130,6 @@ const sectionProps = computed(() => ({
   conversationId: props.conversationId,
   tools: props.tools,
   skills: props.skills,
-  imageModels: props.imageModels,
-  selectedImageModel: props.selectedImageModel,
   usage: props.usage,
   canCompact: props.canCompact,
   compacting: props.compacting,
@@ -160,6 +155,7 @@ const comingSoon = [
 const sectionTitle: Record<PanelSection, string> = {
   machine: '电脑',
   tools: '能力',
+  imageModel: '默认画图模型',
   skills: 'Skills',
   running: '运行中',
   monitor: 'Monitor',
@@ -167,11 +163,15 @@ const sectionTitle: Record<PanelSection, string> = {
 }
 
 // Drawer: which quick tile is unfolded. Tiles: which page is drilled into.
-const expanded = ref<'machine' | 'tools' | 'skills' | null>(null)
+const expanded = ref<'machine' | 'tools' | 'imageModel' | 'skills' | null>(null)
 const page = ref<PanelSection | null>(null)
+const pageDepth = (p: PanelSection | null) => (p === 'imageModel' ? 2 : p ? 1 : 0)
+const backPage = () => {
+  page.value = page.value === 'imageModel' ? 'tools' : null
+}
 // Drilling in slides the page in from the right; going back, from the left.
 const drill = ref<'in' | 'out'>('in')
-watch(page, (next, last) => (drill.value = next && !last ? 'in' : 'out'))
+watch(page, (next, last) => (drill.value = pageDepth(next) >= pageDepth(last) ? 'in' : 'out'))
 
 // A swap of what is shown (a page drilled into, another quick tile unfolded) moves the
 // box to its new height on the layout spring; a list growing inside a page does not.
@@ -212,7 +212,10 @@ watch(
 watch(
   () => props.open,
   (open) => {
-    if (!open) page.value = null
+    if (!open) {
+      page.value = null
+      if (expanded.value === 'imageModel') expanded.value = 'tools'
+    }
     // Online state and default machine can be stale; refresh each time the panel opens.
     else {
       void machines.load()
@@ -227,7 +230,8 @@ useEventListener(
     if (event.key !== 'Escape' || !props.open) return
     // Consumed: closing this is not the first press of the double-Esc stop.
     event.preventDefault()
-    if (page.value) page.value = null
+    if (page.value) backPage()
+    else if (expanded.value === 'imageModel') expanded.value = 'tools'
     else emit('close')
   }
 )
@@ -272,8 +276,11 @@ useEventListener(
             :key="key"
             v-bind="tiles[key]"
             :disabled="quickIdle"
-            :selected="expanded === key"
-            @click="expanded = expanded === key ? null : key"
+            :selected="expanded === key || (key === 'tools' && expanded === 'imageModel')"
+            @click="
+              expanded =
+                expanded === key || (key === 'tools' && expanded === 'imageModel') ? null : key
+            "
           />
         </div>
         <p v-if="quickIdle" class="quick-note">{{ quickIdleNote }}</p>
@@ -282,6 +289,17 @@ useEventListener(
             <!-- The box takes the height; the card's padding is inside it. -->
             <div ref="detailBox" class="quick-detail-box">
               <div ref="detailStage" class="quick-detail">
+                <div v-if="held === 'imageModel'" class="sub-head">
+                  <button
+                    type="button"
+                    class="icon-btn !h-7 !w-7"
+                    aria-label="返回能力"
+                    @click="expanded = 'tools'"
+                  >
+                    <ArrowLeft :size="14" />
+                  </button>
+                  <span>{{ sectionTitle.imageModel }}</span>
+                </div>
                 <Transition name="detail-swap">
                   <SessionPanelSections
                     v-if="held"
@@ -290,7 +308,7 @@ useEventListener(
                     v-bind="sectionProps"
                     @update-tools="emit('update-tools', $event)"
                     @update-skills="emit('update-skills', $event)"
-                    @select-image-model="emit('select-image-model', $event)"
+                    @open-image-model="expanded = 'imageModel'"
                   />
                 </Transition>
               </div>
@@ -405,7 +423,7 @@ useEventListener(
             </div>
             <div v-else :key="page" class="tiles-view">
               <header class="page-head">
-                <button type="button" class="icon-btn" aria-label="返回" @click="page = null">
+                <button type="button" class="icon-btn" aria-label="返回" @click="backPage">
                   <ArrowLeft :size="16" />
                 </button>
                 <h2>{{ sectionTitle[page] }}</h2>
@@ -420,7 +438,7 @@ useEventListener(
                   @update-tools="emit('update-tools', $event)"
                   @update-skills="emit('update-skills', $event)"
                   @compact="emit('compact')"
-                  @select-image-model="emit('select-image-model', $event)"
+                  @open-image-model="page = 'imageModel'"
                 />
               </div>
             </div>
