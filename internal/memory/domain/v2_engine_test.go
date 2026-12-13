@@ -135,7 +135,7 @@ func TestSummarySelectionMarkerlessDiffAndBudgets(t *testing.T) {
 
 	// Epoch assembly enforces <= 4000 tokens and <= 200 lines.
 	hugeGlobal := strings.Repeat("- core fact line\n", 150)
-	assembled := AssembleEpochSummary(hugeGlobal, []SectionInfo{{Name: "work", Description: "Mochy backend"}}, nil, writableGuide(), true)
+	assembled := AssembleEpochSummary(hugeGlobal, []SectionInfo{{Name: "work", Description: "Mochy backend"}}, nil, writableGuide(), true, RecentSessions{})
 	if EstimateTokens(assembled) > EpochMaxTokens || countLines(assembled) > EpochMaxLines {
 		t.Fatalf("epoch assembly exceeded budget: tokens=%d lines=%d", EstimateTokens(assembled), countLines(assembled))
 	}
@@ -145,8 +145,8 @@ func TestSummarySelectionMarkerlessDiffAndBudgets(t *testing.T) {
 }
 
 func TestSchedulingCoarseningAndPreRecallHelpers(t *testing.T) {
-	if IdleDelay != 15*time.Minute {
-		t.Fatalf("IdleDelay = %v, want 15m", IdleDelay)
+	if IdleDelay != 60*time.Minute {
+		t.Fatalf("IdleDelay = %v, want 60m", IdleDelay)
 	}
 	if PickBatchOrder(1) || PickBatchOrder(2) || PickBatchOrder(3) || !PickBatchOrder(4) {
 		t.Fatal("PickBatchOrder anti-starvation cadence mismatch")
@@ -203,7 +203,7 @@ func TestCardOnlySummaryUnifiedDiff(t *testing.T) {
 func TestEpochKeepsSectionsAndGuideOverAHugeSummary(t *testing.T) {
 	huge := strings.Repeat("- core fact line that is long enough to cost tokens\n", 400)
 	guide := writableGuide()
-	got := AssembleEpochSummary(huge, []SectionInfo{{Name: "work", Description: "backend"}}, nil, guide, true)
+	got := AssembleEpochSummary(huge, []SectionInfo{{Name: "work", Description: "backend"}}, nil, guide, true, RecentSessions{})
 	if EstimateTokens(got) > EpochMaxTokens || countLines(got) > EpochMaxLines {
 		t.Fatalf("epoch over budget: tokens=%d lines=%d", EstimateTokens(got), countLines(got))
 	}

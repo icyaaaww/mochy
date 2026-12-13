@@ -88,6 +88,8 @@ type StateRepo interface {
 // V2ReadRepo is the read-only subset of V2Repo safe to bind to a store.Snapshot.
 type V2ReadRepo interface {
 	GetState(o kernel.OwnerID, scopeID string) (domain.MemoryState, bool, error)
+	GetCursors(o kernel.OwnerID, scopeID string, branches []kernel.BranchID) (map[kernel.BranchID]domain.Cursor, error)
+	LegacyDisabledBranches(o kernel.OwnerID, branches []kernel.BranchID) (map[kernel.BranchID]bool, error)
 }
 
 // V2Repo is the transactional Memory v2 lightweight state repository bound to

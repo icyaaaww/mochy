@@ -18,7 +18,7 @@ import (
 // every set, whatever the groups.
 func TestSelect(t *testing.T) {
 	e := newEnv(t, allTools(fakeSearcher{}))
-	want := []string{"exec_command", "Read", "Edit", "Write", "Glob", "Grep",
+	want := []string{"exec_command", "Read", "Edit", "Write", "Delete", "Glob", "Grep",
 		"TodoWrite", "WebSearch", "WebFetch", "TaskStop", "write_stdin"}
 	background := []string{"TaskStop", "write_stdin"}
 	for _, tc := range []struct {
@@ -66,10 +66,13 @@ func TestSelect(t *testing.T) {
 	if s := traits[app.ToolExecCommand]; !s.Needs.World || s.Group != app.GroupShell || !s.NoSpill {
 		t.Fatalf("exec_command traits = %+v", s)
 	}
-	for _, name := range []string{app.ToolReadFile, app.ToolWriteFile, app.ToolEditFile, app.ToolGlob} {
+	for _, name := range []string{app.ToolReadFile, app.ToolWriteFile, app.ToolDeleteFile, app.ToolEditFile, app.ToolGlob} {
 		if s := traits[name]; s.Needs.World || s.Group != app.GroupFS {
 			t.Fatalf("%s traits = %+v, want Needs.World=false in GroupFS", name, s)
 		}
+	}
+	if s := traits[app.ToolDeleteFile]; s.Idempotent != tool.No || s.Yieldable != tool.No || s.ConcurrentSafe != tool.No {
+		t.Fatalf("Delete traits = %+v", s)
 	}
 	if s := traits[app.ToolEditFile]; s.Idempotent != tool.No || s.Yieldable != tool.No {
 		t.Fatalf("Edit traits = %+v", s)
@@ -82,7 +85,7 @@ func TestSelect(t *testing.T) {
 	}
 	for name, tr := range traits {
 		wantIdem := tool.Yes
-		if name == app.ToolEditFile || name == app.ToolWriteStdin {
+		if name == app.ToolEditFile || name == app.ToolDeleteFile || name == app.ToolWriteStdin {
 			wantIdem = tool.No
 		}
 		if tr.Idempotent != wantIdem {

@@ -32,7 +32,7 @@ type GeneralDeps struct {
 // TaskStop, and the todo list. main registers them with RegisterTools.
 func GeneralTools(d GeneralDeps) []toolrt.Tool {
 	return []toolrt.Tool{
-		readFile(d.Images, d.CloudSpace, d.Conversation), writeFile(d.CloudSpace), editFile(d.CloudSpace), globFiles(d.CloudSpace), grepFiles(), todoWrite(),
+		readFile(d.Images, d.CloudSpace, d.Conversation), writeFile(d.CloudSpace), deleteFile(d.CloudSpace), editFile(d.CloudSpace), globFiles(d.CloudSpace), grepFiles(), todoWrite(),
 		execCommand{reads: d.Reads, clock: d.Clock}, writeStdin(d.Sessions, d.Worlds, d.Notices, d.Clock), taskStop(d.Sessions, d.TaskStopper),
 	}
 }

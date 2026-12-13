@@ -29,8 +29,8 @@ func WithCommitCheck(ctx context.Context, check func(ctx context.Context, publis
 	return context.WithValue(ctx, commitCheckKey{}, check)
 }
 
-// commitAround runs publish under ctx's commit check, or alone without one.
-func commitAround(ctx context.Context, publish func() error) error {
+// CommitAround runs publish under ctx's commit check, or alone without one.
+func CommitAround(ctx context.Context, publish func() error) error {
 	if check, ok := ctx.Value(commitCheckKey{}).(func(context.Context, func() error) error); ok && check != nil {
 		return check(ctx, publish)
 	}
@@ -490,7 +490,7 @@ func (f *RootFS) Write(ctx context.Context, t Target, data []byte, g Guard) (Ver
 		}
 		return rmErr
 	}
-	if err := commitAround(ctx, publish); err != nil {
+	if err := CommitAround(ctx, publish); err != nil {
 		if tmpFile != nil {
 			_ = tmpFile.Close()
 		}
@@ -534,45 +534,54 @@ func (f *RootFS) Remove(ctx context.Context, t Target, g Guard) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	root, err := f.openRoot(false)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+	_, requireVersion := g.Version()
+	return CommitAround(ctx, func() error {
+		root, err := f.openRoot(false)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				if gerr := g.Check(false, ""); gerr != nil {
+					return gerr
+				}
+			}
+			return err
+		}
+		defer root.Close()
+		if err := walkRootParents(root, rel, false); err != nil {
+			if requireVersion && errors.Is(err, fs.ErrNotExist) {
+				return ErrVersionConflict
+			}
+			return err
+		}
+
+		info, err := root.Lstat(rel)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
 			if gerr := g.Check(false, ""); gerr != nil {
 				return gerr
 			}
-		}
-		return err
-	}
-	defer root.Close()
-
-	info, err := root.Lstat(rel)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		if gerr := g.Check(false, ""); gerr != nil {
-			return gerr
-		}
-		return err
-	case err != nil:
-		return mapRootErr(err)
-	case info.IsDir() || info.Mode()&fs.ModeSymlink != 0:
-		if g != Any() {
-			return ErrVersionConflict
-		}
-	default:
-		var cur Version
-		if info.Size() > contentHashMax {
-			cur = rootMetaVersion(info)
-		} else {
-			cur, err = rootFileVersion(ctx, root, rel)
-			if err != nil {
+			return err
+		case err != nil:
+			return mapRootErr(err)
+		case info.IsDir() || info.Mode()&fs.ModeSymlink != 0:
+			if g != Any() {
+				return ErrVersionConflict
+			}
+		default:
+			var cur Version
+			if info.Size() > contentHashMax {
+				cur = rootMetaVersion(info)
+			} else {
+				cur, err = rootFileVersion(ctx, root, rel)
+				if err != nil {
+					return err
+				}
+			}
+			if err := g.Check(true, cur); err != nil {
 				return err
 			}
 		}
-		if err := g.Check(true, cur); err != nil {
-			return err
-		}
-	}
-	return mapRootErr(root.Remove(rel))
+		return mapRootErr(root.Remove(rel))
+	})
 }
 
 func (f *RootFS) ReadDir(ctx context.Context, t Target) ([]Info, error) {

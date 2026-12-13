@@ -18,6 +18,17 @@ import (
 // Adopted marker on handed_edits for relPath, committing atomically via
 // V2Repo.SaveSummaryState under reset_epoch fencing.
 func commitSingleBaselineIn(v2 V2Repo, o kernel.OwnerID, scopeID string, st domain.MemoryState, relPath, token, text string) error {
+	return updateSingleBaselineIn(v2, o, scopeID, st, relPath, token, text, false)
+}
+
+// deleteSingleBaselineIn removes relPath's summary baseline entries from st's
+// maps, clears any pending_publish record for relPath, and retires any idle
+// Adopted marker on handed_edits for relPath.
+func deleteSingleBaselineIn(v2 V2Repo, o kernel.OwnerID, scopeID string, st domain.MemoryState, relPath string) error {
+	return updateSingleBaselineIn(v2, o, scopeID, st, relPath, "", "", true)
+}
+
+func updateSingleBaselineIn(v2 V2Repo, o kernel.OwnerID, scopeID string, st domain.MemoryState, relPath, token, text string, remove bool) error {
 	tokens := maps.Clone(st.LastTokens)
 	if tokens == nil {
 		tokens = map[string]string{}
@@ -34,8 +45,13 @@ func commitSingleBaselineIn(v2 V2Repo, o kernel.OwnerID, scopeID string, st doma
 	if handed == nil {
 		handed = map[string]domain.HandedEdit{}
 	}
-	tokens[relPath] = token
-	summaries[relPath] = text
+	if remove {
+		delete(tokens, relPath)
+		delete(summaries, relPath)
+	} else {
+		tokens[relPath] = token
+		summaries[relPath] = text
+	}
 	delete(pending, relPath)
 	if h, ok := handed[relPath]; ok {
 		if h.RunID == "" {
@@ -51,6 +67,23 @@ func commitSingleBaselineIn(v2 V2Repo, o kernel.OwnerID, scopeID string, st doma
 		Summaries: summaries,
 		Pending:   pending,
 		Handed:    handed,
+	})
+}
+
+// removeSectionSummary deletes an empty non-global section's summary file (when
+// present, guarded by expectedFile) and clears its summary baselines under
+// LockScope fencing.
+func (s *Service) removeSectionSummary(ctx context.Context, o kernel.OwnerID, scopeID, relPath, expectedFile, observedBase string, fileExists bool, expectedEpoch int64) error {
+	return s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(ctx context.Context, tx store.Tx, r Repos, st domain.MemoryState) error {
+		if st.LastTokens[relPath] != observedBase {
+			return ErrConflict
+		}
+		if fileExists {
+			if err := s.d.Cloud.DeleteIn(ctx, tx, o, relPath, expectedFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+		return deleteSingleBaselineIn(r.V2, o, scopeID, st, relPath)
 	})
 }
 

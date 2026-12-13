@@ -47,12 +47,12 @@ func renderCardFormat(full bool) string {
 		"origin (%s|%s; default %s), updated_at (RFC3339).\n",
 		strings.Join(slices.Sorted(maps.Keys(validCardKinds)), "|"), OriginBackground, OriginExplicit, OriginBackground)
 	if full {
-		b.WriteString("sources: list of {tree_id, branch_id, from_seq, to_seq, at} as above; keep only the ~5 most recent entries and merge adjacent ranges.\n")
+		b.WriteString("sources: list of {tree_id, branch_id, from_seq, to_seq, at} as above; update sources and updated_at only alongside a substantive content change (keep ~5 most recent entries and merge adjacent ranges when updating).\n")
 		b.WriteString("Summary (single line, 2-3 sentences, ~40-70 CJK chars or 100-260 ASCII chars): state self-contained facts, decisions, or constraints directly usable without opening the card; add a short tail pointer ONLY when full configs/steps/lists live in the body. Never write pure meta-descriptions.\n")
 		b.WriteString("- Good (with pointer): \"Primary editor is Neovim with Go and TypeScript LSP, and prefers Vim keybindings across all tools. Commits use Conventional Commits in English. Open for plugin list and terminal shortcuts when setting up a machine.\"\n")
 		b.WriteString("- Good (self-contained, no pointer needed): \"Always pass GOWORK=off for manual go commands in this repo. Submit changes via PR to main and never push directly.\"\n")
 		b.WriteString("- Bad (meta-description): \"Records the user's editor and git preferences.\"\n")
-		b.WriteString("Body (BLUF evergreen): Layer 1 (required) states the current truth directly without repeating summary; stop there for simple cards. Layer 2 (optional) adds configs, steps, exceptions, or context only when needed. Never append \"## YYYY-MM-DD Update\" logs (keep real event dates on event cards). Prefer minimal-diff Edit; overwrite or prune stale facts and merge overlaps.\n")
+		b.WriteString("Body (BLUF evergreen, target <= 800 tokens): Layer 1 (required) states the current truth directly without repeating summary; stop there for simple cards. Layer 2 (optional) adds configs, steps, exceptions, or context only when needed. Never append \"## YYYY-MM-DD Update\" logs (keep real event dates on event cards). Prefer minimal-diff Edit; overwrite or prune stale facts and merge overlaps.\n")
 		b.WriteString("Visibility switches: pinned: true is available to both foreground and maintenance runs with strict restraint (long-lived cross-conversation core rules/preferences only, <=6-8 per section, never temporary tasks or transient project status; maintenance may unpin stale pins). frontpage_hidden is user-only: set true only on explicit user request or an explicit summary diff deletion (normal rotation/truncation is never treated as a user deletion), and restore false only when the user asks.")
 	} else {
 		b.WriteString("sources: {tree_id, branch_id, from_seq, to_seq, at} (keep ~5 recent, merge ranges).\n")

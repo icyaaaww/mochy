@@ -573,6 +573,36 @@ func (s *memSpace) PutExpected(ctx context.Context, _ kernel.OwnerID, p filesdom
 	return s.view(p.String()), nil
 }
 
+func (s *memSpace) DeleteExpected(ctx context.Context, _ kernel.OwnerID, p filesdomain.Path, expected filesdomain.EntryToken,
+	check func(context.Context, store.Tx) error) error {
+	if check != nil {
+		if err := check(ctx, nil); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.putErr != nil && !s.failAfterPut {
+		return s.putErr
+	}
+	cur, ok := s.tokens[p.String()]
+	if !ok {
+		return filesdomain.ErrNotFound
+	}
+	if cur != expected {
+		return filesdomain.ErrVersionConflict
+	}
+	delete(s.data, p.String())
+	delete(s.tokens, p.String())
+	if s.failAfterPut {
+		if s.putErr != nil {
+			return s.putErr
+		}
+		return errConnLost
+	}
+	return nil
+}
+
 func (s *memSpace) Delete(ctx context.Context, _ kernel.OwnerID, p filesdomain.Path, check func(context.Context, store.Tx) error) error {
 	if check != nil {
 		if err := check(ctx, nil); err != nil {

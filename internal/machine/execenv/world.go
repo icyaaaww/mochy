@@ -102,14 +102,18 @@ func guardOf(g execenv.Guard) guard {
 func (f fsys) Write(ctx context.Context, t execenv.Target, data []byte, g execenv.Guard) (execenv.Version, error) {
 	var res fsWriteRes
 	req := fsWriteReq{World: f.w.h.world(), Path: t.Path, Data: data, Guard: guardOf(g)}
-	if err := f.w.call(ctx, opFSWrite, req, &res, 0); err != nil {
+	if err := execenv.CommitAround(ctx, func() error {
+		return f.w.call(ctx, opFSWrite, req, &res, 0)
+	}); err != nil {
 		return "", err
 	}
 	return execenv.Version(res.Version), nil
 }
 
 func (f fsys) Remove(ctx context.Context, t execenv.Target, g execenv.Guard) error {
-	return f.w.call(ctx, opFSRemove, fsRemoveReq{World: f.w.h.world(), Path: t.Path, Guard: guardOf(g)}, nil, 0)
+	return execenv.CommitAround(ctx, func() error {
+		return f.w.call(ctx, opFSRemove, fsRemoveReq{World: f.w.h.world(), Path: t.Path, Guard: guardOf(g)}, nil, 0)
+	})
 }
 
 func (f fsys) ReadDir(ctx context.Context, t execenv.Target) ([]execenv.Info, error) {

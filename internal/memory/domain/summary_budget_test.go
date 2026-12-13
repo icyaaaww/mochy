@@ -55,7 +55,7 @@ func TestTailTextBudgetUnder800Tokens(t *testing.T) {
 	}
 	allSecs := append([]SectionInfo{pinnedSec}, secs...)
 	globalMax := ActiveCardsHeading + "\n" + strings.Repeat("- [Global](global/cards/g.md) — Primary editor is Neovim with Go LSP and Conventional Commits in English.\n", 30)
-	assembled := AssembleEpochSummary(globalMax, allSecs, []string{"core-work"}, longGuide, true)
+	assembled := AssembleEpochSummary(globalMax, allSecs, []string{"core-work"}, longGuide, true, RecentSessions{})
 	if toks := EstimateTokens(assembled); toks > EpochMaxTokens {
 		t.Fatalf("long CJK root assembled epoch = %d tokens > EpochMaxTokens=%d", toks, EpochMaxTokens)
 	}
@@ -216,7 +216,7 @@ func TestFullLineBudgetForHybridSummariesAndPinnedSections(t *testing.T) {
 		{Name: "personal", Description: "Personal notes", Summary: ActiveCardsHeading + "\n- [P](sections/personal/cards/a.md) — Note.\n"},
 	}
 	guide, _ := ForegroundAccessGuide("", true, true)
-	assembled := AssembleEpochSummary(rendered, secs, []string{"work"}, guide, true)
+	assembled := AssembleEpochSummary(rendered, secs, []string{"work"}, guide, true, RecentSessions{})
 	if toks := EstimateTokens(assembled); toks > EpochMaxTokens {
 		t.Fatalf("assembled epoch = %d tokens > EpochMaxTokens=%d", toks, EpochMaxTokens)
 	}

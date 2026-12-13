@@ -241,6 +241,9 @@ func TestRootFSCommitCheckBlocksCommit(t *testing.T) {
 	if _, err := fsys.Write(checked, tg, []byte("v2"), execenv.Any()); !errors.Is(err, fenceErr) {
 		t.Fatalf("fenced Write err = %v, want %v", err, fenceErr)
 	}
+	if err := fsys.Remove(checked, tg, execenv.Any()); !errors.Is(err, fenceErr) {
+		t.Fatalf("fenced Remove err = %v, want %v", err, fenceErr)
+	}
 	got, _, err := execenv.ReadFile(ctx, fsys, tg, 1024)
 	if err != nil || string(got) != "v1" {
 		t.Fatalf("content after fenced write = %q (%v), want v1", got, err)

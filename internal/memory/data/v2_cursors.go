@@ -2,6 +2,7 @@ package data
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -43,6 +44,38 @@ func (s *V2Store) GetCursor(o kernel.OwnerID, scopeID string, branchID kernel.Br
 		return domain.Cursor{}, false, nil
 	}
 	return c, err == nil, wrap("read cursor", err)
+}
+
+// GetCursors reads dual-segment cursors for all requested branches in one query.
+func (s *V2Store) GetCursors(o kernel.OwnerID, scopeID string, branches []kernel.BranchID) (map[kernel.BranchID]domain.Cursor, error) {
+	out := make(map[kernel.BranchID]domain.Cursor, len(branches))
+	if len(branches) == 0 {
+		return out, nil
+	}
+	sc := domain.NormalizeScopeID(scopeID)
+	args := make([]any, 0, 2+len(branches))
+	args = append(args, string(o), sc)
+	marks := make([]string, len(branches))
+	for i, b := range branches {
+		marks[i] = "?"
+		args = append(args, string(b))
+	}
+	rows, err := s.q().Query(
+		`SELECT `+cursorCols+` FROM memory_cursors WHERE owner = ? AND scope_id = ? AND branch_id IN (`+strings.Join(marks, ",")+`)`,
+		args...,
+	)
+	if err != nil {
+		return nil, wrap("list cursors by branch", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		c, err := scanCursor(rows)
+		if err != nil {
+			return nil, wrap("scan cursor", err)
+		}
+		out[c.BranchID] = c
+	}
+	return out, wrap("iterate cursors by branch", rows.Err())
 }
 
 // InitForkCursor creates a child branch's dual-segment cursor from its fork

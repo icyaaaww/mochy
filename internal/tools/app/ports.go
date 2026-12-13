@@ -93,6 +93,10 @@ type CloudSpace interface {
 	// PutExpected runs check, when set, in the Tx that publishes the entry.
 	PutExpected(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path, data []byte, mediaType string, expected filesdomain.EntryToken,
 		check func(context.Context, store.Tx) error) (filesdomain.EntryView, error)
+	// DeleteExpected removes p only when it still holds expected token, running
+	// check (when set) in the Tx that removes the entry.
+	DeleteExpected(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path, expected filesdomain.EntryToken,
+		check func(context.Context, store.Tx) error) error
 }
 
 // ConversationImages resolves an attachment:/<node_id>/<n> reference to the

@@ -436,9 +436,10 @@ func buildMaintenancePrompt(p *pullPlan, explicitDiffs []string) string {
 		return b.String()
 	}
 	fmt.Fprintf(&b, "## New Conversation Range\nsource: {tree_id: %s, session_id: %s, from_seq: %d, to_seq: %d}\n\n"+
-		"Use ReadSession(session_id: %q, from_seq: %d, to_seq: %d, includeContext: true) to pull this range (follow nextCursor while hasMore is true; pass includeOutputs: true when full tool outputs matter), and use Glob/Read on the memory root to inspect existing cards before editing.\n",
+		"Use ReadSession(session_id: %q, from_seq: %d, to_seq: %d, includeContext: true) to pull this range (follow nextCursor while hasMore is true; pass includeOutputs: true when full tool outputs matter).\n"+
+		"If this range contains nothing worth retaining long-term (and there are no manual edits above), do not inspect or modify any memory files — reply `No changes.`\n"+
+		"Otherwise, inspect relevant existing cards with Glob/Read; if existing cards already cover the facts with no substantive delta, make no edits and reply `No changes.` If you do update cards, reply with one concise line saying what changed.\n",
 		p.Tree, p.branch, p.FromSeq, p.ToSeq, p.branch, p.FromSeq, p.ToSeq)
-	b.WriteString("\nWhen finished, reply with one concise line saying what changed.\n")
 	return b.String()
 }
 

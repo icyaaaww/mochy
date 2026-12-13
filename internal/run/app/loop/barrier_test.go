@@ -1007,6 +1007,11 @@ func (stubSpace) PutExpected(context.Context, kernel.OwnerID, filesdomain.Path, 
 	return filesdomain.EntryView{}, errors.New("read-only space")
 }
 
+func (stubSpace) DeleteExpected(context.Context, kernel.OwnerID, filesdomain.Path, filesdomain.EntryToken,
+	func(context.Context, store.Tx) error) error {
+	return errors.New("read-only space")
+}
+
 type stubWebFetcher struct{ body string }
 
 func (f stubWebFetcher) Fetch(_ context.Context, r web.FetchRequest) (web.FetchResponse, error) {

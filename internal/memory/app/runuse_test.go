@@ -53,6 +53,12 @@ func (fakeV2Repo) GetResetEpoch(kernel.OwnerID, string) (int64, error) { return 
 func (fakeV2Repo) GetState(kernel.OwnerID, string) (domain.MemoryState, bool, error) {
 	return domain.MemoryState{}, false, nil
 }
+func (fakeV2Repo) GetCursors(kernel.OwnerID, string, []kernel.BranchID) (map[kernel.BranchID]domain.Cursor, error) {
+	return nil, nil
+}
+func (fakeV2Repo) LegacyDisabledBranches(kernel.OwnerID, []kernel.BranchID) (map[kernel.BranchID]bool, error) {
+	return nil, nil
+}
 func (fakeV2Repo) EnsureEnabledAt(kernel.OwnerID, string, time.Time) (time.Time, error) {
 	return time.Time{}, nil
 }

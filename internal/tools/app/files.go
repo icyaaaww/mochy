@@ -17,9 +17,10 @@ import (
 
 // Names of the file tools, as Claude Code names them.
 const (
-	ToolReadFile  = domain.ToolRead
-	ToolWriteFile = domain.ToolWrite
-	ToolEditFile  = domain.ToolEdit
+	ToolReadFile   = domain.ToolRead
+	ToolWriteFile  = domain.ToolWrite
+	ToolDeleteFile = domain.ToolDelete
+	ToolEditFile   = domain.ToolEdit
 )
 
 // errNotNativePath refuses a resource reference where a tool takes only a

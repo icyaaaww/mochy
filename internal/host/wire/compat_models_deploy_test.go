@@ -118,7 +118,7 @@ func TestDeployConfigOwnCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	var keys []string
-	for _, m := range d.Defaults.Catalog {
+	for _, m := range d.Defaults.EffectiveCatalog() {
 		keys = append(keys, m.ID+"/"+m.Name)
 	}
 	if !slices.Equal(keys, []string{"a/A", "b/b"}) || !slices.Equal(d.OfficialModels, []string{"b"}) ||

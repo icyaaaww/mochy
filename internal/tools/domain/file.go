@@ -9,9 +9,10 @@ import (
 
 // Names of the file tools that take a space reference besides Read.
 const (
-	ToolWrite = "Write"
-	ToolEdit  = "Edit"
-	ToolGlob  = "Glob"
+	ToolWrite  = "Write"
+	ToolDelete = "Delete"
+	ToolEdit   = "Edit"
+	ToolGlob   = "Glob"
 )
 
 // fileCallArgs are the path arguments of Read, Write, Edit and Glob.
@@ -38,7 +39,7 @@ func CallNeedsWorld(name, args string) bool {
 		}
 		return strings.TrimSpace(a.Command) != ""
 	}
-	if name != ToolRead && name != ToolWrite && name != ToolEdit && name != ToolGlob {
+	if name != ToolRead && name != ToolWrite && name != ToolDelete && name != ToolEdit && name != ToolGlob {
 		return false
 	}
 	var a fileCallArgs

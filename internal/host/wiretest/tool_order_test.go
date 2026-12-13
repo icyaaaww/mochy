@@ -37,7 +37,7 @@ func TestRunToolOrder(t *testing.T) {
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		p, up := toolOrderRig(t, db, 11, memorydomain.Config{})
 		full := []string{"exec_command", "use_environment", "query_environments",
-			"Read", "Edit", "Write", "Glob", "Grep", "TodoWrite", "cloud_pull", "cloud_push", "cloud_tree", "WebSearch", "WebFetch",
+			"Read", "Edit", "Write", "Delete", "Glob", "Grep", "TodoWrite", "cloud_pull", "cloud_push", "cloud_tree", "WebSearch", "WebFetch",
 			"activate_skill", "TaskStop", "write_stdin", "AskUserQuestion", "Monitor", "MonitorList", "MonitorOutput"}
 		withS3 := slices.Insert(slices.Clone(full), slices.Index(full, "WebSearch"), "get_download_url", "get_object_info")
 		every := []string{"TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "MonitorOutput"}
@@ -59,7 +59,7 @@ func TestRunToolOrder(t *testing.T) {
 				[]string{"exec_command", "use_environment", "query_environments", "Read", "TaskStop", "write_stdin", "AskUserQuestion",
 					"Monitor", "MonitorList", "MonitorOutput"}},
 			{tool.Selection{Mode: "agent", Groups: []string{"fs", "todo"}},
-				[]string{"Read", "Edit", "Write", "Glob", "Grep", "TodoWrite", "cloud_pull", "cloud_push", "cloud_tree",
+				[]string{"Read", "Edit", "Write", "Delete", "Glob", "Grep", "TodoWrite", "cloud_pull", "cloud_push", "cloud_tree",
 					"TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "MonitorOutput"}},
 			{tool.Selection{Mode: "agent", Groups: []string{"image"}},
 				[]string{"Read", "generate_image", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "MonitorOutput"}},

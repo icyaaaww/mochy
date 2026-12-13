@@ -190,6 +190,16 @@ func (s SessionReads) List(ctx context.Context, o kernel.OwnerID, a ListSessionO
 	return out, err
 }
 
+// RecentVisibleSessionsIn returns up to limit non-hidden, non-deleted,
+// non-delegated visible sessions of o with last activity at or after since
+// within the caller's read snapshot, ordered most-recent first.
+func (s SessionReads) RecentVisibleSessionsIn(sn store.Snapshot, o kernel.OwnerID, since time.Time, limit int) ([]actapp.SessionEntry, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	return s.Activity.RecentNonDelegated(sn, o, since, limit)
+}
+
 // RecentVisibleBranches returns up to limit non-hidden, non-deleted,
 // non-delegated visible branches of o with last activity at or after from,
 // ordered most-recent first.

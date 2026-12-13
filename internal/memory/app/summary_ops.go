@@ -27,6 +27,7 @@ type summaryObservation struct {
 	curTok        string
 	baseText      string
 	baseTok       string
+	hasBaseline   bool
 	adopted       bool
 	diff          string
 	healedPending bool
@@ -137,15 +138,16 @@ func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID,
 		curText := string(curBytes)
 
 		var (
-			lastTok    string
-			lastText   string
-			adopted    bool
-			stale      bool
-			healed     bool
-			healedText string
+			lastTok     string
+			lastText    string
+			hasBaseline bool
+			adopted     bool
+			stale       bool
+			healed      bool
+			healedText  string
 		)
 		if err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-			lastTok, lastText, adopted, stale, healed, healedText = "", "", false, false, false, ""
+			lastTok, lastText, hasBaseline, adopted, stale, healed, healedText = "", "", false, false, false, false, ""
 			r := s.d.Bind(tx)
 			if err := r.V2.LockScope(o, scopeID); err != nil {
 				return err
@@ -157,12 +159,15 @@ func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID,
 			if st.ResetEpoch != expectedEpoch {
 				return domain.ErrEpochMismatch
 			}
-			lastTok = st.LastTokens[sumPath]
+			var hasTok, hasSum, hasPend bool
+			lastTok, hasTok = st.LastTokens[sumPath]
 			if lastTok != baseTokBefore {
 				stale = true
 				return nil
 			}
-			lastText = st.LastGeneratedSummaries[sumPath]
+			lastText, hasSum = st.LastGeneratedSummaries[sumPath]
+			_, hasPend = st.PendingPublish[sumPath]
+			hasBaseline = hasTok || hasSum || hasPend
 			adopted = st.HandedEdits[sumPath].IsAdopted(lastTok)
 
 			if pending, hasPending := st.PendingPublish[sumPath]; hasPending {
@@ -222,12 +227,13 @@ func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID,
 
 		base := domain.CardOnlySummary(lastText)
 		obs := summaryObservation{
-			exists:   exists,
-			curText:  curText,
-			curTok:   curTok,
-			baseText: base,
-			baseTok:  lastTok,
-			adopted:  adopted,
+			exists:      exists,
+			curText:     curText,
+			curTok:      curTok,
+			baseText:    base,
+			baseTok:     lastTok,
+			hasBaseline: hasBaseline,
+			adopted:     adopted,
 		}
 		if !exists {
 			return obs, nil
@@ -407,9 +413,22 @@ func formatManualDiff(sumPath, diffText string) (string, int) {
 // reset_epoch and !resetBusy), reads all cards once outside the lock, computes
 // supersedes strictly per section, and verifies & publishes each section summary.
 func (s *Service) refreshSummaries(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) (bool, error) {
-	var anchoredTokens map[string]string
+	var (
+		anchoredTokens map[string]string
+		statePaths     []string
+	)
 	if err := s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(_ context.Context, _ store.Tx, _ Repos, st domain.MemoryState) error {
 		anchoredTokens = maps.Clone(st.LastTokens)
+		statePaths = make([]string, 0, len(st.LastTokens)+len(st.LastGeneratedSummaries)+len(st.PendingPublish))
+		for p := range st.LastTokens {
+			statePaths = append(statePaths, p)
+		}
+		for p := range st.LastGeneratedSummaries {
+			statePaths = append(statePaths, p)
+		}
+		for p := range st.PendingPublish {
+			statePaths = append(statePaths, p)
+		}
 		return nil
 	}); err != nil {
 		return false, err
@@ -427,12 +446,16 @@ func (s *Service) refreshSummaries(ctx context.Context, o kernel.OwnerID, scopeI
 		return false, err
 	}
 	sections := map[string]bool{domain.GlobalSectionID: true}
+	hasCards := map[string]bool{}
 	for p := range listed {
 		if sec := domain.SectionOfRelPath(p); sec != "" {
 			sections[sec] = true
+			if domain.IsCardRelPath(p) {
+				hasCards[sec] = true
+			}
 		}
 	}
-	for p := range anchoredTokens {
+	for _, p := range statePaths {
 		if sec := domain.SectionOfRelPath(p); sec != "" {
 			sections[sec] = true
 		}
@@ -440,7 +463,7 @@ func (s *Service) refreshSummaries(ctx context.Context, o kernel.OwnerID, scopeI
 	skippedAny := false
 	for _, sec := range slices.Sorted(maps.Keys(sections)) {
 		sumPath := domain.SummaryRelPathOfSection(sec)
-		skipped, err := s.refreshSectionWithCards(ctx, o, scopeID, sec, cardsBySection[sec], statsMap, anchoredTokens[sumPath], expectedEpoch)
+		skipped, err := s.refreshSectionWithCards(ctx, o, scopeID, sec, cardsBySection[sec], hasCards[sec], statsMap, anchoredTokens[sumPath], expectedEpoch)
 		if errors.Is(err, errHealedReanchor) {
 			// inspectSummary healed a crash-pending publish; re-anchor and
 			// re-read fresh cards for this section so stale cards never
@@ -490,14 +513,21 @@ func (s *Service) refreshSectionOnce(ctx context.Context, o kernel.OwnerID, scop
 	if err != nil {
 		return false, err
 	}
+	hasCards := false
+	for p := range listed {
+		if domain.IsCardRelPath(p) && domain.SectionOfRelPath(p) == section {
+			hasCards = true
+			break
+		}
+	}
 	statsMap, err := s.loadAndPruneCardStats(ctx, o, scopeID, section, listed, expectedEpoch)
 	if err != nil {
 		return false, err
 	}
-	return s.refreshSectionWithCards(ctx, o, scopeID, section, entries, statsMap, anchoredBase, expectedEpoch)
+	return s.refreshSectionWithCards(ctx, o, scopeID, section, entries, hasCards, statsMap, anchoredBase, expectedEpoch)
 }
 
-func (s *Service) refreshSectionWithCards(ctx context.Context, o kernel.OwnerID, scopeID, section string, cards []domain.CardEntry, statsMap map[string]domain.CardStats, anchoredBase string, expectedEpoch int64) (bool, error) {
+func (s *Service) refreshSectionWithCards(ctx context.Context, o kernel.OwnerID, scopeID, section string, cards []domain.CardEntry, hasCards bool, statsMap map[string]domain.CardStats, anchoredBase string, expectedEpoch int64) (bool, error) {
 	sumPath := domain.SummaryRelPathOfSection(section)
 	obs, err := s.inspectSummary(ctx, o, scopeID, section, expectedEpoch)
 	if err != nil {
@@ -511,6 +541,14 @@ func (s *Service) refreshSectionWithCards(ctx context.Context, o kernel.OwnerID,
 	}
 	if obs.diff != "" {
 		return true, nil
+	}
+	if section != domain.GlobalSectionID && !hasCards {
+		if obs.exists || obs.hasBaseline {
+			if err := s.removeSectionSummary(ctx, o, scopeID, sumPath, obs.curTok, obs.baseTok, obs.exists, expectedEpoch); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
 	}
 	joinedStats := normalizeStatsForCards(statsMap, cards, s.d.Cloud.LocalRoot() != "")
 	active := domain.SelectActiveCards(cards, joinedStats, s.d.Clock.Now(), defaultActiveCardCap)

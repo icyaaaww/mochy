@@ -257,37 +257,42 @@ type RangeProbe struct {
 func (s SessionReads) ProbeRange(ctx context.Context, o kernel.OwnerID, b kernel.BranchID, from, to kernel.Seq) (RangeProbe, error) {
 	var out RangeProbe
 	err := s.DB.Read(ctx, func(ctx context.Context, sn store.Snapshot) error {
-		out = RangeProbe{}
-		entry, _, br, v, err := s.openSession(ctx, sn, o, b, false, true)
-		if err != nil {
-			return err
-		}
-		start := max(from, 2)
-		end := v.Head
-		if to > 0 && to < end {
-			end = to
-		}
-		hasItems := false
-		if err := eachPhysical(ctx, br, o, b, start, end, func(e convdomain.PhysicalEntry) (bool, error) {
-			if len(seqEntryItems(e, false, 0)) > 0 {
-				hasItems = true
-				return true, nil
-			}
-			return false, nil
-		}); err != nil {
-			return err
-		}
-		out = RangeProbe{
-			Tree:      entry.Tree,
-			Head:      v.Head,
-			FromSeq:   start,
-			ToSeq:     end,
-			HasItems:  hasItems,
-			LastModel: entry.LastModel,
-		}
-		return nil
+		var err error
+		out, err = s.ProbeRangeIn(ctx, sn, o, b, from, to)
+		return err
 	})
 	return out, err
+}
+
+// ProbeRangeIn performs ProbeRange inside the caller's read-only snapshot.
+func (s SessionReads) ProbeRangeIn(ctx context.Context, sn store.Snapshot, o kernel.OwnerID, b kernel.BranchID, from, to kernel.Seq) (RangeProbe, error) {
+	entry, _, br, v, err := s.openSession(ctx, sn, o, b, false, true)
+	if err != nil {
+		return RangeProbe{}, err
+	}
+	start := max(from, 2)
+	end := v.Head
+	if to > 0 && to < end {
+		end = to
+	}
+	hasItems := false
+	if err := eachPhysical(ctx, br, o, b, start, end, func(e convdomain.PhysicalEntry) (bool, error) {
+		if len(seqEntryItems(e, false, 0)) > 0 {
+			hasItems = true
+			return true, nil
+		}
+		return false, nil
+	}); err != nil {
+		return RangeProbe{}, err
+	}
+	return RangeProbe{
+		Tree:      entry.Tree,
+		Head:      v.Head,
+		FromSeq:   start,
+		ToSeq:     end,
+		HasItems:  hasItems,
+		LastModel: entry.LastModel,
+	}, nil
 }
 
 func sessionHistory(ctx context.Context, h convapp.ReadHistory, o kernel.OwnerID, b kernel.BranchID, before wire.NodeRef, limit int, active kernel.RunID) ([]sessionTurn, *wire.NodeRef, error) {

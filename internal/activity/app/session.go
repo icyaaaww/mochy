@@ -32,6 +32,7 @@ type SessionEntry struct {
 	LastActivityAt  time.Time
 	LatestRun       kernel.RunID
 	LastModel       string
+	HeadSeq         kernel.Seq
 	Pending         int
 	Waiting, Pinned bool
 }
@@ -61,6 +62,13 @@ func (u GetSessions) History(sn store.Snapshot, owner kernel.OwnerID, before tim
 // branches before applying Limit.
 func (u GetSessions) NonDelegatedHistory(sn store.Snapshot, owner kernel.OwnerID, before time.Time, id kernel.BranchID, limit int) ([]SessionEntry, error) {
 	return u.page(sn, SessionPage{Owner: owner, Before: before, AfterID: id, Limit: limit, ExcludeDelegated: true})
+}
+
+// RecentNonDelegated returns up to limit visible non-delegated branches of
+// owner with last activity at or after since (when non-zero), ordered
+// most-recent first.
+func (u GetSessions) RecentNonDelegated(sn store.Snapshot, owner kernel.OwnerID, since time.Time, limit int) ([]SessionEntry, error) {
+	return u.page(sn, SessionPage{Owner: owner, Since: since, Limit: limit, ExcludeDelegated: true})
 }
 
 // RecentVisibleBranchIDs returns up to limit visible non-delegated branch IDs

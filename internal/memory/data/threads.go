@@ -3,6 +3,7 @@ package data
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/app"
@@ -59,4 +60,37 @@ func contextJSON(c []string) (any, error) {
 	}
 	b, err := json.Marshal(c)
 	return string(b), err
+}
+
+// LegacyDisabledBranches reports which of branches carry a legacy
+// memory_threads row with mode = 'disabled'. Kept in threads.go alongside the
+// other memory_threads queries while bound via V2Store's read snapshot.
+func (s *V2Store) LegacyDisabledBranches(o kernel.OwnerID, branches []kernel.BranchID) (map[kernel.BranchID]bool, error) {
+	out := make(map[kernel.BranchID]bool)
+	if len(branches) == 0 {
+		return out, nil
+	}
+	args := make([]any, 0, 1+len(branches))
+	args = append(args, string(o))
+	marks := make([]string, len(branches))
+	for i, b := range branches {
+		marks[i] = "?"
+		args = append(args, string(b))
+	}
+	rows, err := s.q().Query(
+		`SELECT branch FROM memory_threads WHERE owner = ? AND mode = 'disabled' AND branch IN (`+strings.Join(marks, ",")+`)`,
+		args...,
+	)
+	if err != nil {
+		return nil, wrap("list legacy disabled branches", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var b string
+		if err := rows.Scan(&b); err != nil {
+			return nil, wrap("scan legacy disabled branch", err)
+		}
+		out[kernel.BranchID(b)] = true
+	}
+	return out, wrap("iterate legacy disabled branches", rows.Err())
 }

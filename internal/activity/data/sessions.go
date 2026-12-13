@@ -86,6 +86,10 @@ func (s *Store) SessionEntries(sn store.Snapshot, p app.SessionPage) ([]app.Sess
 			sql += " AND " + origin + " != ?"
 			args = append(args, string(domain.OriginDelegation))
 		}
+		if !p.Since.IsZero() {
+			sql += " AND " + stamp + " >= ?"
+			args = append(args, sessionTimeKey(p.Since))
+		}
 		if p.AfterID != "" {
 			key := sessionTimeKey(p.Before)
 			sql += " AND " + stamp + " <= ? AND (" + stamp + ",e.branch) < (?,?)"
@@ -107,7 +111,7 @@ func (s *Store) SessionEntries(sn store.Snapshot, p app.SessionPage) ([]app.Sess
 		var e app.SessionEntry
 		var title domain.Entry
 		var stamp string
-		if err := rows.Scan(&e.Branch, &e.Tree, &title.Title, &title.LineTitle, &e.Preview, &stamp, &e.Parent, &e.LatestRun, &e.LastModel, &e.Pending, &e.Waiting, &e.Pinned); err != nil {
+		if err := rows.Scan(&e.Branch, &e.Tree, &title.Title, &title.LineTitle, &e.Preview, &stamp, &e.Parent, &e.LatestRun, &e.LastModel, &e.HeadSeq, &e.Pending, &e.Waiting, &e.Pinned); err != nil {
 			return nil, err
 		}
 		e.Title = domain.DisplayTitle(title)
@@ -139,10 +143,11 @@ const pgSessionSelect = `SELECT e.branch, e.tree, e.title, COALESCE(b.line_title
   END,
   ''
  ),
+ COALESCE(b.head_seq,0),
  COALESCE(jsonb_array_length(b.inputs),0), COALESCE(jsonb_array_length(b.questions),0)>0, COALESCE(b.pinned,false)
  FROM activity_entries e CROSS JOIN LATERAL jsonb_to_record(e.body::jsonb) AS b(
  line_title text, preview_text text, last_activity_at text, parent text, spawn jsonb, runs jsonb,
- marks jsonb, inherited jsonb, inputs jsonb, questions jsonb, pinned boolean)`
+ marks jsonb, inherited jsonb, head_seq bigint, inputs jsonb, questions jsonb, pinned boolean)`
 
 const sqliteSessionSelect = `SELECT e.branch, e.tree, e.title, COALESCE(e.body->>'line_title',''), COALESCE(e.body->>'preview_text',''),
  e.body->>'last_activity_at', COALESCE(json_extract(e.body,'$.spawn.parent_branch'),e.body->>'parent',''),
@@ -162,6 +167,7 @@ const sqliteSessionSelect = `SELECT e.branch, e.tree, e.title, COALESCE(e.body->
   END,
   ''
  ),
+ COALESCE(json_extract(e.body,'$.head_seq'),0),
  COALESCE(json_array_length(e.body,'$.inputs'),0),
  COALESCE(json_array_length(e.body,'$.questions'),0)>0, COALESCE(e.body->>'pinned',0)
  FROM activity_entries e`

@@ -11,11 +11,11 @@ import (
 	"time"
 
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
+	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/inject"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/domain"
-	"github.com/mochyai/mochy/internal/msg/wire"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -53,7 +53,15 @@ func (s *Service) ContributeEpoch(ctx context.Context, req inject.EpochReq) ([]s
 	if !on || !s.cfg.UseMemories {
 		return nil, nil
 	}
-	frag, err := s.buildEpochFragment(ctx, req.Owner, req.HasCloudSpace, !req.MemoryReadOnly, req.MemorySections)
+	var recent domain.RecentSessions
+	if slices.Contains(req.Tools, toolReadSessionName) {
+		var rerr error
+		recent, rerr = s.recentUncoveredSessions(ctx, req.Owner, req.Branch)
+		if rerr != nil {
+			s.d.Log.WarnContext(ctx, "memory: list recent uncovered sessions", "owner", req.Owner, "branch", req.Branch, "err", rerr)
+		}
+	}
+	frag, err := s.buildEpochFragment(ctx, req.Owner, req.HasCloudSpace, !req.MemoryReadOnly, req.MemorySections, recent)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +74,7 @@ func (s *Service) ContributeEpoch(ctx context.Context, req inject.EpochReq) ([]s
 // and the card format, and shown the list of sections; any other run gets
 // the summaries and one sentence. Of pinned, the sections that exist load
 // their summaries, read once by the scan; the others are ignored.
-func (s *Service) buildEpochFragment(ctx context.Context, o kernel.OwnerID, hasCloudSpace, canWrite bool, pinned []string) (string, error) {
+func (s *Service) buildEpochFragment(ctx context.Context, o kernel.OwnerID, hasCloudSpace, canWrite bool, pinned []string, recent domain.RecentSessions) (string, error) {
 	globalBytes, _, err := s.d.Cloud.Read(ctx, o, domain.GlobalSummaryRelPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		// Fall back to legacy memory_summary.md if migration has not run yet.
@@ -78,7 +86,7 @@ func (s *Service) buildEpochFragment(ctx context.Context, o kernel.OwnerID, hasC
 	globalSummary := strings.TrimSpace(string(globalBytes))
 	sections, listed := s.listAvailableSections(ctx, o)
 	guide, opens := domain.ForegroundAccessGuide(s.d.Cloud.LocalRoot(), hasCloudSpace, canWrite)
-	return domain.AssembleEpochSummary(globalSummary, sections, pinned, guide, opens && listed), nil
+	return domain.AssembleEpochSummary(globalSummary, sections, pinned, guide, opens && listed, recent), nil
 }
 
 // listAvailableSections is Sections, and false when they cannot be listed:
@@ -428,55 +436,29 @@ func (s *Service) ensureCursorInWithCache(ctx context.Context, tx store.Tx, repo
 	if _, found, err := repos.V2.GetCursor(o, scope, b); err != nil || found {
 		return err
 	}
-	var (
-		parent    kernel.BranchID
-		forkAt    kernel.Seq
-		delegate  bool
-		ancestors = []kernel.BranchID{b}
-	)
+	var br convapp.BranchRepo
 	if s.d.Conv != nil {
-		br := s.d.Conv.Bind(tx, nil).Branches()
-		v, err := br.ReadView(ctx, b)
-		if isGone(err) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		delegate = v.Kind == wire.BranchDelegate
-		if len(v.Path) >= 2 {
-			parent, forkAt = v.Path[len(v.Path)-2].Branch, v.Path[len(v.Path)-2].UpTo
-		}
-		phys, err := physicalAncestors(ctx, br, v.Tree, b, treeCache)
-		if err != nil {
-			return err
-		}
-		seen := map[kernel.BranchID]bool{b: true}
-		for _, anc := range phys {
-			if !seen[anc] {
-				seen[anc] = true
-				ancestors = append(ancestors, anc)
-			}
-		}
-		for _, seg := range v.Path {
-			if !seen[seg.Branch] {
-				seen[seg.Branch] = true
-				ancestors = append(ancestors, seg.Branch)
-			}
-		}
+		br = s.d.Conv.Bind(tx, nil).Branches()
 	}
-	if _, err := repos.V2.InitForkCursor(o, scope, b, parent, forkAt); err != nil {
+	anc, err := collectBranchAncestry(ctx, br, b, treeCache)
+	if err != nil {
 		return err
 	}
-	if delegate || !s.cfg.GenerateMemories {
+	if anc.gone {
+		return nil
+	}
+	if _, err := repos.V2.InitForkCursor(o, scope, b, anc.parent, anc.forkAt); err != nil {
+		return err
+	}
+	if anc.delegate || !s.cfg.GenerateMemories {
 		// A sub-agent's branch is never learned from, and with generation off
 		// no new session is: the cursor is read, never extracted.
 		if _, err := repos.V2.MarkCursorClosed(o, scope, b); err != nil {
 			return err
 		}
 	}
-	for _, br := range ancestors {
-		th, ok, err := repos.State.Thread(o, br)
+	for _, brID := range anc.ancestors {
+		th, ok, err := repos.State.Thread(o, brID)
 		if err != nil {
 			return err
 		}

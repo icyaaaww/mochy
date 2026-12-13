@@ -28,13 +28,17 @@ var (
 // have landed. The caller also records an Invalid state for the path.
 type NotConfirmedError struct {
 	Create bool
+	Delete bool
 	Path   string
 	Err    error
 }
 
 func (e *NotConfirmedError) Error() string {
 	op := "Write"
-	if e.Create {
+	switch {
+	case e.Delete:
+		op = "Delete"
+	case e.Create:
 		op = "Create"
 	}
 	s := op + " not confirmed for " + e.Path + "; use Read to verify before retrying"

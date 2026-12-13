@@ -129,7 +129,7 @@ type slot struct {
 // spelled here because their owners sit above this package.
 var modelOrder = []slot{
 	{name: ToolExecCommand}, {name: ToolUseEnvironment}, {name: "query_environments"},
-	{name: "Read"}, {name: "Edit"}, {name: "Write"}, {name: "Glob"}, {name: "Grep"}, {name: ToolTodoWrite},
+	{name: "Read"}, {name: "Edit"}, {name: "Write"}, {name: "Delete"}, {name: "Glob"}, {name: "Grep"}, {name: ToolTodoWrite},
 	{name: ToolCloudPull}, {name: ToolCloudPush}, {name: ToolCloudTree}, {name: "Agent"},
 	{name: ToolGetDownloadURL}, {name: ToolGetObjectInfo}, {name: ToolDeleteObject},
 	{name: "WebSearch"}, {name: "WebFetch"}, {name: "Read", brought: true}, {name: "Grep", brought: true},
