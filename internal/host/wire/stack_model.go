@@ -11,6 +11,7 @@ import (
 	hostdomain "github.com/mochyai/mochy/internal/host/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
+	"github.com/mochyai/mochy/internal/model/data/catalogsync"
 	"github.com/mochyai/mochy/internal/model/data/credenv"
 	"github.com/mochyai/mochy/internal/model/data/credsealed"
 	"github.com/mochyai/mochy/internal/model/data/probe"
@@ -50,8 +51,9 @@ type modelStack struct {
 	Keyring *modelapp.KeyringCheck
 	Router  *modelapp.Router
 	// Probe reads a channel's model list, key and balance (main #161).
-	Probe *modelapp.Probe
-	Usage *usagedata.Store
+	Probe       *modelapp.Probe
+	CatalogSync *catalogsync.Syncer
+	Usage       *usagedata.Store
 }
 
 // buildModel builds the model stack; deploy, when set, gives every owner
@@ -59,7 +61,7 @@ type modelStack struct {
 // on create and update, fromMachine sends them, and record wraps the
 // sender the calls go through.
 func buildModel(db store.DB, keys Keys, plan hostdomain.DeploymentPlan, clk kernel.Clock, deploy *DeployConfig,
-	siteURL string, machines modelapp.Machines, fromMachine egress.Sender, images modelapp.Images, publicURLs bool,
+	siteURL, modelCatalogURL string, machines modelapp.Machines, fromMachine egress.Sender, images modelapp.Images, publicURLs bool,
 	retryBackoff func(int) time.Duration, record func(egress.Sender) egress.Sender) (*modelStack, error) {
 	sealed, err := credsealed.New(keys.KeyID, map[string][]byte{keys.KeyID: keys.ChannelCred})
 	if err != nil {
@@ -79,10 +81,17 @@ func buildModel(db store.DB, keys Keys, plan hostdomain.DeploymentPlan, clk kern
 	if err != nil {
 		return nil, err
 	}
+	server := direct.New(egressdata.New(), egressdomain.NetPolicy{BlockPrivateNetworks: plan.Egress.BlockPrivateNetworks})
+	m.Sender = record(egressapp.ByLocation(map[egress.Location]egress.Sender{
+		egress.LocationServer: server, egress.LocationMachine: fromMachine}))
 	opts := []modelapp.Option{modelapp.WithSystem(system)}
 	if deploy != nil {
 		m.Defaults = modelapp.NewDefaults(dep.Defaults, settings)
 		opts, m.OfficialModels = append(opts, modelapp.WithDefaults(m.Defaults)), dep.OfficialModels
+	}
+	if modelCatalogURL != "" {
+		m.CatalogSync = catalogsync.New(modelCatalogURL, server, clk)
+		opts = append(opts, modelapp.WithBundleRefresher(m.CatalogSync))
 	}
 	creds := modelapp.NewCredentials(sealed, credenv.New(credenv.Allow{Prefixes: []string{CredEnvPrefix}}), system, sealed)
 	m.Creds = creds
@@ -91,9 +100,6 @@ func buildModel(db store.DB, keys Keys, plan hostdomain.DeploymentPlan, clk kern
 	m.ChannelOps = modelapp.NewChannels(m.Channels, sealed, machines, opts...)
 	m.Keyring = modelapp.NewKeyringCheck(m.Channels, creds)
 	usage := modelapp.UsageLog{Begin: usageapp.NewBegin(db, usagedata.Bind, clk), Finish: usageapp.NewFinish(db, usagedata.Bind, clk)}
-	server := direct.New(egressdata.New(), egressdomain.NetPolicy{BlockPrivateNetworks: plan.Egress.BlockPrivateNetworks})
-	m.Sender = record(egressapp.ByLocation(map[egress.Location]egress.Sender{
-		egress.LocationServer: server, egress.LocationMachine: fromMachine}))
 	site := modelapp.WithSiteURL(siteURL)
 	ropts := append(opts, site, modelapp.WithClock(clk))
 	if deploy != nil && deploy.Retry != nil {

@@ -68,4 +68,8 @@ type Options struct {
 	// space:/ reads while keeping chat attachments and local image reads
 	// working. Zero value (false) leaves cloud space enabled.
 	DisableCloudSpace bool
+	// ModelCatalogURL, when non-empty, enables periodic and on-demand remote
+	// refresh of the built-in model catalog JSON (models.json). Empty disables
+	// remote fetches (tests stay offline).
+	ModelCatalogURL string
 }

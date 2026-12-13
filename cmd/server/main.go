@@ -33,6 +33,7 @@ import (
 	"github.com/mochyai/mochy/internal/identity/oidc"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
+	"github.com/mochyai/mochy/internal/model/data/catalogsync"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/hintbus"
 	"github.com/mochyai/mochy/internal/store/hintbus/redisbus"
@@ -133,7 +134,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 			domain.SandboxDocker: dockerSandbox(cfg.Sandbox, logger)}
 	}
 	opt := wire.Options{Version: version, Deploy: deploy, SkillsDirs: skills, SiteURL: cfg.SiteURL, BaseURL: cfg.BaseURL, Web: webDefault,
-		Memory: memory, Machines: cfg.Machines}
+		Memory: memory, Machines: cfg.Machines, ModelCatalogURL: catalogsync.ResolveURL(cfg.ModelCatalogURL)}
 	if cfg.FrontendDir != "" {
 		opt.Frontend = os.DirFS(cfg.FrontendDir)
 	}

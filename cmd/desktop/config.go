@@ -16,6 +16,9 @@ import (
 // StateDirEnv overrides the default state directory.
 const StateDirEnv = "MOCHY_STATE_DIR"
 
+// ModelCatalogURLEnv overrides the remote built-in models.json URL.
+const ModelCatalogURLEnv = "MOCHY_MODEL_CATALOG_URL"
+
 // LaunchTokenEnv, when set, is the launch token instead of a random one.
 const LaunchTokenEnv = "MOCHY_LAUNCH_TOKEN"
 
@@ -39,6 +42,9 @@ type config struct {
 	// MemoriesDir is the local memory directory; empty defaults to
 	// ~/.agents/memories at boot.
 	MemoriesDir string
+	// ModelCatalogURL is the remote models.json URL for live preset updates;
+	// empty disables remote sync (e.g. in tests or when configured as "off").
+	ModelCatalogURL string
 	// Headless serves without windows, as tests and scripted runs do.
 	Headless bool
 }
@@ -52,6 +58,7 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	listen := fs.String("listen", "", "loopback address to listen on (default: this install's own port, or any free one when it is taken)")
 	skillsDirs := fs.String("skills-dirs", getenv(SkillsDirsEnv), "comma-separated local skill directories (env "+SkillsDirsEnv+"; default: ~/.agents/skills)")
 	memoriesDir := fs.String("memories-dir", getenv(MemoriesDirEnv), "local memory directory (env "+MemoriesDirEnv+"; default: ~/.agents/memories)")
+	modelCatalogURL := fs.String("model-catalog-url", getenv(ModelCatalogURLEnv), "remote models.json URL for live preset updates (env "+ModelCatalogURLEnv+"; empty uses default, 'off' disables)")
 	headless := fs.Bool("headless", false, "serve without windows")
 	t := domain.DesktopTimings()
 	for _, f := range []struct {
@@ -80,7 +87,16 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	if err := t.Validate(); err != nil {
 		return config{}, err
 	}
-	return config{StateDir: *stateDir, Listen: *listen, Timings: t, LaunchToken: getenv(LaunchTokenEnv), SkillsDirs: *skillsDirs, MemoriesDir: *memoriesDir, Headless: *headless}, nil
+	return config{
+		StateDir:        *stateDir,
+		Listen:          *listen,
+		Timings:         t,
+		LaunchToken:     getenv(LaunchTokenEnv),
+		SkillsDirs:      *skillsDirs,
+		MemoriesDir:     *memoriesDir,
+		ModelCatalogURL: *modelCatalogURL,
+		Headless:        *headless,
+	}, nil
 }
 
 // defaultStateDir is UserConfigDir/mochy/desktop: the user's-machine client

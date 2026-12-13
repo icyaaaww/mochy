@@ -23,12 +23,13 @@ var ErrInvalid = errors.New("model: invalid request")
 type Option func(*options)
 
 type options struct {
-	defaults *Defaults
-	system   *SystemChannels
-	site     string
-	clock    kernel.Clock
-	policy   domain.RetryPolicy
-	backoff  func(attempt int) time.Duration
+	defaults  *Defaults
+	system    *SystemChannels
+	refresher BundleRefresher
+	site      string
+	clock     kernel.Clock
+	policy    domain.RetryPolicy
+	backoff   func(attempt int) time.Duration
 }
 
 func collect(opts []Option) options {
@@ -51,6 +52,18 @@ func WithBackoff(f func(attempt int) time.Duration) Option { return func(o *opti
 // owner's first catalog or channel read and resolves an empty model to the
 // deployment default model.
 func WithDefaults(d *Defaults) Option { return func(o *options) { o.defaults = d } }
+
+// BundleRefresher refreshes the in-memory built-in model bundle on demand
+// (for example, when an owner resets their catalog). Implementations are
+// best-effort and leave the active bundle untouched on failure.
+type BundleRefresher interface {
+	Refresh(ctx context.Context)
+}
+
+// WithBundleRefresher attaches an on-demand model bundle refresher.
+func WithBundleRefresher(r BundleRefresher) Option {
+	return func(o *options) { o.refresher = r }
+}
 
 // WithSystem serves the deployment's channels to every owner: routing
 // merges them into each model they list, and the channel order places

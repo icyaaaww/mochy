@@ -34,10 +34,11 @@ type deployFile struct {
 			Tools        *[]string `yaml:"tools"`
 			Skills       []string  `yaml:"skills"`
 		} `yaml:"agent_defaults"`
-		DefaultModel  string        `yaml:"default_model"`
-		Retry         *policyFile   `yaml:"retry"`
-		Channels      []channelFile `yaml:"channels"`
-		DefaultModels []struct {
+		DefaultModel    string        `yaml:"default_model"`
+		ModelCatalogURL string        `yaml:"model_catalog_url"`
+		Retry           *policyFile   `yaml:"retry"`
+		Channels        []channelFile `yaml:"channels"`
+		DefaultModels   []struct {
 			ID            string `yaml:"id"`
 			Name          string `yaml:"name"`
 			Description   string `yaml:"description"`

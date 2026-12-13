@@ -25,6 +25,7 @@ import (
 	"github.com/mochyai/mochy/internal/host/signal"
 	"github.com/mochyai/mochy/internal/host/wire"
 	"github.com/mochyai/mochy/internal/hostui"
+	"github.com/mochyai/mochy/internal/model/data/catalogsync"
 	"github.com/mochyai/mochy/internal/store"
 )
 
@@ -45,6 +46,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	cfg.ModelCatalogURL = catalogsync.ResolveURL(cfg.ModelCatalogURL)
 	closeLog, err := openLog(cfg.StateDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "desktop: log: %v\n", err)

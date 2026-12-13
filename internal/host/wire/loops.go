@@ -26,7 +26,11 @@ func (l *loops) Start(ctx context.Context) {
 	l.mu.Lock()
 	l.cancel = cancel
 	l.mu.Unlock()
-	for _, run := range []func(context.Context){l.stack.RunBatcher, l.watch, l.stack.Capture.Cache.Run} {
+	runs := []func(context.Context){l.stack.RunBatcher, l.watch, l.stack.Capture.Cache.Run}
+	if l.stack.Model.CatalogSync != nil {
+		runs = append(runs, l.stack.Model.CatalogSync.Run)
+	}
+	for _, run := range runs {
 		l.bg.Add(1)
 		go func() {
 			defer l.bg.Done()

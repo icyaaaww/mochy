@@ -116,6 +116,7 @@ func newDesktop(cfg config, env func() localExecEnv, ui hostui.UI) (*desktop, er
 		Memory:            memCfg,
 		MemoryDir:         memoriesDir,
 		DisableCloudSpace: true,
+		ModelCatalogURL:   cfg.ModelCatalogURL,
 		Frontend:          frontend(),
 		Version:           version,
 	})

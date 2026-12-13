@@ -201,7 +201,7 @@ func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.Dep
 	if s.Machine, err = buildMachine(db, keys, s.Clock, opt.Machines, opt.SiteURL); err != nil {
 		return nil, err
 	}
-	if s.Model, err = buildModel(db, keys, plan, s.Clock, opt.Deploy, opt.SiteURL, s.Machine.Service, s.Machine.sender(s.Clock),
+	if s.Model, err = buildModel(db, keys, plan, s.Clock, opt.Deploy, opt.SiteURL, opt.ModelCatalogURL, s.Machine.Service, s.Machine.sender(s.Clock),
 		s.Files.Keys, s.Files.Blob.Store.Capabilities().PublicURLReachable, opt.RetryBackoff, s.Capture.Record); err != nil {
 		return nil, err
 	}

@@ -41,54 +41,15 @@ func (f Family) Levels(format Format) []kernel.ThinkingLevel {
 	return f.Official()
 }
 
-var (
-	toggle     = ladder(kernel.ThinkingOff, kernel.ThinkingHigh)
-	lowToHigh  = ladder(kernel.ThinkingLow, kernel.ThinkingMedium, kernel.ThinkingHigh)
-	lowToMax   = ladder(kernel.ThinkingLow, kernel.ThinkingMedium, kernel.ThinkingHigh, kernel.ThinkingXhigh, kernel.ThinkingMax)
-	offToMax   = append(ladder(kernel.ThinkingOff), lowToMax...)
-	lowHighMax = ladder(kernel.ThinkingLow, kernel.ThinkingHigh, kernel.ThinkingMax)
-)
-
-func ladder(ls ...kernel.ThinkingLevel) []kernel.ThinkingLevel { return ls }
-
-func family(name, pattern string, official []kernel.ThinkingLevel) Family {
-	return Family{Name: name, match: regexp.MustCompile(pattern), official: official}
-}
-
-// families, first match wins, as main 910e189 documents them (sources in
-// its internal/data/provider/vendors.go): claude.*haiku before claude.
-var families = []Family{
-	family("deepseek", `deepseek`, ladder(kernel.ThinkingOff, kernel.ThinkingLow, kernel.ThinkingHigh, kernel.ThinkingMax)),
-	family("glm", `glm`, lowHighMax),
-	family("kimi", `kimi`, lowHighMax),
-	family("grok", `grok`, ladder(kernel.ThinkingLow, kernel.ThinkingMedium, kernel.ThinkingHigh, kernel.ThinkingXhigh)),
-	family("minimax", `minimax`, toggle),
-	family("qwen", `qwen`, toggle),
-	family("doubao", `doubao`, ladder(kernel.ThinkingOff, kernel.ThinkingLow, kernel.ThinkingMedium, kernel.ThinkingHigh)),
-	family("mimo", `mimo`, toggle),
-	family("muse", `muse`, append(ladder(kernel.ThinkingMinimal), lowToMax...)),
-	family("claude-haiku", `claude.*haiku`, offToMax),
-	family("claude", `claude`, lowToMax),
-	family("gpt-6-astra", `^gpt-6-astra`, lowToMax),
-	family("gpt-6.1-sol", `^gpt-6\.1-sol`, lowToMax),
-	// Chat Completions rejects max for Luna.
-	{Name: "gpt-6-luna", match: regexp.MustCompile(`^gpt-6-luna`), official: offToMax, chat: offToMax[:len(offToMax)-1]},
-	family("openai", `^gpt-6\.[23]-(astra|sol)($|-)`, lowToMax),
-	family("openai", `^o[134]|gpt-[567]`, offToMax),
-	family("gemini", `^gemini-nano-banana-3($|-)`, ladder(kernel.ThinkingMinimal, kernel.ThinkingMedium, kernel.ThinkingHigh)),
-	family("gemini", `^gemini-4-(hydrogen|neon)($|-)`, ladder(kernel.ThinkingLow, kernel.ThinkingMedium, kernel.ThinkingHigh, kernel.ThinkingXhigh)),
-	family("gemini", `gemini`, lowToHigh),
-}
-
 // Families lists the table in match order.
-func Families() []Family { return slices.Clone(families) }
+func Families() []Family { return slices.Clone(activeBundle().families) }
 
 // FamilyOf is the family of the catalog model id, false for none. A
 // gateway's "vendor/" prefix is not part of the name.
 func FamilyOf(modelID string) (Family, bool) {
 	m := strings.ToLower(modelID)
 	m = m[strings.LastIndex(m, "/")+1:]
-	for _, f := range families {
+	for _, f := range activeBundle().families {
 		if m != "" && f.match.MatchString(m) {
 			return f, true
 		}

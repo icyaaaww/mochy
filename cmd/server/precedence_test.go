@@ -38,6 +38,8 @@ web:
   base_url: https://file.example.com
   fetch_provider: tavily
   fetch_base_url: https://file.example.com
+eino:
+  model_catalog_url: https://file.example.com/models.json
 `
 	if err := os.WriteFile(file, []byte(content), 0600); err != nil {
 		t.Fatal(err)
@@ -54,7 +56,8 @@ web:
 		"experience-retention-days": {"7", "8"}, "listen": {"127.0.0.1:1234", "127.0.0.1:1235"},
 		"frontend-dir": {"/front-a", "/front-b"}, "skills-dirs": {"/skills-a", "/skills-b"},
 		"pprof-addr": {"127.0.0.1:3333", "127.0.0.1:3334"}, "site-url": {"https://a.example.com", "https://b.example.com"},
-		"base-url": {"https://a.example.com", "https://b.example.com"}, "search-backend": {"brave", "firecrawl"},
+		"base-url": {"https://a.example.com", "https://b.example.com"}, "model-catalog-url": {"https://a.example.com/models.json", "https://b.example.com/models.json"},
+		"search-backend":  {"brave", "firecrawl"},
 		"search-base-url": {"https://a.example.com", "https://b.example.com"}, "webfetch-allow-private": {"true", "false"},
 		"fetch-backend": {"jina", "exa"}, "fetch-base-url": {"https://a.example.com", "https://b.example.com"},
 		"lease-ttl": {"35s", "40s"}, "drain-grace": {"31s", "32s"}, "drain-probe-delay": {"2s", "3s"},

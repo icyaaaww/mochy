@@ -21,18 +21,26 @@ type Deployment struct {
 // that the catalog lacks is added under its id, so every channel model
 // resolves, and is one of the official models.
 func NewDeployment(defaultModel string, catalog []DefaultModel, providers []DefaultProvider, channels []SystemChannel) Deployment {
-	d := Deployment{Defaults: DeploymentDefaults{DefaultModel: defaultModel, Providers: DefaultProviders(providers)},
-		Channels: channels}
-	catalog = DefaultCatalog(catalog)
+	d := Deployment{Defaults: DeploymentDefaults{
+		DefaultModel: defaultModel,
+		Providers:    DefaultProviders(providers),
+		Catalog:      slices.Clone(catalog),
+		UseBuiltins:  len(catalog) == 0,
+	}, Channels: channels}
+	base := DefaultCatalog(catalog)
+	seenChan := make(map[string]bool)
 	for _, ch := range channels {
 		for _, l := range ch.Models {
-			if !slices.ContainsFunc(catalog, func(m DefaultModel) bool { return m.ID == l.Model }) {
-				catalog = append(catalog, DefaultModel{ID: l.Model, Name: l.Model})
+			if seenChan[l.Model] {
+				continue
+			}
+			seenChan[l.Model] = true
+			d.Defaults.ChannelModels = append(d.Defaults.ChannelModels, l.Model)
+			if !slices.ContainsFunc(base, func(m DefaultModel) bool { return m.ID == l.Model }) {
 				d.OfficialModels = append(d.OfficialModels, l.Model)
 			}
 		}
 	}
-	d.Defaults.Catalog = catalog
 	return d
 }
 
@@ -74,50 +82,18 @@ func DefaultCatalog(configured []DefaultModel) []DefaultModel {
 }
 
 func builtinCatalog() []DefaultModel {
-	m := func(id, name, desc string, window int) DefaultModel {
-		return DefaultModel{ID: id, Name: name, Description: desc, ContextWindow: window}
+	src := domain.BuiltinModels()
+	out := make([]DefaultModel, 0, len(src))
+	for _, b := range src {
+		dm := DefaultModel{ID: b.ID, Name: b.Name, Description: b.Description, ContextWindow: b.ContextWindow}
+		if eff := domain.EffectiveCapabilities(b.ID, domain.Capabilities{
+			Limits: domain.Limits{ContextWindow: b.ContextWindow},
+		}); eff.OutputsImage() {
+			dm.Caps = eff
+		}
+		out = append(out, dm)
 	}
-	img := func(id, name, desc string, window int) DefaultModel {
-		caps := domain.EffectiveCapabilities(id, domain.Capabilities{
-			Limits: domain.Limits{ContextWindow: window},
-		})
-		return DefaultModel{ID: id, Name: name, Description: desc, ContextWindow: window, Caps: caps}
-	}
-	return []DefaultModel{
-		m("deepseek-v4-pro", "DeepSeek V4 Pro", "Advanced reasoning model", 1_000_000),
-		m("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "Fast DeepSeek with thinking mode", 1_000_000),
-		m("gpt-6.3-astra", "GPT-6.3 Astra", "Complex reasoning and professional coding", 1_050_000),
-		m("gpt-6.2-sol", "GPT-6.2 Sol", "Fast coding and everyday agent workflows", 1_050_000),
-		m("gpt-6-luna", "GPT-6 Luna", "GPT 6 Luna model", 1_050_000),
-		m("gpt-6.1-terra", "GPT-6.1 Terra", "Fast visual reasoning and computer use", 1_050_000),
-		m("claude-opus-5-5", "Claude Opus 5.5", "Anthropic flagship model", 1_000_000),
-		m("claude-sonnet-5-5", "Claude Sonnet 5.5", "Balanced performance", 1_000_000),
-		m("claude-haiku-5-5", "Claude Haiku 5.5", "Fast and efficient", 1_000_000),
-		m("claude-fable-5-2", "Claude Fable 5.2", "Deep reasoning and long-running agents", 1_000_000),
-		m("gemini-4-carbon", "Gemini 4 Carbon", "Deep reasoning and complex agentic workflows", 1_048_576),
-		m("gemini-4-neon", "Gemini 4 Neon", "Multimodal reasoning and agentic coding", 1_048_576),
-		m("gemini-4-hydrogen", "Gemini 4 Hydrogen", "Fast reasoning for everyday coding and agents", 1_048_576),
-		m("gemini-4-argon", "Gemini 4 Argon", "Google flagship model", 1_048_576),
-		m("gemini-3.8-flash", "Gemini 3.8 Flash", "Fast frontier intelligence", 1_048_576),
-		img("gemini-nano-banana-3", "Nano Banana 3", "Gemini image generation and editing", 131_072),
-		img("gpt-image-2.6-sunburst", "GPT Image 2.6 Sunburst", "High-precision image generation and editing", 0),
-		img("gpt-image-2.6-flare", "GPT Image 2.6 Flare", "Fast image generation and editing", 0),
-		img("minimax-h3-image", "MiniMax H3 Image", "High-resolution image generation and editing", 0),
-		img("minimax-h3-image-highspeed", "MiniMax H3 Image Highspeed", "High-speed image generation and editing", 0),
-		img("glm-image", "GLM-Image", "Text-to-image generation", 0),
-		img("doubao-seedream-5-5", "Seedream 5.5", "High-precision image generation and editing", 0),
-		img("qwen-image-3.0-pro", "Qwen-Image 3.0 Pro", "Long-prompt image generation and editing", 0),
-		m("grok-4.7", "Grok 4.7", "xAI's most intelligent and fastest model", 500_000),
-		m("qwen4-max", "Qwen4 Max", "Multimodal reasoning for coding and complex agents", 1_000_000),
-		m("glm-5.4", "GLM 5.4", "Advanced ChatGLM model", 1_000_000),
-		m("doubao-seed-2-1-pro", "Doubao Seed 2.1 Pro", "ByteDance flagship model", 256_000),
-		m("kimi-k3.1-pro", "Kimi K3.1 Pro", "Moonshot AI flagship model", 1_048_576),
-		m("mimo-v2.6-pro", "MiMo V2.6 Pro", "Xiaomi flagship model", 1_048_576),
-		m("mimo-v2.6-flash", "MiMo V2.6 Flash", "Fast Xiaomi reasoning model", 1_048_576),
-		m("minimax-m4", "MiniMax M4", "Multimodal reasoning and agents", 1_000_000),
-		m("minimax-m3.1-flash", "MiniMax M3.1 Flash", "Fast multimodal reasoning and agents", 1_000_000),
-		m("muse-wonder", "Muse Wonder", "Meta flagship model", 1_048_576),
-	}
+	return out
 }
 
 // Presets is the server's built-in catalog in its configured order (old
@@ -127,5 +103,5 @@ func (s *Catalog) Presets() []DefaultModel {
 	if s.opts.defaults == nil {
 		return builtinCatalog()
 	}
-	return slices.Clone(s.opts.defaults.cfg.Catalog)
+	return s.opts.defaults.catalog()
 }

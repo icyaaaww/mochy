@@ -17,9 +17,29 @@ import (
 // fallback to the built-in lists. The deployment's own channels are not
 // among them: they are SystemChannels, served to every owner uncopied.
 type DeploymentDefaults struct {
-	Providers    []DefaultProvider
-	DefaultModel string // a catalog client key
-	Catalog      []DefaultModel
+	Providers     []DefaultProvider
+	DefaultModel  string         // a catalog client key
+	Catalog       []DefaultModel // configured static catalog (mutually exclusive with UseBuiltins)
+	UseBuiltins   bool           // true to read the live built-in catalog dynamically
+	ChannelModels []string       // unique model IDs served by deployment channels
+}
+
+// EffectiveCatalog returns the effective default catalog: the live built-in
+// catalog when UseBuiltins is set, else Catalog, followed by any
+// deployment-channel models absent from it.
+func (c DeploymentDefaults) EffectiveCatalog() []DefaultModel {
+	var out []DefaultModel
+	if c.UseBuiltins {
+		out = builtinCatalog()
+	} else {
+		out = slices.Clone(c.Catalog)
+	}
+	for _, id := range c.ChannelModels {
+		if !slices.ContainsFunc(out, func(m DefaultModel) bool { return m.ID == id }) {
+			out = append(out, DefaultModel{ID: id, Name: id})
+		}
+	}
+	return out
 }
 
 type DefaultModel struct {
@@ -128,10 +148,15 @@ func newProvider(scope domain.Scope, dp DefaultProvider) (*domain.Channel, error
 	return c, nil
 }
 
+func (d *Defaults) catalog() []DefaultModel {
+	return d.cfg.EffectiveCatalog()
+}
+
 // models are the default catalog models of scope, unbound.
 func (d *Defaults) models(scope domain.Scope) ([]*domain.CatalogModel, error) {
-	out := make([]*domain.CatalogModel, 0, len(d.cfg.Catalog))
-	for _, dm := range d.cfg.Catalog {
+	cat := d.catalog()
+	out := make([]*domain.CatalogModel, 0, len(cat))
+	for _, dm := range cat {
 		m, err := newKeyedModel(scope, dm.ID, dm.Name, dm.ContextWindow, 0, 0, dm.Caps)
 		if err != nil {
 			return nil, fmt.Errorf("model: default model %q: %w", dm.ID, err)

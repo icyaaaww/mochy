@@ -138,6 +138,9 @@ func (s *Settings) ReorderModels(ctx context.Context, owner kernel.OwnerID, keys
 // existing model of its key already had. Without deployment defaults the
 // default list is empty.
 func (s *Settings) ResetCatalog(ctx context.Context, owner kernel.OwnerID) error {
+	if s.opts.refresher != nil {
+		s.opts.refresher.Refresh(ctx)
+	}
 	if err := s.opts.ensure(ctx, owner); err != nil {
 		return err
 	}

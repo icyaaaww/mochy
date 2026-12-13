@@ -1,0 +1,46 @@
+name: model-catalog
+
+# Lightweight validation for built-in model catalog JSON updates.
+# Heavy workflows (mochy, live) ignore internal/model/domain/preset/models.json
+# so catalog-only updates do not rebuild images or redeploy; this workflow still
+# validates the JSON schema, regexes, thinking ladders, and image specs.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'internal/model/domain/preset/models.json'
+      - '.github/workflows/model-catalog.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'internal/model/domain/preset/models.json'
+      - '.github/workflows/model-catalog.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate models.json
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    env:
+      GOWORK: 'off'
+      GOFLAGS: '-tags=purego'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-go-cache
+        with:
+          job-tag: model-catalog
+          mod-scope: root
+
+      - name: Validate models.json
+        run: go test -count=1 ./internal/model/domain

@@ -14,13 +14,13 @@ import (
 // ImageSizeSpec constrains canonical (aspect_ratio, resolution) -> "WxH"
 // conversion for wire protocols that accept pixel dimensions.
 type ImageSizeSpec struct {
-	Step              int
-	MinEdge           int
-	MaxEdge           int
-	MinPixels         int
-	MaxPixels         int
-	Presets           map[string]string
-	AcceptsTierString bool
+	Step              int               `json:"step,omitempty"`
+	MinEdge           int               `json:"min_edge,omitempty"`
+	MaxEdge           int               `json:"max_edge,omitempty"`
+	MinPixels         int               `json:"min_pixels,omitempty"`
+	MaxPixels         int               `json:"max_pixels,omitempty"`
+	Presets           map[string]string `json:"presets,omitempty"`
+	AcceptsTierString bool              `json:"accepts_tier_string,omitempty"`
 }
 
 func (s *ImageSizeSpec) clone() *ImageSizeSpec {
@@ -317,152 +317,12 @@ type officialImageSpec struct {
 	image         ImageCapabilities
 }
 
-var (
-	ratios7  = []string{"1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16"}
-	ratios10 = []string{"1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"}
-	ratios14 = []string{"1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9", "1:4", "4:1", "1:8", "8:1"}
-
-	res1K4K = []string{"1K", "2K", "4K"}
-	res1K2K = []string{"1K", "2K"}
-	bgModes = []string{"opaque", "transparent"}
-)
-
-var officialImageRegistry = map[string]officialImageSpec{
-	"gemini-nano-banana-3": {
-		modalities:    Modalities{In: []Modality{ModalityText, ModalityImage}, Out: []Modality{ModalityText, ModalityImage}},
-		supportsTools: false,
-		image: ImageCapabilities{
-			AspectRatios:   ratios14,
-			Resolutions:    res1K4K,
-			MaxN:           1,
-			MaxInputImages: 14,
-		},
-	},
-	"gemini-nano-banana-2.1": {
-		modalities:    Modalities{In: []Modality{ModalityText, ModalityImage}, Out: []Modality{ModalityText, ModalityImage}},
-		supportsTools: false,
-		image: ImageCapabilities{
-			AspectRatios:   ratios14,
-			Resolutions:    res1K4K,
-			MaxN:           1,
-			MaxInputImages: 14,
-		},
-	},
-	"gemini-3-pro-image": {
-		modalities:    Modalities{In: []Modality{ModalityText, ModalityImage}, Out: []Modality{ModalityText, ModalityImage}},
-		supportsTools: false,
-		image: ImageCapabilities{
-			AspectRatios:   ratios10,
-			Resolutions:    res1K4K,
-			MaxN:           1,
-			MaxInputImages: 14,
-		},
-	},
-	"gpt-image-2.6-sunburst": {
-		modalities:    Modalities{In: []Modality{ModalityText, ModalityImage}, Out: []Modality{ModalityImage}},
-		supportsTools: false,
-		image: ImageCapabilities{
-			AspectRatios:   ratios10,
-			Resolutions:    res1K4K,
-			Qualities:      []string{"low", "medium", "high", "xhigh", "max"},
-			Backgrounds:    bgModes,
-			MaxN:           4,
-			MaxInputImages: 16,
-			SizeSpec:       &ImageSizeSpec{Step: 16, MinPixels: 655360, MaxEdge: 3840, MaxPixels: 8294400},
-		},
-	},
-	"gpt-image-2.6-flare": {
-		modalities:    Modalities{In: []Modality{ModalityText, ModalityImage}, Out: []Modality{ModalityImage}},
-		supportsTools: false,
-		image: ImageCapabilities{
-			AspectRatios:   ratios10,
-			Resolutions:    res1K4K,
-			Qualities:      []string{"low", "medium", "high"},
-			Backgrounds:    bgModes,
-			MaxN:           4,
-			MaxInputImages: 16,
-			SizeSpec:       &ImageSizeSpec{Step: 16, MinPixels: 655360, MaxEdge: 3840, MaxPixels: 8294400},
-		},
-	},
-	"minimax-h3-image": {
-		modalities:    Modalities{In: []Modality{ModalityText, ModalityImage}, Out: []Modality{ModalityImage}},
-		supportsTools: false,
-		image: ImageCapabilities{
-			AspectRatios:   ratios10,
-			Resolutions:    res1K4K,
-			MaxN:           4,
-			MaxInputImages: 16,
-			SizeSpec:       &ImageSizeSpec{Step: 16, MaxEdge: 5440, MaxPixels: 16777216},
-		},
-	},
-	"minimax-h3-image-highspeed": {
-		modalities:    Modalities{In: []Modality{ModalityText, ModalityImage}, Out: []Modality{ModalityImage}},
-		supportsTools: false,
-		image: ImageCapabilities{
-			AspectRatios:   ratios10,
-			Resolutions:    res1K4K,
-			MaxN:           4,
-			MaxInputImages: 16,
-			SizeSpec:       &ImageSizeSpec{Step: 16, MaxEdge: 5440, MaxPixels: 16777216},
-		},
-	},
-	"glm-image": {
-		modalities:    Modalities{In: []Modality{ModalityText}, Out: []Modality{ModalityImage}},
-		supportsTools: false,
-		image: ImageCapabilities{
-			AspectRatios:     ratios7,
-			MaxN:             1,
-			MaxInputImages:   0,
-			OmitOutputFormat: true,
-			SizeSpec: &ImageSizeSpec{
-				Step:      32,
-				MinEdge:   1024,
-				MaxEdge:   2048,
-				MaxPixels: 4194304,
-				Presets: map[string]string{
-					"1:1":  "1280x1280",
-					"3:2":  "1568x1056",
-					"2:3":  "1056x1568",
-					"4:3":  "1472x1088",
-					"3:4":  "1088x1472",
-					"16:9": "1728x960",
-					"9:16": "960x1728",
-				},
-			},
-		},
-	},
-	"doubao-seedream-5-5": {
-		modalities:    Modalities{In: []Modality{ModalityText, ModalityImage}, Out: []Modality{ModalityImage}},
-		supportsTools: false,
-		image: ImageCapabilities{
-			AspectRatios:   ratios10,
-			Resolutions:    res1K4K,
-			Backgrounds:    bgModes,
-			MaxN:           1,
-			MaxInputImages: 10,
-			SizeSpec:       &ImageSizeSpec{Step: 16, MinPixels: 921600, AcceptsTierString: true},
-		},
-	},
-	"qwen-image-3.0-pro": {
-		modalities:    Modalities{In: []Modality{ModalityText, ModalityImage}, Out: []Modality{ModalityImage}},
-		supportsTools: false,
-		image: ImageCapabilities{
-			AspectRatios:       ratios7,
-			Resolutions:        res1K2K,
-			MaxN:               4,
-			MaxInputImages:     3,
-			MaxInputImageBytes: 10 << 20,
-			SizeSpec:           &ImageSizeSpec{Step: 16, MinEdge: 512, MaxEdge: 2048},
-		},
-	},
-}
-
 func lookupOfficialImage(clientKey string) (officialImageSpec, bool) {
 	k := strings.ToLower(strings.TrimSpace(clientKey))
 	if i := strings.LastIndex(k, "/"); i >= 0 {
 		k = k[i+1:]
 	}
-	spec, ok := officialImageRegistry[k]
+	spec, ok := activeBundle().imageSpecs[k]
 	return spec, ok
 }
 

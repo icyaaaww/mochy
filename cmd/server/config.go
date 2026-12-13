@@ -70,7 +70,10 @@ type config struct {
 	// whose origin the terminal WebSocket accepts besides the request's
 	// own and the site address's.
 	BaseURL string
-	Log     logConfig
+	// ModelCatalogURL overrides the remote built-in model catalog JSON URL;
+	// empty uses catalogsync.DefaultURL, "off"/"none" disables remote sync.
+	ModelCatalogURL string
+	Log             logConfig
 	// Env is the file's env section, which run puts in the process
 	// environment for the names the process left unset.
 	Env map[string]string
@@ -144,6 +147,7 @@ var settings = []setting{
 	{flag: "pprof-addr", env: []string{"MOCHY_PPROF_ADDR"}},
 	{"site-url", []string{"MOCHY_SITE_URL", "OIDC_FRONTEND_URL"}, func(f *deployFile) string { return f.Auth.FrontendURL }, false},
 	{"base-url", []string{"MOCHY_BASE_URL", "SERVER_BASE_URL"}, func(f *deployFile) string { return f.Server.BaseURL }, false},
+	{"model-catalog-url", []string{"MOCHY_MODEL_CATALOG_URL"}, func(f *deployFile) string { return f.Eino.ModelCatalogURL }, false},
 	{"search-backend", []string{"MOCHY_SEARCH_BACKEND", "WEB_PROVIDER"}, func(f *deployFile) string { return f.Web.Provider }, false},
 	{"search-base-url", []string{"MOCHY_SEARCH_BASE_URL", "WEB_BASE_URL"}, func(f *deployFile) string { return f.Web.BaseURL }, false},
 	// New in this server; the old one fetched with its search backend.
@@ -243,6 +247,7 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	set.StringVar(&c.PprofAddr, "pprof-addr", "", "loopback address of a net/http/pprof listener; empty serves none")
 	set.StringVar(&c.SiteURL, "site-url", "", "this deployment's site address, sent to OpenRouter as HTTP-Referer; empty sends none")
 	set.StringVar(&c.BaseURL, "base-url", DefaultBaseURL, "the backend's public address (the old server.base_url); the terminal accepts its origin")
+	set.StringVar(&c.ModelCatalogURL, "model-catalog-url", "", "remote models.json URL for live preset updates; empty uses the default URL, 'off' disables remote sync")
 	set.StringVar(&c.Search.Backend, "search-backend", "", "web search backend: brave, deepseek, exa, firecrawl or tavily (its key from web.api_key or MOCHY_SEARCH_API_KEY); empty is none")
 	set.StringVar(&c.Search.BaseURL, "search-base-url", "", "the search backend's API base URL; empty is its default")
 	set.StringVar(&c.Fetch.Backend, "fetch-backend", "", "web fetch backend: direct, deepseek, exa, firecrawl, jina or tavily (its key from web.fetch_api_key or MOCHY_FETCH_API_KEY); empty is the search backend when it fetches, else direct")

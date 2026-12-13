@@ -8,9 +8,15 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - 'internal/model/domain/preset/models.json'
+      - '.github/workflows/model-catalog.yml'
   pull_request:
     branches:
       - main
+    paths-ignore:
+      - 'internal/model/domain/preset/models.json'
+      - '.github/workflows/model-catalog.yml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

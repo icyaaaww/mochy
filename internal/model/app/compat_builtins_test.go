@@ -1,12 +1,14 @@
 package app_test
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/app"
+	modelsql "github.com/mochyai/mochy/internal/model/data/sql"
 	"github.com/mochyai/mochy/internal/model/domain"
 )
 
@@ -185,11 +187,62 @@ func TestBuiltinModelPresets(t *testing.T) {
 	for _, m := range presets {
 		switch m.ID {
 		case "gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra",
-			"gemini-3-pro-image", "gemini-nano-banana-2.1",
+			"gemini-4-argon", "gemini-3-pro-image", "gemini-nano-banana-2.1",
 			"glm-5.3", "muse-spark-1.3":
 			t.Errorf("superseded preset %s still listed", m.ID)
 		}
 	}
+}
+
+type fakeRefresher struct {
+	fn func(ctx context.Context)
+}
+
+func (f fakeRefresher) Refresh(ctx context.Context) { f.fn(ctx) }
+
+func TestDynamicBuiltinRefreshOnReset(t *testing.T) {
+	t.Cleanup(func() {
+		if err := domain.ApplyModelBundle([]byte(domain.EmbeddedModelsJSON)); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	refreshed := false
+	dep := app.NewDeployment("", nil, nil, []app.SystemChannel{{
+		ID: "c", Name: "C", BaseURL: "https://example.com", Format: domain.FormatOpenAI,
+		Models: []app.SystemListing{{Model: "chan-only"}},
+	}})
+	ref := fakeRefresher{fn: func(context.Context) {
+		refreshed = true
+		if err := domain.ApplyModelBundle([]byte(`{
+			"version": 1,
+			"catalog": [{"id": "fresh-model", "name": "Fresh Model", "description": "Live", "context_window": 256000}]
+		}`)); err != nil {
+			t.Errorf("ApplyModelBundle: %v", err)
+		}
+	}}
+	runCompat(t, deployCfg{defaults: dep.Defaults, system: dep.Channels}, func(t *testing.T, e *compatEnv) {
+		ctx, o := t.Context(), newOwner()
+		defs := app.NewDefaults(dep.Defaults, modelsql.NewSettings(e.db))
+		settings := app.NewSettings(modelsql.NewSettings(e.db), app.WithDefaults(defs), app.WithBundleRefresher(ref))
+		if err := settings.ResetCatalog(ctx, o); err != nil {
+			t.Fatalf("ResetCatalog: %v", err)
+		}
+		if !refreshed {
+			t.Fatal("ResetCatalog did not invoke BundleRefresher")
+		}
+		got, err := e.catalog.List(ctx, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 2 || got[0].Key != "fresh-model" || got[1].Key != "chan-only" {
+			t.Fatalf("catalog after dynamic reset = %+v", got)
+		}
+		presets := e.catalog.Presets()
+		if len(presets) != 2 || presets[0].ID != "fresh-model" || presets[1].ID != "chan-only" {
+			t.Fatalf("presets after dynamic reset = %+v", presets)
+		}
+	})
 }
 
 // A deployment with no catalog or providers configured starts every owner
@@ -205,7 +258,7 @@ func TestNewDeployment(t *testing.T) {
 	if d.Defaults.DefaultModel != "deepseek-v4-pro" || len(d.Defaults.Providers) != 0 || len(d.Channels) != 1 {
 		t.Fatalf("deployment %+v", d)
 	}
-	if got := d.Defaults.Catalog; len(got) != len(builtin)+1 || got[len(got)-1].ID != "only-here" || got[len(got)-1].Name != "only-here" {
+	if got := d.Defaults.EffectiveCatalog(); len(got) != len(builtin)+1 || got[len(got)-1].ID != "only-here" || got[len(got)-1].Name != "only-here" {
 		t.Fatalf("catalog %+v", got)
 	}
 	if !slices.Equal(d.OfficialModels, []string{"only-here"}) {
