@@ -57,9 +57,8 @@ func (r *Reader) balance(ctx context.Context, c app.ProbeChannel) (*domain.Chann
 	return b, res
 }
 
-// parseDeepSeekBalance reads GET /user/balance: the CNY entry, else the
-// first. Its amount is text and is kept as it is; its value only tells
-// whether it is low.
+// Prefer CNY, otherwise the first entry. An empty wallet can give way
+// to a funded one, but never hide a debt. Keep the original amount text.
 func parseDeepSeekBalance(body []byte) (*domain.ChannelBalance, error) {
 	var v struct {
 		IsAvailable  *bool `json:"is_available"`
@@ -81,6 +80,15 @@ func parseDeepSeekBalance(body []byte) (*domain.ChannelBalance, error) {
 	amount, err := strconv.ParseFloat(strings.TrimSpace(info.TotalBalance), 64)
 	if err != nil {
 		return nil, errShape
+	}
+	if amount == 0 {
+		for _, other := range v.BalanceInfos {
+			value, err := strconv.ParseFloat(strings.TrimSpace(other.TotalBalance), 64)
+			if err == nil && finite(value) && value > 0 {
+				info, amount = other, value
+				break
+			}
+		}
 	}
 	low := amount <= 0 || (v.IsAvailable != nil && !*v.IsAvailable)
 	return &domain.ChannelBalance{Kind: domain.BalanceAccount, Amount: info.TotalBalance, Currency: info.Currency, Low: low}, nil
