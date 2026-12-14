@@ -1,4 +1,4 @@
-import { onScopeDispose, watch, type ComputedRef, type Ref } from 'vue'
+import { nextTick, onScopeDispose, watch, type ComputedRef, type Ref } from 'vue'
 import type { Message } from '@/features/chat/types'
 
 const DEFAULT_TOP_THRESHOLD_PX = 300
@@ -7,6 +7,7 @@ export interface UpwardHistoryPaginationOptions {
   scrollRef: Ref<HTMLElement | null>
   scope: Ref<string>
   conversationId: Ref<string | null | undefined>
+  firstMessageId: () => string | undefined
   displayMessages: ComputedRef<Message[]>
   measuredHeights: Map<string, number>
   estimatedRowHeight: number
@@ -60,7 +61,7 @@ export function useUpwardHistoryPagination(options: UpwardHistoryPaginationOptio
     { flush: 'pre' }
   )
 
-  const onScroll = () => {
+  const maybeLoadOlder = (onlyIfShort: boolean) => {
     if (
       options.isInitialLoad.value ||
       options.historyLoading.value ||
@@ -73,10 +74,35 @@ export function useUpwardHistoryPagination(options: UpwardHistoryPaginationOptio
     const el = options.scrollRef.value
     if (!id || !el) return
     if (el.scrollTop > threshold) return
+    if (onlyIfShort && (el.clientHeight === 0 || el.scrollHeight > el.clientHeight)) return
     if (options.atBottom.value && el.scrollHeight > el.clientHeight + 2) return
     void options.loadOlder(id)
   }
 
+  // Several pages can fold into one bubble. Only a new head before grouping
+  // signals progress, never a tail append or the end of a failed request.
+  watch(
+    [
+      options.scrollRef,
+      options.scope,
+      options.conversationId,
+      options.firstMessageId,
+      options.isInitialLoad,
+      options.historyLoading,
+      options.canLoadMore,
+    ],
+    async (_, __, onCleanup) => {
+      let stale = false
+      onCleanup(() => {
+        stale = true
+      })
+      // The virtualizer replaces estimated heights in a follow-up patch.
+      await nextTick()
+      if (!stale) maybeLoadOlder(true)
+    }
+  )
+
+  const onScroll = () => maybeLoadOlder(false)
   let attached: HTMLElement | null = null
   const detach = () => {
     if (!attached) return

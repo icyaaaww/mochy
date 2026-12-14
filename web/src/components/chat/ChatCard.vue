@@ -883,6 +883,7 @@ useUpwardHistoryPagination({
   scrollRef: scrollAreaRef,
   scope,
   conversationId: shownEntry,
+  firstMessageId: () => props.messages[0]?.id,
   displayMessages,
   measuredHeights,
   estimatedRowHeight: 160,

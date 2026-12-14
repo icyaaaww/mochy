@@ -44,6 +44,12 @@
 - 代码：`useStickToBottom.ts` 的 `forceToBottom`。
 - 测试：`useStickToBottom.test.ts`「settles: re-pins to the bottom as content height grows over frames」「settle aborts if the user scrolls away mid-follow」。
 
+### 首屏无法滚动时，按页补齐更早的历史
+
+有更早消息但列表无法滚动时，自动向前加载一页。每次补入更早的消息后再看列表能否滚动，直到能滚动或历史已取完。连续多页工具调用可能合成一个气泡，所以按合并前的首条消息判断进展。请求失败或没有新增消息时停止，不自动重试。
+
+- 代码和测试见 `useUpwardHistoryPagination.ts`、`useUpwardHistoryPagination.test.ts`。
+
 ## 2. 回到底部按钮
 
 ### 触控和笔在 pointerup 上触发，并跳过同一次按压随后的 click
