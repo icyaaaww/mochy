@@ -103,14 +103,22 @@ export function useMessageBubbleEffects(
   reducedMotion.addEventListener?.('change', onMotionPreferenceChange)
 
   // The tool shell's height while it streams; sizes to content again once it ends.
+  const stopObserving = () => {
+    resizeObserver?.disconnect()
+    resizeObserver = null
+    if (animationFrameId !== null) cancelAnimationFrame(animationFrameId)
+    animationFrameId = null
+  }
   let releaseAtRest = false
   const releaseHeight = (bubble: HTMLElement) => {
     const spring = shellSpring(bubble, 'height')
-    // Still moving to the final height: arrive first, then let go.
+    // Argument streaming can end while a picture is opening. Keep observing until
+    // the shell settles, or it releases from an intermediate height in one jump.
     if (spring.running && spring.owner === streamHeight) {
       releaseAtRest = true
       return
     }
+    stopObserving()
     if (!spring.owner || spring.owner === streamHeight) {
       spring.release(streamHeight)
       bubble.style.height = ''
@@ -119,12 +127,13 @@ export function useMessageBubbleEffects(
   }
   const streamHeight: SpringOwner = {
     onRest: () => {
-      if (!releaseAtRest || !bubbleRef.value) return
+      if (!releaseAtRest || !bubbleRef.value || animationFrameId !== null) return
       releaseAtRest = false
       releaseHeight(bubbleRef.value)
     },
     // A disclosure or a resize moves the shell now and leaves it sized to content.
     onLost: () => {
+      if (releaseAtRest) stopObserving()
       releaseAtRest = false
     },
   }
@@ -157,7 +166,7 @@ export function useMessageBubbleEffects(
 
     resizeObserver = new ResizeObserver(() => {
       if (
-        !isStreaming.value ||
+        (!isStreaming.value && !releaseAtRest) ||
         !bubbleRef.value ||
         options.layoutTransitioning?.value ||
         managedText()
@@ -243,6 +252,7 @@ export function useMessageBubbleEffects(
     isStreaming,
     (streaming, wasStreaming) => {
       if (streaming) {
+        releaseAtRest = false
         nextTick(setupResizeObserver)
         return
       }
@@ -252,15 +262,8 @@ export function useMessageBubbleEffects(
           clearTimeout(resizeObserverDelayId)
           resizeObserverDelayId = null
         }
-        if (animationFrameId) {
-          cancelAnimationFrame(animationFrameId)
-          animationFrameId = null
-        }
-
         if (bubbleRef.value && !managedText()) releaseHeight(bubbleRef.value)
-
-        resizeObserver?.disconnect()
-        resizeObserver = null
+        else stopObserving()
       }
     },
     { immediate: true }
@@ -298,12 +301,8 @@ export function useMessageBubbleEffects(
   })
 
   onUnmounted(() => {
-    resizeObserver?.disconnect()
+    stopObserving()
     reducedMotion.removeEventListener?.('change', onMotionPreferenceChange)
-
-    if (animationFrameId) {
-      cancelAnimationFrame(animationFrameId)
-    }
 
     if (resizeObserverDelayId) {
       clearTimeout(resizeObserverDelayId)

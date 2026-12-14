@@ -223,7 +223,15 @@ describe('streaming line growth', () => {
 describe('tool bubble height while following the conversation bottom', () => {
   it('keeps the bottom pin across measuring the natural height', async () => {
     let resize: () => void = () => {}
-    let frame: FrameRequestCallback = () => {}
+    const streaming = ref(true)
+    const pending = new Set<FrameRequestCallback>()
+    const frame = (time: number) => {
+      const callbacks = [...pending]
+      pending.clear()
+      callbacks.forEach((callback) => callback(time))
+    }
+    let naturalHeight = 96
+    const disconnected = vi.fn()
     vi.stubGlobal(
       'ResizeObserver',
       class {
@@ -231,12 +239,12 @@ describe('tool bubble height while following the conversation bottom', () => {
           resize = callback
         }
         observe() {}
-        disconnect() {}
+        disconnect = disconnected
       }
     )
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-      frame = callback
-      return 1
+      pending.add(callback)
+      return pending.size
     })
     const events: string[] = []
     let shell: HTMLElement | undefined
@@ -256,7 +264,7 @@ describe('tool bubble height while following the conversation bottom', () => {
             timestamp: 0,
             tool_calls: [{ id: 't' }],
           } as Message),
-          isStreaming: computed(() => true),
+          isStreaming: computed(() => streaming.value),
           hasDisplayablePayload: computed(() => true),
           isNew: ref(false),
         })
@@ -275,7 +283,7 @@ describe('tool bubble height while following the conversation bottom', () => {
       Object.defineProperty(shell, 'offsetHeight', {
         get: () => {
           events.push(`measure:${shell?.style.height}`)
-          return 96
+          return naturalHeight
         },
       })
       resize()
@@ -290,6 +298,23 @@ describe('tool bubble height while following the conversation bottom', () => {
       frame(2000 / 60)
       expect(parseFloat(shell.style.height)).toBeLessThan(120)
       expect(parseFloat(shell.style.height)).toBeGreaterThan(96)
+
+      // The argument stream stops mid-motion. A picture continues opening and
+      // the resize it reports must win even on the old spring's last frame.
+      disconnected.mockClear()
+      streaming.value = false
+      await nextTick()
+      expect(disconnected).not.toHaveBeenCalled()
+      naturalHeight = 246
+      resize()
+      frame(1000)
+      expect(shell.style.height).not.toBe('')
+      expect(events.at(-2)).toBe('measure:')
+      frame(1016)
+      frame(2000)
+      expect(shell.style.height).toBe('')
+      expect(disconnected).toHaveBeenCalledOnce()
+      expect(pending.size).toBe(0)
     } finally {
       wrapper.unmount()
       vi.unstubAllGlobals()
