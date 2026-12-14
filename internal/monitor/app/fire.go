@@ -15,6 +15,7 @@ import (
 	"github.com/mochyai/mochy/internal/monitor/domain"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	"github.com/mochyai/mochy/internal/store"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 	workapp "github.com/mochyai/mochy/internal/work/app"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
@@ -311,11 +312,9 @@ func (s *Service) letGo(ctx context.Context, m domain.Monitor, keys []execenv.St
 
 // Terminated is the Terminal hook of the monitor id's work item, in the
 // Tx that ends the item without a close: Dead, after its retry budget, or
-// Cancelled, by a stop's void of an item that never started. A Dead item
-// ends its monitor as failed if it is still active, and a stream's
-// process, which nothing would stop any more, is let go once the commit
-// is in. Either way the row is closed: nothing claims the item again. A
-// voided stream never started its command.
+// Cancelled, by a stop's void of an item that never started. Dead ends
+// an active monitor as failed. Even if a stop already ended it, a command
+// may still be running and no further claim will release it.
 func (s *Service) Terminated(ctx context.Context, tx store.Tx, id domain.ID, dead bool) error {
 	repo := s.d.Bind(tx)
 	if dead {
@@ -330,11 +329,28 @@ func (s *Service) Terminated(ctx context.Context, tx store.Tx, id domain.ID, dea
 				return err
 			}
 		}
-		if m.Source() == domain.SourceStream {
+		if m.HasCommand() {
 			tx.OnCommit(func() { s.stopDead(m) })
 		}
 	}
 	return repo.MarkClosed(id)
+}
+
+// stopDead runs after commit. Opening the world needs its own transaction,
+// which the hook's transaction context would refuse. Release and Kill keep
+// their own timeouts.
+func (s *Service) stopDead(m domain.Monitor) {
+	ctx, cancel := kernel.ClockTimeout(context.Background(), s.d.Clock, toolsdomain.ReleaseTimeout)
+	defer cancel()
+	var err error
+	if m.Source() == domain.SourceStream {
+		err = s.stopStream(ctx, m, true)
+	} else {
+		err = s.close(ctx, m)
+	}
+	if err != nil {
+		s.d.Log.WarnContext(ctx, "monitor: release a dead monitor's processes", "monitor", m.ID, "err", err)
+	}
 }
 
 // target is where m's command was pinned at its creation.

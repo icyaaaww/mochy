@@ -2,8 +2,10 @@ package app_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/monitor/domain"
 	"github.com/mochyai/mochy/internal/store"
 	workapp "github.com/mochyai/mochy/internal/work/app"
@@ -12,6 +14,7 @@ import (
 
 func TestDeadItemEndsItsMonitorFailed(t *testing.T) {
 	both(t, func(t *testing.T, f *fx) {
+		f.targets.db = f.db
 		f.world.script("slow", run{hang: true})
 		m := f.create(f.in("c1", every(everyMinute, "slow")))
 		key := tick(m, m.NextAt)
@@ -42,12 +45,49 @@ func TestDeadItemEndsItsMonitorFailed(t *testing.T) {
 		if r.EndReason != domain.EndFailed || r.Fires != 0 {
 			t.Fatalf("a dead item left its monitor %q", r.EndReason)
 		}
+		if !r.Closed {
+			t.Fatal("the dead item left its monitor open")
+		}
+		if f.world.has(key) {
+			t.Fatal("the dead item left its check running")
+		}
 		if f.version(tree) == before {
 			t.Fatal("the end did not move the list version")
 		}
 		if f.world.started(key) != 1 {
 			t.Fatalf("the tick's attempts ran its check %d times", f.world.started(key))
 		}
+	})
+}
+
+func TestDeadAfterStopReleasesLastTickOnlyAfterCommit(t *testing.T) {
+	both(t, func(t *testing.T, f *fx) {
+		m := f.create(f.in("c1", every(everyMinute, "check")))
+		key := tick(m, m.NextAt)
+		f.world.releaseHook = func(execenv.StartKey) error { return errTestFailed }
+		f.fireAt(m.ID)
+		f.world.releaseHook = nil
+		if _, err := f.svc.Stop(f.ctx(), toolReach, m.ID); err != nil {
+			t.Fatal(err)
+		}
+		in, ok := f.claim()
+		if !ok {
+			t.Fatal("no closing claim after stop")
+		}
+		err := f.db.InTx(f.ctx(), func(ctx context.Context, tx store.Tx) error {
+			if err := f.svc.Terminated(ctx, tx, m.ID, true); err != nil {
+				return err
+			}
+			return errTestFailed
+		})
+		if !errors.Is(err, errTestFailed) || !f.world.has(key) {
+			t.Fatalf("rollback: err=%v, last tick retained=%t", err, f.world.has(key))
+		}
+		f.end(in, workdomain.Outcome{Kind: workdomain.OutcomeFailed})
+		if r := f.row(m.ID); r.EndReason != domain.EndCancelled || !r.Closed || f.world.has(key) {
+			t.Fatalf("after Dead: end=%q closed=%t, last tick retained=%t", r.EndReason, r.Closed, f.world.has(key))
+		}
+		f.noLiveItem(m.ID)
 	})
 }
 

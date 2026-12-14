@@ -71,7 +71,7 @@ work 队列按 `Due` 触发一拍。检查命令的输出就是事件：没有�
 | 通知送达之后 | 唤醒走现有规则：分支正在跑，在下一个回合边界吸收；分支空闲，开新 run，沿用上一次 run 的配置快照（`run/app/wake.go:223`）；上一次 run 是纯图像模型，通知留在收件箱，等下一次能读文字的 run |
 | 分支已删除，或它所属的用户对话（`root_branch`）已删除 | 下一拍开始时发现，不跑命令，直接结束（`branch_deleted`），不通知。子代理的对话树在父对话删除后仍会留下，但已经没人读它的回报，面板也没了，所以它的 Monitor 必须停 |
 | `TaskStop(task_id)`，或用户在面板点取消 | 结束（`cancelled`）。停止和投递在这一行上排队，先提交的算数：停止先提交，这一拍不再投递；投递先提交，这条通知照常送达。正在跑的检查进程会被清理 |
-| work 条目进入 Dead（同一拍连续 20 个 attempt 没能推进） | 结束（`failed`），只在面板上可见 |
+| work 条目进入 Dead（同一拍连续 21 个 attempt 没能推进） | 结束（`failed`），只在面板上可见 |
 | 子代理创建的 Monitor | 目标是子代理自己的分支，显示在用户看到的那个对话的面板里；子代理被唤醒、停下之后，按子代理回报规则通知父代理 |
 
 间隔型的节拍以创建时间为锚点：下次时间取“锚点 + 若干个间隔”中第一个晚于现在的值，再和过期时间取较早的那个。错过的拍子只晚到补一次。
@@ -245,7 +245,7 @@ kind 规格：
 | `Retention` | 1 小时 |
 | `MaxConcurrent` | 每进程 8 |
 | `FenceKey` | 不设，用条目自己的默认租约，`work.purge` 会回收它 |
-| Terminal 钩子 | 处理 Dead 和 Cancelled，两者都在同一事务里置 `closed`。Dead：把这一行结束为 `failed`，条件 `ended_at IS NULL`，0 行不算错误；结束了就发 `TaskChanged{Branch: root_branch}`。Cancelled 只来自停止的 `VoidTx`（`work/data/effects.go:91`），停止已在同一事务里结束了这一行 |
+| Terminal 钩子 | 处理 Dead 和 Cancelled，两者都在同一事务里置 `closed`。Dead：把这一行结束为 `failed`，条件 `ended_at IS NULL`，0 行不算错误；结束了就发 `TaskChanged{Branch: root_branch}`。带命令的定时监控即使已经停止，也在 Dead 提交后按收尾规则尽力释放当前和上一次提交的命令，机器离线时沿用延迟释放。失败记日志，不再重试。Cancelled 只来自停止的 `VoidTx`（`work/data/effects.go:91`），停止已在同一事务里结束了这一行 |
 
 ### 4.4 检查命令的约定
 
@@ -484,7 +484,7 @@ TaskStop    { task_id }      // 已有工具，签名不变；描述加一句“
 | inbox domain | 两种前言；没有命令时不带 `<check-output>`；任务和输出里带 `<system-reminder>`、`</MONITOR-TASK>`、`</ check-output>`、`<check-output exit="0">` 等标记时，渲染结果里只剩转义后的文字；显示 JSON；`Content.Text` 非空 |
 | toolrt / tools | `TaskStopper` 的契约测试。`TaskStop` 分流：用 `Monitor` 实际返回的 id 停止成功；执行 id 照旧；`m` 开头但不存在的 id、同 owner 不同对话树、其他 owner，都返回“不存在”；停止结果的 JSON 形状。`Monitor`：没有命令、分支没有环境时创建成功；有命令、没有环境时返回“需要环境”；同一回合 `use_environment` 失败之后，带命令的 `Monitor` 用当前焦点 |
 | environment | `ResolveCallTarget`：作为一次调用的第一个操作时返回非零 Ref；之后切换焦点不影响已存的目标。`OpenTarget`：卸载机器、吊销机器后返回不可用；停掉的沙箱被拉起；换成另一个容器后返回不可用 |
-| app + data（两种引擎，fakeclock） | 创建，以及重放时返回原行（满额时重放也返回原行）；列表；停止（没开始的走 `VoidTx`，开始过的走 `WakeTx`，已结束的直接忽略）。一拍的原子性：在 `EndTx` 之前注入失败，重试时 tick、`StartKey`、幂等键都不变，只投递一次。提前接手时按 `next_at` 续期。分支删除后不跑命令；删除用户对话、子代理的 Monitor 仍在时，下一拍不跑命令、不通知、结束为 `branch_deleted`。在第 3 步提交之后注入 `ErrCommitUnknown`：只有一条通知，`fires`、`check_errors`、`next_at` 都只前进一次。`at` 离线时每分钟重试、不计错误、到过期时结束。结束为 `check_failing`、`environment_gone` 时各投一条只报状态的通知。每个 attempt 都超时的一拍在第 21 次 attempt 后进入 Dead，Terminal 钩子把这一行结束为 `failed` 并置 `closed`；`VoidTx` 调钩子时只置 `closed` |
+| app + data（两种引擎，fakeclock） | 创建，以及重放时返回原行（满额时重放也返回原行）；列表；停止（没开始的走 `VoidTx`，开始过的走 `WakeTx`，已结束的直接忽略）。一拍的原子性：在 `EndTx` 之前注入失败，重试时 tick、`StartKey`、幂等键都不变，只投递一次。提前接手时按 `next_at` 续期。分支删除后不跑命令；删除用户对话、子代理的 Monitor 仍在时，下一拍不跑命令、不通知、结束为 `branch_deleted`。在第 3 步提交之后注入 `ErrCommitUnknown`：只有一条通知，`fires`、`check_errors`、`next_at` 都只前进一次。`at` 离线时每分钟重试、不计错误、到过期时结束。结束为 `check_failing`、`environment_gone` 时各投一条只报状态的通知。每个 attempt 都超时的一拍在第 21 次 attempt 后进入 Dead，Terminal 钩子把这一行结束为 `failed` 并置 `closed`，提交后释放还在跑的命令；`VoidTx` 调钩子时只置 `closed` |
 | PG 并发 | 停止与提交交错：停止先提交时不投递，投递先提交时通知送达且之后停止成功；同一 `root_tree` 下父分支和子代理分支（不同树）两个创建者争第 20 个名额；停止与 Dead 并发时由重做收敛；同一次工具调用并发重放 |
 | worker（假世界） | 超时后 `Kill`，错误文本带“不要写循环”的提示；`Kill` 之后、提交之前换人接手，结论仍是错误；`Start` 回复丢失算启动失败，那个 key 在下一拍被释放；收到 `Yield` 时让出且不杀进程，接手后接回同一进程；`Release` 只在提交之后发生；停止、过期、最后一次投递之后各经过一次重启，进程记录都被清理；`Start` 返回不带离线的 `ErrUnavailable` 时用同一 key 重试一次；读输出途中离线，这一拍按离线推进、不计错误、释放推迟到重连 |
 | run | `NotifyIn` 入队、同键重复、分支已删三种情形；后台通知的现有测试原样通过；分支上一次 run 是纯图像模型时，Monitor 通知留在收件箱 |

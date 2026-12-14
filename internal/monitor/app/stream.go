@@ -10,7 +10,6 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
 	"github.com/mochyai/mochy/internal/monitor/domain"
-	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 	workapp "github.com/mochyai/mochy/internal/work/app"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
@@ -150,17 +149,4 @@ func (s *Service) stopStream(ctx context.Context, m domain.Monitor, release bool
 		}
 		return nil
 	})
-}
-
-// stopDead lets go of the process of m, a stream whose item went Dead,
-// once that committed: nothing else would. The hook's context is still
-// its Tx's, in which opening the world (a Tx of its own) is refused, so
-// this runs on a context of its own, bounded by ReleaseTimeout; the
-// release and the kill inside keep their own bounds.
-func (s *Service) stopDead(m domain.Monitor) {
-	ctx, cancel := kernel.ClockTimeout(context.Background(), s.d.Clock, toolsdomain.ReleaseTimeout)
-	defer cancel()
-	if err := s.stopStream(ctx, m, true); err != nil {
-		s.d.Log.WarnContext(ctx, "monitor: let go of a dead stream's process", "monitor", m.ID, "err", err)
-	}
 }
