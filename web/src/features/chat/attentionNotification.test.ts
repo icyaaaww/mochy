@@ -54,9 +54,9 @@ const feed = (latest?: ActivityRun, partial: Partial<BranchActivity> = {}) =>
 const settle = () => nextTick()
 
 let scope: ReturnType<typeof effectScope> | undefined
-const startWatching = () => {
+const startWatching = (loadedAt: number) => {
   scope = effectScope()
-  scope.run(() => watchRunEnds())
+  scope.run(() => watchRunEnds(loadedAt))
 }
 
 // ---- questions: only a followed stream carries them ----
@@ -127,8 +127,37 @@ afterEach(() => {
   localStorage.clear()
 })
 
+it.each(['before', 'after'])(
+  'counts a finish during navigation once when the first snapshot arrives %s subscription',
+  async (arrival) => {
+    const loadedAt = Date.now() - 2000
+    const updatedAt = new Date(loadedAt + 1000).toISOString()
+    const snapshot = () => feed(run('r1', 'succeeded'), { updated_at: updatedAt })
+    if (arrival === 'before') snapshot()
+    startWatching(loadedAt)
+    if (arrival === 'after') snapshot()
+    await settle()
+    expect(show).toHaveBeenCalledTimes(1)
+    snapshot()
+    await settle()
+    expect(show).toHaveBeenCalledTimes(1)
+  }
+)
+
+it('remembers a cached finish when the first snapshot only updates its title', async () => {
+  feed(run('r1', 'succeeded'))
+  const loadedAt = Date.now()
+  startWatching(loadedAt)
+  feed(run('r1', 'succeeded'), {
+    title: 'renamed',
+    updated_at: new Date(loadedAt + 1000).toISOString(),
+  })
+  await settle()
+  expect(show).not.toHaveBeenCalled()
+})
+
 describe('a run ending, from the activity feed', () => {
-  beforeEach(startWatching)
+  beforeEach(() => startWatching(Date.now()))
 
   it('notifies the conversation with its last message, opening the conversation', async () => {
     feed(run('r1', 'running'))
@@ -361,7 +390,7 @@ describe('a question waiting on the user, from a followed stream', () => {
 })
 
 describe('whether to notify', () => {
-  beforeEach(startWatching)
+  beforeEach(() => startWatching(Date.now()))
 
   const endOneRun = async () => {
     feed(run('r1', 'running'))

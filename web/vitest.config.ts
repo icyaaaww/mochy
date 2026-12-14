@@ -105,6 +105,8 @@ export default defineConfig({
   },
   resolve: {
     alias: {
+      // The app entry imports the virtual module provided by the production PWA plugin.
+      'virtual:pwa-register': 'vite-plugin-pwa/dist/client/dev/register.js',
       '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
   },

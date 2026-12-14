@@ -102,9 +102,9 @@ installStaleBuildRecovery(router)
 void loadHostUi()
 void useCapabilitiesStore(pinia).load()
 installExternalLinks(document, () => prefStore.openLinksInNewTab)
-// A notification click opens its conversation in this page; any listed run's end notifies.
+// Keep the notification cutoff at page startup, including time spent awaiting login.
+const loadedAt = Date.now()
 installSystemNotifications((path) => void router.push(path))
-watchRunEnds()
 
 const auth = useAuth()
 // A turn starts from its own conversation only; history comes from the state reads. A
@@ -127,7 +127,11 @@ app.use(router)
 app.mount('#app')
 // 在 mount 之后初始化，直接更新应用容器的可视高度
 initVisualViewportFix()
-void router.isReady().then(() => startPreferencesSync())
+void router.isReady().then(() => {
+  // The chat store reads drafts once, so let the route guard bind their owner first.
+  watchRunEnds(loadedAt)
+  startPreferencesSync()
+})
 
 // Start only after the initial auth guard has completed. The WebSocket then uses the
 // same authenticated runtime origin as REST and SSE requests.

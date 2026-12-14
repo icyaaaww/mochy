@@ -111,9 +111,8 @@ const handsBack = (run: ActivityRun): Attention | undefined =>
  * loaded (made elsewhere while the feed was away); one that ended before stays
  * quiet. A sub-agent's conversation does not: the run that started it reports back.
  */
-export function watchRunEnds() {
+export function watchRunEnds(loadedAt: number) {
   const chat = useChatStore()
-  const loadedAt = Date.now()
   const seen = new Map<string, ActivityRun | undefined>()
   watch(
     () => Object.entries(chat.activities).map(([id, a]) => [id, a.latest_run] as const),
@@ -131,6 +130,8 @@ export function watchRunEnds() {
         if (attention.kind === 'finished') attention.reply = conversation.lastMessage?.content
         notify(id, attention)
       }
-    }
+    },
+    // The first route may already have hydrated the list. Remember its runs before the feed.
+    { immediate: true }
   )
 }

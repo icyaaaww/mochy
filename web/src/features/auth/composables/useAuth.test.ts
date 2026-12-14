@@ -331,6 +331,25 @@ describe('account changes', () => {
       expect(readComposerDrafts()).toEqual(sub === A.sub ? { branch: 'private' } : {})
     }
   )
+  it('keeps edits and deletions made while the cached account is being confirmed', async () => {
+    const tab = await loadUseAuth()
+    tab.writeJsonCache('authUser', A)
+    const composer = await import('@/features/chat/composerDraftStorage')
+    composer.writeComposerDrafts({ one: 'first', two: 'second' })
+    const { useChatStore } = await import('@/features/chat/stores/chatStore')
+    let confirm!: (user: typeof A) => void
+    fetchUserInfo.mockReturnValueOnce(new Promise((resolve) => (confirm = resolve)))
+    const pending = tab.useAuth().initAuth()
+    const chat = useChatStore()
+    expect(chat.drafts).toEqual({ one: 'first', two: 'second' })
+    chat.setDraft('one', 'edited')
+    chat.clearDraft('two')
+    confirm(A)
+    await pending
+    expect(chat.drafts).toEqual({ one: 'edited' })
+    expect(composer.readComposerDrafts()).toEqual({ one: 'edited' })
+  })
+
   it('blocks stale reads, delayed writes and eviction after another tab switches accounts', async () => {
     const keys = [
       'lastConversationId',
