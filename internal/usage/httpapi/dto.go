@@ -1,8 +1,6 @@
 package httpapi
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -106,30 +104,27 @@ type requestsJSON struct {
 	NextCursor string        `json:"next_cursor,omitempty"`
 }
 
-// cursorJSON is the opaque ?cursor= token, base64url of this JSON.
+// cursorJSON is the key of the opaque ?cursor= page token; its field names
+// are the token's bytes, which servers of adjacent versions read from each
+// other.
 type cursorJSON struct {
 	StartedAt time.Time `json:"t"`
 	RequestID string    `json:"id"`
 }
 
-func encodeCursor(c app.Cursor) string {
+func encodeCursor(c app.Cursor) (string, error) {
 	if c == (app.Cursor{}) {
-		return ""
+		return "", nil
 	}
-	b, _ := json.Marshal(cursorJSON{c.StartedAt, string(c.RequestID)})
-	return base64.RawURLEncoding.EncodeToString(b)
+	return kernel.EncodePageCursor(cursorJSON{c.StartedAt, string(c.RequestID)})
 }
 
 func decodeCursor(s string) (app.Cursor, error) {
 	if s == "" {
 		return app.Cursor{}, nil
 	}
-	b, err := base64.RawURLEncoding.DecodeString(s)
 	var c cursorJSON
-	if err == nil {
-		err = json.Unmarshal(b, &c)
-	}
-	if err != nil || c.RequestID == "" || c.StartedAt.IsZero() {
+	if err := kernel.DecodePageCursor(s, &c); err != nil || c.RequestID == "" || c.StartedAt.IsZero() {
 		return app.Cursor{}, badRequest("malformed cursor", nil)
 	}
 	return app.Cursor{StartedAt: c.StartedAt.UTC(), RequestID: domain.RequestID(c.RequestID)}, nil

@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/mochyai/mochy/internal/execenv"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/kernel"
+	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
 	"github.com/mochyai/mochy/internal/memory/domain"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
@@ -26,12 +26,16 @@ import (
 // Deps are what the Memory v2 use cases run on. Cross-context dependencies are
 // concrete exported app types (Red Line 5 & single_impl compliance).
 type Deps struct {
-	DB            store.DB
-	Bind          Binder
-	BindRead      ReadBinder
-	Work          *workapp.Queue
-	Cloud         Cloud
-	LocalWorld    execenv.World
+	DB         store.DB
+	Bind       Binder
+	BindRead   ReadBinder
+	Work       *workapp.Queue
+	Cloud      Cloud
+	LocalWorld execenv.World
+	// LocalInstall is the install id of the host the local memory
+	// directory lives on (desktop); its worlds are the owner's local
+	// machine's. Empty, only the unprefixed local world is that host.
+	LocalInstall  machinedomain.InstallID
 	Conv          *convapp.Service
 	Models        *modelapp.Catalog
 	ModelDefaults *modelapp.Defaults
@@ -47,12 +51,10 @@ type Deps struct {
 // Service is the Memory v2 service in one process. Every durable transition
 // lives in the shared database, so any instance can serve any owner.
 type Service struct {
-	cfg              domain.Config
-	d                Deps
-	tx               txRepos
-	batchSeq         atomic.Int64
-	localWorldMu     sync.RWMutex
-	localWorldPrefix string
+	cfg      domain.Config
+	d        Deps
+	tx       txRepos
+	batchSeq atomic.Int64
 }
 
 // New constructs the Memory v2 service for cfg.

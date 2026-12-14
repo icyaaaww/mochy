@@ -26,7 +26,12 @@ cd "$ROOT"
 mkdir -p "$OUT"
 
 echo "building the frontend"
-(cd web && bun install --frozen-lockfile && bun run build)
+# The desktop app serves the page itself: same origin, its launch cookie, no sign-in.
+# Every VITE_* the page reads is pinned here, above anything web/.env* or the shell sets.
+(cd web && bun install --frozen-lockfile &&
+  VITE_API_BASE_URL= VITE_ENABLE_AUTH=false VITE_ENABLE_DEV_ROUTES=false \
+    VITE_ENABLE_CLIENT_EXECUTOR=false VITE_ALLOW_UNAUTHENTICATED_CLIENT_EXECUTOR=false \
+    VITE_COMMIT_HASH="$(git rev-parse HEAD 2>/dev/null || echo dev)" bun run build)
 EMBED=cmd/desktop/frontend
 find "$EMBED" -mindepth 1 ! -name .gitkeep -exec rm -rf {} +
 cp -R web/dist/. "$EMBED/"

@@ -82,7 +82,8 @@ type RouteInputs struct {
 // returns store.ErrLeaseLost and changes nothing, since the old attempt
 // may still be failing a call it started before it slept. A nil lease
 // writes unfenced, for a continue recording its start before any attempt
-// exists. MarkFailed records that the owner's channel spent its retries at
+// exists. ForgetBranchesIn deletes the chains of branches that are gone,
+// in the caller's Tx. MarkFailed records that the owner's channel spent its retries at
 // at, once per channel, keeping the later time when one is recorded;
 // MarkServed forgets a failure recorded at or before at, the time the
 // channel served. So a write that arrives late, from any run, neither
@@ -94,9 +95,11 @@ type RouteInputs struct {
 // Switches receives them until ctx ends; it subscribes before it returns.
 type RouteRepo interface {
 	Route(ctx context.Context, owner kernel.OwnerID, branch kernel.BranchID) (*domain.RouteState, bool, error)
+	RouteIn(ctx context.Context, tx store.Tx, owner kernel.OwnerID, branch kernel.BranchID) (*domain.RouteState, bool, error)
 	SaveRoute(ctx context.Context, owner kernel.OwnerID, branch kernel.BranchID, s domain.RouteState,
 		lease *kernel.LeaseRef) error
 	SaveRouteIn(ctx context.Context, tx store.Tx, owner kernel.OwnerID, branch kernel.BranchID, s domain.RouteState) error
+	ForgetBranchesIn(ctx context.Context, tx store.Tx, bs []kernel.BranchID) error
 	MarkFailed(ctx context.Context, owner kernel.OwnerID, key string, at time.Time) error
 	MarkServed(ctx context.Context, owner kernel.OwnerID, key string, at time.Time) error
 	PublishSwitch(ctx context.Context, s SwitchHint) error

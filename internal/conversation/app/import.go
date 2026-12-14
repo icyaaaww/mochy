@@ -94,7 +94,7 @@ func (u *Import) one(ctx context.Context, owner kernel.OwnerID, source string, i
 	}
 	branch := c.Target
 	if branch == "" {
-		branch = newID[kernel.BranchID]()
+		branch = kernel.NewID[kernel.BranchID]("")
 	}
 	held, done := u.holds.Hold(ctx, kernel.WriterKey(branch))
 	defer done()
@@ -132,7 +132,7 @@ func (u *Import) write(ctx context.Context, r Repos, owner kernel.OwnerID, ik do
 		}
 		return ImportResult{Tree: rc.Tree, Branch: rc.Branch, Nos: rc.Nos, Duplicate: true}, nil
 	}
-	probe, err := domain.RekeyImport(entries, "import", 1, func(int) kernel.NodeID { return newID[kernel.NodeID]() })
+	probe, err := domain.RekeyImport(entries, "import", 1, func(int) kernel.NodeID { return kernel.NewID[kernel.NodeID]("") })
 	if err != nil {
 		return ImportResult{}, err
 	}
@@ -155,7 +155,7 @@ func (u *Import) write(ctx context.Context, r Repos, owner kernel.OwnerID, ik do
 	if err != nil {
 		return ImportResult{}, err
 	}
-	rekeyed, err := domain.RekeyImport(entries, branch, v.Head, func(int) kernel.NodeID { return newID[kernel.NodeID]() })
+	rekeyed, err := domain.RekeyImport(entries, branch, v.Head, func(int) kernel.NodeID { return kernel.NewID[kernel.NodeID]("") })
 	if err != nil {
 		return ImportResult{}, err
 	}
@@ -208,7 +208,7 @@ func (u *Import) target(ctx context.Context, r Repos, owner kernel.OwnerID, c do
 		t, _, err := deletable(ctx, r, owner, c.Target)
 		return t.ID(), err
 	}
-	tree := newID[kernel.TreeID]()
+	tree := kernel.NewID[kernel.TreeID]("")
 	if _, err := r.Trees().Insert(ctx, domain.NewTree(tree, owner, root, now)); err != nil {
 		return "", err
 	}

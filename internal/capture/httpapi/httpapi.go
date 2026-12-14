@@ -6,7 +6,6 @@ package httpapi
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,6 +17,7 @@ import (
 
 	captureapp "github.com/mochyai/mochy/internal/capture/app"
 	"github.com/mochyai/mochy/internal/capture/domain"
+	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
 )
@@ -195,12 +195,12 @@ func (h *handler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	page := recordingPage{Items: rows}
 	if next != nil {
-		raw, err := json.Marshal(next)
+		cursor, err := kernel.EncodePageCursor(next)
 		if err != nil {
 			h.fail(w, r, err)
 			return
 		}
-		page.NextCursor = base64.RawURLEncoding.EncodeToString(raw)
+		page.NextCursor = cursor
 	}
 	writeJSON(w, http.StatusOK, page)
 }
@@ -258,8 +258,7 @@ func captureQuery(r *http.Request) (domain.CaptureQuery, error) {
 	}
 	if raw := v.Get("cursor"); raw != "" {
 		var cursor domain.CaptureCursor
-		decoded, err := base64.RawURLEncoding.DecodeString(raw)
-		if err != nil || json.Unmarshal(decoded, &cursor) != nil {
+		if kernel.DecodePageCursor(raw, &cursor) != nil {
 			return q, errors.New("invalid cursor")
 		}
 		q.After = &cursor
@@ -347,7 +346,5 @@ func jsonError(w http.ResponseWriter, status int, err error) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	httpkit.WriteJSON(w, status, v)
 }

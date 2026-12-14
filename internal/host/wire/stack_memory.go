@@ -1,10 +1,8 @@
 package wire
 
 import (
-	"fmt"
-
 	"github.com/mochyai/mochy/internal/execenv"
-	hostdomain "github.com/mochyai/mochy/internal/host/domain"
+	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
 	memoryapp "github.com/mochyai/mochy/internal/memory/app"
 	memorydata "github.com/mochyai/mochy/internal/memory/data"
 	memorydomain "github.com/mochyai/mochy/internal/memory/domain"
@@ -15,10 +13,11 @@ import (
 
 // buildMemory builds Memory v2 over the stack's stores when cfg turns it on,
 // and adds its terminal hooks to terminal; off, the stack has none. When
-// localDir is non-empty, memory files live directly in localDir (allowed only
-// on single-tenant local identity) and maintenance runs bind a confined os.Root
-// world fenced by reset_epoch.
-func (s *stack) buildMemory(plan hostdomain.DeploymentPlan, cfg memorydomain.Config, localDir string, terminal map[workdomain.KindName]workapp.TerminalHook) error {
+// localDir is non-empty (the plan admits it only for the local identity),
+// memory files live directly in localDir and maintenance runs bind a
+// confined os.Root world fenced by reset_epoch; install names the host that
+// directory is on.
+func (s *stack) buildMemory(cfg memorydomain.Config, localDir, install string, terminal map[workdomain.KindName]workapp.TerminalHook) error {
 	if !cfg.Enabled {
 		return nil
 	}
@@ -27,9 +26,6 @@ func (s *stack) buildMemory(plan hostdomain.DeploymentPlan, cfg memorydomain.Con
 		localWorld execenv.World
 	)
 	if localDir != "" {
-		if plan.Authenticates() {
-			return fmt.Errorf("wire: local memory directory %q requires single-tenant local identity", localDir)
-		}
 		local, err := memorydata.NewLocal(localDir)
 		if err != nil {
 			return err
@@ -50,6 +46,7 @@ func (s *stack) buildMemory(plan hostdomain.DeploymentPlan, cfg memorydomain.Con
 		Work:          s.Queue,
 		Cloud:         memRoot,
 		LocalWorld:    localWorld,
+		LocalInstall:  machinedomain.InstallID(install),
 		Conv:          s.Conv,
 		Models:        s.Model.Models,
 		ModelDefaults: s.Model.Defaults,

@@ -118,7 +118,13 @@ func (u *Attempts) admitChildrenOnce(ctx context.Context, parent domain.Record, 
 			if err != nil {
 				return err
 			}
-			stopping := ctx.Err() != nil || root.State() == execdomain.StateStopping || root.IsEnded()
+			// A parent under a stop admits nothing. The stop woke the
+			// stopped run's item in its own Tx; that run's end stops this
+			// one (EndTree), whose next attempt then ends it stopped,
+			// settling its open calls.
+			if halted, err := u.stores.Exec.HaltedIn(ctx, es, root); err != nil || halted {
+				return err
+			}
 			if err := u.lockMessageBranches(ctx, l, parent, steps); err != nil {
 				return err
 			}
@@ -129,9 +135,6 @@ func (u *Attempts) admitChildrenOnce(ctx context.Context, parent domain.Record, 
 			wake := false
 			for i, st := range steps {
 				if st.err != nil {
-					if stopping {
-						return st.err
-					}
 					if err := u.rejectChildIn(ctx, es, parent, st.call, st.err); err != nil {
 						return err
 					}
@@ -143,7 +146,7 @@ func (u *Attempts) admitChildrenOnce(ctx context.Context, parent domain.Record, 
 					if st.plan.QueueIfBusy && (errors.Is(err, domain.ErrSlotBusy) || errors.Is(err, ErrBranchHeld)) {
 						return &childRefusal{idx: i, cause: err, queue: true}
 					}
-					if !stopping && isChildRefusal(err) {
+					if isChildRefusal(err) {
 						return &childRefusal{idx: i, cause: err}
 					}
 					return err
@@ -265,7 +268,7 @@ func (u *Attempts) childPlan(ctx context.Context, parent domain.Record, call Del
 	if err != nil {
 		return AdmissionPlan{}, err
 	}
-	at := domain.Placement{Exec: call.Deferred.Exec, Tree: kernel.TreeID(mintID("t")), Branch: kernel.BranchID(mintID("b"))}
+	at := domain.Placement{Exec: call.Deferred.Exec, Tree: kernel.NewID[kernel.TreeID]("t"), Branch: kernel.NewID[kernel.BranchID]("b")}
 	target := domain.NewTree()
 	sub := &SubagentPlan{Title: in.Title, Call: in.Call, Context: true, ParentTree: parent.Tree, ParentBranch: parent.Branch,
 		Fork: in.Fork, Background: in.Background}
@@ -305,7 +308,7 @@ func (u *Attempts) childPlan(ctx context.Context, parent domain.Record, call Del
 	if err != nil {
 		return AdmissionPlan{}, err
 	}
-	return AdmissionPlan{Owner: child.Owner, Run: &child, WorkItemID: mintID("w"), Branch: at.Branch, Tree: at.Tree,
+	return AdmissionPlan{Owner: child.Owner, Run: &child, WorkItemID: kernel.NewID[string]("w"), Branch: at.Branch, Tree: at.Tree,
 		RootBranch: child.Lineage.RootBranch, Key: req.AdmitKey, RequestHash: req.RequestHash,
 		Config: req.Config, QueueIfBusy: in.Session != "",
 		Target: target, Message: &msg.Message{Role: "user", Content: in.Task}, ToolCall: call.ToolCall, Delegate: sub}, nil

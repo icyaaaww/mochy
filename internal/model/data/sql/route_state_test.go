@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ func TestRouteState(t *testing.T) {
 		{"ChannelHealthLateWrites", channelHealthLateWrites},
 		{"SaveRoute", saveRoute},
 		{"SaveRouteFenced", saveRouteFenced},
+		{"ForgetBranches", forgetBranches},
 	})
 }
 
@@ -182,5 +184,49 @@ func saveRouteFenced(t *testing.T, db store.DB) {
 	}
 	if s, _, err := r.Route(ctx, u, b); err != nil || s == nil || s.Run != "r3" {
 		t.Fatalf("after the unfenced write %+v, %v", s, err)
+	}
+}
+
+// Forgetting branches deletes exactly their chains, whatever their owner;
+// an empty list deletes nothing.
+func forgetBranches(t *testing.T, db store.DB) {
+	r := NewRoutes(db)
+	ctx := t.Context()
+	o1, o2 := owner(), owner()
+	b := func() kernel.BranchID { return kernel.BranchID(uid("br")) }
+	rows := []struct {
+		o kernel.OwnerID
+		b kernel.BranchID
+	}{{o1, b()}, {o1, b()}, {o2, b()}, {o2, b()}}
+	for _, x := range rows {
+		if err := r.SaveRoute(ctx, x.o, x.b, domain.RouteState{Model: "m", Run: "r"}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	forget := func(bs ...kernel.BranchID) {
+		t.Helper()
+		if err := db.InTx(ctx, func(ctx context.Context, tx store.Tx) error { return r.ForgetBranchesIn(ctx, tx, bs) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := func() []bool {
+		t.Helper()
+		var out []bool
+		for _, x := range rows {
+			s, _, err := r.Route(ctx, x.o, x.b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, s != nil)
+		}
+		return out
+	}
+	forget()
+	if got := left(); !slices.Equal(got, []bool{true, true, true, true}) {
+		t.Fatalf("after forgetting none: %v", got)
+	}
+	forget(rows[0].b, rows[2].b, b())
+	if got := left(); !slices.Equal(got, []bool{false, true, false, true}) {
+		t.Fatalf("after forgetting the first of each owner: %v", got)
 	}
 }

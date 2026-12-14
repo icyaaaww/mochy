@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { profile2 } from '@/features/chat/__tests__/profile2'
 import { createPinia, setActivePinia } from 'pinia'
-import type { TurnInput } from '@/shared/types'
-import type { StreamChatCallbacks } from '@/shared/api/chatApi'
+import type { TurnInput } from '@/features/chat/wire'
+import type { StreamChatCallbacks } from '@/features/chat/api/chatApi'
 
 // Each run resolves at once after its 202 (which names session_1) and its events, so
 // the test can inspect exactly which machineId every run carried.

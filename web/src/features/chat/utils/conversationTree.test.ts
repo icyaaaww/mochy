@@ -6,7 +6,7 @@ import {
 } from './conversationTree'
 import type { LiveRunStatus } from './conversationMapLayout'
 import { conversationWorkGroups } from './conversationWorkGroups'
-import type { BranchActivity, NativeMessageRow } from '@/shared/types'
+import type { BranchActivity, NativeMessageRow } from '@/features/chat/wire'
 import { nativeRow, nativeToolResultRow } from '../__tests__/nativeRowFixture'
 
 const row = (

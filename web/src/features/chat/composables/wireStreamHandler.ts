@@ -1,6 +1,7 @@
 import type { WireEvent } from '@/shared/types'
 import { createWireReader } from '@/shared/api/sse/mochyProfile'
-import { createAgUiStreamHandler, type StreamHandlerConfig } from './agUiStreamHandler'
+import { createAgUiStreamHandler } from './agUiStreamHandler'
+import type { StreamHandlerConfig } from './streamHandlerContract'
 
 /**
  * A stream handler fed one stream's events of either profile, read as AG-UI

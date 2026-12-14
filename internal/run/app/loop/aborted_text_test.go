@@ -21,16 +21,21 @@ func TestUnansweredCallIsShownTheAbortedText(t *testing.T) {
 		return schema.ToolCall{ID: id, Function: schema.FunctionCall{Name: "read", Arguments: "{}"}}
 	}
 	ref := func(seq kernel.Seq) wire.NodeRef { return wire.NodeRef{Branch: "b", Seq: seq} }
-	a := &attempt{entries: []timelineEntry{
-		{Ref: ref(2), Entry: wire.Node{ID: "u1", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "go"}}}, Msg: schema.UserMessage("go")},
+	a := &attempt{entries: []wire.PathEntry{
+		{Ref: ref(2), Entry: wire.Node{ID: "u1", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "go"}}}},
 		{Ref: ref(3), Entry: wire.Node{ID: "a1", Role: wire.RoleAssistant, Parts: wire.Parts{
 			wire.ToolCall{CallID: "done", Name: "read", Args: "{}"},
 			wire.ToolCall{CallID: "lost", Name: "read", Args: "{}"},
-		}}, Msg: schema.AssistantMessage("", []schema.ToolCall{call("done"), call("lost")})},
+		}}},
 		{Ref: ref(4), Entry: wire.Node{ID: "r1", Role: wire.RoleTool, Parts: wire.Parts{
 			wire.ToolResult{CallID: "done", Name: "read", Status: wire.ToolOK, Content: "file"},
-		}}, Msg: schema.ToolMessage("file", "done", schema.WithToolName("read"))},
-		{Ref: ref(5), Entry: wire.Node{ID: "u2", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "next"}}}, Msg: schema.UserMessage("next")},
+		}}},
+		{Ref: ref(5), Entry: wire.Node{ID: "u2", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "next"}}}},
+	}, entryMessages: []*schema.Message{
+		schema.UserMessage("go"),
+		schema.AssistantMessage("", []schema.ToolCall{call("done"), call("lost")}),
+		schema.ToolMessage("file", "done", schema.WithToolName("read")),
+		schema.UserMessage("next"),
 	}}
 	shown, _, err := a.materialize(&domain.CompiledPlan{Body: a.context(len(a.entries)).Body}, false)
 	if err != nil {

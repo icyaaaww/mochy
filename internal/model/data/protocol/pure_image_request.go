@@ -68,7 +68,7 @@ func extractPureImageInput(cfg app.ModelConfig, mode pureImageMode, input []*sch
 	}
 	refs := make([]refImage, 0, len(pending))
 	for _, pr := range pending {
-		ref, err := decodePendingRef(cfg, pr)
+		ref, err := decodePendingRef(pr)
 		if err != nil {
 			return "", nil, err
 		}
@@ -119,9 +119,8 @@ func preflightPendingRefs(cfg app.ModelConfig, mode pureImageMode, promptLen int
 			estimatedTotal += int64(len(pr.url)) + 16
 			continue
 		}
-		estDecoded := int64(base64.StdEncoding.DecodedLen(len(pr.b64)))
-		// Allow up to 2 bytes of base64 padding slack in pre-flight check.
-		if estDecoded-2 > maxRefBytes {
+		estDecoded := kernel.Base64DecodedLen(pr.b64)
+		if estDecoded > maxRefBytes {
 			return &app.ProtocolError{
 				Class:   domain.FailBadRequest,
 				Message: fmt.Sprintf("reference image size exceeds limit %d", maxRefBytes),
@@ -132,35 +131,23 @@ func preflightPendingRefs(cfg app.ModelConfig, mode pureImageMode, promptLen int
 		} else {
 			estimatedTotal += estDecoded + 256
 		}
-		if estimatedTotal > maxImageResponseBytes {
+		if estimatedTotal > maxImageRequestBytes {
 			return &app.ProtocolError{
 				Class:   domain.FailBadRequest,
-				Message: fmt.Sprintf("protocol: image request exceeds %d MiB frame budget", maxImageResponseBytes>>20),
+				Message: fmt.Sprintf("protocol: image request exceeds %d MiB frame budget", maxImageRequestBytes>>20),
 			}
 		}
 	}
 	return nil
 }
 
-func decodePendingRef(cfg app.ModelConfig, pr pendingRef) (refImage, error) {
+func decodePendingRef(pr pendingRef) (refImage, error) {
 	if pr.b64 == "" {
 		return refImage{url: pr.url}, nil
 	}
 	b, err := base64.StdEncoding.DecodeString(pr.b64)
 	if err != nil {
 		return refImage{}, &app.ProtocolError{Class: domain.FailBadRequest, Message: "invalid base64 reference image"}
-	}
-	if cfg.Caps.Image != nil && cfg.Caps.Image.MaxInputImageBytes > 0 && len(b) > cfg.Caps.Image.MaxInputImageBytes {
-		return refImage{}, &app.ProtocolError{
-			Class:   domain.FailBadRequest,
-			Message: fmt.Sprintf("reference image size %d exceeds limit %d", len(b), cfg.Caps.Image.MaxInputImageBytes),
-		}
-	}
-	if len(b) > egress.MaxPublicImageBytes {
-		return refImage{}, &app.ProtocolError{
-			Class:   domain.FailBadRequest,
-			Message: fmt.Sprintf("reference image size %d exceeds limit %d", len(b), egress.MaxPublicImageBytes),
-		}
 	}
 	mime := kernel.SniffImage(b)
 	if mime == "" {

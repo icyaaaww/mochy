@@ -9,6 +9,7 @@ import (
 	"time"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
+	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
 )
@@ -45,7 +46,7 @@ func TestActivityKeepaliveCadence(t *testing.T) {
 			t.Fatal("keepalive preceded the snapshot")
 		}
 		before := body
-		time.Sleep(3 * Keepalive)
+		time.Sleep(3 * httpkit.Keepalive)
 		if rec.Body.String() != before {
 			t.Fatal("activity wrote after returning")
 		}

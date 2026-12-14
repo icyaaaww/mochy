@@ -9,7 +9,7 @@ import {
 } from '@/features/chat/utils/conversationTree'
 import type { ConversationMapAction } from '@/features/chat/utils/conversationMapActions'
 import { liveNodeId, liveStatusLabel } from '@/features/chat/utils/conversationMapLayout'
-import type { ActivityRun, BranchActivity, NativeMessageRow } from '@/shared/types'
+import type { ActivityRun, BranchActivity, NativeMessageRow } from '@/features/chat/wire'
 import type { Message } from '@/features/chat/types'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 

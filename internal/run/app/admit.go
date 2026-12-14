@@ -3,9 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +15,6 @@ import (
 	envdomain "github.com/mochyai/mochy/internal/environment/domain"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
-	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/run/domain"
@@ -36,7 +33,6 @@ type Admission struct {
 	models            ImageModels
 	first             FirstAttempt
 	mounts            *envapp.SessionMachine
-	router            *modelapp.Router
 	access            *actapp.BranchAccess
 	cloudSpaceEnabled bool
 }
@@ -398,12 +394,8 @@ func (a *Admission) buildAdmissionPlan(ctx context.Context, in admission, hash, 
 	if err != nil {
 		return builtAdmission{}, err
 	}
-	if in.kind == domain.KindContinue && a.router != nil {
-		if err := a.router.Continue(ctx, in.owner, at.Branch, string(in.key), in.switchChannel, in.channel); err != nil {
-			return builtAdmission{}, err
-		}
-	}
-	plan.Run, plan.WorkItemID, plan.RootBranch = &r, mintID("w"), r.Lineage.RootBranch
+	plan.SwitchChannel, plan.Channel = in.switchChannel, in.channel
+	plan.Run, plan.WorkItemID, plan.RootBranch = &r, kernel.NewID[string]("w"), r.Lineage.RootBranch
 	return builtAdmission{plan: plan, run: &r}, nil
 }
 
@@ -490,7 +482,7 @@ func receipt(plan AdmissionPlan, c AdmitCommitted) AdmitOutput {
 // (domain.CheckOwner), checked before anything else is read for it. Fork
 // and NewTree write a branch that does not exist yet.
 func (a *Admission) place(ctx context.Context, owner kernel.OwnerID, t domain.AdmitTarget) (domain.Placement, *domain.Record, convdomain.BranchStatus, error) {
-	at := domain.Placement{Exec: kernel.ExecID(mintID("x"))}
+	at := domain.Placement{Exec: kernel.NewID[kernel.ExecID]("x")}
 	switch t.Kind {
 	case domain.TargetExisting:
 		st, err := branchStatus(ctx, a.branches, owner, t.Branch)
@@ -529,7 +521,7 @@ func (a *Admission) place(ctx context.Context, owner kernel.OwnerID, t domain.Ad
 		if t.Tree != "" && t.Tree != st.Tree {
 			return at, nil, st, fmt.Errorf("%w: tree %s is not branch %s's", domain.ErrForbidden, t.Tree, t.Branch)
 		}
-		at.Tree, at.Branch = st.Tree, kernel.BranchID(mintID("b"))
+		at.Tree, at.Branch = st.Tree, kernel.NewID[kernel.BranchID]("b")
 	case domain.TargetFork:
 		o, err := a.branches.TreeOwner(ctx, t.Tree)
 		if err == nil {
@@ -562,9 +554,9 @@ func (a *Admission) place(ctx context.Context, owner kernel.OwnerID, t domain.Ad
 				}
 			}
 		}
-		at.Tree, at.Branch = t.Tree, kernel.BranchID(mintID("b"))
+		at.Tree, at.Branch = t.Tree, kernel.NewID[kernel.BranchID]("b")
 	case domain.TargetNewTree:
-		at.Tree, at.Branch = kernel.TreeID(mintID("t")), kernel.BranchID(mintID("b"))
+		at.Tree, at.Branch = kernel.NewID[kernel.TreeID]("t"), kernel.NewID[kernel.BranchID]("b")
 	default:
 		return at, nil, convdomain.BranchStatus{}, fmt.Errorf("%w: target %q", domain.ErrInvalidRun, t.Kind)
 	}
@@ -623,13 +615,6 @@ func hashRequestMessage(in admission, m *msg.Message) ([]byte, error) {
 	return h[:], nil
 }
 
-// mintID returns a random ID with a one-letter kind prefix.
-func mintID(prefix string) string {
-	var b [16]byte
-	_, _ = rand.Read(b[:]) // crypto/rand.Read never fails
-	return prefix + hex.EncodeToString(b[:])
-}
-
 // branchStatus is b's status; a branch owner does not own is
 // domain.ErrForbidden, deleted or not.
 func branchStatus(ctx context.Context, r BranchReader, owner kernel.OwnerID, b kernel.BranchID) (convdomain.BranchStatus, error) {
@@ -646,10 +631,6 @@ func branchStatus(ctx context.Context, r BranchReader, owner kernel.OwnerID, b k
 // WithMounts lets a request mount or unmount a machine with the run it
 // admits; without it such a request is refused as a foreign machine.
 func WithMounts(m *envapp.SessionMachine) Option { return func(a *Admission) { a.mounts = m } }
-
-// WithRouter records channel-switch directives for validated continues before
-// the admitted run starts its first attempt.
-func WithRouter(r *modelapp.Router) Option { return func(a *Admission) { a.router = r } }
 
 // prepareMount checks the mount in asks for before anything is written, so
 // a refused one changes nothing.

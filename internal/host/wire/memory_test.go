@@ -3,6 +3,7 @@ package wire
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	hostdomain "github.com/mochyai/mochy/internal/host/domain"
+	"github.com/mochyai/mochy/internal/kernel"
 	memorydomain "github.com/mochyai/mochy/internal/memory/domain"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/query"
@@ -297,7 +299,7 @@ func TestMemoryLocalDirWiringAndAuthGuard(t *testing.T) {
 		up := fakeoai.New(t, fakeoai.Text("local reply"))
 		up.Enqueue(librarianWrite(t, cardPath, memoryCard(t, "c-indent", "Indentation", "The user indents with tabs."),
 			"Saved indentation preference card.")...)
-		p := newCompatProcWith(t, db, Options{Memory: cfg, MemoryDir: memDir, DisableCloudSpace: true})
+		p := newCompatProcPlan(t, db, Options{Memory: cfg, DisableCloudSpace: true}, localMemoryPlan(t, memDir))
 		p.start()
 		p.configure(up)
 		p.call(http.MethodPut, "/api/memory/settings", map[string]any{"enabled": true}, http.StatusOK, nil)
@@ -350,10 +352,10 @@ func TestMemoryLocalDirWiringAndAuthGuard(t *testing.T) {
 			}
 		}
 
-		authPlan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "compat-root")
-		authPlan.Identity = hostdomain.IdentityOIDC
-		if _, err := buildStack(t.Context(), db, testKeys(t), authPlan, catalogWith(nil), Options{Memory: cfg, MemoryDir: memDir}); err == nil || !strings.Contains(err.Error(), "requires single-tenant local identity") {
-			t.Fatalf("buildStack with authenticated MemoryDir = %v, want local identity error", err)
+		raw := localMemoryPlan(t, memDir).Cfg
+		raw.Identity = hostdomain.IdentityOIDC
+		if _, err := hostdomain.Plan(hostdomain.BinaryServer, raw); !errors.Is(err, hostdomain.ErrAxisProviderNotAllowed) || !strings.Contains(err.Error(), "requires single-tenant local identity") {
+			t.Fatalf("Plan with authenticated MemoryDir = %v, want local identity error", err)
 		}
 	})
 }
@@ -415,4 +417,17 @@ func memoryDiagnostics(db store.DB) string {
 		fmt.Fprintf(&b, "debug err %v", err)
 	}
 	return b.String()
+}
+
+// localMemoryPlan is the single form on the local identity with memory kept
+// in the host directory dir.
+func localMemoryPlan(t *testing.T, dir string) hostdomain.DeploymentPlan {
+	t.Helper()
+	plan, err := hostdomain.Plan(hostdomain.BinaryServer, hostdomain.RawConfig{Form: hostdomain.FormSingle, DSN: "sqlite:unused",
+		BlobDir: t.TempDir(), Listen: "127.0.0.1:0", RootKey: kernel.NewSecret("compat-root"),
+		Timings: hostdomain.DefaultTimings(), MemoryDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan
 }

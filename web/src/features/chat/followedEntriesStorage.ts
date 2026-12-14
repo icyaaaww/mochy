@@ -1,9 +1,19 @@
-import { readJsonCache } from '@/shared/lib/storage/jsonCache'
+import { accountStorageKey } from '@/shared/lib/storage/accountOwner'
 
 // The entries this tab follows a run of, so a reload follows them again: per tab
 // (sessionStorage) and per account, like the inbox recovery.
 const PREFIX = 'eino_flow_ui:v1:followed_entries:'
-const key = () => `${PREFIX}${readJsonCache<{ sub: string }>('authUser')?.sub ?? 'anonymous'}`
+const key = () => `${PREFIX}${accountStorageKey()}`
+
+export const clearFollowedEntries = (): void => {
+  try {
+    for (const storageKey of Object.keys(sessionStorage)) {
+      if (storageKey.startsWith(PREFIX)) sessionStorage.removeItem(storageKey)
+    }
+  } catch {
+    return
+  }
+}
 
 export const readFollowedEntries = (): string[] => {
   try {

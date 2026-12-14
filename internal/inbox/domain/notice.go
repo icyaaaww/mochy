@@ -47,7 +47,13 @@ func (it Item) modelText(slimMonitor bool) string {
 	b.WriteString(` source="` + html.EscapeString(it.content.Notice.Source) + `"`)
 	b.WriteString(` status="` + html.EscapeString(it.content.Notice.Status) + `"`)
 	b.WriteString(` content="data" trust="untrusted">` + "\n")
-	b.WriteString(strings.ReplaceAll(it.content.Text, "</system-reminder", "&lt;/system-reminder"))
+	if it.content.Notice.TaskID == "" {
+		// Legacy notices have no independent display text. Keep the
+		// encoding that NoticeBody can reverse when they are delivered.
+		b.WriteString(strings.ReplaceAll(it.content.Text, "</system-reminder", "&lt;/system-reminder"))
+	} else {
+		b.WriteString(xmlText.Replace(it.content.Text))
+	}
 	b.WriteString("\n</system-reminder>")
 	return b.String()
 }

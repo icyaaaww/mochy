@@ -2,8 +2,6 @@ package execenv
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/machine/app"
 	"github.com/mochyai/mochy/internal/machine/domain"
 )
@@ -62,7 +61,7 @@ func (p *Provider) invokeRaw(ctx context.Context, h handle, kind string, payload
 	)
 	for retried := false; ; {
 		body, err = p.collect(ctx, app.InvokeRequest{
-			Owner: h.Owner, Machine: h.Machine, CallID: newCallID(),
+			Owner: h.Owner, Machine: h.Machine, CallID: kernel.NewID[domain.CallID]("ee"),
 			Op:       domain.Op{Kind: domain.OpKind(kind), Payload: payload},
 			Deadline: p.clock.Now().Add(wait + p.timeout),
 		})
@@ -109,12 +108,6 @@ func (p *Provider) collect(ctx context.Context, req app.InvokeRequest) ([]byte, 
 		return nil, ctx.Err()
 	}
 	return nil, fmt.Errorf("%w: %s ended without an outcome", execenv.ErrUnavailable, req.Op.Kind)
-}
-
-func newCallID() domain.CallID {
-	b := make([]byte, 16)
-	rand.Read(b)
-	return domain.CallID("ee" + hex.EncodeToString(b))
 }
 
 // outcomeErr: only Completed carries a reply. A call that could not finish

@@ -6,7 +6,16 @@ import { getRuntimeApiUrl, isApiClientError, setUnauthorizedHandler } from '@/sh
 import type { AuthState, UserInfo } from '@/shared/types'
 import { getNavigation } from '@/shared/composables/useNavigation'
 import { notifyAccountReset } from '@/shared/lib/accountReset'
-import { removeAppStorage } from '@/shared/lib/storage/appStorage'
+import {
+  accountStorageKey,
+  bindAccountStorage,
+  readAccountOwner,
+} from '@/shared/lib/storage/accountOwner'
+import {
+  clearAccountCaches,
+  removeAppStorage,
+  writeAppStorage,
+} from '@/shared/lib/storage/appStorage'
 import { readJsonCache, writeJsonCache } from '@/shared/lib/storage/jsonCache'
 import { revokeClientExecutor } from '@/shared/services/clientExecutor'
 import { useChatStore } from '@/features/chat/stores/chatStore'
@@ -29,6 +38,15 @@ const resetChat = () => {
 
 // 首次检查只跑一次；并发调用共享同一个 Promise
 let initPromise: Promise<void> | null = null
+let signedOut = false
+
+// The identity expires with the session. Preserve ownership of the drafts and caches
+// so that signing back in with the same account does not discard them.
+const endSession = () => {
+  const owner = readAccountOwner()
+  if (owner) writeAppStorage('accountOwner', owner)
+  removeAppStorage('authUser')
+}
 
 // 防止重复登录重定向的标志
 let isRedirecting = false
@@ -55,6 +73,10 @@ const redirectToLogin = (): void => {
 }
 
 setUnauthorizedHandler(() => {
+  if (signedOut || !isAuthEnabled.value) return
+  const current = readJsonCache<UserInfo>('authUser', AUTH_USER_CACHE_VERSION)
+  if (current && current.sub !== accountStorageKey()) return
+  endSession()
   redirectToLogin()
 })
 
@@ -89,6 +111,8 @@ export function useAuth() {
     authStore.setUndetermined(false)
 
     const cachedUser = readJsonCache<UserInfo>('authUser', AUTH_USER_CACHE_VERSION)
+    const ownerAtStart = readAccountOwner()
+    bindAccountStorage(cachedUser?.sub ?? null)
     const optimistic = cachedUser !== null
     if (optimistic) {
       authStore.setAuthResult({ isAuthenticated: true, user: cachedUser, error: null })
@@ -99,7 +123,15 @@ export function useAuth() {
 
     try {
       const userInfo = await fetchUserInfo()
-      if (cachedUser?.sub !== userInfo.sub) resetChat()
+      if (signedOut || isRedirecting) return
+      // A late response for this tab must not replace another tab's newer session.
+      const owner = readAccountOwner()
+      if (owner !== ownerAtStart && owner !== userInfo.sub) return
+      const switching = owner !== userInfo.sub
+      if (switching || (cachedUser && cachedUser.sub !== userInfo.sub)) resetChat()
+      bindAccountStorage(userInfo.sub)
+      writeAppStorage('accountOwner', userInfo.sub)
+      if (switching) clearAccountCaches()
       authStore.setAuthResult({
         isAuthenticated: true,
         user: userInfo,
@@ -107,12 +139,15 @@ export function useAuth() {
       })
       writeJsonCache('authUser', userInfo, AUTH_USER_CACHE_VERSION)
     } catch (err) {
+      if (signedOut || isRedirecting) return
       const isUnauthorized = isApiClientError(err) && err.kind === 'unauthorized'
 
       if (isUnauthorized) {
+        const owner = readAccountOwner()
+        if (owner && owner !== ownerAtStart) return
         // 确认未登录（401）：明确的状态。阻塞模式下守卫据此跳登录；乐观模式下
         // 守卫早已放行，只能由这里跳。
-        removeAppStorage('authUser')
+        endSession()
         authStore.setAuthResult({
           isAuthenticated: false,
           user: null,
@@ -142,46 +177,15 @@ export function useAuth() {
   }
 
   /**
-   * 从后端刷新用户信息
-   * 在可能改变用户数据的操作后使用
-   */
-  const refreshAuth = async (): Promise<void> => {
-    if (!isAuthEnabled.value) return
-
-    try {
-      const userInfo = await fetchUserInfo()
-      if (authStore.user?.sub !== userInfo.sub) resetChat()
-      authStore.setAuthResult({
-        isAuthenticated: true,
-        user: userInfo,
-        error: null,
-      })
-      writeJsonCache('authUser', userInfo, AUTH_USER_CACHE_VERSION)
-    } catch {
-      // 静默处理错误
-      authStore.setAuthResult({
-        isAuthenticated: false,
-        user: null,
-        error: null,
-      })
-    }
-  }
-
-  /**
    * 登出用户并重定向到首页
    */
   const logout = async (): Promise<void> => {
     if (!isAuthEnabled.value) return
+    signedOut = true
     resetChat()
-
-    // Don't carry one user's data into the next user's session on a shared device:
-    // the open conversation and the cached provider/model catalogs.
-    removeAppStorage('lastConversationId')
-    removeAppStorage('lastConversationMessages')
-    removeAppStorage('conversationList')
-    removeAppStorage('providerData')
-    removeAppStorage('modelCatalog')
-    removeAppStorage('requestFormats')
+    clearAccountCaches()
+    bindAccountStorage(null)
+    removeAppStorage('accountOwner')
     removeAppStorage('authUser')
 
     try {
@@ -246,7 +250,6 @@ export function useAuth() {
 
     // 操作方法
     initAuth,
-    refreshAuth,
     login,
     logout,
     clearError,

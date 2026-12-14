@@ -79,7 +79,7 @@ func TestStreamPushesChangesWithoutPolling(t *testing.T) {
 		time.Sleep(time.Hour)
 		synctest.Wait()
 		for _, frame := range w.snapshot()[2:] {
-			if frame != keepaliveFrame {
+			if frame != ": keepalive\n\n" {
 				t.Fatalf("unexpected frame while idle: %q", frame)
 			}
 		}

@@ -4,7 +4,7 @@ import { defineComponent, h, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AgentChatCard from './AgentChatCard.vue'
 import type { Conversation, Message } from '@/features/chat/types'
-import type { SessionMessagesResponse, TreeActivity } from '@/shared/types'
+import type { SessionMessagesResponse, TreeActivity } from '@/features/chat/wire'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { fetchConversationTree } from '@/features/chat/api/chatApi'
 import { nativeRow } from '@/features/chat/__tests__/nativeRowFixture'
@@ -272,6 +272,59 @@ describe('AgentChatCard conversation map sync', () => {
     const closed = fetchTree.mock.calls.length
     await flush(5000)
     expect(fetchTree).toHaveBeenCalledTimes(closed)
+  })
+
+  it('lets a finished run go from the map once its hold ends, with no request for it', async () => {
+    const store = useChatStore()
+    store.applyActivities({ child: activity(1, true) })
+    fetchTree.mockResolvedValue(persisted(1))
+    const w = setup()
+    await toggle(w).trigger('click')
+    await flush()
+    expect(nodeIds(w)).toEqual(['child-1', 'live:child:run-1'])
+    store.applyActivities({ child: activity(2, false) })
+    await flush(2900)
+    expect(fetchTree).toHaveBeenCalledTimes(2)
+    expect(nodeIds(w)).toEqual(['child-1', 'live:child:run-1'])
+    await flush(200)
+    expect(nodeIds(w)).toEqual(['child-1'])
+    expect(fetchTree).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows the runs of an update that came between loading the tree and opening the map', async () => {
+    const store = useChatStore()
+    store.applyActivities({ child: activity(1, true) })
+    fetchTree.mockResolvedValueOnce(persisted(1)).mockRejectedValue(new Error('offline'))
+    const w = setup()
+    await toggle(w).trigger('click')
+    // The tree is here; the map's code is not yet.
+    store.applyActivities({ child: activity(2, false) })
+    await flush()
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(nodeIds(w)).toEqual(['child-1', 'live:child:run-1'])
+    await flush(3100)
+    expect(nodeIds(w)).toEqual(['child-1'])
+  })
+
+  it('catches up once on an update that came while the map was loading', async () => {
+    const store = useChatStore()
+    store.applyActivities({ child: activity(1, false) })
+    const first = deferred()
+    fetchTree.mockReturnValueOnce(first.promise).mockResolvedValue(persisted(2))
+    const w = setup()
+    await toggle(w).trigger('click')
+    await flush()
+    store.applyActivities({ child: activity(2, false) })
+    await flush(100)
+    expect(fetchTree).toHaveBeenCalledTimes(1)
+    first.resolve(persisted(1))
+    await flush()
+    expect(open).toHaveBeenCalledTimes(1)
+    await flush(100)
+    expect(fetchTree).toHaveBeenCalledTimes(2)
+    expect(nodeIds(w)).toEqual(['child-1', 'child-2'])
+    await flush(10000)
+    expect(fetchTree).toHaveBeenCalledTimes(2)
   })
 
   it('keeps the shown map when a refresh fails, and retries', async () => {

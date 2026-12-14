@@ -8,6 +8,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/machine/domain"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 // DispatchQueued sends the Queued calls of a machine this process holds.
@@ -30,13 +31,8 @@ func (s *Service) DispatchQueued(ctx context.Context, id kernel.MachineID) error
 // dispatchOne marks a Queued call Dispatched under a lease check, so a
 // superseded process cannot dispatch (D-machine-app-18), then sends it.
 func (s *Service) dispatchOne(ctx context.Context, conn Conn, id kernel.MachineID, epoch domain.Epoch, cid domain.CallID) error {
-	var (
-		send    bool
-		op      domain.Op
-		headers http.Header
-		call    *domain.Call
-	)
-	err := s.do(ctx, func(tx Tx) error {
+	var send func() error
+	err := s.doWithStore(ctx, func(tx Tx, stx store.Tx) error {
 		if err := tx.CheckLease(leaseRef(id, epoch)); err != nil {
 			return err
 		}
@@ -49,30 +45,37 @@ func (s *Service) dispatchOne(ctx context.Context, conn Conn, id kernel.MachineI
 		}
 		// The lease check passed: this process holds the connection.
 		hv := domain.HolderView{Machine: id, State: domain.StateConnected, Epoch: epoch}
-		if !s.clock.Now().Before(c.Deadline()) {
+		now := s.clock.Now()
+		if !now.Before(c.Deadline()) {
 			return s.settleCall(ctx, tx, cid, hv)
 		}
-		opBefore := c.Op()
-		sealed, _, err := c.Dispatch(hv, s.clock.Now())
+		op, sealed, _, err := c.Dispatch(hv, now)
 		if err != nil {
 			return err
 		}
+		var headers http.Header
 		if len(sealed) > 0 {
 			if headers, err = s.sealer.Open(cid, sealed); err != nil {
 				return err
 			}
 		}
-		send, op, call = true, opBefore, c
+		// A retry may find the call canceled. Only the committed attempt
+		// can hand the sender its payload, after the transaction ends.
+		stx.OnCommit(func() {
+			send = func() error {
+				return conn.SendCall(ctx, cid, op, headers, epoch, c.Deadline().Sub(s.clock.Now()))
+			}
+		})
 		tx.Emit(CallTopic(cid))
 		return tx.SaveCall(c, ver)
 	})
 	if errors.Is(err, ErrConflict) {
 		return nil // another dispatcher, a cancel or a settle took the call first
 	}
-	if err != nil || !send {
+	if err != nil || send == nil {
 		return err
 	}
-	return conn.SendCall(ctx, cid, op, headers, epoch, call.Deadline().Sub(s.clock.Now()))
+	return send()
 }
 
 // resendCancels sends cancel frames for the calls of id whose cancel was

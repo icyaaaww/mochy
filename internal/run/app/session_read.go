@@ -135,10 +135,13 @@ func (s SessionReads) Read(ctx context.Context, o kernel.OwnerID, a ReadSessionO
 			}
 		}
 		sessSummary := capSessionSummary(summary(*entry, work))
-		buildPage := func(ts []sessionTurn, nextRef *wire.NodeRef) map[string]any {
+		buildPage := func(ts []sessionTurn, nextRef *wire.NodeRef) (map[string]any, error) {
 			var token *string
 			if nextRef != nil {
-				v := sessionCursor{Owner: o, Session: a.Session, Ref: *nextRef}.encode()
+				v, err := kernel.EncodePageCursor(sessionCursor{Owner: o, Session: a.Session, Ref: *nextRef})
+				if err != nil {
+					return nil, err
+				}
 				token = &v
 			}
 			return map[string]any{
@@ -146,9 +149,12 @@ func (s SessionReads) Read(ctx context.Context, o kernel.OwnerID, a ReadSessionO
 				"session":       sessSummary,
 				"page":          map[string]any{"order": "newest_first", "limit": limit, "nextCursor": token, "hasMore": nextRef != nil},
 				"turns":         ts,
-			}
+			}, nil
 		}
-		result = buildPage(turns, next)
+		result, err = buildPage(turns, next)
+		if err != nil {
+			return err
+		}
 		for len(turns) > 1 && jsonByteLen(result) > toolsdomain.ResultLimit {
 			dropped := turns[len(turns)-1]
 			turns = turns[:len(turns)-1]
@@ -156,7 +162,10 @@ func (s SessionReads) Read(ctx context.Context, o kernel.OwnerID, a ReadSessionO
 				ref := dropped.firstRef
 				next = &ref
 			}
-			result = buildPage(turns, next)
+			result, err = buildPage(turns, next)
+			if err != nil {
+				return err
+			}
 		}
 		if len(turns) == 1 && jsonByteLen(result) > toolsdomain.ResultLimit {
 			if len(turns[0].Error) > 1024 {
@@ -164,9 +173,16 @@ func (s SessionReads) Read(ctx context.Context, o kernel.OwnerID, a ReadSessionO
 			}
 			emptyTurn := turns[0]
 			emptyTurn.Items = []map[string]any{}
-			envBytes := jsonByteLen(buildPage([]sessionTurn{emptyTurn}, next))
+			emptyPage, err := buildPage([]sessionTurn{emptyTurn}, next)
+			if err != nil {
+				return err
+			}
+			envBytes := jsonByteLen(emptyPage)
 			turns[0].Items = fitItemsToBudget(turns[0].Items, max(maxSeqReadBytes-envBytes, 0), 0)
-			result = buildPage(turns, next)
+			result, err = buildPage(turns, next)
+			if err != nil {
+				return err
+			}
 		}
 		return enforceResultLimit(result)
 	})

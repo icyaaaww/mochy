@@ -83,7 +83,7 @@ func (s *stack) compatServices(draining func() bool) kit.Services {
 		Activity:       s.compatActivity(),
 		Sessions: kit.Sessions{Rows: s.Conv,
 			Pin: convapp.NewSetPinned(s.convTx), Delete: s.deleteBranch,
-			Machine: envapp.NewSessionMachine(s.Env, s.Machine.Service, s.Clock)},
+			Machine: envapp.NewSessionMachine(s.Env, s.branchAccess(), s.Machine.Service, s.Clock)},
 		Files:    s.Files.Keys,
 		Space:    space,
 		Imports:  s.Imports,

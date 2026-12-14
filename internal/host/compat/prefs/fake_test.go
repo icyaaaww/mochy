@@ -15,6 +15,7 @@ import (
 	"github.com/mochyai/mochy/internal/host/compat/kit"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/kernel/wallclock"
 	memorydomain "github.com/mochyai/mochy/internal/memory/domain"
 	"github.com/mochyai/mochy/internal/store"
 )
@@ -36,7 +37,7 @@ func newFake() *fake {
 }
 
 func (f *fake) deps(watch bool) *deps {
-	d := &deps{memory: memoryFake{f}, consent: consentFake{f}, manual: manualFake{f}, tx: f, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	d := &deps{clk: wallclock.Clock{}, memory: memoryFake{f}, consent: consentFake{f}, manual: manualFake{f}, tx: f, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	if watch {
 		d.watch = f.watch
 	}

@@ -2,8 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"net/http"
 
@@ -12,12 +10,6 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 )
-
-func newPresetID() domain.PresetID {
-	var b [16]byte
-	_, _ = rand.Read(b[:]) // crypto/rand.Read never fails
-	return domain.PresetID("agent_" + hex.EncodeToString(b[:]))
-}
 
 func (h handler) modelEntries(ctx context.Context, owner kernel.OwnerID) ([]modelapp.ModelEntry, error) {
 	if h.u.Models == nil {
@@ -83,7 +75,7 @@ func (h handler) createPreset(w http.ResponseWriter, r *http.Request) {
 	}
 	id := domain.PresetID(req.ID)
 	if id == "" {
-		id = newPresetID()
+		id = domain.NewPresetID()
 	}
 	v, err := h.u.CreatePreset.Do(r.Context(), p, id, req.Spec.spec(entries))
 	if err != nil {

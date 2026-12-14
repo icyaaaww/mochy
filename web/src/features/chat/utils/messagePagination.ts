@@ -1,7 +1,7 @@
 import { markContextStart } from '@/features/chat/mappers/sessionMappers'
 import type { Message } from '@/features/chat/types'
 import { reconcileMessageList } from '@/features/chat/utils/reconcileMessages'
-import type { ContextStart } from '@/shared/types'
+import type { ContextStart } from '@/features/chat/wire'
 
 export const MESSAGE_PAGE_LIMIT = 50
 

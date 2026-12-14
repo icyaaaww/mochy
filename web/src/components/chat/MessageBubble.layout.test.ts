@@ -22,7 +22,7 @@ import {
 } from '@/test/friendlyToolViews'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 
-vi.mock('@/composables/useTheme', () => ({
+vi.mock('@/shared/composables/useTheme', () => ({
   useTheme: () => ({ isDark: ref(false) }),
 }))
 

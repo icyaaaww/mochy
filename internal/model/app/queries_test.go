@@ -75,6 +75,10 @@ func TestCatalogUseCases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// This catalog has no list reader. An ID hit must use the visible row alone.
+	if key, err := uc.RunModelKey(ctx, "alice", string(m.ID)); err != nil || key != m.Key {
+		t.Fatalf("run model ID: %q, %v, want %q", key, err, m.Key)
+	}
 	if m, err = uc.BindChannel(ctx, alice, m.ID, m.Version, "a", "gpt"); err != nil {
 		t.Fatal(err)
 	}
@@ -108,5 +112,28 @@ func TestCatalogUseCases(t *testing.T) {
 	}
 	if err := uc.Delete(ctx, alice, m.ID, m.Version); err != nil {
 		t.Fatalf("delete twice: %v", err)
+	}
+}
+
+type runModelListing struct{ ListingQuery }
+
+func (runModelListing) Models(_ context.Context, owner kernel.OwnerID) ([]ModelEntry, error) {
+	if owner != "alice" {
+		return nil, ErrNotFound
+	}
+	return []ModelEntry{{Key: "old-key", Name: "old-name"}, {Key: "old-name", Name: "another"}}, nil
+}
+
+func TestRunModelKeyLegacyReferences(t *testing.T) {
+	models := newFakeCatalog()
+	c := NewCatalog(models, nil, runModelListing{})
+	m, err := c.Create(t.Context(), domain.OwnerScope("bob"), "private", domain.Capabilities{Modalities: domain.Modalities{In: []domain.Modality{domain.ModalityText}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for raw, want := range map[string]string{"old-key": "old-key", "old-name": "old-name", "another": "old-name", string(m.ID): string(m.ID)} {
+		if got, err := c.RunModelKey(t.Context(), "alice", raw); err != nil || got != want {
+			t.Errorf("resolve %q = %q, %v, want %q", raw, got, err, want)
+		}
 	}
 }

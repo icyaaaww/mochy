@@ -3,6 +3,8 @@ package domain
 import (
 	"cmp"
 	"fmt"
+	"iter"
+	"maps"
 	"slices"
 	"sort"
 	"time"
@@ -75,9 +77,9 @@ type coverStep struct {
 	branch kernel.BranchID
 }
 
-// liveTree is what the live branches' paths read: each covered branch up
+// LiveTree is what the live branches' paths read: each covered branch up
 // to the last seq any of them reads, and the visible indexed nodes there.
-type liveTree struct {
+type LiveTree struct {
 	m     TreeMap
 	paths map[kernel.BranchID]Path
 	cover map[kernel.BranchID]kernel.Seq
@@ -85,18 +87,17 @@ type liveTree struct {
 	nodes map[kernel.BranchID][]IndexNode // visible and covered, by seq
 }
 
-func newLiveTree(m TreeMap, live []kernel.BranchID) (liveTree, error) {
-	x := liveTree{
+func newLiveTree(m TreeMap, live []kernel.BranchID) (LiveTree, error) {
+	x := LiveTree{
 		m:     m,
 		paths: make(map[kernel.BranchID]Path, len(live)),
 		cover: map[kernel.BranchID]kernel.Seq{},
 		shown: map[kernel.BranchID][]coverStep{},
-		nodes: map[kernel.BranchID][]IndexNode{},
 	}
 	for _, b := range live {
 		p, err := m.Path(b)
 		if err != nil {
-			return liveTree{}, err
+			return LiveTree{}, err
 		}
 		x.paths[b] = p
 		for _, pr := range p {
@@ -110,7 +111,8 @@ func newLiveTree(m TreeMap, live []kernel.BranchID) (liveTree, error) {
 }
 
 // index keeps the visible nodes of idx the live paths read.
-func (x *liveTree) index(idx []IndexNode) {
+func (x *LiveTree) index(idx []IndexNode) {
+	x.nodes = map[kernel.BranchID][]IndexNode{}
 	for _, n := range idx {
 		if visible(n.Role) && n.Ref.Seq <= x.cover[n.Ref.Branch] {
 			x.nodes[n.Ref.Branch] = append(x.nodes[n.Ref.Branch], n)
@@ -151,18 +153,24 @@ func (m TreeMap) liveUsers() []kernel.BranchID {
 	return out
 }
 
+// LiveTree computes the paths all live user branches read.
+func (m TreeMap) LiveTree() (LiveTree, error) {
+	return newLiveTree(m, m.liveUsers())
+}
+
+// Cover yields the last seq read on each branch, excluding unused tails.
+func (x LiveTree) Cover() iter.Seq2[kernel.BranchID, kernel.Seq] {
+	return maps.All(x.cover)
+}
+
 // TreeRows are the visible messages every live user branch reads, in No
 // order, with the sibling options of each (old internal/biz/conversation.go
 // MessageBranches over internal/service/chat.go GetTree): a hidden node is
 // skipped and its children hang on its nearest visible ancestor; children
 // are grouped by (parent, role) and get options only when the parent has
 // more than one child. Delegate branches are not part of the tree. logs[b]
-// holds b's entries from seq 1; the index is built from them.
-func TreeRows(m TreeMap, logs map[kernel.BranchID][]LogEntry) ([]Row, error) {
-	x, err := newLiveTree(m, m.liveUsers())
-	if err != nil {
-		return nil, err
-	}
+// holds b's entries from seq 1 through the last seq in Cover.
+func (x LiveTree) TreeRows(logs map[kernel.BranchID][]LogEntry) ([]Row, error) {
 	bodies := map[NodeRef]bodyNode{}
 	for b, upTo := range x.cover {
 		if err := decodeNodes(b, logs[b], upTo, bodies); err != nil {
@@ -188,7 +196,7 @@ const (
 
 // rows are the visible covered nodes in No order with their parents,
 // branches and siblings; each Node holds only its role until fill.
-func (x liveTree) rows() []Row {
+func (x LiveTree) rows() []Row {
 	total := 0
 	for _, ns := range x.nodes {
 		total += len(ns)

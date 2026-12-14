@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/cloudwego/eino/callbacks"
 	einomodel "github.com/cloudwego/eino/components/model"
@@ -16,6 +17,15 @@ import (
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 )
+
+// replyExcerpt keeps a bounded, valid UTF-8 prefix of a cleaned reply.
+func replyExcerpt(clean []byte) []byte {
+	n := min(len(clean), 512)
+	for n < len(clean) && n > 0 && !utf8.RuneStart(clean[n]) {
+		n--
+	}
+	return clean[:n]
+}
 
 // jsonReply reads a non-streamed reply into v: its first JSON value, as the
 // clients before took a reply, so what follows it (bytes or a broken
@@ -40,7 +50,7 @@ func jsonReply(row string, raw *http.Response, v any) (body []byte, replaced boo
 	clean := bytes.ToValidUTF8(value, []byte("�"))
 	if err := json.Unmarshal(clean, v); err != nil {
 		return nil, false, fmt.Errorf("protocol: %s reply (%q) does not decode: %w: %s", row,
-			raw.Header.Get("Content-Type"), err, clean[:min(len(clean), 512)])
+			raw.Header.Get("Content-Type"), err, replyExcerpt(clean))
 	}
 	return clean, !bytes.Equal(clean, value), nil
 }

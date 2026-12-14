@@ -49,7 +49,7 @@ func shapeOf(m *schema.Message) domain.RoundShape {
 	s.Stop = domain.StopEndTurn
 	if rm := m.ResponseMeta; rm != nil {
 		s.Finish = rm.FinishReason
-		s.Stop = domain.ClassifyFinish(rm.FinishReason).Stop()
+		s.Stop = domain.FinishStop(rm.FinishReason)
 	}
 	// A named call is complete: its arguments, as sent, are the tool's to
 	// judge, so arguments that do not parse are the tool's error result
@@ -141,13 +141,13 @@ func (a *attempt) commitRound(ctx context.Context, m *schema.Message,
 	if empty(m) {
 		a.closeStream()
 		a.round, a.partial, a.got, a.emptyTurn = nil, "", nil, true
-		if stop := domain.ClassifyFinish(finishOf(m)).Stop(); stop == domain.StopLength || stop == domain.StopFiltered {
+		if stop := domain.FinishStop(finishOf(m)); stop == domain.StopLength || stop == domain.StopFiltered {
 			a.lastStop, a.lastFinish = stop, finishOf(m)
 			return m, nil, errFinished
 		}
 		return m, nil, nil
 	}
-	if domain.ClassifyFinish(finishOf(m)).Stop() == domain.StopLength && takeSalvage != nil {
+	if domain.FinishStop(finishOf(m)) == domain.StopLength && takeSalvage != nil {
 		if sv := takeSalvage(); sv != nil {
 			return a.commitSalvagedLocked(ctx, sv, m)
 		}
@@ -412,13 +412,11 @@ func (a *attempt) fold(ref wire.NodeRef, no int64, n wire.Node, shown *schema.Me
 // emitUsage sends the committed round's usage as message_usage, before the
 // stream closes the round's messages. Caller holds mu.
 func (a *attempt) emitUsage(n wire.Node) {
-	u := n.Usage
-	if u == nil {
+	if n.Usage == nil {
 		return
 	}
 	ev, err := runevent.NewCustom(runevent.MessageUsageName, runevent.MessageUsage{MessageID: string(n.ID),
-		Usage: runevent.Usage{Input: u.Input, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Output: u.Output,
-			Reasoning: u.Reasoning, Total: u.Total, GeneratedImages: u.GeneratedImages}})
+		Usage: runevent.Usage(*n.Usage)})
 	if err != nil {
 		a.d.log.Warn("message_usage not encodable; not sent", "run", a.spec.Run, "err", err)
 		return

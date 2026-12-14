@@ -3,7 +3,8 @@ import type { ImageAttachment, LocalRunTiming, Message, QueuedInput } from '@/fe
 import { isApiClientError } from '@/shared/api/errors'
 import { CHAT_STREAM_INCOMPLETE_CODE, CHAT_STREAM_RESET_CODE } from '@/shared/api/sse/agUiAdapter'
 import { isPureImageModel, type ModelCapabilityLike } from '@/shared/models/imageCapabilities'
-import type { ContextStart, NativeAgentSelection, TurnInputContentPart } from '@/shared/types'
+import type { NativeAgentSelection } from '@/shared/types'
+import type { ContextStart, TurnInputContentPart } from '@/features/chat/wire'
 
 export const isAbortLikeError = (error: unknown): boolean =>
   (error instanceof Error && error.name === 'AbortError') ||

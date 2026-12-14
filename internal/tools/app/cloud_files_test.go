@@ -302,8 +302,9 @@ func TestCloudEditExternalChangeAndCAS(t *testing.T) {
 		true, domain.ErrFileExists.Error())
 }
 
-// Two concurrent cloud Edits in the same run serialize on the cloud file lock
-// and chain their sibling witness so both edits land cleanly.
+// Two concurrent cloud Edits handed the same witness serialize on the cloud
+// file lock, and both land: the second applies over the first's write, as
+// an Edit applies over any change since the model read the file.
 func TestCloudConcurrentEditsSerialize(t *testing.T) {
 	sp := newMemSpace()
 	sp.seed("shared.txt", "first\nsecond\n")
@@ -342,6 +343,7 @@ func TestCloudConcurrentEditsSerialize(t *testing.T) {
 			t.Fatalf("edit %d missing FileState", i)
 		}
 	}
+	wantOneChangedNote(t, outs)
 	if got, _ := sp.contentOf("shared.txt"); got != "FIRST\nSECOND\n" {
 		t.Fatalf("content = %q, want FIRST\\nSECOND\\n", got)
 	}

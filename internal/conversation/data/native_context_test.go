@@ -252,7 +252,7 @@ func testSegmentEndsOnCommittedContextEntry(t *testing.T, f *fixture) {
 	var head kernel.Seq
 	var keptNo int64
 	f.do(t, func(r app.Repos) (err error) {
-		head, keptNo, err = app.AppendSegment(context.Background(), r, root, 6, &l, end, f.node("u2"), "sum")
+		head, keptNo, err = app.AppendSegment(context.Background(), r, root, 6, &l, wire.Segment{UpTo: end, Summary: "sum"}, f.node("u2"))
 		return err
 	})
 	if head != 7 || keptNo != noOf(f.fold(t, root), f.node("u2")) {

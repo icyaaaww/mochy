@@ -2,14 +2,13 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
 	"time"
 
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/query"
 )
@@ -25,10 +24,8 @@ type ident struct {
 
 // newIdent makes an identity whose holder starts with boot.
 func newIdent(parent context.Context, boot string) *ident {
-	var b [8]byte
-	_, _ = rand.Read(b[:])
 	ctx, cancel := context.WithCancelCause(parent)
-	return &ident{holder: boot + "p" + hex.EncodeToString(b[:]), ctx: ctx, cancel: cancel, held: map[string]int{}}
+	return &ident{holder: boot + "p" + kernel.RandomHex(8), ctx: ctx, cancel: cancel, held: map[string]int{}}
 }
 
 // process implements store.Process: the identity of one DB handle, its

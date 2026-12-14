@@ -62,7 +62,7 @@ func (s *stack) nativeMuxes() (rest, stream *http.ServeMux) {
 
 	s.registerRunEvents(stream)
 	s.registerEnvironmentTerminal(stream)
-	actsse.Register(stream, s.Feed)
+	actsse.Register(stream, s.Feed, s.Clock)
 
 	return rest, stream
 }
@@ -78,8 +78,7 @@ func (s *stack) registerInbox(mux *http.ServeMux) {
 		Questions: s.Questions,
 		Files:     s.Files.Keys,
 		Clock:     s.Clock,
-		Branches:  s.branchAccess(),
-	})
+	}, s.branchAccess())
 }
 
 func (s *stack) registerRun(mux *http.ServeMux) {
@@ -126,12 +125,12 @@ func (s *stack) registerConversation(mux *http.ServeMux) {
 }
 
 func (s *stack) registerEnvironment(mux *http.ServeMux) {
-	machines := s.Machine.Service
+	machines, access := s.Machine.Service, s.branchAccess()
 	envhttp.Register(mux, envhttp.UseCases{
-		GetBranchEnv: envapp.NewGetBranchEnv(s.Env, machines),
-		SetFocus:     envapp.NewSetFocus(s.Env),
-		MountMachine: envapp.NewMountMachine(s.Env, machines, s.Clock),
-		DetachMount:  envapp.NewDetachMount(s.Env),
+		GetBranchEnv: envapp.NewGetBranchEnv(s.Env, access, machines),
+		SetFocus:     envapp.NewSetFocus(s.Env, access),
+		MountMachine: envapp.NewMountMachine(s.Env, access, machines, s.Clock),
+		DetachMount:  envapp.NewDetachMount(s.Env, access),
 		Default:      envapp.NewOwnerDefault(s.Env, machines, s.sandbox, s.Clock),
 		NotFound:     store.ErrNotFound,
 		Environments: s.Environments,

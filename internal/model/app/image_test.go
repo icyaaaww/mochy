@@ -125,7 +125,7 @@ func TestToolImagesAlwaysInline(t *testing.T) {
 		t.Fatal("rounds differ")
 	}
 	g := first[1].UserInputMultiContent
-	if len(g) != 1 || g[0].Text != "Read image: /b.png\n[An image of this result could not be loaded.]" {
+	if len(g) != 1 || g[0].Text != "Read image: /b.png\n[image omitted: image file is no longer available]" {
 		t.Fatalf("lost image = %+v", g)
 	}
 	if e.images.signs != 0 || e.images.reads != 1 {

@@ -36,13 +36,39 @@ export class ApiClientError extends Error {
   }
 }
 
-const readErrorMessage = (input: unknown): string | undefined => {
-  if (!input || typeof input !== 'object') return undefined
+const nonEmpty = (value: unknown): value is string =>
+  typeof value === 'string' && value.trim().length > 0
+
+// A body read as bytes (ArrayBuffer, typed array) is decoded as UTF-8 JSON,
+// so a binary request's error reads like any other; bytes that are not JSON
+// say nothing. The buffer is recognised by shape, not instanceof: it may come
+// from another realm.
+const decodePayload = (payload: unknown): unknown => {
+  if (!payload || typeof payload !== 'object') return payload
+  const bytes = ArrayBuffer.isView(payload)
+    ? new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
+    : Object.prototype.toString.call(payload) === '[object ArrayBuffer]'
+      ? new Uint8Array(payload as ArrayBuffer)
+      : undefined
+  if (!bytes) return payload
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes)) as unknown
+  } catch {
+    return undefined
+  }
+}
+
+// Runs return {code, error}, agents and files return {error, message}.
+// A lone error is human-readable text unless the endpoint says otherwise.
+const readErrorBody = (input: unknown): { code?: string; message?: string } => {
+  if (!input || typeof input !== 'object') return {}
   const value = input as Record<string, unknown>
-  if (typeof value.msg === 'string' && value.msg.trim().length > 0) return value.msg
-  if (typeof value.message === 'string' && value.message.trim().length > 0) return value.message
-  if (typeof value.error === 'string' && value.error.trim().length > 0) return value.error
-  return undefined
+  const code = nonEmpty(value.code)
+    ? value.code
+    : nonEmpty(value.message) && nonEmpty(value.error)
+      ? value.error
+      : undefined
+  return { code, message: [value.msg, value.message, value.error].find(nonEmpty) }
 }
 
 export const createHttpStatusError = (
@@ -50,15 +76,17 @@ export const createHttpStatusError = (
   statusText: string,
   payload?: unknown
 ): ApiClientError => {
-  const payloadMessage = readErrorMessage(payload)
+  const body = decodePayload(payload)
+  const { code, message } = readErrorBody(body)
 
   if (status === 401) {
     return new ApiClientError({
       kind: 'unauthorized',
       status,
-      message: payloadMessage || 'Unauthorized',
+      code,
+      message: message || 'Unauthorized',
       retryable: false,
-      cause: payload,
+      cause: body,
     })
   }
 
@@ -66,18 +94,20 @@ export const createHttpStatusError = (
     return new ApiClientError({
       kind: 'forbidden',
       status,
-      message: payloadMessage || 'Forbidden',
+      code,
+      message: message || 'Forbidden',
       retryable: false,
-      cause: payload,
+      cause: body,
     })
   }
 
   return new ApiClientError({
     kind: 'http',
     status,
-    message: payloadMessage || statusText || `HTTP ${status}`,
+    code,
+    message: message || statusText || `HTTP ${status}`,
     retryable: status === 429 || status >= 500,
-    cause: payload,
+    cause: body,
   })
 }
 
@@ -89,7 +119,9 @@ export const normalizeApiError = (
     return error
   }
 
-  if (error instanceof Error && error.name === 'AbortError') {
+  // A cancelled axios request (CanceledError, an AxiosError without a
+  // response) is the caller's abort, never a retryable network error.
+  if ((error instanceof Error && error.name === 'AbortError') || axios.isCancel(error)) {
     return new ApiClientError({
       kind: 'abort',
       message: 'Request aborted',

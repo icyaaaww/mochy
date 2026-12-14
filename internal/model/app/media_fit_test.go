@@ -462,7 +462,7 @@ func TestBareBase64CanonicalizesURLSafeAndRejectsOversizedBeforeDecode(t *testin
 		t.Fatalf("canonical base64 decode failed: err=%v len=%d", err, len(decoded))
 	}
 
-	// Tool result bare base64 that is corrupt degrades to textImageLost instead of passing through raw.
+	// Tool result bare base64 that is corrupt degrades to "[image omitted: could not be decoded]" instead of passing through raw.
 	corrupt := base64.StdEncoding.EncodeToString([]byte("not-an-image"))
 	toolIn := []*schema.Message{{
 		Role: schema.Tool,
@@ -475,8 +475,8 @@ func TestBareBase64CanonicalizesURLSafeAndRejectsOversizedBeforeDecode(t *testin
 	if err != nil {
 		t.Fatalf("prepare tool bare base64 = %v", err)
 	}
-	if len(toolOut[0].UserInputMultiContent) != 1 || !strings.Contains(toolOut[0].UserInputMultiContent[0].Text, textImageLost) {
-		t.Fatalf("corrupt tool bare base64 = %+v, want textImageLost", toolOut[0].UserInputMultiContent)
+	if len(toolOut[0].UserInputMultiContent) != 1 || !strings.Contains(toolOut[0].UserInputMultiContent[0].Text, "[image omitted: could not be decoded]") {
+		t.Fatalf("corrupt tool bare base64 = %+v, want a decode failure note", toolOut[0].UserInputMultiContent)
 	}
 }
 

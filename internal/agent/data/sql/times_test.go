@@ -56,8 +56,7 @@ func TestPresetTimes(t *testing.T) {
 
 		clock.AdvanceTo(t0.Add(2 * time.Hour))
 		cur, _ := s.Get(ctx, "alice", "p1")
-		next, _, _ := cur.Update(chat("A2"))
-		saved, err := s.Save(ctx, next, cur.Version())
+		saved, err := s.Save(ctx, "alice", "p1", cur.Version(), chat("A2"))
 		if err != nil {
 			t.Fatal(err)
 		}

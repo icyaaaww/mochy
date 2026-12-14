@@ -623,8 +623,7 @@ func TestGeminiIgnoresEnvironment(t *testing.T) {
 	if want := "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"; rt.url != want {
 		t.Fatalf("request URL = %q, want %q", rt.url, want)
 	}
-	if len(rt.header) != 3 || rt.header.Get("Content-Type") != "application/json" || rt.header.Get("X-Goog-Api-Key") == "" ||
-		rt.header.Get("User-Agent") != "Mochy" {
+	if len(rt.header) != 2 || rt.header.Get("Content-Type") != "application/json" || rt.header.Get("X-Goog-Api-Key") == "" {
 		t.Fatalf("headers %v", rt.header)
 	}
 	if logs.Len() != 0 {

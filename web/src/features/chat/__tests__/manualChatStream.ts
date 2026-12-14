@@ -1,6 +1,7 @@
 import { ApiClientError } from '@/shared/api/errors'
-import type { StreamChatCallbacks } from '@/shared/api/chatApi'
-import type { TurnInput, WireEvent } from '@/shared/types'
+import type { StreamChatCallbacks } from '@/features/chat/api/chatApi'
+import type { WireEvent } from '@/shared/types'
+import type { TurnInput } from '@/features/chat/wire'
 import { profile2 } from './profile2'
 
 /** A chat stream a test drives by hand: it sends the events and ends the stream itself. */

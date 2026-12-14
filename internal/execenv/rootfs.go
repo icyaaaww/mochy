@@ -3,7 +3,6 @@ package execenv
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -17,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mochyai/mochy/internal/kernel"
 )
 
 type commitCheckKey struct{}
@@ -369,11 +370,7 @@ func walkRootParents(root *os.Root, rel string, create bool) error {
 }
 
 func writeRootTemp(root *os.Root, dir string, data []byte) (name string, file *os.File, err error) {
-	var id [16]byte
-	if _, err := rand.Read(id[:]); err != nil {
-		return "", nil, err
-	}
-	name = ".tmp-" + hex.EncodeToString(id[:])
+	name = ".tmp-" + kernel.RandomHex(16)
 	if dir != "." && dir != "" {
 		name = path.Join(dir, name)
 	}

@@ -5,22 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"net/http"
 	"time"
 
+	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/kernel"
 )
 
-// keepalive and writeTimeout are the old stream's (preferences_handler.go:18,
-// sse.go:13).
-const (
-	keepalive    = 15 * time.Second
-	writeTimeout = 10 * time.Second
-)
-
-const keepaliveFrame = ": keepalive\n\n"
+// keepalive is the old stream's (preferences_handler.go:18); each frame's
+// write is bounded by httpkit.WriteTimeout, the old sse.go:13 bound.
+const keepalive = 15 * time.Second
 
 var errNoStream = errors.New("stream unavailable")
 
@@ -47,16 +41,16 @@ func (d *deps) stream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	s := startSSE(w)
-	if s.send(last) != nil {
+	s := httpkit.StartSSE(ctx, w, d.clk)
+	if s.Event("preferences", last) != nil {
 		return
 	}
-	d.follow(ctx, s, p, hints, last)
+	stop := s.Keepalive(keepalive)
+	defer stop()
+	d.follow(s.Context(), s, p, hints, last)
 }
 
-func (d *deps) follow(ctx context.Context, s *sse, p kernel.Principal, hints <-chan struct{}, last []byte) {
-	tick := time.NewTicker(keepalive)
-	defer tick.Stop()
+func (d *deps) follow(ctx context.Context, s *httpkit.SSE, p kernel.Principal, hints <-chan struct{}, last []byte) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -74,11 +68,7 @@ func (d *deps) follow(ctx context.Context, s *sse, p kernel.Principal, hints <-c
 				continue
 			}
 			last = raw
-			if s.send(raw) != nil {
-				return
-			}
-		case <-tick.C:
-			if s.frame(keepaliveFrame) != nil {
+			if s.Event("preferences", raw) != nil {
 				return
 			}
 		}
@@ -91,29 +81,4 @@ func (d *deps) snapshot(ctx context.Context, p kernel.Principal) ([]byte, error)
 		return nil, err
 	}
 	return json.Marshal(prefs)
-}
-
-type sse struct {
-	w  io.Writer
-	rc *http.ResponseController
-}
-
-func startSSE(w http.ResponseWriter) *sse {
-	h := w.Header()
-	h.Set("Content-Type", "text/event-stream")
-	h.Set("Cache-Control", "no-cache")
-	h.Set("X-Accel-Buffering", "no")
-	return &sse{w: w, rc: http.NewResponseController(w)}
-}
-
-func (s *sse) send(data []byte) error {
-	return s.frame(fmt.Sprintf("event: preferences\ndata: %s\n\n", data))
-}
-
-func (s *sse) frame(f string) error {
-	_ = s.rc.SetWriteDeadline(time.Now().Add(writeTimeout))
-	if _, err := io.WriteString(s.w, f); err != nil {
-		return err
-	}
-	return s.rc.Flush()
 }

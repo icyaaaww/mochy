@@ -48,7 +48,7 @@
 
 ### 冷启动先用缓存画出列表，再用快照对账
 
-启动时同步读出上次的列表立即渲染，快照到达后按上一节的规则替换（后端已删的缓存条目被移除；草稿不是条目，不受影响）。缓存只存真实后端条目（跳过演示会话；草稿另存，见 [composer.md](composer.md)），`lastMessage` 只存纯文本；列表变化后防抖写回，删除时立即写回；登出时清缓存并取消挂起的写回。结构变了就加 `CONVERSATION_CACHE_VERSION`；缓存损坏不能让启动崩溃。
+启动时同步读出上次的列表立即渲染，快照到达后按发请求时的版本对账，在途新加载的树保留。移出窗口不播删除动画。按上一节的规则替换列表（后端已删的缓存条目被移除；草稿不是条目，不受影响）。缓存只存真实后端条目（跳过演示会话；草稿另存，见 [composer.md](composer.md)），`lastMessage` 只存纯文本；列表变化后防抖写回，删除时立即写回；登出时清缓存并取消挂起的写回。结构变了就加 `CONVERSATION_CACHE_VERSION`；缓存损坏不能让启动崩溃。
 
 - 为什么：不缓存则冷启动闪空白；不对账则已删会话永久残留；登出后挂起的写回会把上一个账号的列表种回去。
 - 代码：`useChat.ts` 的 `seedConversationsFromCache`、`persistConversations`
@@ -124,7 +124,7 @@
 
 ### 在跑的东西从当前分支的工具调用推导；停止按各自的途径
 
-后台任务按 `task_id`、子 Agent 按它跑的分支（`subagentBranchId`）各列一次，最新在前；状态以任务列表或子分支的运行为准，列表到达前调用本身算在跑。子 Agent 不按 `parent_session_id` 过滤（分叉后共享前缀里的仍可见），找分支只在当前树内匹配 `origin.spawned_by_tool_call_id`（工具调用 id 只在一次回复里唯一）。任务列表由面板和工具卡共用、只拉一次。停止：后台任务取消任务，子 Agent 取消它分支的运行；停止中不接受第二次点击，失败显示"停止失败，请重试"。面板默认磁贴（`sessionPanelLayout`），存过抽屉的保留。
+后台任务按 `task_id`、子 Agent 按它跑的分支（`subagentBranchId`）各列一次，最新在前；状态以任务列表或子分支的运行为准，列表到达前调用本身算在跑。已加载消息里的子 Agent 不按 `parent_session_id` 过滤（分叉后共享前缀里的仍可见），找分支只在当前树内匹配 `origin.spawned_by_tool_call_id`（工具调用 id 只在一次回复里唯一）。任务列表由面板和工具卡共用、只拉一次。分页未加载完整时从已有列表补齐当前分支启动的任务与子 Agent，标题头像也用分支应答者补齐；地图选点只看选中的路径。停止：后台任务取消任务，子 Agent 取消它分支的运行；停止中不接受第二次点击，失败显示"停止失败，请重试"。面板默认磁贴（`sessionPanelLayout`），存过抽屉的保留。
 
 - 代码：`src/components/chat/sessionPanel/sessionResources.ts` 的 `sessionResources`；`useSessionResources.ts`
 - 测试：`src/components/chat/sessionPanel/sessionResources.test.ts` 全部用例；`useSessionResources.test.ts`「stops a sub-agent by cancelling its branch's run」

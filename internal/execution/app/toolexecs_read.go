@@ -29,7 +29,8 @@ type Session struct {
 	Ended  bool
 }
 
-func sessionOf(t Task, handle []byte) Session {
+// Session pairs a task with the continuation read from the same snapshot.
+func (t Task) Session(handle []byte) Session {
 	return Session{View: t.View(), Handle: handle, Read: t.Exec.Read(), Ended: t.Exec.IsEnded()}
 }
 
@@ -71,7 +72,7 @@ func (t ToolExecs) Session(ctx context.Context, sc ToolScope, id kernel.ExecID) 
 			return err
 		}
 		st, err := u.Executions().Settlement(ctx, id)
-		out = sessionOf(task, st.Handle)
+		out = task.Session(st.Handle)
 		return err
 	})
 	return out, err
@@ -80,30 +81,7 @@ func (t ToolExecs) Session(ctx context.Context, sc ToolScope, id kernel.ExecID) 
 // Running lists the running tasks of the scope's tree that run tool,
 // oldest first, with their handles.
 func (t ToolExecs) Running(ctx context.Context, sc ToolScope, tool string) ([]Session, error) {
-	tree, err := t.treeOf(ctx, sc)
-	if err != nil {
-		return nil, err
-	}
-	var out []Session
-	err = t.s.do(ctx, func(u Unit) error {
-		ts, err := u.Runs().Tasks(ctx, sc.Owner, tree)
-		if err != nil {
-			return err
-		}
-		out = out[:0]
-		for _, task := range ts {
-			if task.Exec.IsEnded() || task.Exec.Label().Tool != tool {
-				continue
-			}
-			st, err := u.Executions().Settlement(ctx, task.Exec.ID())
-			if err != nil {
-				return err
-			}
-			out = append(out, sessionOf(task, st.Handle))
-		}
-		return nil
-	})
-	return out, err
+	return t.s.d.Runs.RunningTasks(ctx, sc, tool)
 }
 
 // BeginRead marks reader as reading session id of the scope's tree, under
@@ -144,7 +122,7 @@ func (t ToolExecs) BeginRead(ctx context.Context, sc ToolScope, id, reader kerne
 			}
 			task.Exec = e
 		}
-		out = sessionOf(task, st.Handle)
+		out = task.Session(st.Handle)
 		return nil
 	})
 	return out, err

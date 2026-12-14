@@ -187,7 +187,7 @@ export const resetModels = async (): Promise<CatalogModel[]> => {
 }
 
 interface ApiRouteLocation {
-  kind: 'server' | 'browser' | 'machine' | 'client'
+  kind: 'server' | 'browser' | 'machine'
   machine_id?: string
 }
 
@@ -209,7 +209,7 @@ const VISIBLE_SKIP_REASONS = new Set<RouteHopReason>([
 ])
 
 const routeModeOf = (kind?: ApiRouteLocation['kind']): ProviderExecutionMode => {
-  if (kind === 'browser' || kind === 'client') return 'client'
+  if (kind === 'browser') return 'client'
   if (kind === 'machine') return 'machine'
   return 'server'
 }

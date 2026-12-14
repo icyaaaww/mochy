@@ -24,15 +24,13 @@ func ownBranch(ctx context.Context, r BranchEnvRepo, p kernel.Principal, b kerne
 	return e, v, nil
 }
 
-// ownVisibleBranch is ownBranch plus required public branch visibility via
-// access, hiding non-visible (hidden) branches including legacy rows.
+// ownVisibleBranch is ownBranch of a branch access lists for p: the
+// environment row knows neither a deleted nor a hidden branch, so the
+// owner-facing routes ask access, which answers both as foreign.
 func ownVisibleBranch(ctx context.Context, r BranchEnvRepo, access *actapp.BranchAccess, p kernel.Principal, b kernel.BranchID) (*domain.BranchEnv, int64, error) {
 	e, v, err := ownBranch(ctx, r, p, b)
 	if err != nil {
 		return nil, 0, err
-	}
-	if access == nil {
-		return nil, 0, domain.ErrForeignOwner
 	}
 	ok, err := access.Exists(ctx, p.Owner, b)
 	if err != nil {
@@ -82,12 +80,12 @@ type GetBranchEnv struct {
 	machines Machines
 }
 
-func NewGetBranchEnv(r Repos, ms ...Machines) *GetBranchEnv {
+func NewGetBranchEnv(r Repos, access *actapp.BranchAccess, ms ...Machines) *GetBranchEnv {
 	var m Machines
 	if len(ms) > 0 {
 		m = ms[0]
 	}
-	return &GetBranchEnv{branches: r.Branches, access: r.Access, machines: m}
+	return &GetBranchEnv{branches: r.Branches, access: access, machines: m}
 }
 
 func (u *GetBranchEnv) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID) (domain.BranchEnvSnapshot, error) {
@@ -118,7 +116,9 @@ type SetFocus struct {
 	access   *actapp.BranchAccess
 }
 
-func NewSetFocus(r Repos) *SetFocus { return &SetFocus{branches: r.Branches, access: r.Access} }
+func NewSetFocus(r Repos, access *actapp.BranchAccess) *SetFocus {
+	return &SetFocus{branches: r.Branches, access: access}
+}
 
 func (u *SetFocus) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID, f domain.Focus) error {
 	return changeVisibleBranch(ctx, u.branches, u.access, p, b, func(e *domain.BranchEnv) (bool, error) {
@@ -142,8 +142,8 @@ type MountMachine struct {
 	clock    kernel.Clock
 }
 
-func NewMountMachine(r Repos, m Machines, c kernel.Clock) *MountMachine {
-	return &MountMachine{branches: r.Branches, access: r.Access, machines: m, clock: c}
+func NewMountMachine(r Repos, access *actapp.BranchAccess, m Machines, c kernel.Clock) *MountMachine {
+	return &MountMachine{branches: r.Branches, access: access, machines: m, clock: c}
 }
 
 func (u *MountMachine) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID, m kernel.MachineID) error {
@@ -165,8 +165,8 @@ type DetachMount struct {
 	access   *actapp.BranchAccess
 }
 
-func NewDetachMount(r Repos) *DetachMount {
-	return &DetachMount{branches: r.Branches, access: r.Access}
+func NewDetachMount(r Repos, access *actapp.BranchAccess) *DetachMount {
+	return &DetachMount{branches: r.Branches, access: access}
 }
 
 func (u *DetachMount) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID, m kernel.MachineID) error {
@@ -204,8 +204,8 @@ type SessionMachine struct {
 	clock    kernel.Clock
 }
 
-func NewSessionMachine(r Repos, m Machines, c kernel.Clock) *SessionMachine {
-	return &SessionMachine{branches: r.Branches, access: r.Access, machines: m, clock: c}
+func NewSessionMachine(r Repos, access *actapp.BranchAccess, m Machines, c kernel.Clock) *SessionMachine {
+	return &SessionMachine{branches: r.Branches, access: access, machines: m, clock: c}
 }
 
 // Get is the machine b mounts, "" when none or when it was revoked or

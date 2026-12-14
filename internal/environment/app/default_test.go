@@ -159,13 +159,13 @@ const other kernel.MachineID = "m2"
 // the session panel, and the mount a message carries.
 var mountPaths = map[string]func(t *testing.T, h *harness, b kernel.BranchID, m kernel.MachineID){
 	"session panel": func(t *testing.T, h *harness, b kernel.BranchID, m kernel.MachineID) {
-		if err := NewSessionMachine(h.repos(), h.machines, h.clock).Set(context.Background(), me, b, m); err != nil {
+		if err := NewSessionMachine(h.repos(), allowAllAccess(), h.machines, h.clock).Set(context.Background(), me, b, m); err != nil {
 			t.Fatal(err)
 		}
 	},
 	"message": func(t *testing.T, h *harness, b kernel.BranchID, m kernel.MachineID) {
 		ctx := context.Background()
-		s, err := NewSessionMachine(h.repos(), h.machines, h.clock).Prepare(ctx, me, m)
+		s, err := NewSessionMachine(h.repos(), allowAllAccess(), h.machines, h.clock).Prepare(ctx, me, m)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -160,6 +160,33 @@ func TestDeliveryCommittedFirstThenStops(t *testing.T) {
 	})
 }
 
+// A close whose release fails, for a reason other than an offline machine
+// or a world that is gone, fails its claim and is retried; the row is
+// closed only once the release took.
+func TestCloseRetriesAFailedRelease(t *testing.T) {
+	both(t, func(t *testing.T, f *fx) {
+		m := f.create(f.in("c1", every(everyMinute, "check")))
+		f.fireAt(m.ID)
+		if _, err := f.svc.Stop(f.ctx(), toolReach, m.ID); err != nil {
+			t.Fatal(err)
+		}
+		f.world.releaseHook = func(execenv.StartKey) error { return errTestFailed }
+		if out := f.fire(); out.Kind != workdomain.OutcomeFailed || !out.Retryable {
+			t.Fatalf("a close whose release failed: %+v", out)
+		}
+		if f.row(m.ID).Closed {
+			t.Fatal("a failed release closed the row")
+		}
+		f.world.releaseHook = nil
+		f.to(f.item(m.ID).Due())
+		wantOutcome(t, f.fire(), workdomain.OutcomeSucceeded, nil)
+		if !f.row(m.ID).Closed {
+			t.Fatal("the retried close left the row open")
+		}
+		f.noLiveItem(m.ID)
+	})
+}
+
 // The release after an ending tick's commit is lost, as a crash loses it:
 // the closing claim lets the record go through last_tick_at.
 func TestCloseReleasesTheEndingTicksLostRelease(t *testing.T) {

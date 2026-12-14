@@ -111,7 +111,7 @@ func streamEvent(row string, data []byte, v any) (clean []byte, replaced, skip b
 	replaced = !bytes.Equal(clean, data)
 	if err := json.Unmarshal(clean, v); err != nil {
 		return nil, replaced, false, fmt.Errorf("protocol: %s stream event is not valid JSON: %w: %s",
-			row, err, clean[:min(len(clean), 512)])
+			row, err, replyExcerpt(clean))
 	}
 	return clean, replaced, false, nil
 }

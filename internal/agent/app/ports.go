@@ -16,8 +16,9 @@ import (
 // unique. Create returns the existing row for the same id and Spec,
 // ErrConflict for the same id with another Spec, ErrNameTaken on a name
 // clash. A failed version CAS is ErrConflict; a missing row ErrPresetNotFound.
-// Patch applies sparse overrides (and an optional name) atomically inside one
-// write transaction under version CAS.
+// Save (domain.Preset.Replace) and Patch (domain.Preset.ApplyOverrides)
+// apply the edit to the row their version CAS replaces, inside one write
+// transaction, never to a copy read before it.
 // ListAt reads owner's presets in list order on the caller's snapshot without
 // opening a new transaction.
 type Presets interface {
@@ -25,7 +26,7 @@ type Presets interface {
 	List(ctx context.Context, owner kernel.OwnerID) ([]domain.Preset, error)
 	ListAt(sn store.Snapshot, owner kernel.OwnerID) ([]domain.Preset, error)
 	Create(ctx context.Context, p domain.Preset) (domain.Preset, error)
-	Save(ctx context.Context, p domain.Preset, expectedVersion int64) (domain.Preset, error)
+	Save(ctx context.Context, owner kernel.OwnerID, id domain.PresetID, expectedVersion int64, spec domain.Spec) (domain.Preset, error)
 	Patch(ctx context.Context, owner kernel.OwnerID, id domain.PresetID, expectedVersion int64, name *string, ov domain.PresetOverrides) (domain.Preset, error)
 	Delete(ctx context.Context, owner kernel.OwnerID, id domain.PresetID, expectedVersion int64) error
 }

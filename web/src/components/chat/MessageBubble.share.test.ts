@@ -5,7 +5,7 @@ import { ref } from 'vue'
 import MessageBubble from './MessageBubble.vue'
 import type { Message } from '@/features/chat'
 
-vi.mock('@/composables/useTheme', () => ({
+vi.mock('@/shared/composables/useTheme', () => ({
   useTheme: () => ({ isDark: ref(false) }),
 }))
 

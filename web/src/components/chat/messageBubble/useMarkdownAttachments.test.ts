@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { computed, defineComponent, h, nextTick, ref, type Ref } from 'vue'
 import type { Message } from '@/features/chat/types'
-import type { ResolvedAttachment } from '@/shared/types'
+import type { ResolvedAttachment } from '@/features/chat/wire'
 import type { MessageImageItem } from '@/shared/models/imageCapabilities'
 import {
   SESSION_IMAGE_REFRESH_KEY,

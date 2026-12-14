@@ -25,6 +25,7 @@ vi.mock('../api/machineApi', async (importOriginal) => ({
 
 import { createMachineMountHooks, useMachineStore } from './machineStore'
 import { DEMO_CONVERSATION_ID } from '@/shared/utils/conversationId'
+import { notifyAccountReset } from '@/shared/lib/accountReset'
 
 const machine = (overrides: Partial<UserMachine> = {}): UserMachine => ({
   id: 'm-1',
@@ -733,6 +734,39 @@ describe('useMachineStore', () => {
       api.fetchDefaultMachine.mockResolvedValueOnce({ machineId: 'm-host', hostId: 'm-host' })
       await store.revoke('m-1')
       await vi.waitFor(() => expect(store.defaultMachineId).toBe('m-host'))
+    })
+  })
+
+  describe('a change of account', () => {
+    it('ignores a list received after the account changed', async () => {
+      api.fetchMachines.mockResolvedValueOnce([machine()])
+      const store = useMachineStore()
+      const pending = store.load()
+      notifyAccountReset()
+      await pending
+      expect(store.machines).toEqual([])
+    })
+    it("drops the previous account's computers, mounts and default; this server's host stays", async () => {
+      api.fetchMachines.mockResolvedValue([machine()])
+      api.fetchDefaultMachine.mockResolvedValue({ machineId: 'm-1', hostId: 'host-1' })
+      api.fetchSessionMachine.mockResolvedValue('m-1')
+      const store = useMachineStore()
+      await store.load()
+      await store.loadDefault()
+      await store.loadMount('conversation-1')
+      expect(store.mountOf('conversation-1')).toBe('m-1')
+
+      notifyAccountReset()
+
+      expect(store.machines).toEqual([])
+      expect(store.loaded).toBe(false)
+      expect(store.mountOf('conversation-1')).toBe('')
+      expect(store.defaultMachineId).toBe('')
+      expect(store.hostId).toBe('host-1')
+      // The next account's default is read again.
+      api.fetchDefaultMachine.mockResolvedValue({ machineId: 'm-2', hostId: 'host-1' })
+      await store.ensureDefaultLoaded()
+      expect(store.defaultMachineId).toBe('m-2')
     })
   })
 })

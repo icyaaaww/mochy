@@ -5,7 +5,7 @@ import { useChat } from '@/features/chat/composables/useChat'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { CONVERSATION_CACHE_VERSION } from '@/features/chat/conversationListCache'
 import { writeJsonCache } from '@/shared/lib/storage/jsonCache'
-import type { TurnInput, SessionMessagesResponse } from '@/shared/types'
+import type { TurnInput, SessionMessagesResponse } from '@/features/chat/wire'
 import { nativeRow } from '@/features/chat/__tests__/nativeRowFixture'
 
 vi.mock('@/features/chat/api/chatApi', () => ({

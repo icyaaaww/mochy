@@ -4,7 +4,7 @@ import { flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useConversationSync } from './useConversationSync'
 import { useChatStore } from '../stores/chatStore'
-import type { ConversationActivity } from '@/shared/types'
+import type { ConversationActivity } from '@/features/chat/wire'
 
 beforeEach(() => {
   vi.useFakeTimers()

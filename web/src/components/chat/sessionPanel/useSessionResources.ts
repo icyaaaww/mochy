@@ -26,11 +26,19 @@ export function useSessionResources(input: {
   const background = useBackgroundTasks(input.conversationId, treeId)
   const pending = reactive(new Set<string>())
   const failed = reactive(new Set<string>())
+  // Only supplement a partial branch. A map view holds the whole path to its chosen node.
+  const olderBranch = computed(() => {
+    const id = input.conversationId.value
+    return id && store.hasMoreMessages[id] && !store.showsView(id)
+      ? input.conversation.value?.sessionId || id
+      : undefined
+  })
   const items = computed<SessionResource[]>(() =>
     sessionResources({
       messages: input.messages.value,
       tasks: background.tasks.value,
       treeId: treeId.value,
+      branchId: olderBranch.value,
       conversations: conversations.value,
       activities: activities.value,
       pending,

@@ -6,7 +6,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -15,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/machine/app"
 	"github.com/mochyai/mochy/internal/machine/domain"
 	"github.com/mochyai/mochy/internal/machine/proto"
@@ -147,9 +147,7 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	httpkit.WriteJSON(w, status, v)
 }
 
 // Peers are the reverse proxies whose CF-Connecting-IP header is believed

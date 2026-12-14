@@ -1,6 +1,7 @@
-import { computed, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { debounce } from '@/shared/lib/debounce'
+import { onAccountReset } from '@/shared/lib/accountReset'
 import { modelRefIndex, type ModelResolver } from '@/shared/lib/modelRef'
 import {
   fetchModels,
@@ -40,16 +41,20 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
     { deep: true }
   )
 
+  let accountVersion = 0
   const loadFromApi = async () => {
+    const version = accountVersion
     syncing.value = true
     try {
-      models.value = await fetchModels()
+      const data = await fetchModels()
+      if (version !== accountVersion) return
+      models.value = data
       loadFailed.value = false
     } catch (err) {
-      loadFailed.value = true
+      if (version === accountVersion) loadFailed.value = true
       console.warn('Failed to load models from API:', err)
     } finally {
-      syncing.value = false
+      if (version === accountVersion) syncing.value = false
     }
   }
 
@@ -240,6 +245,15 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
   const resetToDefaults = async () => {
     models.value = await resetModels()
   }
+
+  // Another account's models never show to the next one.
+  const reset = () => {
+    accountVersion++
+    syncing.value = false
+    models.value = []
+    loadFailed.value = false
+  }
+  onScopeDispose(onAccountReset(reset), true)
 
   return {
     models,

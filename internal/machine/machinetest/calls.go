@@ -57,7 +57,7 @@ func testCallsAndBody(t *testing.T, st Subject) {
 		}
 	}
 	hv := domain.HolderView{Machine: m.ID(), State: domain.StateConnected, Epoch: domain.Epoch(ref.Gen)}
-	if _, _, err := c.Dispatch(hv, now); err != nil {
+	if _, _, _, err := c.Dispatch(hv, now); err != nil {
 		t.Fatal(err)
 	}
 	end := domain.Completed()
@@ -179,7 +179,7 @@ func testPurgeCalls(t *testing.T, st Subject) {
 	cut := now.Add(-time.Hour)
 	ended := func(id string, deadline, at time.Time) *domain.Call {
 		c := newCall(t, m, id, domain.Op{Kind: "exec.run"}, kernel.LeaseRef{}, deadline)
-		if _, _, err := c.Dispatch(hv, deadline.Add(-time.Second)); err != nil {
+		if _, _, _, err := c.Dispatch(hv, deadline.Add(-time.Second)); err != nil {
 			t.Fatal(err)
 		}
 		end := domain.Completed()

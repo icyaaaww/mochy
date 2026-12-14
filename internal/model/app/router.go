@@ -231,6 +231,12 @@ func (r *Router) SaveRouteIn(ctx context.Context, tx store.Tx, owner kernel.Owne
 	return r.states.SaveRouteIn(ctx, tx, owner, branch, s)
 }
 
+// ForgetBranchesIn deletes the channel chains of bs inside the caller's
+// transaction: the chains of purged branches go with them.
+func (r *Router) ForgetBranchesIn(ctx context.Context, tx store.Tx, bs []kernel.BranchID) error {
+	return r.states.ForgetBranchesIn(ctx, tx, bs)
+}
+
 // PendingStop returns the deferred channel stop recorded for run on branch, or
 // nil when none is pending.
 func (r *Router) PendingStop(ctx context.Context, owner kernel.OwnerID, branch kernel.BranchID, run kernel.RunID) (*CallError, error) {

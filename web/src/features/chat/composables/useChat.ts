@@ -34,7 +34,7 @@ import {
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { useDraftStore, type Draft } from '@/features/chat/stores/draftStore'
 import { heldOn, shownMessages } from '@/features/chat/shownKey'
-import type { AdmittedTurn } from '@/shared/api/chatApi'
+import type { AdmittedTurn } from '@/features/chat/api/chatApi'
 import type {
   ChatSend,
   ContinueOptions,
@@ -64,13 +64,12 @@ import { normalizeApiError, isApiClientError } from '@/shared/api/errors'
 import { useConversationListCache } from '@/features/chat/composables/useConversationListCache'
 import { extractConversationAvatars } from '@/features/chat/utils/responders'
 import { lastTextPreview, previewMessage } from '@/features/chat/utils/conversationPreview'
-import type { ActivityRun, NativeAgentSelection, TurnInput } from '@/shared/types'
+import type { NativeAgentSelection } from '@/shared/types'
+import type { ActivityRun, TurnInput } from '@/features/chat/wire'
 import { runInfo } from '@/shared/api/sse/mochyProfile'
 import { attachRunStop } from '@/features/chat/utils/runStop'
-import {
-  createAgUiStreamHandler,
-  type StreamHandler,
-} from '@/features/chat/composables/agUiStreamHandler'
+import { createAgUiStreamHandler } from '@/features/chat/composables/agUiStreamHandler'
+import type { StreamHandler } from '@/features/chat/composables/streamHandlerContract'
 import { createRunFollower as makeRunFollower } from '@/features/chat/composables/runFollower'
 import { useSessionInbox } from '@/features/chat/composables/sessionInbox'
 import { createLocalDemoConversations } from '@/features/chat/demoConversation'

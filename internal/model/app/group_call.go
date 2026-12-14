@@ -107,7 +107,12 @@ func (c *call) next(ctx context.Context, streaming bool) (domain.Candidate, erro
 	}
 	leaf := c.inner.Candidates[c.inner.At]
 	if !c.claimed {
-		state := c.stateLocked()
+		state := c.routeState()
+		// Reclaiming a source must not spend the retry budget the last round
+		// committed. The next successful round clears it with the output.
+		if c.hadPersistedCalls {
+			state = c.salvageRouteStateLocked()
+		}
 		c.mu.Unlock()
 		c.saveRoute(ctx, state)
 		return leaf, nil
@@ -138,7 +143,10 @@ func (c *call) judgeSource(leaf domain.Candidate, f domain.Failure, now time.Tim
 		c.lastInfra = false
 		in.At = next
 		in.Enter(now, false)
-		state := c.stateLocked()
+		state := c.routeState()
+		if c.hadPersistedCalls {
+			state.Calls = c.Calls
+		}
 		return d, &state
 	}
 	return d, nil

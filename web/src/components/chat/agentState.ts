@@ -1,4 +1,4 @@
-import type { ActivityRun } from '@/shared/types'
+import type { ActivityRun } from '@/features/chat/wire'
 
 /** What the Agent symbol reports. */
 export type AgentState = 'rest' | 'working' | 'waiting' | 'done' | 'failed'

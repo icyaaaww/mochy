@@ -1,12 +1,12 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 
 	"github.com/mochyai/mochy/internal/activity/domain"
+	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
 )
@@ -32,7 +32,7 @@ func writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, http.StatusNotFound, errorJSON{Code: "not_found", Message: err.Error()})
 	case errors.Is(err, domain.ErrVersionConflict):
 		writeJSON(w, http.StatusConflict, errorJSON{Code: "conflict", Message: err.Error()})
-	case errors.Is(err, errBadRequest), errors.Is(err, domain.ErrInvalidCursor):
+	case errors.Is(err, errBadRequest), errors.Is(err, kernel.ErrInvalidPageCursor):
 		writeJSON(w, http.StatusBadRequest, errorJSON{Code: "bad_request", Message: err.Error()})
 	default:
 		slog.ErrorContext(r.Context(), "activity: request failed", "path", r.URL.Path, "err", err)
@@ -41,7 +41,5 @@ func writeErr(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	httpkit.WriteJSON(w, status, v)
 }

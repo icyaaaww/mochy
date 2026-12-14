@@ -10,6 +10,7 @@ import (
 	"time"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
+	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/inbox/app"
 	"github.com/mochyai/mochy/internal/inbox/domain"
@@ -248,7 +249,5 @@ func writeQuestionError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v) // the status is sent; a failed write has no one to tell
+	httpkit.WriteJSON(w, code, v)
 }

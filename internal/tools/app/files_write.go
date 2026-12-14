@@ -139,7 +139,7 @@ func (f worldFile) write(ctx context.Context, sc toolrt.Scope, content string) (
 		}
 		return "File created successfully at: " + f.t.DisplayPath + domain.FileStateCurrent, s, err
 	}
-	w, err := f.writeBase(sc)
+	w, err := f.witness(sc)
 	switch {
 	case err != nil:
 		return "", nil, err
@@ -150,7 +150,6 @@ func (f worldFile) write(ctx context.Context, sc toolrt.Scope, content string) (
 	}
 	data := domain.WithLineEndings(string(cur), content)
 	s, err := f.put(ctx, []byte(data), execenv.IfVersion(execenv.Version(w.Version)), false)
-	f.wrote(w, s, err)
 	if conflict(err) {
 		return "", nil, errModified
 	}

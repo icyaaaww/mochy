@@ -14,6 +14,7 @@ import (
 	"github.com/mochyai/mochy/internal/agent/app"
 	"github.com/mochyai/mochy/internal/agent/domain"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
+	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
@@ -126,9 +127,7 @@ func versionQuery(w http.ResponseWriter, r *http.Request) (int64, bool) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	httpkit.WriteJSON(w, status, v)
 }
 
 type errorJSON struct {

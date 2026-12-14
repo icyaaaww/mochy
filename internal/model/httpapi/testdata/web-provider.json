@@ -1,0 +1,361 @@
+{
+  "channels": [
+    {
+      "id": "ch_1",
+      "scope": "owner",
+      "name": "ch_1",
+      "base_url": "https://api.example.com/v1",
+      "format": "openai",
+      "location": {
+        "kind": "server"
+      },
+      "key_kind": "sealed",
+      "key_hint": "1234",
+      "state": "enabled",
+      "version": 1,
+      "key": "ch_1",
+      "formats": [
+        "openai"
+      ],
+      "inline_images": false,
+      "has_api_key": true,
+      "endpoints": {},
+      "unlinked": [],
+      "bindings": [
+        {
+          "model": "mdl_1",
+          "model_key": "model-a",
+          "upstream": "model-a-2026",
+          "formats": []
+        }
+      ],
+      "position": 0
+    },
+    {
+      "id": "ch_3",
+      "scope": "owner",
+      "name": "in-browser",
+      "base_url": "http://localhost:8080/v1",
+      "format": "openai",
+      "location": {
+        "kind": "browser"
+      },
+      "key_kind": "none",
+      "state": "enabled",
+      "version": 1,
+      "key": "ch_3",
+      "formats": [
+        "openai"
+      ],
+      "inline_images": true,
+      "has_api_key": false,
+      "endpoints": {},
+      "unlinked": [],
+      "bindings": [],
+      "position": 1
+    },
+    {
+      "id": "ch_2",
+      "scope": "owner",
+      "name": "on-machine",
+      "base_url": "http://localhost:11434/v1",
+      "format": "openai",
+      "location": {
+        "kind": "machine",
+        "machine_id": "m_1"
+      },
+      "key_kind": "none",
+      "state": "disabled",
+      "version": 2,
+      "key": "ch_2",
+      "formats": [
+        "openai"
+      ],
+      "inline_images": false,
+      "has_api_key": false,
+      "endpoints": {
+        "openai": {
+          "mode": "full",
+          "url": "http://localhost:11434/v1/chat/completions"
+        }
+      },
+      "unlinked": [
+        {
+          "upstream": "local-model",
+          "formats": []
+        }
+      ],
+      "bindings": [],
+      "position": 2,
+      "routing_policy": {
+        "slow_ttft_sec": 20
+      }
+    }
+  ],
+  "models": [
+    {
+      "id": "mdl_1",
+      "scope": "owner",
+      "name": "model-a",
+      "description": "The text model",
+      "bindings": [
+        {
+          "channel": "ch_1",
+          "upstream": "model-a-2026"
+        }
+      ],
+      "priority": {
+        "enabled": true,
+        "order": [
+          {
+            "channel": "ch_1",
+            "key": "ch_1",
+            "upstream": "model-a-2026"
+          }
+        ]
+      },
+      "capabilities": {
+        "in": [
+          "text"
+        ],
+        "out": [
+          "text"
+        ],
+        "thinking_levels": [
+          "off",
+          "low",
+          "high"
+        ],
+        "thinking_default": "low",
+        "context_window": 128000,
+        "max_output": 8192
+      },
+      "thinking_levels": [
+        "off",
+        "low",
+        "high"
+      ],
+      "official_thinking_levels": null,
+      "modalities": {
+        "in": [
+          "text"
+        ],
+        "out": [
+          "text"
+        ]
+      },
+      "supports_tools": true,
+      "official_image_capabilities": null,
+      "version": 3,
+      "key": "model-a",
+      "context_window": 128000,
+      "max_output": 8192,
+      "compaction_threshold": 90000,
+      "effective_compaction_threshold": 90000,
+      "position": 0,
+      "available": false,
+      "official_only": false
+    },
+    {
+      "id": "mdl_2",
+      "scope": "owner",
+      "name": "gemini-nano-banana-2.1",
+      "description": "",
+      "bindings": [],
+      "priority": {
+        "enabled": false
+      },
+      "capabilities": {
+        "in": [
+          "text"
+        ],
+        "out": [
+          "text",
+          "image"
+        ],
+        "thinking_levels": [
+          "off",
+          "low",
+          "high"
+        ],
+        "thinking_default": "low",
+        "context_window": 128000,
+        "max_output": 8192
+      },
+      "thinking_levels": [
+        "off",
+        "low",
+        "high"
+      ],
+      "official_thinking_levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "modalities": {
+        "in": [
+          "text"
+        ],
+        "out": [
+          "text",
+          "image"
+        ]
+      },
+      "supports_tools": false,
+      "official_image_capabilities": {
+        "aspect_ratios": [
+          "1:1",
+          "2:3",
+          "3:2",
+          "3:4",
+          "4:3",
+          "4:5",
+          "5:4",
+          "9:16",
+          "16:9",
+          "21:9",
+          "1:4",
+          "4:1",
+          "1:8",
+          "8:1"
+        ],
+        "resolutions": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "max_n": 1,
+        "max_input_images": 14
+      },
+      "version": 1,
+      "key": "gemini-nano-banana-2.1",
+      "context_window": 128000,
+      "max_output": 8192,
+      "compaction_threshold": 0,
+      "effective_compaction_threshold": 108000,
+      "position": 1,
+      "available": false,
+      "official_only": false
+    },
+    {
+      "id": "mdl_3",
+      "scope": "owner",
+      "name": "official-model",
+      "description": "",
+      "bindings": [],
+      "priority": {
+        "enabled": false
+      },
+      "capabilities": {
+        "in": [
+          "text"
+        ],
+        "out": [
+          "text"
+        ],
+        "thinking_levels": [
+          "off",
+          "low",
+          "high"
+        ],
+        "thinking_default": "low",
+        "context_window": 128000,
+        "max_output": 8192
+      },
+      "thinking_levels": [
+        "off",
+        "low",
+        "high"
+      ],
+      "official_thinking_levels": null,
+      "modalities": {
+        "in": [
+          "text"
+        ],
+        "out": [
+          "text"
+        ]
+      },
+      "supports_tools": true,
+      "official_image_capabilities": null,
+      "version": 1,
+      "key": "official-model",
+      "context_window": 128000,
+      "max_output": 8192,
+      "compaction_threshold": 0,
+      "effective_compaction_threshold": 108000,
+      "position": 2,
+      "available": false,
+      "official_only": true
+    }
+  ],
+  "presets": [
+    {
+      "id": "deepseek-v4-pro",
+      "name": "DeepSeek V4 Pro",
+      "description": "Advanced reasoning model",
+      "context_window": 1000000,
+      "official_thinking_levels": [
+        "off",
+        "low",
+        "high",
+        "max"
+      ],
+      "modalities": {
+        "in": null,
+        "out": [
+          "text"
+        ]
+      },
+      "supports_tools": true,
+      "official_image_capabilities": null
+    },
+    {
+      "id": "gemini-nano-banana-3",
+      "name": "Nano Banana 3",
+      "description": "Gemini image generation and editing",
+      "context_window": 131072,
+      "official_thinking_levels": [
+        "minimal",
+        "medium",
+        "high"
+      ],
+      "modalities": {
+        "in": [
+          "text",
+          "image"
+        ],
+        "out": [
+          "text",
+          "image"
+        ]
+      },
+      "supports_tools": false,
+      "official_image_capabilities": {
+        "aspect_ratios": [
+          "1:1",
+          "2:3",
+          "3:2",
+          "3:4",
+          "4:3",
+          "4:5",
+          "5:4",
+          "9:16",
+          "16:9",
+          "21:9",
+          "1:4",
+          "4:1",
+          "1:8",
+          "8:1"
+        ],
+        "resolutions": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "max_n": 1,
+        "max_input_images": 14
+      }
+    }
+  ]
+}

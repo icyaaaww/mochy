@@ -7,12 +7,14 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
+
 	"errors"
+	"log/slog"
 	"net/http"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	filesapp "github.com/mochyai/mochy/internal/files/app"
+	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/inbox/app"
 	"github.com/mochyai/mochy/internal/inbox/domain"
@@ -26,7 +28,6 @@ type UseCases struct {
 	Questions *app.Questions
 	Files     *filesapp.Keys
 	Clock     kernel.Clock
-	Branches  *actapp.BranchAccess
 }
 
 type queueBody struct {
@@ -34,10 +35,12 @@ type queueBody struct {
 }
 
 // Register adds the inbox routes to mux; the question routes only with
-// Questions.
-func Register(mux *http.ServeMux, u UseCases) {
+// Questions. A branch route answers a branch that branches does not list
+// for the caller (unknown, deleted, hidden or another owner's) as missing:
+// inbox's own reads cannot tell.
+func Register(mux *http.ServeMux, u UseCases, branches *actapp.BranchAccess) {
 	if u.Questions != nil {
-		registerQuestions(mux, u.Questions, u.Clock, u.Branches)
+		registerQuestions(mux, u.Questions, u.Clock, branches)
 	}
 	mux.HandleFunc("DELETE /inbox/{item}", func(w http.ResponseWriter, r *http.Request) {
 		serve(w, r, func(p kernel.Principal) (any, error) {
@@ -54,7 +57,7 @@ func Register(mux *http.ServeMux, u UseCases) {
 			if err != nil {
 				return nil, err
 			}
-			if err := checkBranch(r.Context(), u.Branches, p.Owner, b); err != nil {
+			if err := checkBranch(r.Context(), branches, p.Owner, b); err != nil {
 				return nil, err
 			}
 			key := domain.IdempotencyKey(r.URL.Query().Get("key"))
@@ -71,12 +74,8 @@ func Register(mux *http.ServeMux, u UseCases) {
 	})
 }
 
-// checkBranch verifies that branch b exists and belongs to owner when branch
-// access reads are wired; missing or foreign branches map to app.ErrNotFound (404).
+// checkBranch is app.ErrNotFound (404) unless branches lists b for owner.
 func checkBranch(ctx context.Context, branches *actapp.BranchAccess, owner kernel.OwnerID, b kernel.BranchID) error {
-	if branches == nil {
-		return nil
-	}
 	found, err := branches.Exists(ctx, owner, b)
 	if err != nil {
 		return err
@@ -97,15 +96,18 @@ func serve(w http.ResponseWriter, r *http.Request, fn func(kernel.Principal) (an
 	}
 	body, err := fn(p)
 	if err != nil {
-		writeError(w, status(err), err.Error())
+		code := status(err)
+		if code == http.StatusInternalServerError {
+			slog.ErrorContext(r.Context(), "inbox/httpapi", "path", r.URL.Path, "err", err)
+		}
+		writeError(w, code, err.Error())
 		return
 	}
 	if body == nil {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(body) // the status is sent; a failed write has no one to tell
+	httpkit.WriteJSON(w, http.StatusOK, body)
 }
 
 type errBadBody struct{ err error }
@@ -129,7 +131,5 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 	if code == http.StatusInternalServerError {
 		msg = http.StatusText(code) // internal detail stays in the server
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	httpkit.WriteJSON(w, code, map[string]string{"error": msg})
 }

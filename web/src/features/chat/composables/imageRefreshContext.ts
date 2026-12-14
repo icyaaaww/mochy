@@ -1,5 +1,5 @@
 import { inject, provide, type InjectionKey, type Ref } from 'vue'
-import type { ResolvedAttachment } from '@/shared/types'
+import type { ResolvedAttachment } from '@/features/chat/wire'
 
 export interface SessionImageRefreshHost {
   refreshSessionImages: (conversationId?: string | null) => Promise<void>

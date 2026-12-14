@@ -272,7 +272,7 @@ func TestRetryAfterCompactionSendsCompactedInput(t *testing.T) {
 
 // Live compaction emits the kept node's public UID via wire.NodeUID: empty for
 // an imported unnamed reply (matching history reload), and its ID for a named
-// reply, while keeping the internal node ID for SegmentWrite.
+// reply, while keeping the internal node ID for CommitSegment.
 func TestCompactionContextStartUID(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AgentChatCard from './AgentChatCard.vue'
 import ComposerResponder from './agent/ComposerResponder.vue'
+import SessionPanel from './sessionPanel/SessionPanel.vue'
 import SaveAgentDialog from './agent/SaveAgentDialog.vue'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { useDraftStore } from '@/features/chat/stores/draftStore'
@@ -196,4 +197,22 @@ describe('AgentChatCard: the agent session follows what the card shows', () => {
     expect(responder(w).props('mode')).toBe('agent')
     w.unmount()
   })
+})
+
+it('leaves compaction to the server when the loaded page may hide older turns', async () => {
+  const store = useChatStore()
+  const w = mountCard({ conversationId: 'c', messages: [message('u1', 'user')] })
+  const panel = w.getComponent(SessionPanel)
+  expect(panel.props('canCompact')).toBe(false)
+  store.hasMoreMessages.c = true
+  await flushPromises()
+  expect(panel.props('canCompact')).toBe(true)
+  w.unmount()
+
+  const history = mountCard({
+    conversationId: 'c',
+    messages: [{ ...message('u1', 'user'), compactedAbove: true }],
+  })
+  expect(history.getComponent(SessionPanel).props('canCompact')).toBe(false)
+  history.unmount()
 })

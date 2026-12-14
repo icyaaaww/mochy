@@ -4,8 +4,9 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useChat } from '@/features/chat/composables/useChat'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { readLastConversationMessages } from '@/features/chat/lastConversationCache'
-import type { StreamChatCallbacks } from '@/shared/api/chatApi'
-import type { WireEvent, NativeMessageRow } from '@/shared/types'
+import type { StreamChatCallbacks } from '@/features/chat/api/chatApi'
+import type { WireEvent } from '@/shared/types'
+import type { NativeMessageRow } from '@/features/chat/wire'
 import { nativeRow, nativeToolResultRow } from '@/features/chat/__tests__/nativeRowFixture'
 
 vi.mock('@/features/chat/api/chatApi', () => ({

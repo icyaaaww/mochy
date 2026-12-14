@@ -10,13 +10,13 @@ import { useSessionInbox } from '@/features/chat/composables/sessionInbox'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import type { ImageAttachment, Message } from '@/features/chat/types'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
+import type { WireEvent } from '@/shared/types'
 import type {
-  WireEvent,
   InboxDelivery,
   InboxDeliveryRequest,
   InboxEntry,
   SessionMessage,
-} from '@/shared/types'
+} from '@/features/chat/wire'
 
 // Real ChatCard, chat store, inbox composable and AG-UI stream handler. Only the
 // backend is simulated: the inbox endpoints and a scripted agent run that drains

@@ -6,7 +6,7 @@ import { markdownIcons } from '@/shared/icons/markdownIcons'
 import MessageBubble from '@/components/chat/MessageBubble.vue'
 import ModelAvatar from '@/components/chat/ModelAvatar.vue'
 import type { AvatarItem, Message } from '@/features/chat'
-import { useTheme } from '@/composables/useTheme'
+import { useTheme } from '@/shared/composables/useTheme'
 import { sanitizeMarkdownHtml } from '@/shared/lib/markdownSanitizer'
 
 type LabRenderer =

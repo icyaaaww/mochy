@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/logicalclock"
 	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/testkit"
 	workapp "github.com/mochyai/mochy/internal/work/app"
 )
 
@@ -327,10 +329,14 @@ func TestTaskRoutesListAndRounds(t *testing.T) {
 		t.Fatalf("cmd1 should not read stream: task=%v headCalls=%d", byID["cmd1"], f.headCalled["cmd1"])
 	}
 
-	// Stream read failure surfaces 500.
+	// Stream read failure surfaces 500 and logs its cause.
+	logs := testkit.CaptureLogs(t)
 	f.streamErr["sub1"] = errors.New("db down")
-	if code, body := call(t, mux, "o1", "GET", "/trees/tree1/tasks"); code != 500 {
-		t.Fatalf("stream error = %d %s, want 500", code, body)
+	if code, body := call(t, mux, "o1", "GET", "/trees/tree1/tasks"); code != 500 || strings.Contains(body, "db down") {
+		t.Fatalf("stream error = %d %s, want a bare 500", code, body)
+	}
+	if got := logs.String(); !strings.Contains(got, "/trees/tree1/tasks") || !strings.Contains(got, "db down") {
+		t.Fatalf("log = %q, want the path and the cause", got)
 	}
 }
 

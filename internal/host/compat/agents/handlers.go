@@ -72,7 +72,7 @@ func (d *deps) createAgent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id := newID()
+	id := domain.NewPresetID()
 	v, err := d.create.Do(r.Context(), p, id, s)
 	if err != nil {
 		d.writeFailed(w, r, id, s.Name, err)

@@ -1,8 +1,8 @@
-import { readJsonCache } from '@/shared/lib/storage/jsonCache'
+import { accountStorageKey } from '@/shared/lib/storage/accountOwner'
 
 // Unsent composer text by conversation, kept across a reload for the same user.
 const PREFIX = 'eino_flow_ui:v1:composer_drafts:'
-const key = () => `${PREFIX}${readJsonCache<{ sub: string }>('authUser')?.sub ?? 'anonymous'}`
+const key = () => `${PREFIX}${accountStorageKey()}`
 
 export const readComposerDrafts = (): Record<string, string> => {
   try {

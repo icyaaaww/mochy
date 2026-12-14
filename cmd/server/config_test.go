@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/host/domain"
+	"github.com/mochyai/mochy/internal/host/wire"
 	"github.com/mochyai/mochy/internal/kernel"
+	memorydomain "github.com/mochyai/mochy/internal/memory/domain"
 )
 
 func TestParseConfig(t *testing.T) {
@@ -192,6 +194,17 @@ func TestParseConfig(t *testing.T) {
 			if tt.want.BaseURL == "" {
 				tt.want.BaseURL = DefaultBaseURL
 			}
+			// No case's file names a channel, skill directory or memory
+			// setting.
+			if tt.want.Deploy == nil {
+				tt.want.Deploy = &wire.DeployConfig{}
+			}
+			if tt.want.SkillsDirs == "" {
+				tt.want.SkillsDirs = DefaultSkillsDir
+			}
+			if tt.want.Memory == (memorydomain.Config{}) {
+				tt.want.Memory = memorydomain.DefaultConfig()
+			}
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("got %+v\nwant %+v", got, tt.want)
 			}
@@ -288,5 +301,36 @@ auth:
 				t.Errorf("SiteURL = %q, want %q", got.SiteURL, tt.wantSite)
 			}
 		})
+	}
+}
+
+// The deploy file is read once, by parseConfig: the deployment, its skill
+// directories and its memories block come with the rest of the config, and
+// --skills-dirs replaces the file's directories.
+func TestParseConfigCarriesDeployment(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "deploy.yaml")
+	body := "eino:\n  default_model: m1\nskills:\n  dirs: [/opt/skills, ./more]\nmemories:\n  enabled: true\n  extract_model: small\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	none := func(string) string { return "" }
+	cfg, err := parseConfig([]string{"--state-dir", dir, "-conf", path}, none, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Deploy == nil || cfg.Deploy.DefaultModel != "m1" || cfg.SkillsDirs != "/opt/skills,./more" ||
+		!cfg.Memory.Enabled || cfg.Memory.ExtractModel != "small" {
+		t.Fatalf("deploy %+v, skills %q, memory %+v", cfg.Deploy, cfg.SkillsDirs, cfg.Memory)
+	}
+	cfg, err = parseConfig([]string{"--state-dir", dir, "-conf", path, "--skills-dirs", "/x"}, none, io.Discard)
+	if err != nil || cfg.SkillsDirs != "/x" {
+		t.Fatalf("--skills-dirs: %q %v", cfg.SkillsDirs, err)
+	}
+	if err := os.WriteFile(path, []byte("memories: [1]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseConfig([]string{"--state-dir", dir, "-conf", path}, none, io.Discard); err == nil {
+		t.Fatal("a malformed memories block parsed")
 	}
 }

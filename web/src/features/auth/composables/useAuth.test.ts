@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readAppStorage, writeAppStorage } from '@/shared/lib/storage/appStorage'
 import { setActivePinia, createPinia } from 'pinia'
 
 // fetchUserInfo is imported by useAuth from authApi; mock at that boundary.
@@ -10,9 +11,14 @@ vi.mock('@/features/auth/api/authApi', () => ({
 }))
 
 // Auth is enabled so initAuth actually performs the fetch + classification.
-vi.stubEnv('VITE_ENABLE_AUTH', 'true')
+beforeEach(() => {
+  vi.stubEnv('VITE_ENABLE_AUTH', 'true')
+})
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
 
-// useAuth keeps a module-level `isInitialized` latch; reset modules per test so
+// useAuth keeps a module-level promise; reset modules per test so
 // each initAuth() runs fresh. ApiClientError must come from the SAME (reset)
 // module graph as useAuth — otherwise instanceof checks across two copies fail.
 const replaceSpy = vi.fn()
@@ -249,6 +255,8 @@ describe('useAuth.initAuth 乐观认证（缓存身份）', () => {
     const { questionRecovery } = await import('@/features/chat/questionRecoveryStorage')
     const question = questionRecovery('conversation', 'call')
     question.write({ drafts: [{ selected: ['private answer'], other: '', otherChosen: false }] })
+    const { writeFollowedEntries } = await import('@/features/chat/followedEntriesStorage')
+    writeFollowedEntries(['private-entry'])
     const generation = chat.inboxGeneration
 
     await logout()
@@ -259,6 +267,187 @@ describe('useAuth.initAuth 乐观认证（缓存身份）', () => {
     expect(drafts.rows).toEqual([])
     expect(chat.inboxGeneration).toBe(generation + 1)
     expect(question.read()).toBeUndefined()
+    expect(
+      Object.keys(sessionStorage).some((key) => key.startsWith('eino_flow_ui:v1:followed_entries:'))
+    ).toBe(false)
     expect(Object.keys(sessionStorage).some((key) => key.includes(cached.sub))).toBe(false)
+  })
+})
+
+describe('account changes', () => {
+  const A = { sub: 'owner-a', name: 'Alice' }
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    fetchUserInfo.mockReset()
+    logoutApi.mockReset()
+    replaceSpy.mockReset()
+    localStorage.clear()
+    sessionStorage.clear()
+  })
+  it.each([A.sub, 'owner-b'])(
+    'preserves only the returning owner’s data after a 401 (%s)',
+    async (sub) => {
+      const expired = await loadUseAuth()
+      expired.writeJsonCache('authUser', A)
+      writeAppStorage('conversationList', 'private')
+      const { writeComposerDrafts } = await import('@/features/chat/composerDraftStorage')
+      writeComposerDrafts({ branch: 'private' })
+      fetchUserInfo.mockRejectedValueOnce(
+        new expired.ApiClientError({ kind: 'unauthorized', message: 'expired' })
+      )
+      await expired.useAuth().initAuth()
+      expect(expired.readJsonCache('authUser')).toBeNull()
+      expect(readAppStorage('accountOwner')).toBe(A.sub)
+
+      setActivePinia(createPinia())
+      const offline = await loadUseAuth()
+      fetchUserInfo.mockRejectedValueOnce(new Error('offline'))
+      await offline.useAuth().initAuth()
+      const drafts = await import('@/features/chat/composerDraftStorage')
+      expect(drafts.readComposerDrafts()).toEqual({})
+      expect(readAppStorage('accountOwner')).toBe(A.sub)
+
+      setActivePinia(createPinia())
+      const back = await loadUseAuth()
+      fetchUserInfo.mockResolvedValueOnce({ sub })
+      await back.useAuth().initAuth()
+      expect(readAppStorage('accountOwner')).toBe(sub)
+      expect(readAppStorage('conversationList')).toBe(sub === A.sub ? 'private' : null)
+      const { readComposerDrafts } = await import('@/features/chat/composerDraftStorage')
+      expect(readComposerDrafts()).toEqual(sub === A.sub ? { branch: 'private' } : {})
+    }
+  )
+  it('blocks stale reads, delayed writes and eviction after another tab switches accounts', async () => {
+    const keys = [
+      'lastConversationId',
+      'lastConversationMessages',
+      'conversationList',
+      'providerData',
+      'modelCatalog',
+      'requestFormats',
+      'lastManualChatSelection',
+      'chatModels',
+    ] as const
+    const first = await loadUseAuth()
+    const oldTab = await import('@/shared/lib/storage/appStorage')
+    // Before the separate owner marker, authUser alone identified the cache.
+    first.writeJsonCache('authUser', A)
+    for (const key of keys) oldTab.writeAppStorage(key, 'original')
+    fetchUserInfo.mockResolvedValueOnce(A)
+    await first.useAuth().initAuth()
+    for (const key of keys) expect(oldTab.readAppStorage(key)).toBe('original')
+
+    setActivePinia(createPinia())
+    const second = await loadUseAuth()
+    const currentTab = await import('@/shared/lib/storage/appStorage')
+    fetchUserInfo.mockResolvedValueOnce({ sub: 'owner-b' })
+    await second.useAuth().initAuth()
+    for (const key of keys) {
+      expect(currentTab.readAppStorage(key)).toBeNull()
+      oldTab.writeAppStorage(key, 'late')
+      expect(currentTab.readAppStorage(key)).toBeNull()
+      currentTab.writeAppStorage(key, 'current')
+      expect(oldTab.readAppStorage(key)).toBeNull()
+      oldTab.removeAppStorage(key)
+      expect(currentTab.readAppStorage(key)).toBe('current')
+    }
+    oldTab.clearAccountCaches()
+    for (const key of keys) expect(currentTab.readAppStorage(key)).toBe('current')
+
+    oldTab.writeAppStorage('theme', 'dark')
+    expect(currentTab.readAppStorage('theme')).toBe('dark')
+  })
+
+  it('keeps local caches usable when authentication is disabled', async () => {
+    vi.stubEnv('VITE_ENABLE_AUTH', 'false')
+    const { useAuth } = await loadUseAuth()
+    const storage = await import('@/shared/lib/storage/appStorage')
+    storage.writeAppStorage('conversationList', 'local')
+    await useAuth().initAuth()
+    expect(storage.readAppStorage('conversationList')).toBe('local')
+    storage.writeAppStorage('conversationList', 'updated')
+    expect(storage.readAppStorage('conversationList')).toBe('updated')
+    storage.removeAppStorage('conversationList')
+    expect(storage.readAppStorage('conversationList')).toBeNull()
+    expect(fetchUserInfo).not.toHaveBeenCalled()
+  })
+
+  it('keeps a pending draft write with the account that owns this tab', async () => {
+    const tab = await loadUseAuth()
+    fetchUserInfo.mockResolvedValueOnce(A)
+    await tab.useAuth().initAuth()
+    const { useChatStore } = await import('@/features/chat/stores/chatStore')
+    const { useDraftStore } = await import('@/features/chat/stores/draftStore')
+    const { nextTick } = await import('vue')
+    const composer = await import('@/features/chat/composerDraftStorage')
+    const drafts = await import('@/features/chat/draftStorage')
+    const draft = useDraftStore().ensureEmptyDraft()
+    useChatStore().setDraft(draft.key, 'private input')
+
+    // Another tab signs in before the post-flush watchers persist the draft.
+    const B = { sub: 'owner-b' }
+    writeAppStorage('accountOwner', B.sub)
+    tab.writeJsonCache('authUser', B)
+    await nextTick()
+    expect(composer.readComposerDrafts()).toEqual({ [draft.key]: 'private input' })
+    expect(drafts.readStoredDrafts().map((item) => item.key)).toEqual([draft.key])
+    const { notifyUnauthorized } = await import('@/shared/api/base')
+    notifyUnauthorized()
+    expect(tab.readJsonCache('authUser')).toEqual(B)
+    expect(replaceSpy).not.toHaveBeenCalled()
+
+    // Reload this tab with its sessionStorage intact.
+    setActivePinia(createPinia())
+    const reloaded = await loadUseAuth()
+    fetchUserInfo.mockResolvedValueOnce(B)
+    await reloaded.useAuth().initAuth()
+    const { readComposerDrafts } = await import('@/features/chat/composerDraftStorage')
+    const { readStoredDrafts } = await import('@/features/chat/draftStorage')
+    expect(readComposerDrafts()).toEqual({})
+    expect(readStoredDrafts()).toEqual([])
+  })
+
+  it.each(['success', '401'])(
+    'ignores a late %s for a session another tab replaced',
+    async (result) => {
+      const tab = await loadUseAuth()
+      tab.writeJsonCache('authUser', A)
+      const B = { sub: 'owner-b' }
+      if (result === 'success') fetchUserInfo.mockResolvedValueOnce(A)
+      else
+        fetchUserInfo.mockRejectedValueOnce(
+          new tab.ApiClientError({ kind: 'unauthorized', message: 'expired' })
+        )
+      const composer = await import('@/features/chat/composerDraftStorage')
+      composer.writeComposerDrafts({ branch: 'private' })
+      const checked = tab.useAuth().initAuth()
+      writeAppStorage('accountOwner', B.sub)
+      tab.writeJsonCache('authUser', B)
+      await checked
+
+      expect(readAppStorage('accountOwner')).toBe(B.sub)
+      expect(tab.readJsonCache('authUser')).toEqual(B)
+      expect(replaceSpy).not.toHaveBeenCalled()
+      expect(composer.readComposerDrafts()).toEqual({ branch: 'private' })
+    }
+  )
+
+  it('a check still on its way when the user signs out signs nobody back in', async () => {
+    let answer!: (user: typeof A) => void
+    fetchUserInfo.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    logoutApi.mockResolvedValueOnce(undefined)
+    const { useAuth, writeJsonCache, readJsonCache } = await loadUseAuth()
+    writeJsonCache('authUser', A)
+    writeAppStorage('accountOwner', A.sub)
+    const { initAuth, logout, isAuthenticated } = useAuth()
+    const checked = initAuth()
+
+    await logout()
+    answer(A)
+    await checked
+
+    expect(isAuthenticated.value).toBe(false)
+    expect(readJsonCache('authUser')).toBeNull()
+    expect(readAppStorage('accountOwner')).toBeNull()
   })
 })

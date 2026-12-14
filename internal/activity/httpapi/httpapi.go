@@ -94,7 +94,7 @@ func (h handler) list(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, r, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, app.SnapshotView(snap))
+		writeSnapshot(w, r, snap)
 		return
 	default:
 		snap, err := h.u.GetList.Do(r.Context(), p)
@@ -102,7 +102,7 @@ func (h handler) list(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, r, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, app.SnapshotView(snap))
+		writeSnapshot(w, r, snap)
 	}
 }
 
@@ -147,4 +147,13 @@ func (h handler) search(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, struct {
 		Branches []app.ItemJSON `json:"branches"`
 	}{app.ItemsView(items)})
+}
+
+func writeSnapshot(w http.ResponseWriter, r *http.Request, snap domain.Snapshot) {
+	v, err := app.SnapshotView(snap)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
 }

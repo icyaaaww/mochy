@@ -3,7 +3,8 @@
 // optional known-version elision for POST), then trees frames carrying each
 // changed tree whole (a gone one deleted), plus pref-changed frames. Events
 // carry no id: a reconnect starts again from the snapshot. A comment keepalive
-// goes out every Keepalive and never reads the store. Feed health (live,
+// goes out every httpkit.Keepalive and never reads the store; a stalled
+// client ends its stream at httpkit.WriteTimeout. Feed health (live,
 // syncing, offline) is the client's to derive from the connection.
 package sse
 
@@ -14,21 +15,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
-	"time"
 
 	"github.com/mochyai/mochy/internal/activity/app"
+	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
 )
-
-// Keepalive matches run/sse.Keepalive: some client network paths
-// hold the tail of a response until more bytes follow, and the client
-// declares a stream lost after 6s of silence (code:conversation#36).
-const Keepalive = 2 * time.Second
-
-// WriteTimeout bounds each frame, so a stalled client ends its stream.
-const WriteTimeout = 10 * time.Second
 
 const maxStreamBody = 256 << 10
 
@@ -55,15 +49,16 @@ type streamRequestJSON struct {
 	Known map[kernel.TreeID]kernel.Seq `json:"known"`
 }
 
-// Register adds the GET and POST stream routes to mux. A nil w, a deployment
-// without a Hint subscription, answers 503.
-func Register(mux *http.ServeMux, w Watcher) {
+// Register adds the GET and POST stream routes to mux; clk times each
+// frame's write deadline. A nil w, a deployment without a Hint
+// subscription, answers 503.
+func Register(mux *http.ServeMux, w Watcher, clk kernel.Clock) {
 	mux.HandleFunc("GET /activity/stream", func(rw http.ResponseWriter, r *http.Request) {
 		p, ok := authStream(rw, r, w)
 		if !ok {
 			return
 		}
-		serveStream(rw, r, w, p, app.WatchOptions{}, nil)
+		serveStream(rw, r, w, clk, p, app.WatchOptions{}, nil)
 	})
 	mux.HandleFunc("POST /activity/stream", func(rw http.ResponseWriter, r *http.Request) {
 		p, ok := authStream(rw, r, w)
@@ -75,7 +70,7 @@ func Register(mux *http.ServeMux, w Watcher) {
 			http.Error(rw, err.Error(), http.StatusBadRequest)
 			return
 		}
-		serveStream(rw, r, w, p, opts, known)
+		serveStream(rw, r, w, clk, p, opts, known)
 	})
 }
 
@@ -121,40 +116,33 @@ func decodeStreamRequest(rw http.ResponseWriter, r *http.Request) (app.WatchOpti
 	return app.WatchOptions{Limit: limit}, req.Known, nil
 }
 
-func serveStream(rw http.ResponseWriter, r *http.Request, w Watcher, p kernel.Principal, opts app.WatchOptions, known map[kernel.TreeID]kernel.Seq) {
-	h := rw.Header()
-	h.Set("Content-Type", "text/event-stream")
-	h.Set("Cache-Control", "no-cache")
-	h.Set("X-Accel-Buffering", "no")
-	rw.WriteHeader(http.StatusOK)
-	s := stream{w: rw, rc: http.NewResponseController(rw), known: known}
-	if err := s.rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return
-	}
-	_ = s.run(r.Context(), w.WatchWith(r.Context(), p, opts)) // the client left, a write failed or the feed closed; the headers are sent, so there is no one to tell, and the client reconnects
+func serveStream(rw http.ResponseWriter, r *http.Request, w Watcher, clk kernel.Clock, p kernel.Principal, opts app.WatchOptions, known map[kernel.TreeID]kernel.Seq) {
+	// The headers go out before the feed is read, so the client sees the
+	// stream open while the snapshot is built.
+	out := httpkit.StartSSE(r.Context(), rw, clk)
+	ctx := out.Context()
+	frames := w.WatchWith(ctx, p, opts)
+	stop := out.Keepalive(httpkit.Keepalive)
+	defer stop()
+	s := stream{out: out, known: known}
+	_ = s.run(ctx, frames) // the client left, a write failed or the feed closed; the headers are sent, so there is no one to tell, and the client reconnects
 }
 
 type stream struct {
-	w     http.ResponseWriter
-	rc    *http.ResponseController
+	out   *httpkit.SSE
 	known map[kernel.TreeID]kernel.Seq
 }
 
 var errClosed = errors.New("sse: feed closed the stream")
 
-// run writes every frame of ch and a keepalive every Keepalive until ctx
-// ends, a write fails or the feed closes ch (the client reconnects).
+// run writes every frame of ch until ctx, the stream's, ends (a failed
+// write, the keepalive's included, ends it) or the feed closes ch (the
+// client reconnects).
 func (s stream) run(ctx context.Context, ch <-chan app.Frame) error {
-	t := time.NewTicker(Keepalive)
-	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-t.C:
-			if err := s.write([]byte(": keepalive\n\n")); err != nil {
-				return err
-			}
 		case f, ok := <-ch:
 			if !ok {
 				return errClosed
@@ -169,7 +157,14 @@ func (s stream) run(ctx context.Context, ch <-chan app.Frame) error {
 func (s stream) frame(f app.Frame) error {
 	switch {
 	case f.Snapshot != nil:
-		return s.event(EventSnapshot, app.SnapshotView(*f.Snapshot, s.known))
+		v, err := app.SnapshotView(*f.Snapshot, s.known)
+		if err != nil {
+			// The server's own fault, not the client leaving: serveStream
+			// drops run's error, so it is said here.
+			slog.Error("activity: snapshot frame", "err", err)
+			return err
+		}
+		return s.event(EventSnapshot, v)
 	case f.Trees != nil:
 		return s.event(EventTrees, app.TreesView(f.Trees))
 	case f.PrefChanged != nil:
@@ -184,21 +179,5 @@ func (s stream) event(name string, v any) error {
 	if err != nil {
 		return err
 	}
-	var b bytes.Buffer
-	fmt.Fprintf(&b, "event: %s\ndata: %s\n\n", name, data)
-	return s.write(b.Bytes())
-}
-
-// write sends one frame under WriteTimeout and flushes it.
-func (s stream) write(b []byte) error {
-	if err := s.rc.SetWriteDeadline(time.Now().Add(WriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return err
-	}
-	if _, err := s.w.Write(b); err != nil {
-		return err
-	}
-	if err := s.rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return err
-	}
-	return nil
+	return s.out.Event(name, data)
 }

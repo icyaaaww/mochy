@@ -10,6 +10,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/mochyai/mochy/internal/model/app"
+	"github.com/mochyai/mochy/internal/model/domain"
 )
 
 // validJSONObject reports whether s is a single complete JSON object with no
@@ -26,24 +27,6 @@ func validJSONObject(s string) bool {
 	}
 	var extra any
 	return dec.Decode(&extra) == io.EOF
-}
-
-// isLengthFinish reports a provider finish reason indicating output length truncation.
-func isLengthFinish(reason string) bool {
-	switch strings.ToLower(strings.TrimSpace(reason)) {
-	case "length", "max_tokens", "model_context_window_exceeded":
-		return true
-	}
-	return false
-}
-
-// isFilteredFinish reports a provider finish reason indicating content filtering or refusal.
-func isFilteredFinish(reason string) bool {
-	switch strings.ToLower(strings.TrimSpace(reason)) {
-	case "content_filter", "safety", "recitation", "refusal", "blocklist", "prohibited_content", "spii":
-		return true
-	}
-	return false
 }
 
 func hasCorruptRune(s string) bool {
@@ -92,7 +75,7 @@ func mergeAtomicField(dst *string, val string) bool {
 }
 
 func (s *chatSplitState) observe(m *schema.Message, finish string) {
-	if isFilteredFinish(finish) {
+	if domain.ClassifyFinish(finish) == domain.FinishStoppedEarly {
 		s.filtered = true
 	}
 	if m == nil {
@@ -289,7 +272,7 @@ type geminiSplitState struct {
 }
 
 func (s *geminiSplitState) observeChunk(c geminiChunk) {
-	if isFilteredFinish(c.finish) {
+	if domain.ClassifyFinish(c.finish) == domain.FinishStoppedEarly {
 		s.filtered = true
 	}
 	f := geminiStreamFrame{
@@ -456,7 +439,7 @@ func attachGeminiKeepSigs(keep *schema.Message, callSigs, partSigs [][]byte, top
 }
 
 func geminiSplitFromChunk(c geminiChunk) *app.StreamSplit {
-	if len(c.calls) == 0 || isFilteredFinish(c.finish) {
+	if len(c.calls) == 0 || domain.ClassifyFinish(c.finish) == domain.FinishStoppedEarly {
 		return nil
 	}
 	var st geminiSplitState

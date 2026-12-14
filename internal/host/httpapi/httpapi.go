@@ -8,12 +8,12 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"io/fs"
 	"net/http"
 
 	"github.com/mochyai/mochy/internal/host/app"
 	"github.com/mochyai/mochy/internal/host/domain"
+	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/identity"
 )
 
@@ -121,7 +121,5 @@ func capsView(c domain.Capabilities) caps {
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
+	httpkit.WriteJSON(w, code, v)
 }

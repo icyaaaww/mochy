@@ -31,7 +31,7 @@ import { provideLatestTurn } from './image/imageFold'
 import ShareCheckMark from './ShareCheckMark.vue'
 import { EnterGroup } from './EnterGroup'
 import MessageTimeSeparator from './MessageTimeSeparator.vue'
-import { splitMarkdownImages } from './messageBubble/markdownImageSegments'
+import { messageMarkdownImages } from './messageBubble/markdownImageSegments'
 import {
   conversationLabels,
   isTightlyFollowedByTool,
@@ -72,7 +72,7 @@ import type { ConversationUsage } from '@/features/chat/usage'
 import { extractConversationAvatars } from '@/features/chat/utils/responders'
 import { useSharePreview } from '@/features/chat/share/useSharePreview'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
-import { switchChannel } from '@/shared/api/chatApi'
+import { switchChannel } from '@/features/chat/api/chatApi'
 import { RUN_TROUBLE } from './runTrouble'
 import { isActiveTrouble, keepsWaitingDots } from '@/features/chat/composables/runTroubleState'
 import { fetchModelRoute } from '@/features/provider/api/modelApi'
@@ -612,7 +612,7 @@ const turnNeighbor = (messages: Message[], idx: number, direction: -1 | 1) => {
   return next
 }
 const endsWithMarkdownImage = (msg: Message | undefined) =>
-  !!msg?.content && splitMarkdownImages(msg.content).segments.at(-1)?.kind === 'images'
+  !!msg?.content && messageMarkdownImages(msg, msg.content).segments.at(-1)?.kind === 'images'
 
 // Tools tighten to 4px only when two assistant bubbles sit directly edge-to-edge;
 // intervening pills, timestamps, dividers, labels, trouble lines, images, or thoughts keep 8px.
@@ -1287,7 +1287,16 @@ const {
 })
 
 // Conversation avatars for header (agent or model)
-const conversationModels = computed(() => extractConversationAvatars(props.messages, keyOf))
+const conversationModels = computed(() => {
+  const id = shownEntry.value
+  const treeId = id && canLoadOlderMessages() && chatStore.treeIdOf(id)
+  const listed = treeId
+    ? chatStore.treeActivities[treeId]?.branches.find(
+        (branch) => branch.session_id === (props.sessionId || id)
+      )?.responders
+    : undefined
+  return extractConversationAvatars(props.messages, keyOf, listed)
+})
 const titleAvatars = computed(() =>
   conversationModels.value.length ? conversationModels.value : (props.pendingAvatars ?? [])
 )

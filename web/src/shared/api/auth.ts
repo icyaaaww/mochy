@@ -1,7 +1,8 @@
 import axios, { type AxiosInstance } from 'axios'
 import type { UserInfo } from '@/shared/types'
 import { getRuntimeApiOrigin, getRuntimeApiUrl } from '@/shared/api/base'
-import { requestWithPolicy } from '@/shared/api/request'
+import { UPLOAD_IDLE_MS } from '@/shared/api/fileUploadApi'
+import { requestWithPolicy, touchRequestProgress } from '@/shared/api/request'
 import { getNavigation } from '@/shared/composables/useNavigation'
 
 const authClient: AxiosInstance = axios.create({
@@ -47,14 +48,22 @@ export const login = (): void => {
 export const getUserAvatarUrl = (sub: string): string =>
   `${getRuntimeApiOrigin()}/api/user/${encodeURIComponent(sub)}/avatar`
 
+// authClient is not on the transport seam, so its upload progress restarts the
+// idle limit here rather than in the seam's adapter. Under authClient's JSON
+// content type axios would send the form as JSON; multipart keeps the file.
 export const uploadAvatar = async (file: File): Promise<void> => {
   const form = new FormData()
   form.append('file', file)
-  await authClient.post(getRuntimeApiUrl('/api/user/avatar'), form)
-}
-
-export const deleteAvatar = async (): Promise<void> => {
-  await authClient.delete(getRuntimeApiUrl('/api/user/avatar'))
+  await requestWithPolicy(
+    async (signal) => {
+      await authClient.post(getRuntimeApiUrl('/api/user/avatar'), form, {
+        signal,
+        headers: { 'Content-Type': 'multipart/form-data' },
+        onUploadProgress: () => touchRequestProgress(signal),
+      })
+    },
+    { retryCount: 0, timeoutMs: UPLOAD_IDLE_MS }
+  )
 }
 
 /**

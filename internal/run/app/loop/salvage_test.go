@@ -51,6 +51,10 @@ func (r *memRouteRepo) Route(_ context.Context, _ kernel.OwnerID, b kernel.Branc
 	return &cp, false, nil
 }
 
+func (r *memRouteRepo) RouteIn(ctx context.Context, _ store.Tx, owner kernel.OwnerID, b kernel.BranchID) (*modeldomain.RouteState, bool, error) {
+	return r.Route(ctx, owner, b)
+}
+
 func (r *memRouteRepo) SaveRoute(_ context.Context, _ kernel.OwnerID, b kernel.BranchID, s modeldomain.RouteState, _ *kernel.LeaseRef) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -72,6 +76,17 @@ func (r *memRouteRepo) SaveRouteIn(ctx context.Context, tx store.Tx, owner kerne
 		return nil
 	}
 	return r.SaveRoute(ctx, owner, b, s, nil)
+}
+
+func (r *memRouteRepo) ForgetBranchesIn(_ context.Context, tx store.Tx, bs []kernel.BranchID) error {
+	tx.OnCommit(func() {
+		r.mu.Lock()
+		for _, b := range bs {
+			delete(r.routes, b)
+		}
+		r.mu.Unlock()
+	})
+	return nil
 }
 
 func (r *memRouteRepo) MarkFailed(context.Context, kernel.OwnerID, string, time.Time) error {

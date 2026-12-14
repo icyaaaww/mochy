@@ -2,6 +2,7 @@ package experience
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -73,6 +74,10 @@ func TestExperienceListMapsFiltersAndPagesByCursor(t *testing.T) {
 		q.Regression == nil || !*q.Regression || !q.ErrorsOnly ||
 		!q.From.Equal(consentStart) || !q.To.Equal(consentStart.Add(24*time.Hour+500*time.Millisecond)) || q.Limit != 7 || q.After != nil {
 		t.Fatalf("query %+v", q)
+	}
+	earlier := `{"started_at":"` + cursor.StartedAt.Format(time.RFC3339Nano) + `","id":"client:alice:x"}`
+	if want := base64.RawURLEncoding.EncodeToString([]byte(earlier)); page.NextCursor != want {
+		t.Fatalf("next_cursor = %q, an earlier server minted %q", page.NextCursor, want)
 	}
 	store.next = nil
 	if response = serve(mux, "GET", "/v1/experience/recordings?cursor="+page.NextCursor, "", "admin", true); response.Code != http.StatusOK {

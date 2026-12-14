@@ -1,6 +1,6 @@
 import { readJsonCache, writeJsonCache } from '@/shared/lib/storage/jsonCache'
 import { isEphemeralConversationId } from '@/shared/utils/conversationId'
-import type { TreeActivity } from '@/shared/types'
+import type { TreeActivity } from '@/features/chat/wire'
 import { branchToConversation } from './mappers/sessionMappers'
 import { selectCacheableWindowTrees, type TreeSortKey } from './stores/activityWindow'
 import type { Conversation } from './types'

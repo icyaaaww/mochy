@@ -1,6 +1,7 @@
 // Package testkit holds helpers every test package shares: waiting for a
-// condition with a deadline and checking a test binary leaves no goroutine
-// behind. archtest allows only tests to import it.
+// condition with a deadline, checking a test binary leaves no goroutine
+// behind, and capturing what the default logger writes. archtest allows
+// only tests to import it.
 package testkit
 
 import (

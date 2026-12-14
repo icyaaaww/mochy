@@ -9,8 +9,6 @@ package wails
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +20,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 
 	"github.com/mochyai/mochy/internal/hostui"
+	"github.com/mochyai/mochy/internal/kernel"
 )
 
 // openMessage is the message type a click on a notification sends the
@@ -117,11 +116,7 @@ func (u *UI) Notify(_ context.Context, n hostui.Notice) error {
 	}
 	id := n.Tag
 	if id == "" {
-		var b [8]byte
-		if _, err := rand.Read(b[:]); err != nil {
-			return err
-		}
-		id = hex.EncodeToString(b[:])
+		id = kernel.RandomHex(8)
 	}
 	return u.notes.SendNotification(notifications.NotificationOptions{
 		ID: id, Title: n.Title, Body: n.Body, Data: map[string]any{pathKey: n.Path},

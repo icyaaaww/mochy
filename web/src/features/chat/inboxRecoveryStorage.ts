@@ -1,4 +1,4 @@
-import { readJsonCache } from '@/shared/lib/storage/jsonCache'
+import { accountStorageKey } from '@/shared/lib/storage/accountOwner'
 import type { ImageAttachment, QueuedInput } from '@/features/chat/types'
 
 interface InboxRecovery {
@@ -9,7 +9,7 @@ interface InboxRecovery {
 }
 
 const PREFIX = 'eino_flow_ui:v1:inbox_recovery:'
-const key = () => `${PREFIX}${readJsonCache<{ sub: string }>('authUser')?.sub ?? 'anonymous'}`
+const key = () => `${PREFIX}${accountStorageKey()}`
 
 export const clearInboxRecovery = () => {
   try {

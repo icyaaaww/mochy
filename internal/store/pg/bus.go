@@ -2,9 +2,7 @@ package pg
 
 import (
 	"context"
-	"crypto/rand"
 	stdsql "database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"sync"
@@ -12,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/store"
 )
 
@@ -59,11 +58,9 @@ type wire struct {
 // startBus returns once the first LISTEN is in place, so no Hint committed
 // after Open is missed.
 func startBus(ctx context.Context, pool *stdsql.DB, listen *pgx.ConnConfig, channel string, flush time.Duration) (*bus, error) {
-	var src [8]byte
-	_, _ = rand.Read(src[:])
 	runCtx, cancel := context.WithCancel(context.Background())
 	b := &bus{
-		local: newFanout(), pool: pool, listen: listen, channel: channel, source: hex.EncodeToString(src[:]),
+		local: newFanout(), pool: pool, listen: listen, channel: channel, source: kernel.RandomHex(8),
 		flush: flush, pending: map[[2]string]bool{}, kick: make(chan struct{}, 1), cancel: cancel,
 	}
 	ready := make(chan error, 1)

@@ -15,97 +15,6 @@ export type ThemeMode = 'light' | 'dark' | 'system'
 // Chat 相关类型
 export type ChatMessageRole = 'user' | 'system' | 'assistant' | 'tool'
 
-export interface TurnInputContentPart {
-  // image_quote: an image already in the conversation, named by its attachment:/
-  // reference; the server resolves its stored key and type.
-  type: 'text' | 'binary' | 's3_key' | 'image_quote'
-  text?: string
-  data?: string
-  mimeType?: string
-  s3Key?: string
-  quotedRef?: string
-}
-
-export interface TurnInputMessage {
-  id?: string
-  role: ChatMessageRole
-  content: string | TurnInputContentPart[]
-  name?: string
-  toolCallId?: string
-}
-
-// What the client sends to start a turn; chatApi turns it into the native admission.
-export interface TurnInput {
-  threadId?: string
-  sessionId?: string
-  runId?: string
-  clientExecutorId?: string
-  clientInstanceId?: string
-  // User-machine mount: omitted = keep current, "" = unmount, "m-…" = mount.
-  machineId?: string
-  state?: Record<string, JsonValue>
-  messages: TurnInputMessage[]
-  tools?: JsonValue[]
-  context?: JsonValue[]
-  agent?: NativeAgentSelection
-  branchParentMessageId?: number
-  branchFromRoot?: boolean
-  // 重新生成：后端不再追加用户消息，截断到最后一条用户消息后重跑 LLM。
-  regenerate?: boolean
-  // 继续：不追加用户轮，从当前分支历史直接发起下一次模型调用。
-  continue?: boolean
-  // 与 continue 同用：换一个渠道继续，不再调用上一次运行的渠道。
-  switchChannel?: boolean
-  // 与 switchChannel 同用：换到用户指定的渠道（provider id），不填为下一个。
-  channel?: string
-  // 手动压缩上下文：复用分支围栏与压缩链路，不追加用户消息也不产生回复。
-  compact?: boolean
-}
-
-export interface ChatMessageRequest {
-  // 兼容旧命名，当前等价于 TurnInput
-  threadId?: string
-  role: 'user' | 'system' | 'assistant' | 'tool'
-  content: string
-  model?: string
-  thinking?: boolean
-  name?: string
-  toolCallId?: string
-}
-
-export interface ToolCall {
-  id: string
-  type: string
-  function: {
-    name: string
-    arguments: string
-  }
-}
-
-export interface TokenUsage {
-  prompt_tokens: number
-  completion_tokens: number
-  total_tokens: number
-}
-
-export interface ResponseMeta {
-  finish_reason: string
-  usage?: TokenUsage
-}
-
-export interface ChatMessageResponse {
-  role: 'assistant'
-  content: string
-  tool_calls?: ToolCall[]
-  reasoning_content?: string
-  response_meta?: ResponseMeta
-}
-
-// --- Event interfaces ---
-// Profile 2: the native stream before AG-UI 1.0, which older servers, recordings
-// and tests still deliver. mochyProfile.upcast turns each into its AG-UI 1.0 form
-// (profile 3); the stream handler reads only that.
-
 export interface AgUiRunStartedEvent {
   type: 'RUN_STARTED'
   threadId: string
@@ -213,19 +122,6 @@ export interface AgUiToolCallResultEvent {
   content: string
 }
 
-export interface ProviderFallbackInfo {
-  from_provider_id?: string
-  from_provider_name?: string
-  from_model?: string
-  to_provider_id?: string
-  to_provider_name?: string
-  to_model?: string
-  reason?: string
-  attempt?: number
-  /** The error that made the run leave the from channel. */
-  error?: string
-}
-
 export interface AgUiCustomEvent {
   type: 'CUSTOM'
   name: string
@@ -243,29 +139,6 @@ export interface AgUiActivitySnapshotEvent {
   activityType: string
   content: unknown
   replace?: boolean
-}
-
-/** The first message the model still sees raw; earlier ones reach it only as a summary. */
-export interface ContextStart {
-  no: number
-  uid?: string
-  /** Raw replacement summary written by compaction; absent on older records or start events. */
-  summary?: string
-}
-
-export interface NativeSkillChanges {
-  added?: string[]
-  updated?: string[]
-  removed?: string[]
-}
-
-export interface NativeContextNotice {
-  id: string
-  kind: 'skill_update'
-  after_no?: number
-  created_at?: string
-  skills?: NativeSkillChanges
-  text: string
 }
 
 export type Profile2Event = { contentAt?: number; previousContentAt?: number } & (
@@ -292,158 +165,6 @@ export type Profile2Event = { contentAt?: number; previousContentAt?: number } &
 /** An event of either profile, as a stream, a recording or a test delivers it. */
 export type WireEvent = Profile2Event | AguiEvent
 
-/**
- * How a run stopped on its model's channels. channel_failed: switching is manual,
- * the run's channel is spent and another is left (the run waits for the user).
- * all_channels_failed: no channel is left. Any other failure has none.
- */
-export type RunStopKind = 'channel_failed' | 'all_channels_failed'
-/** The run_stopped event's value, and a failed run's stop in the activity feed. */
-export interface RunStop {
-  kind: RunStopKind
-  /** The channel the run stopped on: its display name and provider id. */
-  channel: string
-  provider_id: string
-  /** The stopping error's text, as the run's RUN_ERROR carries it. */
-  error: string
-  /** RFC3339: when the run stopped. */
-  at: string
-}
-
-// 会话活动：按树带出条目与 run 状态
-export interface ActivityRun {
-  run_id: string
-  session_id: string
-  status: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted'
-  final_message_id: number
-  /** A failed run that stopped on its channels. */
-  stop?: RunStop
-}
-/** A branch's run state. */
-export interface RunState {
-  marked_unread?: boolean
-  read_up_to?: number
-  running: boolean
-  has_unread: boolean
-  active_run?: ActivityRun
-  latest_run?: ActivityRun
-  unread_runs: ActivityRun[]
-}
-/** Who wrote a reply: a model, or in agent mode an agent (agent_id, absent for an
- * unsaved one) running a model. */
-export interface Responder {
-  mode?: string
-  model?: string
-  upstream?: string
-  agent_id?: string
-}
-
-// Who started a branch. An agent-started one (a sub-agent) names the branch whose
-// run started it: the first branch of a new tree, or a fork in the parent's tree.
-export interface SessionOrigin {
-  kind: 'user' | 'agent' | (string & {})
-  parent_tree_id?: string
-  parent_session_id?: string
-  root_tree_id?: string
-  depth?: number
-  spawned_by_tool_call_id?: string
-  spawned_by_agent_id?: string
-  spawned_by_agent_name?: string
-  task?: string
-}
-
-/** One list entry: a leaf branch, or a branch a run is still writing. */
-export interface BranchActivity extends RunState {
-  session_id: string
-  tree_id: string
-  title: string
-  last_message: string
-  pinned: boolean
-  created_at?: string
-  updated_at: string
-  /** The latest distinct responders on the branch's path, oldest first. */
-  responders?: Responder[]
-  origin?: SessionOrigin
-  /** The line the entry lists under within its tree; absent: a line of its own. */
-  group?: string
-  /** The line's own row. */
-  primary?: boolean
-  /** The last message on the branch's path: its own tail, or, before it has a
-   * message of its own (a retry), the one it grows from. Absent: none yet. */
-  path_end?: number
-}
-/** A tree's activity: the version ordering its updates, and its entries,
- * which replace the client's entries for the tree wholesale. */
-export interface TreeActivity {
-  deleted?: boolean
-  /** True when the server confirmed the client's known version is current; branches omitted on wire. */
-  unchanged?: boolean
-  version: number
-  branches: BranchActivity[]
-}
-/** An entry's run state, at the version of its tree. */
-export interface ConversationActivity extends RunState {
-  version: number
-}
-
-export interface SessionToolCall {
-  id: string
-  type?: string
-  function: { name: string; arguments: string }
-}
-
-export interface SessionMessage {
-  id?: number
-  role: 'user' | 'assistant' | 'system' | 'tool'
-  content: string
-  parent_id?: number
-  reasoning_content?: string
-  model?: string // 仅助手消息有值
-  mode?: 'agent' | 'chat'
-  agent_id?: string // 生成此消息的 agent ID
-  agent_name?: string // agent 名称（LEFT JOIN 解析）
-  session?: string
-  starts_branch?: boolean
-  branch?: SessionMessageBranchInfo
-  tool_calls?: SessionToolCall[]
-  tool_call_id?: string
-  user_input_multi_content?: SessionMessageInputPart[]
-  assistant_output_multi_content?: SessionMessageOutputPart[]
-  created_at?: string // 消息创建时间
-  extra?: Record<string, unknown>
-  response_meta?: { finish_reason?: string; usage?: unknown }
-}
-
-export interface SessionMessageImagePart {
-  base64data?: string
-  url?: string
-  mime_type?: string
-  extra?: { s3_key?: string; ref?: string; quoted_ref?: string }
-}
-
-export interface SessionMessageInputPart {
-  type: string
-  text?: string
-  image?: SessionMessageImagePart
-}
-
-export interface SessionMessageOutputPart {
-  text?: string
-  type: string
-  image?: SessionMessageImagePart
-}
-
-export interface SessionMessageBranchOption {
-  message_id: number
-  session_id: string
-}
-
-export interface SessionMessageBranchInfo {
-  current: number
-  total: number
-  options: SessionMessageBranchOption[]
-}
-
 export interface InlineAgent {
   instructions: string
   tools: string[]
@@ -460,7 +181,20 @@ export interface WirePresetOverrides {
   image_model?: string
 }
 
-export type WirePresetOverrideKey = keyof WirePresetOverrides
+// The agent selection as a turn sends it.
+export interface WireAgentSelection {
+  preset_id?: string
+  use_draft?: string
+  model?: string
+  thinking?: string
+  tools?: string[]
+  skills?: string[]
+  inline?: InlineAgent
+  system_prompt?: string
+  chat?: boolean
+  image_params?: ImageParams
+  image_model?: string
+}
 
 // Client-side discriminated union carried from the composer straight to the
 // single wire encoder in chatApi. A preset selection cannot carry inline or
@@ -486,228 +220,6 @@ export interface TemporaryAgentSelection {
 
 export type NativeAgentSelection = PresetAgentSelection | TemporaryAgentSelection
 
-export interface NativeInlineAgent {
-  instructions: string
-  tools: string[]
-  skills: string[]
-}
-
-export interface WireAgentSelection {
-  preset_id?: string
-  use_draft?: string
-  model?: string
-  thinking?: string
-  tools?: string[]
-  skills?: string[]
-  inline?: NativeInlineAgent
-  system_prompt?: string
-  chat?: boolean
-  image_params?: ImageParams
-  image_model?: string
-}
-
-export interface NativeMessagePart {
-  t: 'text' | 'reasoning' | 'image' | 'file' | 'tool_call' | 'tool_result' | (string & {})
-  text?: string
-  sig?: string
-  key?: string
-  url?: string
-  // An image's own attachment reference; absent for an image without a stored key.
-  ref?: string
-  // A Read of an attachment: the original it was scaled from.
-  source_ref?: string
-  // A user's explicit quote: the attachment it quotes.
-  quoted_ref?: string
-  // The one key every copy of the same picture shares.
-  origin_key?: string
-  name?: string
-  mime?: string
-  data?: string
-  call?: string
-  args?: string
-  idx?: number
-  status?: string
-  spill?: unknown
-  file?: unknown
-}
-
-export interface NativeMessageOrigin {
-  run?: string
-  mode?: 'agent' | 'chat' | (string & {})
-  agent?: string
-  agent_id?: string
-  agent_name?: string
-  model?: string
-  upstream?: string
-  provider_id?: string
-  channel?: string
-}
-
-export interface NativeMessageTiming {
-  body?: { start?: number; end?: number; previous?: number }
-  tools?: Record<string, { start?: number; end?: number; previous?: number }>
-}
-
-export interface NativeTokenUsage {
-  input?: number
-  cache_read?: number
-  cache_write?: number
-  output?: number
-  reasoning?: number
-  total?: number
-  generated_images?: number
-}
-
-export interface NativeMessageExtras {
-  origin?: string
-  values?: Record<string, unknown>
-}
-
-// What a history row means, decided by the server. A notice is not shown as a message.
-export interface NativeMessageView {
-  uid?: string
-  notice?: boolean
-  inbox_seq?: number
-  // The attachment:/ references an assistant's text shows, resolved on this branch.
-  resolved_attachments?: Record<string, ResolvedAttachment>
-}
-
-// An attachment:/ reference resolved by the server: in history's view and from
-// POST /api/branches/{id}/attachments/resolve.
-export interface ResolvedAttachment {
-  key: string
-  mime: string
-  url?: string
-  // Inline bytes (base64) where the server sends no link, as on the desktop.
-  data?: string
-  source_ref?: string
-  origin_key: string
-  expires_in?: number
-}
-
-export interface NativeMessageNode {
-  id?: string
-  role: 'user' | 'assistant' | 'system' | 'tool' | 'injection'
-  parts?: NativeMessagePart[]
-  origin?: NativeMessageOrigin
-  annotations?: Record<string, unknown>
-  extras?: NativeMessageExtras
-  notices?: unknown[]
-  incomplete?: boolean
-  superseded?: boolean
-  client_id?: string
-  continues_run?: boolean
-  usage?: NativeTokenUsage
-  finish_reason?: string
-  reasoning_ms?: number
-  timing?: NativeMessageTiming
-  display?: Record<string, unknown>
-  view?: NativeMessageView
-}
-
-export interface NativeSiblingOption {
-  no: number
-  branch_id: string
-}
-
-export interface NativeSiblings {
-  current: number
-  total: number
-  options: NativeSiblingOption[]
-}
-
-export interface NativeMessageRow {
-  no: number
-  parent_no: number
-  branch_id: string
-  created_at: string
-  starts_branch: boolean
-  siblings?: NativeSiblings
-  node: NativeMessageNode
-}
-
-export interface NativeTreeBranchMessages {
-  branch_id: string
-  messages: NativeMessageRow[]
-}
-
-export interface NativeTreeMessagesResponse {
-  tree_id: string
-  branches: NativeTreeBranchMessages[]
-}
-
-export interface SessionMessagesResponse {
-  branch_id?: string
-  tree_id?: string
-  messages: NativeMessageRow[]
-  /** True when older messages exist before the returned window. */
-  more?: boolean
-  /** Absent until the conversation was compacted. */
-  context_start?: ContextStart | null
-  /** Mid-conversation context notices (e.g. skill updates) anchored by message number. */
-  context_notices?: NativeContextNotice[]
-  /** Active epoch/delta instructions SHA-256 hex digest; absent until an epoch is written. */
-  instructions_hash?: string
-}
-
-export interface ActiveRunInfo {
-  threadId: string
-  runId: string
-  agentId?: string
-  mode?: 'agent' | 'chat'
-  agentName?: string
-  userId?: string
-  startedAt: string
-}
-
-export interface ActiveRunListResponse {
-  runs: ActiveRunInfo[]
-}
-
-export interface CancelRunResponse {
-  status: 'cancelled'
-}
-
-// Session inbox: a turn queued while the conversation runs, delivered at the
-// next model-call boundary (POST /api/branches/{id}/messages { queue: true },
-// GET /api/branches/{id}/inbox, DELETE /api/inbox/{item}, PATCH /api/inbox/{item}/delivery).
-export interface QueuedMessageResponse {
-  id: number
-  item?: string
-  message: SessionMessage
-  deliver?: InboxDelivery
-  submission_id?: string
-  status?: 'pending' | 'queued' | 'delivered' | 'withdrawn'
-  message_id?: string
-  model?: string
-  image_params?: ImageParams
-  isolated?: boolean
-}
-
-export interface InboxSnapshotResponse {
-  items: QueuedMessageResponse[]
-}
-
-// When a queued turn is delivered: at the next model call (default) or after
-// the run ends. "now" is a request only: next call, with the running tool
-// calls moved to the background so that call happens at once.
-export type InboxDelivery = 'next_call' | 'run_end'
-export type InboxDeliveryRequest = InboxDelivery | 'now'
-
-// Live view of a delivered or withdrawn inbox item (CUSTOM inbox_delivered / inbox_withdrawn).
-export interface InboxEntry {
-  content_at?: number
-  item?: string
-  seq: number
-  key?: string
-  kind: 'user_message' | 'task_notification'
-  message_id?: string
-  message?: SessionMessage
-  files?: string[]
-  // Aligned with files: the attachment a file quotes, '' for an upload.
-  quoted_refs?: string[]
-}
-
 // 认证类型
 export interface UserInfo {
   sub: string // OIDC 用户 ID
@@ -724,9 +236,4 @@ export interface AuthState {
   isLoading: boolean
   user: UserInfo | null
   error: string | null
-}
-
-export interface QueuedTurnResponse extends QueuedMessageResponse {
-  threadId: string
-  sessionId: string
 }

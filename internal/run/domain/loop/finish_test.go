@@ -2,34 +2,35 @@ package loop
 
 import "testing"
 
-func TestClassifyFinish(t *testing.T) {
+// A round's stop follows its finish reason's class: a cut at a length is
+// StopLength, a filter or refusal StopFiltered, anything else, unknown
+// words included, a finished turn.
+func TestFinishStop(t *testing.T) {
 	tests := []struct {
 		reason string
-		want   FinishClass
 		stop   StopReason
 	}{
-		{"", FinishComplete, StopEndTurn},
-		{"stop", FinishComplete, StopEndTurn},
-		{"STOP", FinishComplete, StopEndTurn},
-		{"tool_calls", FinishComplete, StopEndTurn},
-		{"pause_turn", FinishComplete, StopEndTurn},
-		{"something_new", FinishComplete, StopEndTurn},
-		{"length", FinishTruncated, StopLength},
-		{"LENGTH", FinishTruncated, StopLength},
-		{"max_tokens", FinishTruncated, StopLength},
-		{"MAX_TOKENS", FinishTruncated, StopLength},
-		{"model_context_window_exceeded", FinishWindow, StopLength},
-		{"content_filter", FinishStoppedEarly, StopFiltered},
-		{"Content_Filter", FinishStoppedEarly, StopFiltered},
-		{"safety", FinishStoppedEarly, StopFiltered},
-		{"SAFETY", FinishStoppedEarly, StopFiltered},
-		{"recitation", FinishStoppedEarly, StopFiltered},
-		{"refusal", FinishStoppedEarly, StopFiltered},
+		{"", StopEndTurn},
+		{"stop", StopEndTurn},
+		{"STOP", StopEndTurn},
+		{"tool_calls", StopEndTurn},
+		{"pause_turn", StopEndTurn},
+		{"something_new", StopEndTurn},
+		{"length", StopLength},
+		{"LENGTH", StopLength},
+		{"max_tokens", StopLength},
+		{"MAX_TOKENS", StopLength},
+		{"model_context_window_exceeded", StopLength},
+		{"content_filter", StopFiltered},
+		{"Content_Filter", StopFiltered},
+		{"safety", StopFiltered},
+		{"SAFETY", StopFiltered},
+		{"recitation", StopFiltered},
+		{"refusal", StopFiltered},
 	}
 	for _, tt := range tests {
-		c := ClassifyFinish(tt.reason)
-		if c != tt.want || c.Stop() != tt.stop {
-			t.Errorf("ClassifyFinish(%q) = %v (stop %s), want %v (stop %s)", tt.reason, c, c.Stop(), tt.want, tt.stop)
+		if got := FinishStop(tt.reason); got != tt.stop {
+			t.Errorf("FinishStop(%q) = %s, want %s", tt.reason, got, tt.stop)
 		}
 	}
 }

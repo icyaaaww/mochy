@@ -1,4 +1,4 @@
-import { getChatApiBase } from '@/shared/api/base'
+import { getRuntimeApiOrigin } from '@/shared/api/base'
 import { fetchContainerDetail } from '@/features/container-inspector'
 
 export const preflightTerminal = async (containerId: string): Promise<void> => {
@@ -14,7 +14,7 @@ export const buildTerminalWebSocketUrl = (
   rows: number,
   locationValue: Location = window.location
 ): string => {
-  const configuredBase = getChatApiBase()
+  const configuredBase = getRuntimeApiOrigin()
   const base = configuredBase || locationValue.origin
   const url = new URL(
     `/api/environments/${encodeURIComponent(containerId)}/terminal`,

@@ -582,8 +582,8 @@ func TestProjectVisionChatOversizedSingleImage(t *testing.T) {
 	const exact32MiB int64 = 32 << 20
 	exact32B64Len := ((exact32MiB + 2) / 3) * 4
 	exact32Padded := strings.Repeat("A", int(exact32B64Len)-1) + "="
-	if got := base64RawLen(exact32Padded); got != exact32MiB {
-		t.Fatalf("base64RawLen(exact 32 MiB padded) = %d, want %d", got, exact32MiB)
+	if got := kernel.Base64DecodedLen(exact32Padded); got != exact32MiB {
+		t.Fatalf("kernel.Base64DecodedLen(exact 32 MiB padded) = %d, want %d", got, exact32MiB)
 	}
 
 	// In Agent Lazy Read with HasCloudPull=true, oversized (>32 MiB) historical
@@ -624,6 +624,19 @@ func TestProjectVisionChatOversizedSingleImage(t *testing.T) {
 		t.Fatalf("quoted oversized note = %q, want cloud_pull hint naming root ref", textOf(pullRes.Entries[2].Node))
 	}
 
+	for _, disabled := range []bool{true, false} {
+		vision := ProjectContextImages(ImageProjectionInput{
+			Mode: ProjectVisionChat, CurrentRun: "r2", HasCloudPull: true, DisableReadHint: disabled,
+			Entries: timeline(agentNodes...), Body: shownOf(agentNodes), ImageSizes: map[string]int64{"u/o1/huge40.png": 40 << 20, "u/o1/huge40_tool.png": 40 << 20},
+		})
+		wantCount := 0
+		if disabled {
+			wantCount = 2
+		}
+		if vision.OversizedCount != wantCount || strings.Contains(textOf(vision.Entries[0].Node), `cloud_pull(path="attachment:/u_big/0")`) == disabled {
+			t.Fatalf("vision hints suppressed=%v count=%d note=%q", disabled, vision.OversizedCount, textOf(vision.Entries[0].Node))
+		}
+	}
 	compactPullRes := ProjectContextImages(ImageProjectionInput{
 		Mode:            ProjectAgentLazyRead,
 		CurrentRun:      "r2",
@@ -637,5 +650,76 @@ func TestProjectVisionChatOversizedSingleImage(t *testing.T) {
 		strings.Contains(textOf(compactPullRes.Entries[2].Node), "cloud_pull") {
 		t.Fatalf("compaction must suppress cloud_pull hints: e0=%q e2=%q",
 			textOf(compactPullRes.Entries[0].Node), textOf(compactPullRes.Entries[2].Node))
+	}
+}
+
+// A missing historical image becomes a note whether or not the model takes
+// links, in both modes that send pixels: neither a link nor inlining can
+// deliver it, and failing would fail every later turn of the branch. A
+// missing image in the user's current turn goes out as sent, for the model
+// layer to report.
+func TestMissingHistoryImageDegradesOnEveryRoute(t *testing.T) {
+	t.Parallel()
+	nodes := []wire.Node{
+		{ID: "u_old", Role: wire.RoleUser, Origin: wire.Origin{Run: "r1"}, Parts: wire.Parts{
+			wire.Text{Text: "old"},
+			wire.Image{Key: "u/o1/gone_u.png", Mime: "image/png"},
+		}},
+		{ID: "t_old", Role: wire.RoleTool, Origin: wire.Origin{Run: "r1"}, Parts: wire.Parts{
+			wire.ToolResult{CallID: "c1", Name: toolsdomain.ToolRead, Content: "loaded", Status: wire.ToolOK},
+			wire.Image{Key: "u/o1/gone_t.png", Mime: "image/png"},
+		}},
+		{ID: "u_cur", Role: wire.RoleUser, Origin: wire.Origin{Run: "r2"}, Parts: wire.Parts{
+			wire.Text{Text: "and this"},
+			wire.Image{Key: "u/o1/gone_c.png", Mime: "image/png"},
+		}},
+	}
+	missing := map[string]bool{"u/o1/gone_u.png": true, "u/o1/gone_t.png": true, "u/o1/gone_c.png": true}
+	for _, mode := range []ImageProjectionMode{ProjectVisionChat, ProjectAgentLazyRead} {
+		for _, links := range []bool{false, true} {
+			t.Run(fmt.Sprintf("mode %d links %v", mode, links), func(t *testing.T) {
+				res := ProjectContextImages(ImageProjectionInput{
+					Mode:          mode,
+					CurrentRun:    "r2",
+					LinksImages:   links,
+					Entries:       timeline(nodes...),
+					Body:          shownOf(nodes),
+					MissingImages: missing,
+				})
+				if res.Err != nil || res.OversizedCount != 0 {
+					t.Fatalf("err = %v, OversizedCount = %d; want nil, 0", res.Err, res.OversizedCount)
+				}
+				if got := partsOf(nodes, res.Entries[0]); !slices.Equal(got, []string{
+					"text: old\n[image attachment:/u_old/0 | omitted: image file is no longer available]"}) {
+					t.Fatalf("historical user image = %q, want the missing note", got)
+				}
+				tool := projectedNode(nodes, res.Entries[1])
+				if r, _ := tool.Result(); len(imagePartsOf(tool)) != 0 ||
+					r.Content != "loaded\n[image attachment:/t_old/0 | omitted: image file is no longer available]" {
+					t.Fatalf("historical tool image = %+v, want the missing note", tool)
+				}
+				if imgs := imagePartsOf(projectedNode(nodes, res.Entries[2])); len(imgs) != 1 || imgs[0].Key != "u/o1/gone_c.png" {
+					t.Fatalf("current-turn image = %+v, want it sent as the user sent it", imgs)
+				}
+			})
+		}
+	}
+}
+
+func TestMissingLinkOnAnsweredTurnKeepsDeliveryPolicy(t *testing.T) {
+	nodes := []wire.Node{{ID: "u", Role: wire.RoleUser, Origin: wire.Origin{Run: "prior"}, Parts: wire.Parts{wire.Image{Key: "image"}}}}
+	for _, mode := range []ImageProjectionMode{ProjectVisionChat, ProjectAgentLazyRead} {
+		res := ProjectContextImages(ImageProjectionInput{
+			Mode: mode, CurrentRun: "regen", AllowHistoricalAnchor: true, LinksImages: true, Entries: timeline(nodes...), Body: shownOf(nodes),
+			MissingImages: map[string]bool{"image": true},
+		})
+		// Labeling a retained user attachment also marks the node modified.
+		if len(res.Entries) != 1 || !res.Entries[0].Modified {
+			t.Fatalf("mode %d: want one labeled user message: %+v", mode, res.Entries)
+		}
+		parts := res.Entries[0].Node.Parts
+		if len(parts) != 2 || parts[0] != (wire.Text{Text: "[image attachment:/u/0 | user attachment]"}) || parts[1] != (wire.Image{Key: "image"}) {
+			t.Fatalf("mode %d: want the label and original attachment, got %+v", mode, parts)
+		}
 	}
 }

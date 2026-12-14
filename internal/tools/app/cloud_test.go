@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/execenv"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	"github.com/mochyai/mochy/internal/testkit"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/app"
 	"github.com/mochyai/mochy/internal/tools/domain"
@@ -245,9 +247,11 @@ func TestPullPlacesAndSkips(t *testing.T) {
 	}
 }
 
+// A file the pull cannot read is counted and logged; the others still land.
 func TestStreamPull_FetchErrorCountedNotFatal(t *testing.T) {
 	for name, trees := range paths {
 		t.Run(name, func(t *testing.T) {
+			logs := testkit.CaptureLogs(t)
 			space := newMemSpace()
 			space.seed("ok.txt", "ok")
 			space.seed("bad.txt", "bad")
@@ -260,6 +264,10 @@ func TestStreamPull_FetchErrorCountedNotFatal(t *testing.T) {
 			}
 			if _, ok := f.file("/cloud/ok.txt"); !ok {
 				t.Fatal("ok.txt missing")
+			}
+			if got := logs.String(); strings.Count(got, "tools: cloud_pull skipped a file") != 1 ||
+				!strings.Contains(got, "path=bad.txt") || !strings.Contains(got, "err=503") {
+				t.Fatalf("log = %q, want the skipped file and why", got)
 			}
 		})
 	}
@@ -334,6 +342,7 @@ func TestCloudPullBackgroundOutcome(t *testing.T) {
 		}
 		t.Run(name+"/cancelled", func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				logs := testkit.CaptureLogs(t)
 				space := newMemSpace()
 				space.seed("a.txt", "aaa")
 				space.read = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
@@ -349,10 +358,16 @@ func TestCloudPullBackgroundOutcome(t *testing.T) {
 				if err != nil || app.CallOutcome(r).Status != execdomain.Cancelled {
 					t.Fatalf("stopped pull %+v, %v; want cancelled", r, err)
 				}
+				// A read cut short by the stop is no broken file.
+				synctest.Wait()
+				if got := logs.String(); strings.Contains(got, "skipped a file") {
+					t.Fatalf("a stopped read was logged as a skipped file: %s", got)
+				}
 			})
 		})
 		t.Run(name+"/timed_out", func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				logs := testkit.CaptureLogs(t)
 				space := newMemSpace()
 				space.seed("a.txt", "aaa")
 				space.read = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
@@ -362,6 +377,10 @@ func TestCloudPullBackgroundOutcome(t *testing.T) {
 					cloudCall(domain.ToolCloudPull, `{}`, memWorld{newMemFS(trees, nil)}, nil, nil))
 				if !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("err = %v, want the deadline", err)
+				}
+				synctest.Wait()
+				if got := logs.String(); strings.Contains(got, "skipped a file") {
+					t.Fatalf("a read cut short by the deadline was logged as a skipped file: %s", got)
 				}
 			})
 		})
@@ -1046,4 +1065,71 @@ func TestBatchPush_BatchReader(t *testing.T) {
 			t.Fatalf("read err got %q, puts=%d; want permission denied", text(o), space.puts.Load())
 		}
 	})
+}
+
+// The cloud tools read a space reference (space:/<path>, the form
+// cloud_tree prints) as the path it names, the same as that path written
+// relatively; a malformed one is refused, and a name whose colon makes no
+// registered scheme stays a relative path. A push with no dest takes the
+// environment file's own name literally, whatever it looks like.
+func TestCloudToolsReadSpaceReferences(t *testing.T) {
+	for name, trees := range paths {
+		t.Run(name, func(t *testing.T) {
+			space := newMemSpace()
+			space.seed("docs/a.txt", "a")
+			space.seed("report:2026.pdf", "r")
+			cat := cloudCatalog(t, space, 1<<20, false)
+			tree := func(p string) string {
+				t.Helper()
+				return text(runCloud(t, cat, domain.ToolCloudTree, `{"path":`+strconv.Quote(p)+`}`, nil, nil))
+			}
+			if got, want := tree("space:/"), tree(""); got != want {
+				t.Fatalf("tree of space:/ = %q, want the root's %q", got, want)
+			}
+			for _, p := range []string{"space:/docs", "SPACE:/docs/", "Space:/docs"} {
+				if got, want := tree(p), tree("docs"); got != want || !strings.Contains(got, "a.txt") {
+					t.Fatalf("tree of %s = %q, want docs' %q", p, got, want)
+				}
+			}
+			f := newMemFS(trees, map[string]string{"/root/out/x.txt": "x", "/root/attachment:n.txt": "n"})
+			if out := pull(t, cat, f, `{"path":"space:/docs/a.txt","dest":"/w"}`); out.New != 1 {
+				t.Fatalf("pull of a space reference = %+v", out)
+			}
+			if got, _ := f.file("/w/a.txt"); got != "a" {
+				t.Fatalf("pulled files = %v", f.files)
+			}
+			if out := push(t, cat, f, `{"path":"/root/out","dest":"space:/out"}`); out.CloudPath != "out" || string(space.data["out/x.txt"]) != "x" {
+				t.Fatalf("push to a space reference = %+v, %v", out, space.data)
+			}
+			if out := pull(t, cat, f, `{"path":"report:2026.pdf","dest":"/r"}`); out.New != 1 {
+				t.Fatalf("pull of a relative name with a colon = %+v", out)
+			}
+			if out := push(t, cat, f, `{"path":"/root/attachment:n.txt"}`); out.CloudPath != "attachment:n.txt" || string(space.data["attachment:n.txt"]) != "n" {
+				t.Fatalf("push with no dest of a file named like a reference = %+v, %v", out, space.data)
+			}
+			for _, c := range []struct{ tool, args string }{
+				{domain.ToolCloudTree, `{"path":"space://docs"}`},
+				{domain.ToolCloudTree, `{"path":"space:docs"}`},
+				{domain.ToolCloudPull, `{"path":"space:/docs/%zz","dest":"/w"}`},
+				{domain.ToolCloudPush, `{"path":"/root/out","dest":"space://out"}`},
+			} {
+				if o := runCloud(t, cat, c.tool, c.args, memWorld{f}, nil); !o.IsError || !strings.Contains(text(o), "malformed") {
+					t.Fatalf("%s %s = %q, want the malformed refusal", c.tool, c.args, text(o))
+				}
+			}
+			for _, c := range []struct{ tool, args, want string }{
+				{domain.ToolCloudPush, `{"path":"/root/out","dest":"spaec:/out"}`, "unknown resource URI scheme"},
+				{domain.ToolCloudTree, `{"path":"files://docs"}`, "space:/docs"},
+			} {
+				if o := runCloud(t, cat, c.tool, c.args, memWorld{f}, nil); !o.IsError || !strings.Contains(text(o), c.want) {
+					t.Fatalf("%s %s = %q, want a refusal naming %q", c.tool, c.args, text(o), c.want)
+				}
+			}
+			for k := range space.data {
+				if strings.HasPrefix(strings.ToLower(k), "space:") || strings.HasPrefix(k, "spaec:") {
+					t.Fatalf("a folder named after the scheme was written: %v", space.data)
+				}
+			}
+		})
+	}
 }

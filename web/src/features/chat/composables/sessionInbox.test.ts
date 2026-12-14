@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { ApiClientError } from '@/shared/api/errors'
-import type { InboxEntry, SessionMessage } from '@/shared/types'
+import type { InboxEntry, SessionMessage } from '@/features/chat/wire'
 import type { Message } from '@/features/chat/types'
 import { nativeRow } from '../__tests__/nativeRowFixture'
 

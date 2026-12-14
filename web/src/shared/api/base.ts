@@ -107,9 +107,6 @@ export const onRuntimeApiOriginChange = (listener: (origin: string) => void): ((
   return () => runtimeOriginListeners.delete(listener)
 }
 
-/** @deprecated Use getRuntimeApiOrigin. */
-export const getChatApiBase = getRuntimeApiOrigin
-
 export const setUnauthorizedHandler = (handler: UnauthorizedHandler | null): void => {
   unauthorizedHandler = handler
 }

@@ -5,7 +5,6 @@ import (
 	"sync"
 
 	"github.com/mochyai/mochy/internal/execenv"
-	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
@@ -33,25 +32,18 @@ func refOf(key string) (execenv.Ref, bool) {
 	return execenv.Ref{Provider: p, Handle: h}, ok
 }
 
-// fileOp is one path's operation lock. last is the newest write made
-// under it, kept while the entry lives: calls of one round run in
-// parallel on the same snapshot of what the model sees, so a sibling's
-// write is not in their read witness yet.
+// fileOp is one path's operation lock, shared by the calls that hold or
+// wait for it. Two writes of one round never meet here: Write, Edit and Delete
+// are not concurrent-safe, so the run loop runs each after the previous
+// call's result has refreshed the read witness.
 type fileOp struct {
 	mu   sync.Mutex
 	refs int
-	last fileWrite
 }
 
-// fileWrite records that run wrote the file from version from to to.
-type fileWrite struct {
-	run      kernel.RunID
-	from, to string
-}
-
-// fileOps serialises the file tools' operations on one (world, path),
-// with the state each records, across every tool instance in the
-// process. Other processes meet only at the write's IfVersion guard.
+// fileOps serialises the file tools' operations on one (world, path)
+// across every tool instance in the process. Other processes meet only at
+// the write's IfVersion guard.
 var fileOps = struct {
 	sync.Mutex
 	m map[string]*fileOp
@@ -59,7 +51,7 @@ var fileOps = struct {
 
 // lockFile holds the path's operation lock until the returned func is
 // called; the entry is dropped with its last holder.
-func lockFile(world, path string) (*fileOp, func()) {
+func lockFile(world, path string) func() {
 	key := world + "\x00" + domain.CleanPath(path)
 	fileOps.Lock()
 	op := fileOps.m[key]
@@ -70,7 +62,7 @@ func lockFile(world, path string) (*fileOp, func()) {
 	op.refs++
 	fileOps.Unlock()
 	op.mu.Lock()
-	return op, func() {
+	return func() {
 		op.mu.Unlock()
 		fileOps.Lock()
 		if op.refs--; op.refs == 0 {

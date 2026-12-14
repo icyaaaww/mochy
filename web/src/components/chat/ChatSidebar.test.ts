@@ -7,7 +7,7 @@ import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import * as display from './conversationListDisplay'
 import { conversationRowGapRem, conversationRowHeightRem } from './conversationListDisplay'
 import type { Conversation } from '@/features/chat'
-import type { BranchActivity, ConversationActivity } from '@/shared/types'
+import type { BranchActivity, ConversationActivity } from '@/features/chat/wire'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { chatPaginationKey } from '@/features/chat/composables/chatPaginationContext'
 import { searchActivity } from '@/features/chat/api/activityApi'
@@ -364,6 +364,22 @@ describe('ChatSidebar windowed list', () => {
     await nextTick()
     expect(ids(w)).not.toContain('c2')
     expect(offsetOf(w, 'c3')).toBe(2 * ROW)
+  })
+
+  it('lets a row that only left the loaded window go at once, unanimated', async () => {
+    const animate = vi.fn()
+    HTMLElement.prototype.animate = animate
+    const conversations = makeConversations(6).map((c) => ({ ...c, treeId: 't' }))
+    // Its tree still holds it: it only fell out of the list's loaded window.
+    useChatStore().treeActivities = {
+      t: { version: 1, branches: [{ session_id: 'c2' } as BranchActivity] },
+    }
+    const w = await mountSidebar({ conversations })
+    await w.setProps({ conversations: conversations.filter((c) => c.id !== 'c2') })
+    await nextTick()
+    await nextTick()
+    expect(ids(w)).not.toContain('c2')
+    expect(animate).not.toHaveBeenCalled()
   })
 
   // A spent draft's row gives way to its conversation's in the same update.

@@ -1,12 +1,10 @@
 package app
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/json"
+
 	"errors"
-	"io"
+
 	"maps"
 	"slices"
 	"time"
@@ -76,27 +74,12 @@ type sessionCursor struct {
 	Range   *seqRangeCursor `json:"range,omitempty"`
 }
 
-func (c sessionCursor) encode() string {
-	b, _ := json.Marshal(c)
-	return base64.RawURLEncoding.EncodeToString(b)
-}
-
 func decodeCursor(raw string, owner kernel.OwnerID, b kernel.BranchID) (sessionCursor, error) {
 	var c sessionCursor
 	if raw == "" {
 		return c, nil
 	}
-	data, err := base64.RawURLEncoding.DecodeString(raw)
-	if err != nil {
-		return c, convapp.ErrBadCursor
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&c); err != nil {
-		return c, convapp.ErrBadCursor
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+	if err := kernel.DecodeStrictPageCursor(raw, &c); err != nil {
 		return c, convapp.ErrBadCursor
 	}
 	if c.Owner != owner || c.Session != b {
@@ -165,7 +148,10 @@ func (s SessionReads) List(ctx context.Context, o kernel.OwnerID, a ListSessionO
 			if len(rows) > limit {
 				rows = rows[:limit]
 				last := rows[limit-1]
-				out["nextCursor"] = sessionCursor{Owner: o, Time: last.LastActivityAt, ID: last.Branch}.encode()
+				out["nextCursor"], err = kernel.EncodePageCursor(sessionCursor{Owner: o, Time: last.LastActivityAt, ID: last.Branch})
+				if err != nil {
+					return err
+				}
 			}
 		} else {
 			var pins []actapp.SessionEntry

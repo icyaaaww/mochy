@@ -27,12 +27,14 @@ jobs:
     # iconutil and codesign run on macOS only.
     runs-on: macos-latest
     timeout-minutes: 30
-    permissions:
-      contents: write
     env:
       GOWORK: 'off'
+    outputs:
+      artifact: ${{ steps.meta.outputs.artifact }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@v5
         with:
@@ -79,10 +81,24 @@ jobs:
           path: dist/release/
           if-no-files-found: error
 
+  publish:
+    name: publish on the tag's release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: dist/release
+
       - name: Publish on the tag's release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
             gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes "Mochy $GITHUB_REF_NAME"

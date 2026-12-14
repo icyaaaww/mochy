@@ -1,6 +1,6 @@
 import type { AvatarItem, Message } from '@/features/chat/types'
 import type { ModelResolver } from '@/shared/lib/modelRef'
-import type { Responder } from '@/shared/types'
+import type { Responder } from '@/features/chat/wire'
 
 export type { ModelResolver }
 
@@ -36,10 +36,14 @@ export function responderAvatars(
   return result.reverse()
 }
 
+/** A conversation's avatars from its loaded replies. `listed` is what the server lists
+ * for the whole branch, oldest first, so history not loaded yet still counts; a reply
+ * loaded here is newer than anything listed or the same. */
 export const extractConversationAvatars = (
   msgs: Message[],
-  resolveModel?: ModelResolver
-): AvatarItem[] => responderAvatars(messageResponders(msgs), 4, resolveModel)
+  resolveModel?: ModelResolver,
+  listed: Responder[] = []
+): AvatarItem[] => responderAvatars([...listed, ...messageResponders(msgs)], 4, resolveModel)
 
 /** Resolves raw model catalog IDs on already-extracted conversation avatars reactively. */
 export const resolveAvatarModels = (

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"time"
 
-	actapp "github.com/mochyai/mochy/internal/activity/app"
 	"github.com/mochyai/mochy/internal/environment/domain"
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -45,10 +44,6 @@ type Repos struct {
 	Branches BranchEnvRepo
 	Trees    CrossSessionRepo
 	Defaults DefaultsRepo
-	// Access, when wired by the composition root, hides non-visible (hidden)
-	// branches from public branch-environment reads and mutations, including
-	// pre-existing rows created by earlier releases.
-	Access *actapp.BranchAccess
 }
 
 // DefaultsRepo keeps each owner's default machine: where a branch whose
@@ -136,11 +131,5 @@ const retries = 3
 
 // retryCAS runs fn until it does not fail with store.ErrVersionConflict.
 func retryCAS(fn func() error) error {
-	var err error
-	for range retries {
-		if err = fn(); !errors.Is(err, store.ErrVersionConflict) {
-			return err
-		}
-	}
-	return err
+	return kernel.RetryConflict(retries, store.ErrVersionConflict, fn)
 }

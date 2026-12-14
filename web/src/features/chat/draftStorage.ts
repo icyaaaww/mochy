@@ -1,9 +1,9 @@
-import { readJsonCache } from '@/shared/lib/storage/jsonCache'
+import { accountStorageKey } from '@/shared/lib/storage/accountOwner'
 
 // The new-conversation drafts holding unsent text, kept across a reload for the
 // same user. Their text is the composer's own (composerDraftStorage).
 const PREFIX = 'eino_flow_ui:v1:new_chat_drafts:'
-const key = () => `${PREFIX}${readJsonCache<{ sub: string }>('authUser')?.sub ?? 'anonymous'}`
+const key = () => `${PREFIX}${accountStorageKey()}`
 
 export interface StoredDraft {
   key: string

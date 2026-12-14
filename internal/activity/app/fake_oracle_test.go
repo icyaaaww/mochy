@@ -87,6 +87,15 @@ func listItemShow(it domain.ListItem) string {
 	return b.String()
 }
 
+func mustEncodeCursor(t *testing.T, c *domain.TreeCursor) string {
+	t.Helper()
+	s, err := app.EncodeCursor(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 func snapshotShow(s domain.Snapshot) string {
 	var b strings.Builder
 	for _, v := range s.Trees {
@@ -371,10 +380,10 @@ func TestFakeActivityStoresAnswerAsTheSQLStoreDo(t *testing.T) {
 					for {
 						fp, fperr := view.Page(t.Context(), "alice", fcur, 2)
 						sp, sperr := st.Page(t.Context(), "alice", scur, 2)
-						if (fperr == nil) != (sperr == nil) || snapshotShow(fp) != snapshotShow(sp) || app.EncodeCursor(fp.NextCursor) != app.EncodeCursor(sp.NextCursor) {
+						fnext, snext := mustEncodeCursor(t, fp.NextCursor), mustEncodeCursor(t, sp.NextCursor)
+						if (fperr == nil) != (sperr == nil) || snapshotShow(fp) != snapshotShow(sp) || fnext != snext {
 							t.Fatalf("seed %d op %d page:\nfake: %s next=%q (%v)\nsql:  %s next=%q (%v)",
-								seed, i, snapshotShow(fp), app.EncodeCursor(fp.NextCursor), fperr,
-								snapshotShow(sp), app.EncodeCursor(sp.NextCursor), sperr)
+								seed, i, snapshotShow(fp), fnext, fperr, snapshotShow(sp), snext, sperr)
 						}
 						if fp.NextCursor == nil {
 							break

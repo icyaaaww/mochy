@@ -35,7 +35,7 @@ func TestInheritFocus(t *testing.T) {
 	}
 
 	// Admission again on an existing child keeps its own state.
-	if err := NewSetFocus(h.repos()).Do(ctx, me, "b2", domain.Focus{}); err != nil {
+	if err := NewSetFocus(h.repos(), allowAllAccess()).Do(ctx, me, "b2", domain.Focus{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := InheritFocus(ctx, h.branches, owner, tree, root, "b2"); err != nil {
@@ -56,7 +56,7 @@ func TestInheritFocus(t *testing.T) {
 func TestMountMachineByOwner(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
-	mount := NewMountMachine(h.repos(), h.machines, h.clock)
+	mount := NewMountMachine(h.repos(), allowAllAccess(), h.machines, h.clock)
 	if err := mount.Do(ctx, me, root, laptop); err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestMountMachineByOwner(t *testing.T) {
 	if len(s.Mounts) != 1 || !s.Focus.None() {
 		t.Fatalf("branch = %+v, want m1 mounted and focus unchanged", s)
 	}
-	if err := NewSetFocus(h.repos()).Do(ctx, me, root, domain.Focus{Machine: laptop}); err != nil {
+	if err := NewSetFocus(h.repos(), allowAllAccess()).Do(ctx, me, root, domain.Focus{Machine: laptop}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.resolve.Do(ctx, root); err != nil {
@@ -82,21 +82,21 @@ func TestBranchCommandsRejectOthers(t *testing.T) {
 	r := h.repos()
 	h.machines["m2"] = domain.MachineInfo{Machine: "m2", Owner: "o2"}
 	h.machines["m3"] = domain.MachineInfo{Machine: "m3", Owner: owner, Revoked: true}
-	mount := NewMountMachine(r, h.machines, h.clock)
+	mount := NewMountMachine(r, allowAllAccess(), h.machines, h.clock)
 	tests := []struct {
 		name string
 		do   func() error
 		want error
 	}{
-		{"get by stranger", func() error { _, err := NewGetBranchEnv(r).Do(ctx, stranger, root); return err }, domain.ErrForeignOwner},
+		{"get by stranger", func() error { _, err := NewGetBranchEnv(r, allowAllAccess()).Do(ctx, stranger, root); return err }, domain.ErrForeignOwner},
 		{"mount by stranger", func() error { return mount.Do(ctx, stranger, root, "m2") }, domain.ErrForeignOwner},
 		{"mount foreign machine", func() error { return mount.Do(ctx, me, root, "m2") }, domain.ErrForeignOwner},
 		{"mount revoked machine", func() error { return mount.Do(ctx, me, root, "m3") }, domain.ErrMachineRevoked},
 		{"mount unknown machine", func() error { return mount.Do(ctx, me, root, "m9") }, store.ErrNotFound},
 		{"mount on missing branch", func() error { return mount.Do(ctx, me, "nope", laptop) }, store.ErrNotFound},
-		{"focus unmounted", func() error { return NewSetFocus(r).Do(ctx, me, root, domain.Focus{Machine: laptop}) }, domain.ErrMountNotActive},
-		{"focus by stranger", func() error { return NewSetFocus(r).Do(ctx, stranger, root, domain.Focus{}) }, domain.ErrForeignOwner},
-		{"detach unmounted", func() error { return NewDetachMount(r).Do(ctx, me, root, laptop) }, domain.ErrMountNotActive},
+		{"focus unmounted", func() error { return NewSetFocus(r, allowAllAccess()).Do(ctx, me, root, domain.Focus{Machine: laptop}) }, domain.ErrMountNotActive},
+		{"focus by stranger", func() error { return NewSetFocus(r, allowAllAccess()).Do(ctx, stranger, root, domain.Focus{}) }, domain.ErrForeignOwner},
+		{"detach unmounted", func() error { return NewDetachMount(r, allowAllAccess()).Do(ctx, me, root, laptop) }, domain.ErrMountNotActive},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,10 +119,10 @@ func TestDetachFocusedMount(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.branches.conflicts = 1
-	if err := NewDetachMount(h.repos()).Do(ctx, me, root, laptop); err != nil {
+	if err := NewDetachMount(h.repos(), allowAllAccess()).Do(ctx, me, root, laptop); err != nil {
 		t.Fatal(err)
 	}
-	got, err := NewGetBranchEnv(h.repos()).Do(ctx, me, root)
+	got, err := NewGetBranchEnv(h.repos(), allowAllAccess()).Do(ctx, me, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestSetFocusUnchangedDoesNotWrite(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
 	saves := h.branches.saves
-	if err := NewSetFocus(h.repos()).Do(ctx, me, root, domain.Focus{}); err != nil {
+	if err := NewSetFocus(h.repos(), allowAllAccess()).Do(ctx, me, root, domain.Focus{}); err != nil {
 		t.Fatal(err)
 	}
 	if h.branches.saves != saves {
@@ -156,7 +156,7 @@ func TestSessionMachine(t *testing.T) {
 	h.machines["m2"] = domain.MachineInfo{Machine: "m2", Owner: owner}
 	h.machines["mx"] = domain.MachineInfo{Machine: "mx", Owner: "o2"}
 	h.machines["mr"] = domain.MachineInfo{Machine: "mr", Owner: owner, Revoked: true}
-	u := NewSessionMachine(h.repos(), h.machines, h.clock)
+	u := NewSessionMachine(h.repos(), allowAllAccess(), h.machines, h.clock)
 	if err := h.apply.Do(ctx, h.settle(root, laptop)); err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestGetBranchEnvFiltersRevokedReassignedAndMissingMounts(t *testing.T) {
 	if err := h.apply.Do(ctx, h.settle(root, laptop)); err != nil {
 		t.Fatal(err)
 	}
-	get := NewGetBranchEnv(h.repos(), h.machines)
+	get := NewGetBranchEnv(h.repos(), allowAllAccess(), h.machines)
 	got, err := get.Do(ctx, me, root)
 	if err != nil || len(got.Mounts) != 1 || got.Mounts[0].Machine != laptop {
 		t.Fatalf("active mount = %+v, %v", got, err)
@@ -242,7 +242,7 @@ func TestDetachMountClearIsIdempotent(t *testing.T) {
 	if err := h.apply.Do(ctx, h.settle(root, laptop)); err != nil {
 		t.Fatal(err)
 	}
-	detach := NewDetachMount(h.repos())
+	detach := NewDetachMount(h.repos(), allowAllAccess())
 	if err := detach.Clear(ctx, me, root); err != nil {
 		t.Fatal(err)
 	}
@@ -273,10 +273,11 @@ func (fakeEnvReadDB) Read(ctx context.Context, fn func(context.Context, store.Sn
 	return fn(ctx, nil)
 }
 
-// TestBranchEnvHidesNonVisibleBranch verifies that when Repos.Access is wired,
-// every public branch-environment use case refuses a non-visible (hidden)
-// branch — even when a legacy environment_branches row already exists for it —
-// while visible branches remain accessible.
+// TestBranchEnvHidesNonVisibleBranch verifies that every public
+// branch-environment use case, given the branch access it requires, refuses
+// a branch access does not list (hidden or deleted) even when an
+// environment_branches row exists for it, while visible branches remain
+// accessible.
 func TestBranchEnvHidesNonVisibleBranch(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
@@ -290,33 +291,33 @@ func TestBranchEnvHidesNonVisibleBranch(t *testing.T) {
 		}
 		return nil, nil
 	}))
-	repos := Repos{Branches: h.branches, Access: access}
+	repos := Repos{Branches: h.branches}
 
 	// Visible branch works across all public use cases.
-	if _, err := NewGetBranchEnv(repos, h.machines).Do(ctx, me, root); err != nil {
+	if _, err := NewGetBranchEnv(repos, access, h.machines).Do(ctx, me, root); err != nil {
 		t.Fatalf("GetBranchEnv(visible) = %v", err)
 	}
-	if err := NewMountMachine(repos, h.machines, h.clock).Do(ctx, me, root, laptop); err != nil {
+	if err := NewMountMachine(repos, access, h.machines, h.clock).Do(ctx, me, root, laptop); err != nil {
 		t.Fatalf("MountMachine(visible) = %v", err)
 	}
-	if _, err := NewSessionMachine(repos, h.machines, h.clock).Get(ctx, me, root); err != nil {
+	if _, err := NewSessionMachine(repos, access, h.machines, h.clock).Get(ctx, me, root); err != nil {
 		t.Fatalf("SessionMachine.Get(visible) = %v", err)
 	}
 
 	// Legacy hidden branch row is refused with ErrForeignOwner on every public op.
-	if _, err := NewGetBranchEnv(repos, h.machines).Do(ctx, me, hidden); !errors.Is(err, domain.ErrForeignOwner) {
+	if _, err := NewGetBranchEnv(repos, access, h.machines).Do(ctx, me, hidden); !errors.Is(err, domain.ErrForeignOwner) {
 		t.Fatalf("GetBranchEnv(hidden) = %v, want ErrForeignOwner", err)
 	}
-	if err := NewSetFocus(repos).Do(ctx, me, hidden, domain.Focus{}); !errors.Is(err, domain.ErrForeignOwner) {
+	if err := NewSetFocus(repos, access).Do(ctx, me, hidden, domain.Focus{}); !errors.Is(err, domain.ErrForeignOwner) {
 		t.Fatalf("SetFocus(hidden) = %v, want ErrForeignOwner", err)
 	}
-	if err := NewMountMachine(repos, h.machines, h.clock).Do(ctx, me, hidden, laptop); !errors.Is(err, domain.ErrForeignOwner) {
+	if err := NewMountMachine(repos, access, h.machines, h.clock).Do(ctx, me, hidden, laptop); !errors.Is(err, domain.ErrForeignOwner) {
 		t.Fatalf("MountMachine(hidden) = %v, want ErrForeignOwner", err)
 	}
-	if err := NewDetachMount(repos).Clear(ctx, me, hidden); !errors.Is(err, domain.ErrForeignOwner) {
+	if err := NewDetachMount(repos, access).Clear(ctx, me, hidden); !errors.Is(err, domain.ErrForeignOwner) {
 		t.Fatalf("DetachMount.Clear(hidden) = %v, want ErrForeignOwner", err)
 	}
-	sm := NewSessionMachine(repos, h.machines, h.clock)
+	sm := NewSessionMachine(repos, access, h.machines, h.clock)
 	if _, err := sm.Get(ctx, me, hidden); !errors.Is(err, domain.ErrForeignOwner) {
 		t.Fatalf("SessionMachine.Get(hidden) = %v, want ErrForeignOwner", err)
 	}

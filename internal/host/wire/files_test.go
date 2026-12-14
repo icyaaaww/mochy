@@ -21,7 +21,7 @@ import (
 func filesOn(t *testing.T, db store.DB) *filesStack {
 	t.Helper()
 	plan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "")
-	s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), Options{})
+	s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), Options{}, "")
 	if err != nil {
 		t.Fatalf("buildStack: %v", err)
 	}
@@ -174,7 +174,7 @@ func TestFilesLimitApplied(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), Options{})
+		s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), Options{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -2,6 +2,7 @@ import axios, { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { uploadFileToS3 } from '@/shared/composables/useFileUpload'
 import { chatApiClient } from './base'
+import { UPLOAD_IDLE_MS, uploadToPresignedUrl, uploadViaBackendProxy } from './fileUploadApi'
 import { nativeTransport, setTransport } from './transport'
 
 const reply = (config: InternalAxiosRequestConfig, data: unknown = {}): AxiosResponse => ({
@@ -123,4 +124,45 @@ describe('image upload transport', () => {
     })
     await expect(uploadFileToS3(file())).rejects.toThrow('file too large: max 104857600 bytes')
   })
+})
+
+describe('uploads without a progress callback', () => {
+  afterEach(() => vi.useRealTimers())
+
+  // Both routes a folder upload takes, called without onProgress.
+  for (const [route, upload] of [
+    ['direct', () => uploadToPresignedUrl(presign.upload_url, file(), 'image/jpeg')],
+    ['proxy', () => uploadViaBackendProxy(file(), 'docs')],
+  ] as const) {
+    it(`a ${route} upload runs as long as bytes keep going out, and ends ${UPLOAD_IDLE_MS / 1000}s after they stop`, async () => {
+      vi.useFakeTimers()
+      let sent: InternalAxiosRequestConfig | undefined
+      setTransport({
+        ...nativeTransport,
+        adapter: (config) => {
+          sent = config
+          return new Promise((_, reject) =>
+            (config.signal as AbortSignal).addEventListener('abort', () =>
+              reject(new axios.CanceledError(undefined, undefined, config))
+            )
+          )
+        },
+      })
+      const result = upload().then(
+        () => 'resolved',
+        (error: unknown) => error
+      )
+      await vi.advanceTimersByTimeAsync(0)
+      // Ten minutes in all, a progress event every minute.
+      for (let minute = 1; minute <= 10; minute++) {
+        await vi.advanceTimersByTimeAsync(60_000)
+        progress(sent!, minute * 1000, 10_000)
+      }
+      expect((sent!.signal as AbortSignal).aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(UPLOAD_IDLE_MS - 1)
+      expect((sent!.signal as AbortSignal).aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await result).toMatchObject({ kind: 'timeout' })
+    })
+  }
 })

@@ -1,10 +1,10 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"net/http"
 
 	"github.com/mochyai/mochy/internal/execution/app"
+	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
 )
@@ -50,9 +50,8 @@ func serveTree(w http.ResponseWriter, r *http.Request, fn func(kernel.Principal,
 	}
 	body, err := fn(p, tree)
 	if err != nil {
-		writeError(w, statusOf(err), err.Error())
+		fail(w, r, err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(body) // the status is sent; a failed write has no one to tell
+	httpkit.WriteJSON(w, http.StatusOK, body)
 }

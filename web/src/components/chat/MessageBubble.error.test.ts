@@ -12,7 +12,7 @@ import type { Message, RunTrouble } from '@/features/chat'
 // the run's own record while the page has it, else (history, a failed request)
 // a line that says the run stopped on that error.
 
-vi.mock('@/composables/useTheme', () => ({
+vi.mock('@/shared/composables/useTheme', () => ({
   useTheme: () => ({ isDark: ref(false) }),
 }))
 

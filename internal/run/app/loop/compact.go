@@ -222,7 +222,7 @@ func summaryOf(reply *schema.Message) (string, error) {
 	if reply == nil {
 		return "", &compactionFailure{Kind: runevent.FailureContextOverflow, Cause: "summary is empty"}
 	}
-	switch domain.ClassifyFinish(finishOf(reply)).Stop() {
+	switch domain.FinishStop(finishOf(reply)) {
 	case domain.StopLength:
 		return "", &compactionFailure{Kind: runevent.FailureOutputTruncated, Cause: "summary cut short", Finish: finishOf(reply)}
 	case domain.StopFiltered:
@@ -261,17 +261,17 @@ func (a *attempt) commitSegment(ctx context.Context, w Write, cut int, summary s
 		a.mu.Unlock()
 		return fmt.Errorf("loop: compaction keeps from a context entry at %s", wire.FormatRef(ref))
 	}
-	s := SegmentWrite{UpTo: a.entries[cut-1].Ref, Keep: keep.ID, Summary: summary}
+	seg := wire.Segment{UpTo: a.entries[cut-1].Ref, Summary: summary}
 	cutUID := wire.NodeUID(keep)
 	a.mu.Unlock()
-	head, no, err := a.d.w.CommitSegment(ctx, w, s)
+	head, no, err := a.d.w.CommitSegment(ctx, w, seg, keep.ID)
 	if err != nil {
 		return fmt.Errorf("commit segment: %w", err)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.head = head
-	a.segment = &convdomain.SegmentView{ID: wire.FormatRef(wire.NodeRef{Branch: a.spec.Branch, Seq: head}), UpTo: s.UpTo, Summary: summary}
+	a.segment = &convdomain.SegmentView{ID: wire.FormatRef(wire.NodeRef{Branch: a.spec.Branch, Seq: head}), UpTo: seg.UpTo, Summary: summary}
 	if !final {
 		return nil
 	}

@@ -243,7 +243,7 @@ func TestBranchSelectionWakePriorityAndFallback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p, err = sr.agentStore.Save(ctx, updated, p.Version())
+		p, err = sr.agentStore.Save(ctx, p.Owner(), p.ID(), p.Version(), updated.Spec())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -285,7 +285,7 @@ func TestBranchSelectionWakePriorityAndFallback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p, err = sr.agentStore.Save(ctx, updated, p.Version())
+		p, err = sr.agentStore.Save(ctx, p.Owner(), p.ID(), p.Version(), updated.Spec())
 		if err != nil {
 			t.Fatal(err)
 		}

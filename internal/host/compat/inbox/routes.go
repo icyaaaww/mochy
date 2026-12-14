@@ -1,8 +1,6 @@
 package inbox
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -188,7 +186,5 @@ func badBody(w http.ResponseWriter, err error) {
 
 // newKey is the admit key of a message the client gave no submission id.
 func newKey() rundomain.AdmitKey {
-	var b [16]byte
-	_, _ = rand.Read(b[:]) // crypto/rand.Read never fails
-	return rundomain.AdmitKey(kit.GeneratedKey + hex.EncodeToString(b[:]))
+	return kernel.NewID[rundomain.AdmitKey](kit.GeneratedKey)
 }

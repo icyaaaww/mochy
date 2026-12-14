@@ -10,7 +10,7 @@ import {
   CHAT_STREAM_INTERRUPTED_MESSAGE,
   CHAT_STREAM_RESET_CODE,
 } from '@/shared/api/sse/agUiAdapter'
-import type { StreamChatCallbacks } from '@/shared/api/chatApi'
+import type { StreamChatCallbacks } from '@/features/chat/api/chatApi'
 import type { WireEvent } from '@/shared/types'
 
 vi.mock('@/features/chat/api/chatApi', () => ({

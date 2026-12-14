@@ -181,7 +181,7 @@ func (m *candidateModel) start(ctx context.Context, cand domain.Candidate, input
 	}
 	rt := egress.RoundTripper(r.sender, t, egress.RequestTemplate{ID: a.id, BaseURL: egress.RedactURL(cand.BaseURL), Bound: cand.Bound(), Attempt: a.egressAttempt(),
 		Auth: egress.Auth{Header: slot.Header, Prefix: slot.Prefix, Value: key}, Slot: slot, Header: header}, a.obs)
-	rt = withHeader(rt, presetHeader(cand.ChannelBaseURL, r.opts.site))
+	rt = withHeader(rt, channelHeader(cand.ChannelBaseURL, r.opts.site))
 	rt = system.transport(rt, cand.Channel, c.spec.Owner)
 	var fetchImage func(context.Context, string) ([]byte, string, error)
 	if t.Location == egress.LocationServer {

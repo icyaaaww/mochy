@@ -1,5 +1,7 @@
 ## 上下文 run
 
+> 2026-12-10 对照：本节是重构期的冻结快照，之后 run 有五处变化没有写进正文，以右边指向的文档为准。①上下文由 epoch 与 delta 条目构建，快照是请求正文开头的一条 user 消息，见 [`docs/context-construction.md`](../context-construction.md) 和 `docs/decisions.md`“上下文快照是正文开头的一条 user 消息”。②同一批工具调用按调用顺序分段、写操作是串行屏障，`queueAsks` 已删除，见 `docs/decisions.md`“同轮工具调用按顺序写串行屏障调度”。③断流和长度截断时保留完整的工具调用前缀，见 [`docs/interrupted-output.md`](../interrupted-output.md) 和 `docs/decisions.md`“流中断与长度截断保留完整工具前缀”。④压缩是主动阈值加手动加被动兜底，见 06-decisions 的 D-c28-1。⑤Monitor 的定时拍和进程流经收件箱唤醒分支，见 [`docs/monitor.md`](../monitor.md)。
+
 > QIN（11-08，D-qin-1、D-qin-3）：作答、在场、超时、启动重开离开计时、问题的查询和三条路由归 inbox（`inbox/app.Questions`、`inbox/httpapi`），超时工作项由 inbox/worker 登记（名字仍是 `run.question_timeout`）。run 的运行结束（`end_questions.go`）、send-now（`sendnow_tx.go`）、本轮写入（`loop/writes_results.go`、`loop/settlements.go`）调 inbox 的 `ConcludeIn`、`PendingIn`、`QuestionExec`、`QuestionOutcome`。作答不再往下调 environment 写挂载意图。下面用例表里的 `AnswerQuestion`、`QuestionTimeout`、`GetQuestion`、`ListQuestions` 和“作答”一段以这里为准。
 
 > MP-28（11-08）：压缩只由超长报错触发，本节关于主动阈值、`CompactionPolicy`、`ShouldCompact`、`OnOverflow`、`SegmentRange`、段的 From/To 与提示词版本、`WrapModel` 里压缩的写法作废，以 06-decisions 的 D-c28-1 到 D-c28-6 为准。

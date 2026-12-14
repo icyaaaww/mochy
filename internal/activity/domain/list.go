@@ -53,6 +53,28 @@ type TreeCursor struct {
 	Tree           kernel.TreeID
 }
 
+// TreeKey is a listed tree's place in tree list order: whether any entry is
+// pinned, its latest activity, its id. v has at least one item.
+func TreeKey(v TreeView) TreeCursor {
+	k := TreeCursor{Tree: v.Tree}
+	for _, it := range v.Items {
+		k.Pinned = k.Pinned || it.Pinned
+		if it.LastActivityAt.After(k.LastActivityAt) {
+			k.LastActivityAt = it.LastActivityAt
+		}
+	}
+	return k
+}
+
+// TimeKey is t in UTC as fixed-width text with every nanosecond digit and no
+// fraction point ("2006-01-02T15:04:05" then nine digits, 28 bytes), so byte
+// order is time order. The data layer builds the same text from a stored
+// last_activity_at in SQL.
+func TimeKey(t time.Time) string {
+	key := t.UTC().Format("2006-01-02T15:04:05.000000000")
+	return key[:19] + key[20:]
+}
+
 // Snapshot is an owner's list (whole, or one page when NextCursor is set
 // or returned from Page), per tree with a listed entry.
 type Snapshot struct {

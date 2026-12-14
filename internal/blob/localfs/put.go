@@ -2,9 +2,7 @@ package localfs
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/mochyai/mochy/internal/blob"
+	"github.com/mochyai/mochy/internal/kernel"
 )
 
 // Put writes r to a temp file while counting and hashing it, and links the
@@ -54,9 +53,7 @@ func (s *Store) put(ctx context.Context, key string, r io.Reader, o blob.PutOpts
 // writeTemp writes header and body to a new synced temp file and returns its
 // name; on any failure the file is gone.
 func (s *Store) writeTemp(ctx context.Context, header []byte, r io.Reader, o *blob.PutOpts, unmeasured bool) (_ string, err error) {
-	var id [16]byte
-	rand.Read(id[:])
-	name := tmpDir + "/" + hex.EncodeToString(id[:])
+	name := tmpDir + "/" + kernel.RandomHex(16)
 	f, err := s.root.OpenFile(name, osCreateExcl, 0o600)
 	if err != nil {
 		return "", fmt.Errorf("localfs: create temp: %w", err)

@@ -1,4 +1,4 @@
-import type { ContextStart } from '@/shared/types'
+import type { ContextStart } from '@/features/chat/wire'
 import type { Message } from '../types'
 import type { ModelResolver } from '@/shared/lib/modelRef'
 import { matchesContextStart } from '../mappers/sessionMappers'

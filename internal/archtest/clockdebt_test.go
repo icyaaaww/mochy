@@ -7,7 +7,6 @@ package archtest
 // reason to keep real time, so the list only shrinks (AGENTS.md section 6):
 // a new entry fails, and so does one whose call is gone.
 var clockDebt = []string{
-	"activity/sse/sse.go time.Now",
 	"blob/localfs/handler.go time.Now",
 	"blob/localfs/sign.go time.Now",
 	"blob/s3/sign.go time.Now",
@@ -24,10 +23,8 @@ var clockDebt = []string{
 	"host/app/boot.go context.WithTimeout",
 	"host/app/drain.go context.WithTimeout",
 	"host/app/instance.go context.WithTimeout",
-	"host/compat/activity/events.go time.Now",
 	"host/compat/containers/terminal.go time.Now",
 	"host/compat/containers/terminal.go time.Since",
-	"host/compat/prefs/stream.go time.Now",
 	"host/compat/questions/questions.go time.Now",
 	"host/compat/stream/sse.go time.Now",
 	"host/httpapi/api.go time.Now",

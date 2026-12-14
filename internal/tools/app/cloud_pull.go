@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"mime"
 	"path"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -112,8 +112,7 @@ func (x *transfer) pull(src, dest string) (PullOutput, error) {
 	var items []pullItem
 	for _, r := range todo {
 		if x.tooLarge(r.entry.Size) {
-			x.stats.fail()
-			x.progress.add(1, r.entry.Size)
+			x.skip(x.ctx, r, r.entry.Size, fmt.Errorf("%w: %d > %d", filesdomain.ErrTooLarge, r.entry.Size, x.d.MaxFileSize))
 			continue
 		}
 		items = append(items, r)
@@ -158,6 +157,17 @@ func (x *transfer) pulled(dest string) PullOutput {
 	return out
 }
 
+// skip counts and logs an oversized or unreadable cloud file. A canceled
+// transfer fails as a whole, without counting interrupted reads as bad files.
+func (x *transfer) skip(ctx context.Context, it pullItem, size int64, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	slog.WarnContext(ctx, "tools: cloud_pull skipped a file", "owner", x.sc.Owner, "path", it.entry.Path, "err", err)
+	x.stats.fail()
+	x.progress.add(1, size)
+}
+
 type fetched struct {
 	item   pullItem
 	data   []byte
@@ -170,21 +180,56 @@ type fetched struct {
 // the tar pipe with O(1) memory. A file that cannot be read before its tar
 // header is written is counted and skipped; a failed extraction fails the pull.
 func (x *transfer) streamPull(tr execenv.Trees, root execenv.Target, dest string, items []pullItem) error {
-	ctx, cancel := context.WithCancel(x.ctx)
-	defer cancel()
-	pr, pw := io.Pipe()
-	copyErr := make(chan error, 1)
-	go func() {
+	var written []pullItem
+	err := x.extractArchive(tr, root, "write archive", func(ctx context.Context, tw *tar.Writer) error {
 		var err error
-		defer func() {
-			if r := recover(); r != nil {
-				err = fmt.Errorf("extract panic: %v", r)
-			}
-			pr.CloseWithError(err) // unblock the writer when extraction stops early
-			copyErr <- err
-		}()
-		err = tr.Extract(ctx, root, pr)
+		written, err = x.writePull(ctx, tw, items)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	for _, it := range written {
+		x.stats.record(it.update, path.Join(dest, it.rel))
+	}
+	return nil
+}
+
+// extractArchive couples the writer and extractor. The first error cancels
+// its peer; its cause survives the resulting pipe or context error.
+func (x *transfer) extractArchive(tr execenv.Trees, root execenv.Target, action string, write func(context.Context, *tar.Writer) error) error {
+	ctx, cancel := context.WithCancelCause(x.ctx)
+	defer cancel(nil)
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		err := recovered(func() error { return tr.Extract(ctx, root, pr) })
+		if err != nil {
+			cancel(fmt.Errorf("copy into environment: %w", err))
+		}
+		pr.CloseWithError(err)
 	}()
+	tw := tar.NewWriter(pw)
+	err := write(ctx, tw)
+	if err == nil {
+		err = tw.Close()
+	}
+	if err != nil {
+		cancel(fmt.Errorf("%s: %w", action, err))
+	}
+	pw.CloseWithError(err)
+	<-done
+	// The tool runtime classifies an explicit stop by context.Canceled
+	// even when its caller supplied a more specific cancellation cause.
+	if err := x.ctx.Err(); err != nil {
+		return err
+	}
+	return context.Cause(ctx)
+}
+
+func (x *transfer) writePull(ctx context.Context, tw *tar.Writer, items []pullItem) ([]pullItem, error) {
 	const streamDirectThreshold = domain.BulkMemory / 4
 	var small, large []pullItem
 	if len(items) == 1 {
@@ -198,40 +243,42 @@ func (x *transfer) streamPull(tr execenv.Trees, root execenv.Target, dest string
 			}
 		}
 	}
-	tw := tar.NewWriter(pw)
 	now := x.d.Clock.Now()
 	var written []pullItem
 	var writeErr error
 	if len(small) > 0 {
+		var prefetchErr error
 		sem := semaphore.NewWeighted(domain.BulkMemory)
 		results := make(chan fetched)
+		// A reader that panics never releases its weight; the group's
+		// context ending with it keeps the producer from waiting forever.
+		readCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		readers, rctx := errgroup.WithContext(readCtx)
+		readers.SetLimit(domain.BulkConcurrency)
 		go func() {
 			defer close(results)
-			var wg sync.WaitGroup
-			slots := make(chan struct{}, domain.BulkConcurrency)
 			for _, it := range small {
 				w := domain.MemWeight(it.entry.Size)
-				if sem.Acquire(ctx, w) != nil {
+				if sem.Acquire(rctx, w) != nil {
 					break
 				}
-				slots <- struct{}{}
-				wg.Go(func() {
-					defer func() { <-slots }()
-					data, err := x.readRemote(ctx, it.entry.Path)
+				safeGo(readers, func() error {
+					data, err := x.readRemote(rctx, it.entry.Path)
 					if err != nil {
 						sem.Release(w)
-						x.stats.fail()
-						x.progress.add(1, it.entry.Size)
-						return
+						x.skip(rctx, it, it.entry.Size, err)
+						return nil
 					}
 					select {
 					case results <- fetched{item: it, data: data, weight: w}:
-					case <-ctx.Done():
+					case <-rctx.Done():
 						sem.Release(w)
 					}
+					return nil
 				})
 			}
-			wg.Wait()
+			prefetchErr = readers.Wait()
 		}()
 		for f := range results {
 			if writeErr == nil {
@@ -249,6 +296,9 @@ func (x *transfer) streamPull(tr execenv.Trees, root execenv.Target, dest string
 			}
 			sem.Release(f.weight)
 		}
+		if writeErr == nil {
+			writeErr = prefetchErr
+		}
 	}
 	for _, it := range large {
 		if writeErr != nil || ctx.Err() != nil {
@@ -256,8 +306,7 @@ func (x *transfer) streamPull(tr execenv.Trees, root execenv.Target, dest string
 		}
 		ev, rc, err := x.d.Space.Read(ctx, x.sc.Owner, it.entry.Path, 0, -1)
 		if err != nil {
-			x.stats.fail()
-			x.progress.add(1, it.entry.Size)
+			x.skip(ctx, it, it.entry.Size, err)
 			continue
 		}
 		sz := ev.Size
@@ -266,8 +315,7 @@ func (x *transfer) streamPull(tr execenv.Trees, root execenv.Target, dest string
 		}
 		if x.tooLarge(sz) {
 			rc.Close()
-			x.stats.fail()
-			x.progress.add(1, sz)
+			x.skip(ctx, it, sz, fmt.Errorf("%w: %d > %d", filesdomain.ErrTooLarge, sz, x.d.MaxFileSize))
 			continue
 		}
 		writeErr = writeTarEntry(tw, it.rel, sz, now, rc)
@@ -279,26 +327,10 @@ func (x *transfer) streamPull(tr execenv.Trees, root execenv.Target, dest string
 			written = append(written, it)
 			x.progress.add(1, sz)
 		} else {
-			cancel()
+			return nil, fmt.Errorf("%s: %w", it.entry.Path, writeErr)
 		}
 	}
-	if writeErr == nil {
-		writeErr = tw.Close()
-	}
-	pw.CloseWithError(writeErr)
-	if err := <-copyErr; err != nil {
-		return fmt.Errorf("copy into environment: %w", err)
-	}
-	if writeErr != nil {
-		return fmt.Errorf("write archive: %w", writeErr)
-	}
-	if err := x.ctx.Err(); err != nil {
-		return err
-	}
-	for _, it := range written {
-		x.stats.record(it.update, path.Join(dest, it.rel))
-	}
-	return nil
+	return written, writeErr
 }
 
 // writeTarEntry streams exactly expectedSize bytes from rc into tw under name.
@@ -334,22 +366,22 @@ func (x *transfer) batchPull(root execenv.Target, dest string, items []pullItem)
 	return runBatches(x.ctx, domain.SplitBatches(items, pullSize), pullSize, func(ctx context.Context, batch []pullItem) error {
 		data := make([][]byte, len(batch))
 		got := make([]bool, len(batch))
-		var wg sync.WaitGroup
-		slots := make(chan struct{}, domain.BulkConcurrency/domain.BatchConcurrency)
+		readers, rctx := errgroup.WithContext(ctx)
+		readers.SetLimit(domain.BulkConcurrency / domain.BatchConcurrency)
 		for i, it := range batch {
-			slots <- struct{}{}
-			wg.Go(func() {
-				defer func() { <-slots }()
-				b, err := x.readRemote(ctx, it.entry.Path)
+			safeGo(readers, func() error {
+				b, err := x.readRemote(rctx, it.entry.Path)
 				if err != nil {
-					x.stats.fail()
-					x.progress.add(1, it.entry.Size)
-					return
+					x.skip(rctx, it, it.entry.Size, err)
+					return nil
 				}
 				data[i], got[i] = b, true
+				return nil
 			})
 		}
-		wg.Wait()
+		if err := readers.Wait(); err != nil {
+			return err
+		}
 		for i, it := range batch {
 			if !got[i] {
 				continue
@@ -380,7 +412,7 @@ func runBatches[T any](ctx context.Context, batches [][]T, size func(T) int64, d
 		if sem.Acquire(gctx, w) != nil {
 			break // a batch failed or ctx ended; Wait reports it
 		}
-		g.Go(func() error {
+		safeGo(g, func() error {
 			defer sem.Release(w)
 			return do(gctx, b)
 		})
@@ -514,39 +546,10 @@ func (x *transfer) streamAttachmentTar(tr execenv.Trees, dir execenv.Target, fil
 	if expectedSize < 0 {
 		return 0, fmt.Errorf("attachment size unknown for streaming extraction")
 	}
-	ctx, cancel := context.WithCancel(x.ctx)
-	defer cancel()
-	pr, pw := io.Pipe()
-	extractErr := make(chan error, 1)
-	go func() {
-		var err error
-		defer func() {
-			if r := recover(); r != nil {
-				err = fmt.Errorf("extract panic: %v", r)
-			}
-			pr.CloseWithError(err)
-			extractErr <- err
-		}()
-		err = tr.Extract(ctx, dir, pr)
-	}()
-	tw := tar.NewWriter(pw)
-	writeErr := writeTarEntry(tw, fileName, expectedSize, x.d.Clock.Now(), rc)
-	if writeErr == nil {
-		writeErr = tw.Close()
-	} else {
-		cancel()
-	}
-	pw.CloseWithError(writeErr)
-	if err := <-extractErr; err != nil {
-		if writeErr != nil && (errors.Is(err, context.Canceled) || errors.Is(err, writeErr)) {
-			return 0, fmt.Errorf("stream attachment: %w", writeErr)
-		}
-		return 0, fmt.Errorf("copy into environment: %w", err)
-	}
-	if writeErr != nil {
-		return 0, fmt.Errorf("stream attachment: %w", writeErr)
-	}
-	if err := x.ctx.Err(); err != nil {
+	err := x.extractArchive(tr, dir, "stream attachment", func(_ context.Context, tw *tar.Writer) error {
+		return writeTarEntry(tw, fileName, expectedSize, x.d.Clock.Now(), rc)
+	})
+	if err != nil {
 		return 0, err
 	}
 	return expectedSize, nil

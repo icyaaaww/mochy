@@ -1,8 +1,6 @@
 package loop
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"log/slog"
 	"time"
 
@@ -227,7 +225,5 @@ func NewDriver(p Ports, s Stores, contrib []inject.Contributor, exec toolrt.Exec
 }
 
 func randomNodeID() kernel.NodeID {
-	var b [16]byte
-	_, _ = rand.Read(b[:])
-	return kernel.NodeID("n" + hex.EncodeToString(b[:]))
+	return kernel.NewID[kernel.NodeID]("n")
 }

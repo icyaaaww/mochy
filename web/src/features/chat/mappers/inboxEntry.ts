@@ -1,4 +1,4 @@
-import type { InboxEntry, SessionMessage, SessionMessageInputPart } from '@/shared/types'
+import type { InboxEntry, SessionMessage, SessionMessageInputPart } from '@/features/chat/wire'
 
 const DATA_URL_RE = /^data:([^;,]+);base64,(.+)$/
 

@@ -107,6 +107,14 @@ func (p Preset) Update(spec Spec) (Preset, PresetsChanged, error) {
 	return Preset{s: s, pos: p.pos, created: p.created}, PresetsChanged{Owner: s.Owner}, nil
 }
 
+// Replace is a whole-Spec edit (PUT): spec replaces the preset's Spec,
+// except that memory sections it leaves unset keep the preset's
+// (KeepMemorySections). Like ApplyOverrides it reads p as stored, so the
+// store applies it to the row its version CAS replaces.
+func (p Preset) Replace(spec Spec) (Preset, PresetsChanged, error) {
+	return p.Update(KeepMemorySections(spec, p.s.Spec))
+}
+
 // applyTo overlays every non-nil field onto s directly; nil pointers inherit
 // s's existing value, while non-nil empty values or slices clear the field.
 func (ov PresetOverrides) applyTo(s *Spec) {

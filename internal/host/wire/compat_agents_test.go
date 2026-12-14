@@ -17,7 +17,7 @@ import (
 func newAgentsRig(t *testing.T, db store.DB, opt Options) *modelsRig {
 	t.Helper()
 	plan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "")
-	s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), opt)
+	s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), opt, "")
 	if err != nil {
 		t.Fatal(err)
 	}

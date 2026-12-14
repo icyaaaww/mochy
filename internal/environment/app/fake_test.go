@@ -250,7 +250,7 @@ func newHarness(t *testing.T) *harness {
 
 // repos are the harness's repositories.
 func (h *harness) repos() Repos {
-	return Repos{Branches: h.branches, Defaults: h.defaults, Access: allowAllAccess()}
+	return Repos{Branches: h.branches, Defaults: h.defaults}
 }
 
 func (h *harness) settle(b kernel.BranchID, m kernel.MachineID) MountSettle {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { normalizeInboxEntry } from './inboxEntry'
 import { extractUserAttachments } from './sessionMappers'
-import type { InboxEntry } from '@/shared/types'
+import type { InboxEntry } from '@/features/chat/wire'
 
 const entry = (files: string[], quotedRefs?: string[]): InboxEntry => ({
   seq: 1,

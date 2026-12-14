@@ -6,12 +6,13 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 
+	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/identity/app"
 	"github.com/mochyai/mochy/internal/identity/domain"
@@ -90,7 +91,7 @@ func (a Account) uploadAvatar(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, domain.ErrAvatarRejected):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "avatar must be a png, jpeg, gif or webp image up to 5 MB"})
 	case err != nil:
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to store avatar"})
+		internalError(w, r, "failed to store avatar", err)
 	default:
 		writeJSON(w, http.StatusOK, map[string]any{})
 	}
@@ -103,7 +104,7 @@ func (a Account) deleteAvatar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.profiles.ClearAvatar(r.Context(), pr); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to delete avatar"})
+		internalError(w, r, "failed to delete avatar", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{})
@@ -124,7 +125,7 @@ func (a Account) getAvatar(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	case err != nil:
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to read avatar"})
+		internalError(w, r, "failed to read avatar", err)
 		return
 	}
 	defer rc.Close()
@@ -134,8 +135,13 @@ func (a Account) getAvatar(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, rc)
 }
 
+// internalError answers a failure the caller cannot act on with a 500
+// saying only msg; its cause is logged, the one place it is recorded.
+func internalError(w http.ResponseWriter, r *http.Request, msg string, err error) {
+	slog.ErrorContext(r.Context(), "identity/httpapi", "path", r.URL.Path, "err", err)
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": msg})
+}
+
 func writeJSON(w http.ResponseWriter, code int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
+	httpkit.WriteJSON(w, code, v)
 }

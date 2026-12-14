@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { notifyAccountReset } from '@/shared/lib/accountReset'
 import { createPinia, setActivePinia } from 'pinia'
 import { MODEL_CATALOG_CACHE_VERSION as V, useModelCatalogStore } from './modelCatalogStore'
 import { readJsonCache, writeJsonCache } from '@/shared/lib/storage/jsonCache'
@@ -410,6 +411,28 @@ describe('useModelCatalogStore', () => {
       expect(store.reorderModel(-1, 0)).toBe(false)
       expect(store.reorderModel(0, 999)).toBe(false)
       expect(store.reorderModel(0, 0)).toBe(false)
+    })
+  })
+
+  describe('a change of account', () => {
+    it('ignores a list received after the account changed', async () => {
+      fetchModelsMock.mockResolvedValueOnce([sampleModel('old')])
+      const store = useModelCatalogStore()
+      const pending = store.loadFromApi()
+      notifyAccountReset()
+      await pending
+      expect(store.models).toEqual([])
+    })
+    it("drops the previous account's models", () => {
+      writeJsonCache('modelCatalog', [sampleModel('mine')], V)
+      const store = useModelCatalogStore()
+      expect(store.models.map((m) => m.id)).toEqual(['mine'])
+      store.loadFailed = true
+
+      notifyAccountReset()
+
+      expect(store.models).toEqual([])
+      expect(store.loadFailed).toBe(false)
     })
   })
 })

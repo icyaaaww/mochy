@@ -4,10 +4,11 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 
+	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/monitor/app"
@@ -60,11 +61,20 @@ func serveTree(w http.ResponseWriter, r *http.Request, fn func(domain.Reach) (an
 	}
 	body, err := fn(domain.Reach{Owner: p.Owner, Tree: tree, Root: true})
 	if err != nil {
-		writeError(w, statusOf(err), err.Error())
+		fail(w, r, err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(body) // the status is sent; a failed write has no one to tell
+	httpkit.WriteJSON(w, http.StatusOK, body)
+}
+
+// fail answers err with its status; a 500 keeps its cause in the server
+// log, the one place it is recorded.
+func fail(w http.ResponseWriter, r *http.Request, err error) {
+	code := statusOf(err)
+	if code == http.StatusInternalServerError {
+		slog.ErrorContext(r.Context(), "monitor/httpapi", "path", r.URL.Path, "err", err)
+	}
+	writeError(w, code, err.Error())
 }
 
 func statusOf(err error) int {
@@ -81,7 +91,5 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 	case http.StatusNotFound:
 		msg = "monitor not found"
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	httpkit.WriteJSON(w, code, map[string]string{"error": msg})
 }

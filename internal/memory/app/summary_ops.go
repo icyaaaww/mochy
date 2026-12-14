@@ -33,43 +33,54 @@ type summaryObservation struct {
 	healedPending bool
 }
 
-// loadSectionCardEntries reads and parses all valid cards belonging to section
-// (domain.GlobalSectionID or "<section-name>").
-func (s *Service) loadSectionCardEntries(ctx context.Context, o kernel.OwnerID, section string) ([]domain.CardEntry, error) {
-	listed, err := s.d.Cloud.List(ctx, o)
-	if err != nil {
-		return nil, err
-	}
-	return s.readCardEntries(ctx, o, listed, section)
+// sectionCards holds a single refresh's parsed cards, in path order, and
+// the versions Read actually returned. A later List during manual-edit
+// inspection may reuse the same versions, never an earlier listing's guess.
+type sectionCards struct {
+	entries []domain.CardEntry
+	tokens  []string
 }
 
-func (s *Service) readCardEntries(ctx context.Context, o kernel.OwnerID, listed map[string]domain.ListedFile, section string) ([]domain.CardEntry, error) {
+func (s *Service) readCardEntries(ctx context.Context, o kernel.OwnerID, listed map[string]domain.ListedFile, section string, prior sectionCards) (sectionCards, error) {
 	var paths []string
 	for p := range listed {
 		if domain.IsCardRelPath(p) && domain.SectionOfRelPath(p) == section {
 			paths = append(paths, p)
 		}
 	}
-	return s.readCardPaths(ctx, o, listed, paths)
+	return s.readCardPaths(ctx, o, listed, paths, prior)
 }
 
-func (s *Service) readCardPaths(ctx context.Context, o kernel.OwnerID, listed map[string]domain.ListedFile, paths []string) ([]domain.CardEntry, error) {
+func (s *Service) readCardPaths(ctx context.Context, o kernel.OwnerID, listed map[string]domain.ListedFile, paths []string, prior sectionCards) (sectionCards, error) {
 	slices.Sort(paths)
-	out := make([]domain.CardEntry, 0, len(paths))
+	out := sectionCards{entries: make([]domain.CardEntry, 0, len(paths)), tokens: make([]string, 0, len(paths))}
+	i := 0
 	for _, p := range paths {
-		raw, _, rerr := s.d.Cloud.Read(ctx, o, p)
+		file := listed[p]
+		for i < len(prior.entries) && prior.entries[i].RelPath < p {
+			i++
+		}
+		if i < len(prior.entries) && prior.entries[i].RelPath == p && file.Token != "" && prior.tokens[i] == file.Token {
+			entry := prior.entries[i]
+			entry.ModTime = file.ModTime
+			out.entries = append(out.entries, entry)
+			out.tokens = append(out.tokens, file.Token)
+			continue
+		}
+		raw, tok, rerr := s.d.Cloud.Read(ctx, o, p)
 		if errors.Is(rerr, fs.ErrNotExist) {
 			continue
 		}
 		if rerr != nil {
-			return nil, rerr
+			return sectionCards{}, rerr
 		}
 		card, perr := domain.ParseCard(raw)
 		if perr != nil {
 			s.d.Log.WarnContext(ctx, "memory: skip invalid card", "owner", o, "path", p, "err", perr)
 			continue
 		}
-		out = append(out, domain.CardEntry{RelPath: p, Card: card, ModTime: listed[p].ModTime})
+		out.entries = append(out.entries, domain.CardEntry{RelPath: p, Card: card, ModTime: file.ModTime})
+		out.tokens = append(out.tokens, tok)
 	}
 	return out, nil
 }
@@ -77,7 +88,7 @@ func (s *Service) readCardPaths(ctx context.Context, o kernel.OwnerID, listed ma
 // loadAllSectionCards reads every valid card across all sections in one
 // listing pass, returning cards grouped independently per section so
 // supersedes is computed strictly per section.
-func (s *Service) loadAllSectionCards(ctx context.Context, o kernel.OwnerID, listed map[string]domain.ListedFile) (map[string][]domain.CardEntry, error) {
+func (s *Service) loadAllSectionCards(ctx context.Context, o kernel.OwnerID, listed map[string]domain.ListedFile) (map[string]sectionCards, error) {
 	pathsBySec := map[string][]string{}
 	for p := range listed {
 		if !domain.IsCardRelPath(p) {
@@ -87,9 +98,9 @@ func (s *Service) loadAllSectionCards(ctx context.Context, o kernel.OwnerID, lis
 			pathsBySec[sec] = append(pathsBySec[sec], p)
 		}
 	}
-	out := make(map[string][]domain.CardEntry, len(pathsBySec))
+	out := make(map[string]sectionCards, len(pathsBySec))
 	for _, sec := range slices.Sorted(maps.Keys(pathsBySec)) {
-		entries, err := s.readCardPaths(ctx, o, listed, pathsBySec[sec])
+		entries, err := s.readCardPaths(ctx, o, listed, pathsBySec[sec], sectionCards{})
 		if err != nil {
 			return nil, err
 		}
@@ -111,7 +122,7 @@ func (s *Service) loadAllSectionCards(ctx context.Context, o kernel.OwnerID, lis
 //   - On-disk matches FileExpected (in-flight write): NEVER cleared here.
 //   - On-disk differs from both FileExpected and TargetToken (external
 //     overwrite): cleared and surfaced as a manual diff.
-func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID, section string, expectedEpoch int64) (summaryObservation, error) {
+func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID, section string, expectedEpoch int64, prior sectionCards) (summaryObservation, error) {
 	sumPath := domain.SummaryRelPathOfSection(section)
 	for range maxInspectRetries {
 		var baseTokBefore string
@@ -252,7 +263,7 @@ func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID,
 			// already equals the deterministic card-only render, self-heal the
 			// baseline so neither Maintain nor Refresh misreports a system write
 			// as an owner edit.
-			rendered, rerr := s.renderSectionSummary(ctx, o, scopeID, section, expectedEpoch)
+			rendered, rerr := s.renderSectionSummary(ctx, o, scopeID, section, expectedEpoch, prior)
 			if rerr == nil && domain.CanonicalText(curText) == domain.CanonicalText(rendered) {
 				if err := s.selfHealBaseline(ctx, o, scopeID, sumPath, lastTok, curTok, rendered, expectedEpoch); err != nil {
 					if errors.Is(err, ErrConflict) {
@@ -294,8 +305,12 @@ func (s *Service) loadStatsMap(ctx context.Context, o kernel.OwnerID, scopeID st
 	return statsMap, nil
 }
 
-func (s *Service) renderSectionSummary(ctx context.Context, o kernel.OwnerID, scopeID, section string, expectedEpoch int64) (string, error) {
-	entries, err := s.loadSectionCardEntries(ctx, o, section)
+func (s *Service) renderSectionSummary(ctx context.Context, o kernel.OwnerID, scopeID, section string, expectedEpoch int64, prior sectionCards) (string, error) {
+	listed, err := s.d.Cloud.List(ctx, o)
+	if err != nil {
+		return "", err
+	}
+	cards, err := s.readCardEntries(ctx, o, listed, section, prior)
 	if err != nil {
 		return "", err
 	}
@@ -303,8 +318,8 @@ func (s *Service) renderSectionSummary(ctx context.Context, o kernel.OwnerID, sc
 	if err != nil {
 		return "", err
 	}
-	joinedStats := normalizeStatsForCards(statsMap, entries, s.d.Cloud.LocalRoot() != "")
-	active := domain.SelectActiveCards(entries, joinedStats, s.d.Clock.Now(), defaultActiveCardCap)
+	joinedStats := normalizeStatsForCards(statsMap, cards.entries, s.d.Cloud.LocalRoot() != "")
+	active := domain.SelectActiveCards(cards.entries, joinedStats, s.d.Clock.Now(), defaultActiveCardCap)
 	return domain.RenderSummary(active, domain.SummaryMaxTokens, domain.SummaryMaxLines), nil
 }
 
@@ -358,7 +373,7 @@ func (s *Service) absorbManualEditsWithListed(ctx context.Context, o kernel.Owne
 	)
 	for _, sec := range slices.Sorted(maps.Keys(sections)) {
 		sumPath := domain.SummaryRelPathOfSection(sec)
-		obs, err := s.inspectSummary(ctx, o, scopeID, sec, expectedEpoch)
+		obs, err := s.inspectSummary(ctx, o, scopeID, sec, expectedEpoch, sectionCards{})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -509,7 +524,7 @@ func (s *Service) refreshSectionOnce(ctx context.Context, o kernel.OwnerID, scop
 	if err != nil {
 		return false, err
 	}
-	entries, err := s.readCardEntries(ctx, o, listed, section)
+	entries, err := s.readCardEntries(ctx, o, listed, section, sectionCards{})
 	if err != nil {
 		return false, err
 	}
@@ -527,9 +542,9 @@ func (s *Service) refreshSectionOnce(ctx context.Context, o kernel.OwnerID, scop
 	return s.refreshSectionWithCards(ctx, o, scopeID, section, entries, hasCards, statsMap, anchoredBase, expectedEpoch)
 }
 
-func (s *Service) refreshSectionWithCards(ctx context.Context, o kernel.OwnerID, scopeID, section string, cards []domain.CardEntry, hasCards bool, statsMap map[string]domain.CardStats, anchoredBase string, expectedEpoch int64) (bool, error) {
+func (s *Service) refreshSectionWithCards(ctx context.Context, o kernel.OwnerID, scopeID, section string, cards sectionCards, hasCards bool, statsMap map[string]domain.CardStats, anchoredBase string, expectedEpoch int64) (bool, error) {
 	sumPath := domain.SummaryRelPathOfSection(section)
-	obs, err := s.inspectSummary(ctx, o, scopeID, section, expectedEpoch)
+	obs, err := s.inspectSummary(ctx, o, scopeID, section, expectedEpoch, cards)
 	if err != nil {
 		return false, err
 	}
@@ -550,8 +565,8 @@ func (s *Service) refreshSectionWithCards(ctx context.Context, o kernel.OwnerID,
 		}
 		return false, nil
 	}
-	joinedStats := normalizeStatsForCards(statsMap, cards, s.d.Cloud.LocalRoot() != "")
-	active := domain.SelectActiveCards(cards, joinedStats, s.d.Clock.Now(), defaultActiveCardCap)
+	joinedStats := normalizeStatsForCards(statsMap, cards.entries, s.d.Cloud.LocalRoot() != "")
+	active := domain.SelectActiveCards(cards.entries, joinedStats, s.d.Clock.Now(), defaultActiveCardCap)
 	rendered := domain.RenderSummary(active, domain.SummaryMaxTokens, domain.SummaryMaxLines)
 	if obs.exists && domain.CanonicalText(obs.curText) == domain.CanonicalText(rendered) {
 		if obs.adopted || obs.baseTok != obs.curTok || domain.CanonicalText(obs.baseText) != domain.CanonicalText(rendered) {

@@ -14,6 +14,12 @@ const reportProgress = (onProgress: UploadOptions['onProgress']) =>
         onProgress(total ? Math.min(100, Math.floor((loaded / total) * 100)) : null)
     : undefined
 
+// The longest an upload may go without progress: each upload progress event
+// restarts it, so a large file on a slow link is never cut for its size. It is
+// longer than a read's because after the last byte the server still stores the
+// object before it answers.
+export const UPLOAD_IDLE_MS = 120_000
+
 interface PresignedUrlResponse {
   upload_url: string
   s3_key: string
@@ -63,7 +69,7 @@ export const uploadToPresignedUrl = async (
         onUploadProgress: reportProgress(options.onProgress),
       })
     },
-    { retryCount: 0, timeoutMs: 120000 },
+    { retryCount: 0, timeoutMs: UPLOAD_IDLE_MS },
     options.signal
   )
 }
@@ -86,7 +92,7 @@ export const uploadViaBackendProxy = async (
       })
       return response.data
     },
-    { retryCount: 0, timeoutMs: 120000 },
+    { retryCount: 0, timeoutMs: UPLOAD_IDLE_MS },
     options.signal
   )
 }

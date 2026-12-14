@@ -23,12 +23,12 @@ import { chatApiClient } from '@/shared/api/base'
 // --- Native API ↔ domain mapping ---
 
 interface ApiLocation {
-  kind: 'server' | 'browser' | 'machine' | 'client'
+  kind: 'server' | 'browser' | 'machine'
   machine_id?: string
 }
 
 const locationToMode = (kind?: ApiLocation['kind']): ProviderExecutionMode => {
-  if (kind === 'browser' || kind === 'client') return 'client'
+  if (kind === 'browser') return 'client'
   if (kind === 'machine') return 'machine'
   return 'server'
 }

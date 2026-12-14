@@ -24,7 +24,8 @@ import (
 // notice's idempotency key, the same for every retry and takeover of it.
 //
 // An ended monitor is closed: its process records are let go, then the
-// row is marked closed in the Tx that ends its item. A claim before
+// row is marked closed in the Tx that ends its item; a release that fails
+// fails the attempt, retried with backoff. A claim before
 // next_at (a wake, an early takeover) waits for it. A
 // deleted branch, or user conversation, ends the monitor without running
 // the check. Otherwise the check runs outside any Tx, and its verdict, the
@@ -39,7 +40,9 @@ func (s *Service) Fire(ctx context.Context, in workapp.AttemptInput) workdomain.
 	}
 	switch now := s.now(); {
 	case !m.Active():
-		s.close(ctx, m)
+		if err := s.close(ctx, m); err != nil {
+			return workapp.Fail(err, nil)
+		}
 		return s.markClosed(ctx, in.Lease, m.ID)
 	case now.Before(m.NextAt):
 		next := m.NextAt
@@ -259,27 +262,24 @@ func (s *Service) markClosed(ctx context.Context, lease kernel.LeaseRef, id doma
 }
 
 // close lets go of an ended monitor's process records: the tick it last
-// committed and its next_at tick, which a stop may have cut off while its
-// check ran. Both releases are idempotent; a failure is only logged, as
-// nothing reads the row after.
-func (s *Service) close(ctx context.Context, m domain.Monitor) {
+// committed and its next_at tick, which a stop, or the item going Dead,
+// may have cut off while its check ran. Both releases are idempotent; the
+// error is what kept either from being done.
+func (s *Service) close(ctx context.Context, m domain.Monitor) error {
 	if !m.HasCommand() {
-		return
+		return nil
 	}
 	keys := []execenv.StartKey{execenv.StartKey(domain.TickKey(m.ID, m.NextAt))}
 	if !m.LastTickAt.IsZero() && !m.LastTickAt.Equal(m.NextAt) {
 		keys = append(keys, execenv.StartKey(domain.TickKey(m.ID, m.LastTickAt)))
 	}
-	err := s.letGo(ctx, m, keys, func(w execenv.World) error {
+	return s.letGo(ctx, m, keys, func(w execenv.World) error {
 		var errs []error
 		for _, k := range keys {
 			errs = append(errs, s.release(ctx, w, k))
 		}
 		return errors.Join(errs...)
 	})
-	if err != nil {
-		s.d.Log.WarnContext(ctx, "monitor: release an ended monitor's processes", "monitor", m.ID, "err", err)
-	}
 }
 
 // letGo lets go of m's process records under keys: act runs on m's world

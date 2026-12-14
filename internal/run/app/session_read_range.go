@@ -84,7 +84,7 @@ func (s SessionReads) readSeqRange(ctx context.Context, o kernel.OwnerID, a Read
 
 		sessSummary := capSessionSummary(summary(*entry, work))
 		placeholderNext := int64(end + 1)
-		placeholderCur := sessionCursor{
+		placeholderCur, err := kernel.EncodePageCursor(sessionCursor{
 			Owner:   o,
 			Session: a.Session,
 			Range: &seqRangeCursor{
@@ -96,7 +96,10 @@ func (s SessionReads) readSeqRange(ctx context.Context, o kernel.OwnerID, a Read
 				IncludeContext: includeContext,
 				Seq:            max(end, 2),
 			},
-		}.encode()
+		})
+		if err != nil {
+			return err
+		}
 		envBytes := jsonByteLen(map[string]any{
 			"schemaVersion": 1,
 			"session":       sessSummary,
@@ -188,7 +191,7 @@ func (s SessionReads) readSeqRange(ctx context.Context, o kernel.OwnerID, a Read
 			nextFromSeq   *int64
 		)
 		if nextSeq > 0 {
-			tok := sessionCursor{
+			tok, err := kernel.EncodePageCursor(sessionCursor{
 				Owner:   o,
 				Session: a.Session,
 				Range: &seqRangeCursor{
@@ -200,7 +203,10 @@ func (s SessionReads) readSeqRange(ctx context.Context, o kernel.OwnerID, a Read
 					IncludeContext: includeContext,
 					Seq:            nextSeq,
 				},
-			}.encode()
+			})
+			if err != nil {
+				return err
+			}
 			nextCursorStr = &tok
 			// Only expose nextFromSeq when at least one seq in [start..end]
 			// advanced; if only baseline context fit, nextSeq == start so

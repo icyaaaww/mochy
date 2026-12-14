@@ -1,13 +1,13 @@
 import { computed, onScopeDispose, readonly, ref, shallowReactive, watch, type Ref } from 'vue'
 import type { Message } from '@/features/chat/types'
-import type { ResolvedAttachment } from '@/shared/types'
+import type { ResolvedAttachment } from '@/features/chat/wire'
 import type { SanitizeOptions } from '@/shared/lib/markdownSanitizer'
 import type { MessageImageItem } from '@/shared/models/imageCapabilities'
 import { imageSrc } from '@/features/chat/mappers/displayMetadata'
 import { injectSessionImageRefresh } from '@/features/chat/composables/imageRefreshContext'
 import { injectBranchAttachments } from '../image/branchAttachments'
 import {
-  splitMarkdownImages,
+  messageMarkdownImages,
   type MarkdownSegment,
   type MarkdownSegmentImage,
 } from './markdownImageSegments'
@@ -32,7 +32,7 @@ const fromResolved = (ref: string, entry: ResolvedAttachment): MessageImageItem 
  * the server, asked once in a batch for the rest and again at each refresh.
  */
 export function useMarkdownAttachments(options: { markdown: Ref<string>; message: Ref<Message> }) {
-  const split = computed(() => splitMarkdownImages(options.markdown.value))
+  const split = computed(() => messageMarkdownImages(options.message.value, options.markdown.value))
   const branch = injectBranchAttachments()
   const host = injectSessionImageRefresh()
   // What the server said for a reference: its entry, or null when it has none to show.

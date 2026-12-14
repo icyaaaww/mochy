@@ -1,6 +1,7 @@
 import { selectionModel, selectionPresetId } from '@/features/chat/composables/chatRunHelpers'
 import type { Message } from '@/features/chat/types'
-import type { NativeAgentSelection, TurnInput } from '@/shared/types'
+import type { NativeAgentSelection } from '@/shared/types'
+import type { TurnInput } from '@/features/chat/wire'
 
 export type CompactResult = { ok: boolean; error?: string }
 export type CompactRunner = (

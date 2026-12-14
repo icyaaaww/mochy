@@ -374,6 +374,8 @@ inbox 条目在执行流里的编码（`inbox_delivered`、`inbox_withdrawn`、�
   | `POST /questions/{q}/answer` | AnswerQuestion |
   | `POST /runs/{root}/presence` | Heartbeat（会话可见时约每 10 秒一次） |
 
+  撤回成功或重复撤回都返回 204，条目已被认领时返回 409，条目不存在或不属于本人时返回 404。队列和提问路由遇到内部错误时都返回 500，具体原因只写进服务端日志。
+
   用户身份 Principal 来自 host 挂上的 identity 中间件。这里没有发消息的入口。发消息只有一条路：run 的 `POST /branches/{b}/messages`。分支忙不忙由数据库在事务里判断。空闲分支收到消息时，在同一个事务里完成准入（D-inbox-16）。准入是决定“这次运行能不能开始”的那一步。
 
 - **inbox/tool**（给模型用的工具）：`ask_user_question` 实现了 `toolrt.Tool` 和 `toolrt.Intent`，`Traits.Idempotent=true`，只在这里注册。

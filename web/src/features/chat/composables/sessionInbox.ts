@@ -11,15 +11,15 @@ import { isSameAttachment } from '@/features/chat/utils/imageQuote'
 import type { ImageAttachment, Message, QueuedInput } from '@/features/chat/types'
 import { isApiClientError } from '@/shared/api/errors'
 import { recordedValue } from '@/shared/experience/recorder'
+import type { NativeAgentSelection } from '@/shared/types'
 import type {
   InboxDeliveryRequest,
   InboxEntry,
-  NativeAgentSelection,
   NativeMessageRow,
   QueuedMessageResponse,
   TurnInputContentPart,
   SessionMessage,
-} from '@/shared/types'
+} from '@/features/chat/wire'
 import type { ImageParams } from '@/shared/models/imageCapabilities'
 
 const MAX_PENDING = 32

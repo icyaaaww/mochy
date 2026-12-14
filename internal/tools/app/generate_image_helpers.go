@@ -180,7 +180,7 @@ func resolveFilesystemRefImage(ctx context.Context, d ImageDeps, sc toolrt.Scope
 			return "", "", fmt.Errorf("reference image %q cannot be read: cloud space is not available", ref)
 		}
 		var err error
-		raw, err = readSpaceImage(ctx, d.CloudSpace, sc.Owner, ref, parsed, maxBytes)
+		raw, err = readSpaceImage(ctx, d.CloudSpace, sc, ref, parsed, maxBytes)
 		if err != nil {
 			return "", "", fmt.Errorf("read reference image %q: %w", ref, err)
 		}
@@ -335,15 +335,12 @@ func replyText(reply *schema.Message) string {
 
 // readSpaceImage reads the space file ref names as the owner, refusing a
 // folder and a file over limit.
-func readSpaceImage(ctx context.Context, cloud CloudSpace, owner kernel.OwnerID, display string, ref resourceuri.Parsed, limit int64) ([]byte, error) {
-	if ref.Dir {
-		return nil, domain.SpaceDirError(display, ref.Path)
-	}
-	p, err := filesdomain.ParsePath(ref.Path)
+func readSpaceImage(ctx context.Context, cloud CloudSpace, sc toolrt.Scope, display string, ref resourceuri.Parsed, limit int64) ([]byte, error) {
+	p, err := spaceFilePath(sc, display, ref, toolrt.PathRead)
 	if err != nil {
 		return nil, err
 	}
-	v, rc, err := cloud.Read(ctx, owner, p, 0, filesapp.WholeFile)
+	v, rc, err := cloud.Read(ctx, sc.Owner, p, 0, filesapp.WholeFile)
 	if err != nil {
 		return nil, err
 	}

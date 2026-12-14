@@ -332,7 +332,7 @@ func TestAssembleKeyringMismatchStillStarts(t *testing.T) {
 		owner := kernel.OwnerID("o1")
 		for i, root := range []string{"root-a", "root-b"} {
 			plan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, root)
-			s, err := buildStack(ctx, db, mustKeys(t, root), plan, catalogWith(nil), Options{})
+			s, err := buildStack(ctx, db, mustKeys(t, root), plan, catalogWith(nil), Options{}, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -347,7 +347,7 @@ func TestAssembleKeyringMismatchStillStarts(t *testing.T) {
 		if _, err := New(catalog(nil), nil, &keyStore{}, Options{}).Assemble(ctx, plan, db, booting); err != nil {
 			t.Fatalf("Assemble with one channel it cannot open: %v", err)
 		}
-		s, err := buildStack(ctx, db, mustKeys(t, "root-b"), plan, catalogWith(nil), Options{})
+		s, err := buildStack(ctx, db, mustKeys(t, "root-b"), plan, catalogWith(nil), Options{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}

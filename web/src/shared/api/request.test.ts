@@ -1,6 +1,6 @@
 import axios, { type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiClientError } from '@/shared/api/errors'
+import { ApiClientError, normalizeApiError } from '@/shared/api/errors'
 import { fetchWithPolicy, requestWithPolicy, touchRequestProgress } from '@/shared/api/request'
 import {
   nativeTransport,
@@ -343,5 +343,133 @@ describe('api request policy', () => {
 
     await expect(pending).resolves.toBe(200)
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  // An adapter that never answers until aborted; the test drives its progress.
+  const hangingAdapter =
+    (configs: InternalAxiosRequestConfig[]): AxiosAdapter =>
+    (config) => {
+      configs.push(config)
+      return new Promise((_, reject) => {
+        ;(config.signal as AbortSignal | undefined)?.addEventListener(
+          'abort',
+          () => reject(new axios.CanceledError(undefined, undefined, config)),
+          { once: true }
+        )
+      })
+    }
+
+  it('upload progress resets the idle timeout of a body request without a caller callback', async () => {
+    vi.useFakeTimers()
+    const configs: InternalAxiosRequestConfig[] = []
+    setTransport({ fetch: nativeTransport.fetch, adapter: hangingAdapter(configs) })
+    const pending = requestWithPolicy(
+      (signal) => axios.put('http://test/upload', 'bytes', { adapter: transportAdapter, signal }),
+      { retryCount: 0, timeoutMs: 10000 }
+    )
+    const result = pending.then(
+      () => 'resolved',
+      (error: unknown) => error
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    const upload = configs[0]!.onUploadProgress
+    expect(upload).toBeTypeOf('function')
+    // 30s in all, each progress event within 5s: still running.
+    for (let i = 0; i < 6; i++) {
+      await vi.advanceTimersByTimeAsync(5000)
+      upload!({ loaded: (i + 1) * 100, bytes: 100, lengthComputable: false })
+    }
+    expect((configs[0]!.signal as AbortSignal).aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(9999)
+    expect((configs[0]!.signal as AbortSignal).aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await result).toMatchObject({ kind: 'timeout' })
+  })
+
+  it('upload progress still reaches the caller callback', async () => {
+    vi.useFakeTimers()
+    const configs: InternalAxiosRequestConfig[] = []
+    setTransport({ fetch: nativeTransport.fetch, adapter: hangingAdapter(configs) })
+    const callerProgress = vi.fn()
+    const controller = new AbortController()
+    const pending = requestWithPolicy(
+      (signal) =>
+        axios.post('http://test/upload', 'bytes', {
+          adapter: transportAdapter,
+          signal,
+          onUploadProgress: callerProgress,
+        }),
+      { retryCount: 0, timeoutMs: 10000 },
+      controller.signal
+    ).catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    configs[0]!.onUploadProgress!({ loaded: 1, bytes: 1, lengthComputable: false })
+    expect(callerProgress).toHaveBeenCalledOnce()
+    controller.abort()
+    await pending
+  })
+
+  it('a request without a body gets no upload listener', async () => {
+    vi.useFakeTimers()
+    const configs: InternalAxiosRequestConfig[] = []
+    setTransport({ fetch: nativeTransport.fetch, adapter: hangingAdapter(configs) })
+    const controller = new AbortController()
+    const pending = requestWithPolicy(
+      (signal) => axios.get('http://test/read', { adapter: transportAdapter, signal }),
+      { retryCount: 0, timeoutMs: 10000 },
+      controller.signal
+    ).catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(configs[0]!.onUploadProgress).toBeUndefined()
+    expect(configs[0]!.onDownloadProgress).toBeTypeOf('function')
+    controller.abort()
+    await pending
+  })
+
+  it('a caller abort of an axios request is an abort and is never retried', async () => {
+    vi.useFakeTimers()
+    const configs: InternalAxiosRequestConfig[] = []
+    setTransport({ fetch: nativeTransport.fetch, adapter: hangingAdapter(configs) })
+    const controller = new AbortController()
+    const onRetry = vi.fn()
+    const result = requestWithPolicy(
+      (signal) => axios.get('http://test/read', { adapter: transportAdapter, signal }),
+      { retryCount: 3, retryDelayMs: 1, onRetry },
+      controller.signal
+    ).then(
+      () => 'resolved',
+      (error: unknown) => error
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    controller.abort()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(await result).toMatchObject({ kind: 'abort', retryable: false })
+    expect(configs).toHaveLength(1)
+    expect(onRetry).not.toHaveBeenCalled()
+  })
+
+  it('an idle timeout of an axios request stays a retryable timeout', async () => {
+    vi.useFakeTimers()
+    const configs: InternalAxiosRequestConfig[] = []
+    setTransport({ fetch: nativeTransport.fetch, adapter: hangingAdapter(configs) })
+    const result = requestWithPolicy(
+      (signal) => axios.get('http://test/read', { adapter: transportAdapter, signal }),
+      { retryCount: 1, retryDelayMs: 1, timeoutMs: 1000 }
+    ).then(
+      () => 'resolved',
+      (error: unknown) => error
+    )
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(configs).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1001)
+    expect(await result).toMatchObject({ kind: 'timeout', retryable: true })
+    expect(configs).toHaveLength(2)
+  })
+
+  it('normalizes a cancelled axios request to a non-retryable abort', () => {
+    expect(normalizeApiError(new axios.CanceledError())).toMatchObject({
+      kind: 'abort',
+      retryable: false,
+    })
   })
 })

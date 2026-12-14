@@ -4,7 +4,8 @@ import { mapSessionMessages } from '../mappers/sessionMappers'
 import { conversationLabels } from '../utils/conversationLabels'
 import { conversationDisplayMessages } from '../utils/conversationDisplayMessages'
 import type { Message } from '../types'
-import type { WireEvent, NativeMessageRow } from '@/shared/types'
+import type { WireEvent } from '@/shared/types'
+import type { NativeMessageRow } from '@/features/chat/wire'
 import { nativeRow, nativeToolResultRow } from '../__tests__/nativeRowFixture'
 
 const base = new Date('2026-11-16T10:00:00').getTime()

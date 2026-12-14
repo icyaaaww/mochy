@@ -72,7 +72,11 @@ func (f *treeFixture) del(b kernel.BranchID) {
 }
 
 func (f *treeFixture) treeRows() map[kernel.NodeID]Row {
-	rows, err := TreeRows(NewTreeMap("t", f.rows), f.logs)
+	tree, err := NewTreeMap("t", f.rows).LiveTree()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	rows, err := tree.TreeRows(f.logs)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -132,7 +136,7 @@ func TestRetryGivesTheAnswersOptions(t *testing.T) {
 	}
 }
 
-// referenceRows computes liveTree.rows directly from the specification
+// referenceRows computes LiveTree.rows directly from the specification
 // (backwards scan up ForkAt chains and linear live-path scan) as an oracle.
 func referenceRows(t *testing.T, m TreeMap, live []kernel.BranchID, idx []IndexNode) []Row {
 	t.Helper()

@@ -21,8 +21,3 @@ export interface PreviewChunk {
   end: number
   total: number
 }
-
-export interface PreviewErrorBody {
-  error?: string
-  message?: string
-}

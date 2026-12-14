@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
@@ -160,16 +159,7 @@ func (u UploadTurn) keepOwned(ctx context.Context, owner kernel.OwnerID, events 
 // stamp sets the server-side fields of an event about to be stored.
 func stamp(e *domain.Event, received time.Time) {
 	if e.ID == "" {
-		e.ID = newUUID()
+		e.ID = kernel.NewUUID()
 	}
 	e.ReceivedAt = received
-}
-
-// newUUID is a random (version 4) UUID.
-func newUUID() string {
-	var b [16]byte
-	rand.Read(b[:]) // crypto/rand.Read never returns an error
-	b[6] = b[6]&0x0f | 0x40
-	b[8] = b[8]&0x3f | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }

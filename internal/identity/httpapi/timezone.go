@@ -30,7 +30,7 @@ func TimeZone(p *app.Profiles) http.Handler {
 		}
 		zone, err := p.TimeZone(r.Context(), pr.Owner)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to read the time zone"})
+			internalError(w, r, "failed to read the time zone", err)
 			return
 		}
 		writeJSON(w, http.StatusOK, timeZoneBody{TimeZone: zone})
@@ -52,7 +52,7 @@ func TimeZone(p *app.Profiles) http.Handler {
 		case errors.Is(err, app.ErrVersionConflict):
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "the profile changed meanwhile; try again"})
 		case err != nil:
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to store the time zone"})
+			internalError(w, r, "failed to store the time zone", err)
 		default:
 			writeJSON(w, http.StatusOK, body)
 		}

@@ -1,6 +1,7 @@
 package data_test
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -9,6 +10,8 @@ import (
 	"github.com/mochyai/mochy/internal/activity/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/query"
 )
 
 func (h *harness) seedTree(owner kernel.OwnerID, tree kernel.TreeID, branch kernel.BranchID, at time.Time, title, preview string, pinned bool) {
@@ -33,7 +36,11 @@ func (h *harness) seedTree(owner kernel.OwnerID, tree kernel.TreeID, branch kern
 // engines: pinned-first ordering, multi-branch aggregation (any pinned + max
 // last_activity_at), sub-second and exact timestamp ties broken by tree DESC,
 // full coverage with no gaps or duplicates across page sizes, exact boundary
-// next_cursor omission, owner isolation and unlisted tree exclusion.
+// next_cursor omission, owner isolation and unlisted tree exclusion. Stored
+// times keep only the fraction digits they need, so whole seconds and
+// fractions of different lengths must still order and resume by time; each
+// tree's domain.TreeKey falls strictly in list order and the next cursor is
+// the last tree's key.
 func TestPageKeysetPagination(t *testing.T) {
 	engines(t, func(t *testing.T, h *harness) {
 		ctx := t.Context()
@@ -66,6 +73,10 @@ func TestPageKeysetPagination(t *testing.T) {
 		h.seedTree("alice", "tu_tie_a", "bu_ta", tieAt, "Tie A", "m", false)
 		h.seedTree("alice", "tu_tie_z", "bu_tz", tieAt, "Tie Z", "m", false)
 		h.seedTree("alice", "tu_tie_m", "bu_tm", tieAt, "Tie M", "m", false)
+		h.seedTree("alice", "tu_s_exact", "bu_se", t0.Add(30*time.Second), "Whole second", "m", false)
+		h.seedTree("alice", "tu_s_ns", "bu_sn", t0.Add(30*time.Second+time.Nanosecond), "Second and 1ns", "m", false)
+		h.seedTree("alice", "tu_ms100", "bu_m100", t0.Add(20*time.Second+100*time.Millisecond), "100ms", "m", false)
+		h.seedTree("alice", "tu_ms150", "bu_m150", t0.Add(20*time.Second+150*time.Millisecond), "150ms", "m", false)
 
 		// Another owner's tree and an unlisted-only tree must never appear.
 		h.seedTree("bob", "tb_other", "bb_other", t0.Add(99*time.Second), "Bob", "m", true)
@@ -79,10 +90,15 @@ func TestPageKeysetPagination(t *testing.T) {
 			"tu_tie_z",
 			"tu_tie_m",
 			"tu_tie_a",
+			"tu_s_ns",
+			"tu_s_exact",
+			"tu_ms150",
+			"tu_ms100",
 		}
 
-		for _, pageSize := range []int{1, 2, 3, 7, 50} {
+		for _, pageSize := range []int{1, 2, 3, 7, 11, 50} {
 			var got []kernel.TreeID
+
 			var cursor *domain.TreeCursor
 			pages := 0
 			for {
@@ -99,6 +115,7 @@ func TestPageKeysetPagination(t *testing.T) {
 				}
 				for _, tr := range page.Trees {
 					got = append(got, tr.Tree)
+
 					if tr.Tree == "tp_multi" && len(tr.Items) != 2 {
 						t.Fatalf("tp_multi returned %d branches, want 2", len(tr.Items))
 					}
@@ -106,8 +123,14 @@ func TestPageKeysetPagination(t *testing.T) {
 				if page.NextCursor == nil {
 					break
 				}
+				if last := domain.TreeKey(page.Trees[len(page.Trees)-1]); *page.NextCursor != last {
+					t.Fatalf("limit=%d page %d: next cursor %+v, want the last tree's key %+v", pageSize, pages, *page.NextCursor, last)
+				}
 				// Verify cursor survives wire round-trip.
-				enc := app.EncodeCursor(page.NextCursor)
+				enc, err := app.EncodeCursor(page.NextCursor)
+				if err != nil {
+					t.Fatal(err)
+				}
 				parsed, err := app.ParseCursor(enc)
 				if err != nil {
 					t.Fatalf("ParseCursor(%q): %v", enc, err)
@@ -117,9 +140,51 @@ func TestPageKeysetPagination(t *testing.T) {
 			if !slices.Equal(got, wantOrder) {
 				t.Fatalf("limit=%d order = %v, want %v", pageSize, got, wantOrder)
 			}
-			// Exact boundary (pageSize == 7) must terminate on page 1 with nil NextCursor.
+			// Exact boundary (pageSize == every tree) must terminate on page 1 with nil NextCursor.
 			if pageSize == len(wantOrder) && pages != 1 {
 				t.Fatalf("limit=%d took %d pages, want 1", pageSize, pages)
+			}
+		}
+	})
+}
+
+// TestPageOrdersTiedTreesByIDBytes verifies that trees tied on pin and time
+// list and resume in the byte order of their ids, even where PG compares text in a collation that is not
+// byte order (the official image's en_US default); the column's collation
+// stands in for such a database here.
+func TestPageOrdersTiedTreesByIDBytes(t *testing.T) {
+	engines(t, func(t *testing.T, h *harness) {
+		ctx := t.Context()
+		if h.db.Engine() == store.EnginePG {
+			err := h.db.InTx(ctx, func(_ context.Context, tx store.Tx) error {
+				_, err := query.Of(tx).Exec(`ALTER TABLE activity_entries ALTER COLUMN tree TYPE text COLLATE "und-x-icu"`)
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, tree := range []kernel.TreeID{"t_B", "t_a", "t_b"} {
+			h.seedTree("alice", tree, kernel.BranchID("b"+tree), t0, "", "m", false)
+		}
+		want := []kernel.TreeID{"t_b", "t_a", "t_B"}
+		for _, pageSize := range []int{1, 2, 3} {
+			var got []kernel.TreeID
+			var cursor *domain.TreeCursor
+			for range want {
+				page, err := h.s.Page(ctx, "alice", cursor, pageSize)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, tr := range page.Trees {
+					got = append(got, tr.Tree)
+				}
+				if cursor = page.NextCursor; cursor == nil {
+					break
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("limit=%d order = %v, want %v", pageSize, got, want)
 			}
 		}
 	})

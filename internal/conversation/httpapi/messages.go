@@ -200,7 +200,7 @@ func (h *handler) branchMessages(w http.ResponseWriter, r *http.Request) {
 		More:             more,
 		ContextStart:     cs,
 		InstructionsHash: hist.InstructionsHash,
-		ContextNotices:   encodeContextNotices(hist.ContextNotices),
+		ContextNotices:   encodeContextNotices(windowNotices(hist.ContextNotices, hist.Rows, start, end)),
 	})
 }
 
@@ -249,6 +249,27 @@ func sliceRowWindow(rows []domain.Row, page messagesPage) (start, end int, more 
 		return end - page.limit, end, true
 	}
 	return 0, end, false
+}
+
+// windowNotices keeps the notices a client places inside rows[start:end]:
+// a notice goes after the last row numbered at or below its AfterNo, so the
+// first page also takes those before every row and the last page those after
+// its last row. Pages then carry disjoint notices.
+func windowNotices(ns []domain.SkillUpdateNotice, rows []domain.Row, start, end int) []domain.SkillUpdateNotice {
+	if start == end && len(rows) > 0 {
+		return nil
+	}
+	var out []domain.SkillUpdateNotice
+	for _, n := range ns {
+		if start > 0 && n.AfterNo < rows[start].No {
+			continue
+		}
+		if end < len(rows) && n.AfterNo >= rows[end].No {
+			continue
+		}
+		out = append(out, n)
+	}
+	return out
 }
 
 func encodeContextNotices(ns []domain.SkillUpdateNotice) []runevent.ContextNotice {

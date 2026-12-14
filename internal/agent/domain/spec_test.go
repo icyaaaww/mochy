@@ -98,3 +98,18 @@ func TestPresetUpdateAndRestore(t *testing.T) {
 		t.Fatal("Spec() leaks internal slice")
 	}
 }
+
+// A server-named preset ID is agent_ and 32 hex digits, passes the user ID
+// rule, and is fresh on every call.
+func TestNewPresetID(t *testing.T) {
+	id := NewPresetID()
+	if !strings.HasPrefix(string(id), "agent_") || len(id) != len("agent_")+32 {
+		t.Fatalf("NewPresetID = %q, want agent_ and 32 hex digits", id)
+	}
+	if err := ValidateUserPresetID(id); err != nil {
+		t.Fatalf("ValidateUserPresetID(%q) = %v", id, err)
+	}
+	if NewPresetID() == id {
+		t.Fatal("two NewPresetID calls gave the same id")
+	}
+}

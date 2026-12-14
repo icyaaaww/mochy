@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/mochyai/mochy/internal/execenv"
@@ -373,7 +374,8 @@ func writeEntry(tw *tar.Writer, name string, data []byte) {
 }
 
 // memSpace is an owner's cloud space in memory: Path → bytes. getErr fails
-// reads of a path, putErr every write.
+// reads of a path, bodyErr cuts them short after their content, putErr
+// fails every write.
 type memSpace struct {
 	mu                sync.Mutex
 	spaceID           string
@@ -383,8 +385,10 @@ type memSpace struct {
 	tokens            map[string]filesdomain.EntryToken
 	mtimes            map[string]time.Time
 	getErr            map[string]error
+	bodyErr           map[string]error
 	putErr            error
 	failAfterPut      bool
+	beforePut         func()
 	beforePutExpected func()
 	beforeRead        func()
 	gets              atomic.Int32
@@ -509,7 +513,11 @@ func (s *memSpace) Read(ctx context.Context, _ kernel.OwnerID, p filesdomain.Pat
 	if !ok {
 		return filesdomain.EntryView{}, nil, filesdomain.ErrNotFound
 	}
-	return s.view(p.String()), io.NopCloser(bytes.NewReader(bytes.Clone(b))), nil
+	var body io.Reader = bytes.NewReader(bytes.Clone(b))
+	if err := s.bodyErr[p.String()]; err != nil {
+		body = io.MultiReader(body, iotest.ErrReader(err))
+	}
+	return s.view(p.String()), io.NopCloser(body), nil
 }
 
 func (s *memSpace) Stat(_ context.Context, _ kernel.OwnerID, p filesdomain.Path) (filesdomain.EntryView, error) {
@@ -526,6 +534,12 @@ func (s *memSpace) Put(ctx context.Context, _ kernel.OwnerID, p filesdomain.Path
 		if err := check(ctx, nil); err != nil {
 			return filesdomain.EntryView{}, err
 		}
+	}
+	s.mu.Lock()
+	hook := s.beforePut
+	s.mu.Unlock()
+	if hook != nil {
+		hook()
 	}
 	s.puts.Add(1)
 	if s.putErr != nil {

@@ -63,11 +63,7 @@ func TestPresetOrder(t *testing.T) {
 		if err != nil || cur.Version() != 1 {
 			t.Fatalf("p1 = %+v %v", cur.Snapshot(), err)
 		}
-		next, _, err := cur.Update(domain.Spec{Name: "Zed2", Mode: domain.ModeChat})
-		if err != nil {
-			t.Fatal(err)
-		}
-		saved, err := s.Save(ctx, next.AtPosition(99), 1)
+		saved, err := s.Save(ctx, o, "p1", 1, domain.Spec{Name: "Zed2", Mode: domain.ModeChat})
 		if err != nil {
 			t.Fatal(err)
 		}

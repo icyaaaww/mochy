@@ -4,7 +4,7 @@ import type { ActivityFeedState } from '@/features/chat/composables/useConversat
 import { branchToActivity, branchToConversation } from '@/features/chat/mappers/sessionMappers'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import type { Conversation } from '@/features/chat/types'
-import type { BranchActivity, ConversationActivity } from '@/shared/types'
+import type { BranchActivity, ConversationActivity } from '@/features/chat/wire'
 
 const SEARCH_DEBOUNCE_MS = 200
 const SEARCH_LIMIT = 100

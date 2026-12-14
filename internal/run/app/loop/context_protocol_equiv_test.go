@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/cloudwego/eino/schema"
@@ -368,7 +369,7 @@ func TestLegacyMultiPartAndEmptyTextInjectionPreserved(t *testing.T) {
 	// header hash.
 	multi2 := multi
 	multi2.Extras = wire.Extras{Origin: "custom", Values: map[string]json.RawMessage{"k": json.RawMessage(`{"v":2}`)}}
-	tl2 := a.timeline()
+	tl2 := slices.Clone(a.timeline())
 	tl2[1].Entry = multi2
 	plan2, err := domain.CompileContext(domain.CompileInput{Entries: tl2, Snapshots: a.snapshots})
 	if err != nil {

@@ -1,7 +1,7 @@
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { getActivePinia } from 'pinia'
 import type { Message } from '../types'
-import type { ConversationActivity } from '@/shared/types'
+import type { ConversationActivity } from '@/features/chat/wire'
 import { markRunsRead } from '../api/activityApi'
 import { useChatStore } from '../stores/chatStore'
 

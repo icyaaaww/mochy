@@ -84,6 +84,14 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 	)
 
 	// Reads outside the jail are denied; reads inside succeed.
+	for _, name := range []string{domain.ToolGetDownloadURL, domain.ToolGetObjectInfo} {
+		if o := call(jail, nil, name, map[string]any{"s3_key": "notes/todo.txt"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+			t.Fatalf("%s outside root = %+v, want ErrPathDenied", name, o)
+		}
+		if o := call(jail, nil, name, map[string]any{"s3_key": ".agents/memories/global/summary.md"}); o.IsError {
+			t.Fatalf("%s inside root = %+v", name, o)
+		}
+	}
 	if o := call(jail, nil, app.ToolReadFile, map[string]any{"file_path": "space:/notes/todo.txt"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
 		t.Fatalf("jailed cloud Read outside root = %+v, want ErrPathDenied", o)
 	}
@@ -112,6 +120,15 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 	}
 	if o := call(jail, nil, string(domain.ToolCloudTree), map[string]any{"path": ".agents/memories"}); o.IsError {
 		t.Fatalf("jailed cloud_tree inside root failed: %v", o.Err)
+	}
+	// A space reference is checked as the path it names.
+	if o := call(jail, nil, string(domain.ToolCloudTree), map[string]any{"path": "space:/.agents/memories"}); o.IsError {
+		t.Fatalf("jailed cloud_tree of a space reference inside root failed: %v", o.Err)
+	} else {
+		wantText(t, o, false, "summary.md")
+	}
+	if o := call(jail, nil, string(domain.ToolCloudTree), map[string]any{"path": "space:/notes"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+		t.Fatalf("jailed cloud_tree of a space reference outside root = %+v, want ErrPathDenied", o)
 	}
 
 	// Write outside cloud and world roots is denied; Write inside succeeds.

@@ -4,7 +4,7 @@ import { defineComponent, ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import Demo from './AsyncToolsDemo.vue'
 import type { Message } from '@/features/chat/types'
-import type { StreamChatCallbacks } from '@/shared/api/chatApi'
+import type { StreamChatCallbacks } from '@/features/chat/api/chatApi'
 
 const sends = vi.hoisted(() => [] as StreamChatCallbacks[])
 vi.mock('@/features/chat/api/chatApi', () => ({

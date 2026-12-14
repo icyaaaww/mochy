@@ -250,7 +250,8 @@ func TestSubagentInBackgroundWakesTheParent(t *testing.T) {
 					continue
 				}
 				receipt = receipt || c.has("Task started in background with ID: ")
-				notice = notice || receipt && c.has("task_notification") && c.has("status: completed") && c.has("<result>")
+				notice = notice || receipt && c.has("task_notification") && c.has("status: completed") &&
+					(c.has("&lt;result&gt;\nturn a\n&lt;/result&gt;") || c.has("&lt;result&gt;\nturn b\n&lt;/result&gt;"))
 			}
 			if !notice {
 				return fmt.Errorf("receipt %t, no notice: %d calls", receipt, len(upRequests(t, up)))

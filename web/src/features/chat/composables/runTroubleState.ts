@@ -1,4 +1,4 @@
-import type { ProviderFallbackInfo, RunStop } from '@/shared/types'
+import type { ProviderFallbackInfo, RunStop } from '@/features/chat/wire'
 import type { Message, RunTrouble } from '@/features/chat/types'
 import { hasMessageBody } from '@/features/chat/messageIdentity'
 import { isInterrupted } from '@/features/chat/utils/runContinuation'

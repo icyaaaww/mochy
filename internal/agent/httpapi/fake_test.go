@@ -76,7 +76,23 @@ func (m *mem) Create(_ context.Context, p domain.Preset) (domain.Preset, error) 
 	return p, nil
 }
 
-func (m *mem) Save(_ context.Context, p domain.Preset, expected int64) (domain.Preset, error) {
+func (m *mem) Save(_ context.Context, _ kernel.OwnerID, id domain.PresetID, expected int64, s domain.Spec) (domain.Preset, error) {
+	cur, ok := m.presets[id]
+	switch {
+	case !ok:
+		return domain.Preset{}, domain.ErrPresetNotFound
+	case cur.Version() != expected:
+		return domain.Preset{}, domain.ErrConflict
+	}
+	next, _, err := cur.Replace(s)
+	if err != nil {
+		return domain.Preset{}, err
+	}
+	return m.put(next, expected)
+}
+
+// put writes p over the row at expected.
+func (m *mem) put(p domain.Preset, expected int64) (domain.Preset, error) {
 	cur, ok := m.presets[p.ID()]
 	switch {
 	case !ok:
@@ -108,7 +124,7 @@ func (m *mem) Patch(ctx context.Context, _ kernel.OwnerID, id domain.PresetID, e
 	if err != nil {
 		return domain.Preset{}, err
 	}
-	return m.Save(ctx, next, expected)
+	return m.put(next, expected)
 }
 
 func (m *mem) Delete(_ context.Context, _ kernel.OwnerID, id domain.PresetID, expected int64) error {
@@ -138,7 +154,7 @@ func (m *mem) Promote(_ context.Context, up domain.Preset, baseVersion int64, _ 
 	if d, ok := m.drafts[tree]; !ok || d.Version() != dv {
 		return domain.Preset{}, domain.ErrConflict
 	}
-	stored, err := m.Save(context.Background(), up, baseVersion)
+	stored, err := m.put(up, baseVersion)
 	if err != nil {
 		return domain.Preset{}, err
 	}

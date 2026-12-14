@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"errors"
 	"net/http"
 	"path/filepath"
 	"syscall"
@@ -84,9 +85,15 @@ func TestStopOnHolderAndOnPeerRedisBus(t *testing.T) {
 	}
 	up, preset := stopBothWays(t, a, b)
 	m.Close()
-	if err := m.Restart(); err != nil {
-		t.Fatal(err)
-	}
+	// An ephemeral listener can briefly take the port between Close and
+	// Restart. Both clients must still reconnect to the original address.
+	testkit.EventuallyNoError(t, "Redis to rebind its port", testkit.Patience, func() error {
+		err := m.Restart()
+		if err != nil && !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatal(err)
+		}
+		return err
+	})
 	stopOnce(t, up, preset, a, b, b)
 }
 

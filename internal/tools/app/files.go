@@ -8,7 +8,6 @@ import (
 	"path"
 
 	"github.com/mochyai/mochy/internal/execenv"
-	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -51,8 +50,6 @@ type worldFile struct {
 	fs    execenv.FS
 	t     execenv.Target
 	world string
-	run   kernel.RunID
-	op    *fileOp
 	// commit publishes this file's writes under the run's commit check.
 	commit func(ctx context.Context, publish func() error) error
 }
@@ -77,13 +74,11 @@ func openWorldFile(ctx context.Context, sc toolrt.Scope, path string, opKind too
 	}
 	world := worldKey(sc.World)
 	ev := toolrt.WriteCommit{Space: toolrt.PathSpaceWorld, WorldKey: world, Target: t.Path}
-	f := worldFile{fs: fsys, t: t, world: world, run: sc.Run,
+	f := worldFile{fs: fsys, t: t, world: world,
 		commit: func(ctx context.Context, publish func() error) error {
 			return sc.PathPolicy.CommitAround(ctx, ev, publish)
 		}}
-	op, unlock := lockFile(f.world, t.Path)
-	f.op = op
-	return f, unlock, nil
+	return f, lockFile(f.world, t.Path), nil
 }
 
 // state is a FileState of the file at version v.
@@ -94,45 +89,6 @@ func (f worldFile) state(v execenv.Version) *tool.FileState {
 // witness is the baseline the model can see for the file.
 func (f worldFile) witness(sc toolrt.Scope) (tool.FileState, error) {
 	return domain.Witness(sc.Files, f.world, f.t.Path)
-}
-
-// writeBaseOf is the version a Write or Edit must find for (world, p): the
-// witness's, or, when a sibling call of the same run already wrote the file
-// from that version under op's lock, the version that sibling wrote.
-func writeBaseOf(sc toolrt.Scope, world, p string, run kernel.RunID, op *fileOp) (tool.FileState, error) {
-	w, err := domain.Witness(sc.Files, world, p)
-	if err == nil && op.last.run == run && op.last.from == w.Version {
-		w.Version = op.last.to
-	}
-	return w, err
-}
-
-// recordWrite records a write from base under op's lock; a failed one clears
-// the record, since what the file holds is no longer known.
-func recordWrite(op *fileOp, run kernel.RunID, base tool.FileState, s *tool.FileState, err error) {
-	prev := op.last
-	op.last = fileWrite{}
-	if err != nil || s == nil || s.Invalid {
-		return
-	}
-	from := base.Version
-	if prev.run == run && prev.to == from {
-		from = prev.from // the chain still starts at the siblings' witness
-	}
-	op.last = fileWrite{run: run, from: from, to: s.Version}
-}
-
-// writeBase is the version a Write or Edit must find: the witness's, or,
-// when a sibling call of the same run already wrote the file from that
-// version under this lock, the version that sibling wrote.
-func (f worldFile) writeBase(sc toolrt.Scope) (tool.FileState, error) {
-	return writeBaseOf(sc, f.world, f.t.Path, f.run, f.op)
-}
-
-// wrote records a write from base under the lock; a failed one clears the
-// record, since what the file holds is no longer known.
-func (f worldFile) wrote(base tool.FileState, s *tool.FileState, err error) {
-	recordWrite(f.op, f.run, base, s, err)
 }
 
 // stat describes the file; exists is false for a missing one.

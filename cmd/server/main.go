@@ -107,19 +107,6 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		logger.Error("server: state dir", "err", err)
 		return 1
 	}
-	deploy, skills, err := loadDeploy(cfg.DeployConfig)
-	if err != nil {
-		logger.Error("server: deploy config", "err", err)
-		return 2
-	}
-	if cfg.SkillsDirs != "" {
-		skills = cfg.SkillsDirs
-	}
-	memory, err := loadMemory(cfg.DeployConfig)
-	if err != nil {
-		logger.Error("server: deploy config", "err", err)
-		return 2
-	}
 	idp := local.New()
 	if cfg.LaunchToken != "" {
 		if idp, err = local.WithToken(cfg.LaunchToken); err != nil {
@@ -133,8 +120,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		cat.Exec = map[domain.SandboxProviderID]func(domain.RawConfig) (execenv.Provisioner, error){
 			domain.SandboxDocker: dockerSandbox(cfg.Sandbox, logger)}
 	}
-	opt := wire.Options{Version: version, Deploy: deploy, SkillsDirs: skills, SiteURL: cfg.SiteURL, BaseURL: cfg.BaseURL, Web: webDefault,
-		Memory: memory, Machines: cfg.Machines, ModelCatalogURL: catalogsync.ResolveURL(cfg.ModelCatalogURL)}
+	opt := wire.Options{Version: version, Deploy: cfg.Deploy, SkillsDirs: cfg.SkillsDirs, SiteURL: cfg.SiteURL, BaseURL: cfg.BaseURL, Web: webDefault,
+		Memory: cfg.Memory, Machines: cfg.Machines, ModelCatalogURL: catalogsync.ResolveURL(cfg.ModelCatalogURL)}
 	if cfg.FrontendDir != "" {
 		opt.Frontend = os.DirFS(cfg.FrontendDir)
 	}
@@ -147,7 +134,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		logger.Info("server: serving", "addr", r.RT.Addr(), "version", version, "form", plan.Form,
 			"engine", plan.Engine, "hints", plan.Hints, "blob", plan.Blob, "blob_public_url", r.Caps.BlobPublicURL,
 			"identity", r.Caps.Identity, "sandbox", plan.Sandbox, "web_search", r.Caps.WebSearch,
-			"default_model", deploy.DefaultModel, "deploy_channels", len(deploy.Channels), "skills_dirs", skills,
+			"default_model", cfg.Deploy.DefaultModel, "deploy_channels", len(cfg.Deploy.Channels), "skills_dirs", cfg.SkillsDirs,
 			"frontend", cfg.FrontendDir, "log_file", logFile.Path, "pprof", cfg.PprofAddr)
 		a := announcement{Addr: r.RT.Addr()}
 		if cfg.OIDC == nil {

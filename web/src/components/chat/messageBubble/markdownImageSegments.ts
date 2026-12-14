@@ -145,3 +145,14 @@ export function splitMarkdownImages(markdown: string): MarkdownImageSplit {
 function textAfter(text: string, inside: boolean) {
   return inside ? text.replace(/^\s+/, '') : text.replace(/^(?:[ \t]*\n)+/, '')
 }
+
+// Share the latest split between the row, the card's spacing and share preview.
+// During streaming the bubble can still be revealing a prefix of the message.
+const byMessage = new WeakMap<object, { markdown: string; split: MarkdownImageSplit }>()
+export function messageMarkdownImages(message: object, markdown: string): MarkdownImageSplit {
+  const current = byMessage.get(message)
+  if (current && current.markdown === markdown) return current.split
+  const split = splitMarkdownImages(markdown)
+  byMessage.set(message, { markdown, split })
+  return split
+}

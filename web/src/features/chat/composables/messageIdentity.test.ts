@@ -5,7 +5,8 @@ import { conversationDisplayMessages } from '../utils/conversationDisplayMessage
 import { buildConversationTree } from '../utils/conversationTree'
 import { systemNoticeLabel } from '../utils/systemNotice'
 import type { Message } from '../types'
-import type { WireEvent, NativeMessagePart, NativeMessageRow } from '@/shared/types'
+import type { WireEvent } from '@/shared/types'
+import type { NativeMessagePart, NativeMessageRow } from '@/features/chat/wire'
 import { nativeRow, nativeToolResultRow } from '../__tests__/nativeRowFixture'
 
 const UID = 'msg_35fd2e59-0dbd-4099-ab71-87b95d68e16c'

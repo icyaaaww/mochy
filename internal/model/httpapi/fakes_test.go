@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"iter"
+	"slices"
 	"sync"
 
 	"github.com/mochyai/mochy/internal/egress"
@@ -99,6 +101,10 @@ func (m *memChannels) List(_ context.Context, scope domain.Scope) ([]*domain.Cha
 			out = append(out, domain.RestoreChannel(s))
 		}
 	}
+	// The stores list by name, then id.
+	slices.SortFunc(out, func(a, b *domain.Channel) int {
+		return cmp.Or(cmp.Compare(a.Name(), b.Name()), cmp.Compare(a.ID(), b.ID()))
+	})
 	return out, nil
 }
 
@@ -240,6 +246,8 @@ func (m *memCatalog) Models(_ context.Context, owner kernel.OwnerID) ([]app.Mode
 			})
 		}
 	}
+	// A listing has an order; by id keeps the rows and their positions stable.
+	slices.SortFunc(out, func(a, b app.ModelEntry) int { return cmp.Compare(a.ID, b.ID) })
 	return out, nil
 }
 

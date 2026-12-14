@@ -4,7 +4,7 @@ import { mount } from '@vue/test-utils'
 import { useRenderedActivity } from './useRenderedActivity'
 import { useConversationReadReceipt } from '@/features/chat/composables/useConversationReadReceipt'
 import { markRunsRead } from '@/features/chat/api/activityApi'
-import type { ConversationActivity } from '@/shared/types'
+import type { ConversationActivity } from '@/features/chat/wire'
 import type { Message } from '@/features/chat/types'
 vi.mock('@/features/chat/api/activityApi', () => ({
   markRunsRead: vi.fn().mockResolvedValue(undefined),

@@ -172,6 +172,10 @@ type RawConfig struct {
 	RootKey              kernel.Secret
 	WebFetchAllowPrivate bool
 	Timings              Timings
+	// MemoryDir, when set, keeps memory in local Markdown files there
+	// instead of cloud space. The directory has no owner in it, so only
+	// the local identity, the deployment's one user, may have it.
+	MemoryDir string
 }
 
 // DeploymentPlan is the form plus the provider chosen on every axis. Only
@@ -321,6 +325,9 @@ func Plan(bin Binary, cfg RawConfig) (DeploymentPlan, error) {
 	}
 	if !slices.Contains(rule.identities, id) {
 		return DeploymentPlan{}, fmt.Errorf("%w: %s with identity %q", ErrAxisProviderNotAllowed, cfg.Form, id)
+	}
+	if cfg.MemoryDir != "" && id != IdentityLocal {
+		return DeploymentPlan{}, fmt.Errorf("%w: local memory directory %q requires single-tenant local identity", ErrAxisProviderNotAllowed, cfg.MemoryDir)
 	}
 	if cfg.Sandbox != "" && !slices.Contains(rule.sandboxes, cfg.Sandbox) {
 		return DeploymentPlan{}, fmt.Errorf("%w: %s with sandbox %q", ErrAxisProviderNotAllowed, cfg.Form, cfg.Sandbox)

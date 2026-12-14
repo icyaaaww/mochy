@@ -264,7 +264,7 @@ func (s *Service) startLocal(ctx context.Context, req InvokeRequest, m *domain.M
 		if err != nil {
 			return err
 		}
-		if _, _, err := c.Dispatch(hv, now); err != nil {
+		if _, _, _, err := c.Dispatch(hv, now); err != nil {
 			return err
 		}
 		return tx.CreateCall(c)

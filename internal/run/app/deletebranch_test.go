@@ -11,6 +11,8 @@ import (
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/logicalclock"
+	modelsql "github.com/mochyai/mochy/internal/model/data/sql"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	runapp "github.com/mochyai/mochy/internal/run/app"
@@ -192,8 +194,8 @@ func TestDeleteCancelsOnlyOnSuccess(t *testing.T) {
 // deleted root and hangs on its delegate, which forks the root's third
 // entry), and their executions stay with the rows, as the old delete cut a branch back. Once the
 // sibling goes too, its delete's retention drops every branch of the
-// tree with its inbox items and executions in one Tx, as the old delete
-// did at once.
+// tree with its inbox items, executions and channel chains in one Tx, as
+// the old delete did at once; another branch's chain stays.
 func TestPurgeDeletedDropsWhatTheDeleteKept(t *testing.T) {
 	t.Parallel()
 	one(t, func(t *testing.T, d fx) {
@@ -201,6 +203,21 @@ func TestPurgeDeletedDropsWhatTheDeleteKept(t *testing.T) {
 		kept := sibling(t, d, w, "k")
 		turn := queueTurn(t, d, w.Branch, "later")
 		keptTurn := queueTurn(t, d, kept.Branch, "kept-later")
+		routes := modelsql.NewRoutes(d.DB)
+		const unrelated = kernel.BranchID("unrelated-branch")
+		for _, b := range []kernel.BranchID{w.Branch, child.Branch, kept.Branch, unrelated} {
+			if err := routes.SaveRoute(ctx, owner, b, modeldomain.RouteState{Model: "m", Run: "r"}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		chains := func(bs ...kernel.BranchID) int {
+			t.Helper()
+			n := 0
+			for _, b := range bs {
+				n += countRows(t, d, "SELECT COUNT(*) FROM model_routes WHERE branch_id = ?", string(b))
+			}
+			return n
+		}
 		if _, err := deleteBranch(d).Do(ctx, owner, w.Branch); err != nil {
 			t.Fatal(err)
 		}
@@ -230,6 +247,9 @@ func TestPurgeDeletedDropsWhatTheDeleteKept(t *testing.T) {
 				t.Errorf("execution %s of a branch still kept went", x)
 			}
 		}
+		if n := chains(w.Branch, child.Branch, kept.Branch, unrelated); n != 4 {
+			t.Errorf("chains of branches still kept: %d of 4", n)
+		}
 		if _, err := deleteBranch(d).Do(ctx, owner, kept.Branch); err != nil {
 			t.Fatal(err)
 		}
@@ -243,6 +263,12 @@ func TestPurgeDeletedDropsWhatTheDeleteKept(t *testing.T) {
 			if e := execution(t, d, x); e != nil {
 				t.Errorf("execution %s stayed: %s", x, e.State())
 			}
+		}
+		if n := chains(w.Branch, child.Branch, kept.Branch); n != 0 {
+			t.Errorf("chains of dropped branches: %d stayed", n)
+		}
+		if n := chains(unrelated); n != 1 {
+			t.Errorf("another branch's chain went")
 		}
 		for _, q := range []struct{ s, arg string }{
 			{"SELECT COUNT(*) FROM execution_runs WHERE tree = ?", string(w.Tree)},

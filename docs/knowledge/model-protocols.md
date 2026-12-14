@@ -346,9 +346,9 @@ Neon 的输入与输出共用 1,048,576 tokens，支持 low、medium、high、xh
   - 请求体是类型化结构转成 map 再编码：键有序、末尾带换行；数字经过 float64，`1.0` 变成 `1`，大整数丢精度。
 - 后果：错误事件和截断到不了我们的判断，分类也拿不到错误码。
 - 我们的处理：Gemini 行只用 genai 的类型（请求的 Content、Part、配置，回复的 grounding 网页和枚举，错误值 `APIError`），HTTP 和流自己做：
-  - 请求照旧经 map 编码。生产路径上消息映射和思考参数与旧客户端相同，其余差异逐项见 PR 描述，其中包括缺签名的首个调用另带的占位签名（见上文）；请求体里的数字（包括工具声明和输出的 schema）保留原写法和精度；经 WithTools 绑定时不再隐含 toolConfig AUTO（生产没有调用方）。行自己只设 Content-Type、key 和 `User-Agent: Mochy` 三个头，不再发 genai 的 UA 和 `x-goog-api-client`；base 为空时显式用官方地址，不读环境变量。
+  - 请求照旧经 map 编码。生产路径上消息映射和思考参数与旧客户端相同，其余差异逐项见 PR 描述，其中包括缺签名的首个调用另带的占位签名（见上文）；请求体里的数字（包括工具声明和输出的 schema）保留原写法和精度；经 WithTools 绑定时不再隐含 toolConfig AUTO（生产没有调用方）。行自己只设 Content-Type 和 key 两个头，不再发 genai 的 UA 和 `x-goog-api-client`；`User-Agent: Mochy` 和其他各行一样由 model 的渠道公共头（`channelHeader`）统一设上；base 为空时显式用官方地址，不读环境变量。
   - 流用共用的分帧器（单个事件上限 64 MiB，计整个事件；2026-11-29 唯一一次流式出图里图的 base64 和它的签名在同一个事件里，事件是原图的约 4.2 倍，比例不变的话装得下约 15 MiB 的单张图，没测过这么大的图；只走 generateContent 的出图模型不受此限；流首的一个 UTF-8 BOM 去掉，否则第一帧会被当成未知字段跳过），读到流尾；见过有效的终因才算完整，之前流断判中断，不发 finishReason 的中转因此每次都失败。200 但不是 `text/event-stream` 的回复报错，缺 MIME 也报错：一个不规范却能用的中转会因此失败。这两条都是新的拒绝。
-  - 每块先单独交出用量，再判错误（带原始 data），再判被拦截的 prompt，最后读第一个候选。HTTP 错误按 genai 的规则构造 `APIError`，各入口都不加前缀；分类读的是 egress 观测到的正文前 64 KiB，不是错误文本，200 里的错误才按错误文本分类。
+  - 每块先单独交出用量，再判错误（带原始 data），再判被拦截的 prompt（明确的 blockReason 归为内容过滤），最后读第一个候选。HTTP 错误按 genai 的规则构造 `APIError`，各入口都不加前缀；分类读的是 egress 观测到的正文前 64 KiB，不是错误文本，200 里的错误才按错误文本分类。
 - 适用：genai v1.70.0。
 
 ### 用量：工具输入算进输入，思考只算一次

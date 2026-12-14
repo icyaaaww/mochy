@@ -9,6 +9,7 @@ import (
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	modelsql "github.com/mochyai/mochy/internal/model/data/sql"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
@@ -63,6 +64,32 @@ func TestContinueSelection(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A continue's route and run share one transaction. Rollback must leave
+// neither an orphan switch nor a spent channel for a competing continue.
+func TestContinueCommitsTheSwitchWithTheRun(t *testing.T) {
+	t.Parallel()
+	rigs(t, func(t *testing.T, r *rig) {
+		w := r.failedTurn(t, "switch")
+		routes := modelsql.NewRoutes(r.DB)
+		fail := errors.New("admission rolled back")
+		r.Stores.Tx = &failAfterBody{Transactor: r.DB, left: 1, err: fail}
+		in := runapp.ContinueInput{Branch: w.Branch, Key: "aborted", SwitchChannel: true, Channel: "a"}
+		if _, err := r.admission().ContinueWith(t.Context(), p1, in); !errors.Is(err, fail) {
+			t.Fatalf("admit: %v", err)
+		}
+		if row, _, err := routes.Route(t.Context(), owner, w.Branch); err != nil || row != nil {
+			t.Fatalf("route after rollback = %+v, %v", row, err)
+		}
+		in.Key, in.Channel = "winner", "b"
+		if _, err := r.admission().ContinueWith(t.Context(), p1, in); err != nil {
+			t.Fatal(err)
+		}
+		if row, _, err := routes.Route(t.Context(), owner, w.Branch); err != nil || row == nil || row.Admit != "winner" || !row.Switch || row.Target != "b" {
+			t.Fatalf("route after admission = %+v, %v", row, err)
+		}
+	})
 }
 
 func TestRunViewStartedAtAndConfig(t *testing.T) {

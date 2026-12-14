@@ -15,15 +15,9 @@ import { chatApiClient } from '@/shared/api/base'
 import { isApiClientError } from '@/shared/api/errors'
 import { requestWithPolicy } from '@/shared/api/request'
 
-export function apiErrorCode(err: unknown): string | undefined {
-  if (!isApiClientError(err) || !err.cause || typeof err.cause !== 'object') return undefined
-  const code = (err.cause as { error?: unknown }).error
-  return typeof code === 'string' ? code : undefined
-}
-
 export function agentConflictMessage(err: unknown): string | undefined {
   if (!isApiClientError(err) || err.status !== 409) return undefined
-  const code = apiErrorCode(err)
+  const code = err.code
   if (code === 'conflict') return 'Agent 已被其他操作修改，请刷新后重试'
   if (code === 'name_taken') return '已有同名 Agent'
   return err.message || '保存冲突，请刷新后重试'

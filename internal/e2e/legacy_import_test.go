@@ -36,7 +36,7 @@ func TestLegacyImportContinuesAndForks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedLegacyPG(t, old, string(schema), oldRows)
+	seedPG(t, old, string(schema), oldRows)
 
 	dsn, state := pgEngine.dsn(t), filepath.Join(t.TempDir(), "state")
 	cmd := exec.Command(bins.server, "import-v0", "--new-root-key", "--", "--dsn", dsn, "--state-dir", state)

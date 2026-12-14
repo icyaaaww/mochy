@@ -7,12 +7,14 @@ import (
 	"time"
 
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
+	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/inject"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/domain"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/toolrt"
+	"github.com/mochyai/mochy/internal/toolrt/pathpolicytest"
 )
 
 // fakeEpochContributor is a test implementation of inject.EpochContributor.
@@ -218,4 +220,24 @@ func TestEpochContributorPreRecallAndPathPolicyGates(t *testing.T) {
 	if err := fgPol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/global/cards/pref.md"); err != nil {
 		t.Fatalf("foreground policy denied card write: %v", err)
 	}
+}
+
+func TestPathPolicyResolverContract(t *testing.T) {
+	req := toolrt.PathPolicyReq{
+		Owner: "o1", Tree: "t1", Branch: "b1", Run: "r1",
+		SourceKind: string(agentdomain.RefBuiltin), SourceID: rundomain.MaintenancePresetID, Hidden: true,
+	}
+	t.Run("cloud", func(t *testing.T) {
+		svc := New(domain.DefaultConfig(), Deps{Cloud: fakeCloud{}})
+		pathpolicytest.Run(t, svc, req, toolrt.PathRule{Space: toolrt.PathSpaceCloud, Prefix: ".agents/memories"}, nil)
+	})
+	t.Run("local", func(t *testing.T) {
+		dir := t.TempDir()
+		world, err := execenv.NewRootWorld(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc := New(domain.DefaultConfig(), Deps{Cloud: fakeCloud{local: dir}, LocalWorld: world})
+		pathpolicytest.Run(t, svc, req, toolrt.PathRule{Space: toolrt.PathSpaceWorld, Prefix: dir}, world)
+	})
 }

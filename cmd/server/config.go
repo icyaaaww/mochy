@@ -22,6 +22,7 @@ import (
 	identitydomain "github.com/mochyai/mochy/internal/identity/domain"
 	"github.com/mochyai/mochy/internal/identity/oidc"
 	"github.com/mochyai/mochy/internal/kernel"
+	memorydomain "github.com/mochyai/mochy/internal/memory/domain"
 )
 
 // ErrFormNotAvailable: this binary serves --form=single and --form=cloud.
@@ -53,9 +54,15 @@ type config struct {
 	// DeployConfig is the deployment config file; empty is the built-in
 	// catalog with no deployment channel.
 	DeployConfig string
-	// SkillsDirs replaces the file's skills.dirs when set (the old
-	// SKILLS_DIRS, comma separated).
+	// Deploy is the deployment that file describes, read with the rest of
+	// the config so the file is read once.
+	Deploy *wire.DeployConfig
+	// SkillsDirs is the global skill directories, comma separated:
+	// --skills-dirs (the old SKILLS_DIRS) when set, else the file's
+	// skills.dirs, else DefaultSkillsDir.
 	SkillsDirs string
+	// Memory is the file's memories block over the defaults.
+	Memory memorydomain.Config
 	// LaunchToken is MOCHY_LAUNCH_TOKEN: the local identity token every
 	// process of one deployment shares; empty generates one per process.
 	// It is read from the environment only, so it stays out of argv.
@@ -334,6 +341,14 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 			}
 		}
 	}
+	skills := ""
+	if c.Deploy, skills, err = deployOf(file, c.DeployConfig, getenv); err != nil {
+		return config{}, err
+	}
+	if c.SkillsDirs == "" {
+		c.SkillsDirs = skills
+	}
+	c.Memory = memoryOf(file)
 	c.Search.APIKey = searchAPIKey(getenv, file)
 	c.Fetch.APIKey = fetchAPIKey(getenv, file)
 	if blobURL != "" && !strings.HasPrefix(blobURL, "s3://") {

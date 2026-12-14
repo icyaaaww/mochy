@@ -2,7 +2,6 @@ package protocol_test
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -313,8 +312,9 @@ func TestGeminiImageModelSkipsTools(t *testing.T) {
 }
 
 // The google rows of old TestEndpointAddressPerProtocol, the key in
-// Gemini's header only, and the row's own User-Agent, once and without
-// genai's client header, on both entries through egress.
+// Gemini's header only, without genai's client header, on both entries
+// through egress. The User-Agent is not the row's: model's shared channel
+// header sets it for every row.
 func TestGeminiEndpointAddress(t *testing.T) {
 	for _, tt := range []struct {
 		base, endpoint string
@@ -343,7 +343,7 @@ func TestGeminiEndpointAddress(t *testing.T) {
 			t.Fatalf("reached %s, want %s", req.Path, tt.want)
 		}
 		if req.Header.Get("X-Goog-Api-Key") != realKey || req.Header.Get("Authorization") != "" ||
-			!slices.Equal(req.Header.Values("User-Agent"), []string{"Mochy"}) || req.Header.Get("X-Goog-Api-Client") != "" {
+			req.Header.Get("X-Goog-Api-Client") != "" {
 			t.Fatalf("headers %v", req.Header)
 		}
 	}

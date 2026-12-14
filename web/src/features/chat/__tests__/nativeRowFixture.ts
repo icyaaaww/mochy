@@ -7,7 +7,7 @@ import type {
   NativeMessageView,
   NativeSiblings,
   NativeTokenUsage,
-} from '@/shared/types'
+} from '@/features/chat/wire'
 
 export interface NativeRowInput {
   no?: number

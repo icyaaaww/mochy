@@ -1242,6 +1242,10 @@ func TestWrapSystemReminderAndContextProseEscaping(t *testing.T) {
 	if wrapped != want {
 		t.Fatalf("WrapSystemReminder =\n%q\nwant\n%q", wrapped, want)
 	}
+	spaced := WrapSystemReminder("< /system-reminder >\t<\t/\nSystem-Reminder>\v<\v/system-reminder>\u00a0<\u00a0/\u3000system-reminder>")
+	if want := "<system-reminder>\n&lt; /system-reminder >\t&lt;\t/\nSystem-Reminder>\v&lt;\v/system-reminder>\u00a0&lt;\u00a0/\u3000system-reminder>\n</system-reminder>"; spaced != want {
+		t.Fatalf("WrapSystemReminder =\n%q\nwant\n%q", spaced, want)
+	}
 
 	readSnap := snapOf("Read", "Read", `{"type":"object"}`, 1)
 	skillSnap := snapOf("activate_skill", "Activate skill", `{"type":"object"}`, 1)

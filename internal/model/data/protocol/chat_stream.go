@@ -14,6 +14,7 @@ import (
 	"github.com/openai/openai-go/v3/packages/respjson"
 
 	"github.com/mochyai/mochy/internal/model/app"
+	"github.com/mochyai/mochy/internal/model/domain"
 )
 
 // chatPiece is what the row reads from one stream chunk or a whole reply:
@@ -123,7 +124,7 @@ func (s *chatStream) apply(data []byte, p chatPiece) error {
 	s.split.observe(r.msg, p.finish)
 	if p.finish != "" {
 		s.finish = p.finish
-		if isFilteredFinish(p.finish) && !s.filtered {
+		if domain.ClassifyFinish(p.finish) == domain.FinishStoppedEarly && !s.filtered {
 			s.filtered = true
 			s.filteredReason = p.finish
 		}
@@ -148,7 +149,7 @@ func (s *chatStream) settle() {
 		out.ResponseMeta = &schema.ResponseMeta{FinishReason: finish}
 	}
 	extra := replyExtra(s.id, s.details, s.lost)
-	if !s.filtered && isLengthFinish(finish) {
+	if !s.filtered && domain.ClassifyFinish(finish).CutAtLength() {
 		if sp := s.split.buildSplit(s.id, false, finish); sp != nil {
 			extra[app.StreamSplitKey] = sp
 		}
@@ -259,14 +260,14 @@ type chatRead struct {
 func readChatPiece(d chatDialect, what string, data []byte, p chatPiece) (r chatRead, err error) {
 	if p.usage != nil {
 		if r.usage, err = chatUsage(p.usage); err != nil {
-			return r, fmt.Errorf("%w: %s", err, data[:min(len(data), 512)])
+			return r, fmt.Errorf("%w: %s", err, replyExcerpt(data))
 		}
 	}
 	if err := chatError(d.row, data, p.finish); err != nil {
 		return r, err
 	}
 	if r.msg, err = chatContent(p); err != nil {
-		return r, fmt.Errorf("protocol: %s %s: %w: %s", d.row, what, err, data[:min(len(data), 512)])
+		return r, fmt.Errorf("protocol: %s %s: %w: %s", d.row, what, err, replyExcerpt(data))
 	}
 	if d.openRouter {
 		var nul bool
@@ -406,7 +407,7 @@ func (m *chatModel) chatMessage(body []byte, reply *openai.ChatCompletion, repla
 		return nil, fail(err)
 	}
 	if !first {
-		return nil, fail(fmt.Errorf("protocol: %s reply has no first choice: %s", m.dialect.row, body[:min(len(body), 512)]))
+		return nil, fail(fmt.Errorf("protocol: %s reply has no first choice: %s", m.dialect.row, replyExcerpt(body)))
 	}
 	out, usage := r.msg, r.usage
 	if usage == nil {
@@ -417,7 +418,7 @@ func (m *chatModel) chatMessage(body []byte, reply *openai.ChatCompletion, repla
 	if m.cfg.Search != nil {
 		extra[chatSearchKey] = p.annotations
 	}
-	if isLengthFinish(p.finish) && !isFilteredFinish(p.finish) {
+	if domain.ClassifyFinish(p.finish).CutAtLength() {
 		if sp := chatSplitFromMessage(out, p.id, p.finish); sp != nil {
 			extra[app.StreamSplitKey] = sp
 		}

@@ -108,7 +108,7 @@ func (d *deps) start(w http.ResponseWriter, r *http.Request, p kernel.Principal,
 	run, err := d.runs.Get(r.Context(), out.Run)
 	if err != nil {
 		d.log.ErrorContext(r.Context(), "compat/chat: read admitted run", "run", out.Run, "err", err)
-		stream.WriteOnly(w, runevent.NewRunError(stream.CodeInternal, "internal error"))
+		stream.WriteOnly(w, r, runevent.NewRunError(stream.CodeInternal, "internal error"))
 		return
 	}
 	s := d.started(r.Context(), d.catalog(r.Context(), p.Owner), run, rq.runID)
@@ -131,7 +131,7 @@ func (d *deps) refuse(w http.ResponseWriter, r *http.Request, err error) {
 			kit.JSON(w, http.StatusBadRequest, map[string]string{"code": ie.Code, "error": ie.Msg})
 			return
 		}
-		stream.WriteOnly(w, d.runError(r.Context(), err))
+		stream.WriteOnly(w, r, d.runError(r.Context(), err))
 	}
 }
 

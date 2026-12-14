@@ -25,8 +25,8 @@ func TestDeployChannelsRejectsBadConfig(t *testing.T) {
 			if err := os.WriteFile(path, []byte("eino:\n  channels:\n"+channels), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := loadDeploy(path); err == nil || !strings.Contains(err.Error(), "eino.channels") {
-				t.Fatalf("loadDeploy = %v, want an eino.channels error", err)
+			if _, _, err := deployOfFile(path); err == nil || !strings.Contains(err.Error(), "eino.channels") {
+				t.Fatalf("deployOfFile = %v, want an eino.channels error", err)
 			}
 			var stdout, stderr bytes.Buffer
 			args := []string{"--state-dir", dir, "--dsn", "sqlite:" + dir, "-conf", path}

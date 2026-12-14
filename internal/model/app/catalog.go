@@ -138,6 +138,30 @@ func (s *Catalog) List(ctx context.Context, owner kernel.OwnerID) ([]ModelEntry,
 	return es, err
 }
 
+// RunModelKey resolves a persisted run's model for display. Current runs
+// store an ID. Only older runs naming a key or display name need the list
+// and its ordering to break ties.
+func (s *Catalog) RunModelKey(ctx context.Context, owner kernel.OwnerID, ref string) (string, error) {
+	if err := s.opts.ensure(ctx, owner); err != nil {
+		return "", err
+	}
+	m, err := s.models.GetVisible(ctx, owner, domain.ModelID(ref))
+	if err == nil {
+		return m.ClientKey(), nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return "", err
+	}
+	entries, err := s.listing.Models(ctx, owner)
+	if err != nil {
+		return "", err
+	}
+	if found := FindModel(entries, ref); found != nil {
+		return found.Key, nil
+	}
+	return ref, nil
+}
+
 // Keys are the client keys of catalog models by id, across owners, for
 // the admin's site-wide usage summary, which the old system keyed by model
 // name; an unknown id is left out.

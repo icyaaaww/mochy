@@ -4,11 +4,13 @@ package app_test
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/testkit"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/app"
 )
@@ -69,4 +71,39 @@ func TestGrepEndDoesNotWaitForRelease(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("the ended search was never released")
 	}
+}
+
+// releasePanicWorld's Release releases and then panics, as a world whose
+// code is broken may.
+type releasePanicWorld struct{ execenv.World }
+
+func (w releasePanicWorld) Process() execenv.Process { return releasePanicProcess{w.World.Process()} }
+
+type releasePanicProcess struct{ execenv.Process }
+
+func (p releasePanicProcess) Release(ctx context.Context, key execenv.StartKey) error {
+	if err := p.Process.Release(ctx, key); err != nil {
+		return err
+	}
+	panic("boom in release")
+}
+
+// A panic in the world's Release, which runs on its own goroutine after
+// the call ended, is logged as a failed release; it does not end the
+// process or change the call's result.
+func TestGrepReleasePanicIsLogged(t *testing.T) {
+	logs := testkit.CaptureLogs(t)
+	s := grepSession(t)
+	inv := s.e.inv(app.ToolGrep, jsonArgs(args("pattern", "Hello", "glob", "*.go")))
+	inv.World = releasePanicWorld{s.world}
+	o, err := s.e.cat.Execute(testCtx(t), inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantExact(t, o, false, "Found 1 file\na.go")
+	testkit.Eventually(t, "the release panic to be logged", testkit.Patience, func() bool {
+		got := logs.String()
+		return strings.Contains(got, "tools: goroutine panic") && strings.Contains(got, "boom in release") &&
+			strings.Contains(got, "tools: release a process")
+	})
 }

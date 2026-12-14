@@ -40,13 +40,17 @@ export function useConversationActivity() {
     waiters = []
     for (const resolve of pending) resolve()
   }
-  const apply = (update: ActivityUpdate) => {
+  const apply = (update: ActivityUpdate, base: Map<string, number>) => {
     if (disposed) return
     if (update.snapshot) {
-      store.applyActivityPage(update.activities, {
-        nextCursor: update.nextCursor,
-        isHead: true,
-      })
+      store.applyActivityPage(
+        update.activities,
+        {
+          nextCursor: update.nextCursor,
+          isHead: true,
+        },
+        base
+      )
     } else {
       store.applyActivities(update.activities)
     }
@@ -75,6 +79,8 @@ export function useConversationActivity() {
     if (state.value === 'live') state.value = 'syncing'
     let failed = false
     armSilence(current, ACTIVITY_SILENCE_MS)
+    // A tree loaded while the snapshot was in flight may be newer than it.
+    const base = store.treeVersions()
     try {
       await streamActivity(
         current.signal,
@@ -82,7 +88,7 @@ export function useConversationActivity() {
           if (controller !== current || current.signal.aborted) return
           lastByteAt = Date.now()
           armSilence(current, ACTIVITY_SILENCE_MS)
-          apply(update)
+          apply(update, base)
           if (update.snapshot) {
             delay = 1000
             snapshots.value++

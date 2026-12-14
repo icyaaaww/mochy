@@ -65,7 +65,7 @@ func (f worldFile) remove(ctx context.Context, sc toolrt.Scope, exists bool) (st
 	if !exists {
 		return "", nil, f.notExist(ctx)
 	}
-	w, err := f.writeBase(sc)
+	w, err := f.witness(sc)
 	if err != nil {
 		return "", nil, err
 	}
@@ -74,7 +74,6 @@ func (f worldFile) remove(ctx context.Context, sc toolrt.Scope, exists bool) (st
 	case err == nil:
 		s := f.state("")
 		s.Invalid = true
-		f.wrote(w, s, nil)
 		return "File deleted successfully: " + f.t.DisplayPath, s, nil
 	case conflict(err):
 		return "", nil, errModified
@@ -84,7 +83,6 @@ func (f worldFile) remove(ctx context.Context, sc toolrt.Scope, exists bool) (st
 	s := f.state("")
 	s.Invalid = true
 	ncErr := &domain.NotConfirmedError{Delete: true, Path: f.t.DisplayPath, Err: err}
-	f.wrote(w, s, ncErr)
 	return "", s, ncErr
 }
 
@@ -101,7 +99,7 @@ func deleteCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, display
 	if !exists {
 		return "", nil, f.notExist()
 	}
-	w, err := f.writeBase(sc)
+	w, err := f.witness(sc)
 	if err != nil {
 		return "", nil, err
 	}
@@ -114,7 +112,6 @@ func deleteCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, display
 	case err == nil:
 		s := f.state("")
 		s.Invalid = true
-		f.wrote(w, s, nil)
 		return "File deleted successfully: " + f.display, s, nil
 	case errors.Is(err, filesdomain.ErrVersionConflict), errors.Is(err, filesdomain.ErrNotFound):
 		return "", nil, errModified
@@ -124,6 +121,5 @@ func deleteCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, display
 	s := f.state("")
 	s.Invalid = true
 	ncErr := &domain.NotConfirmedError{Delete: true, Path: f.display, Err: err}
-	f.wrote(w, s, ncErr)
 	return "", s, ncErr
 }

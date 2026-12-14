@@ -1,7 +1,7 @@
 import type { Ref } from 'vue'
 import { streamSessionEvents } from '@/features/chat/api/chatApi'
 import { announceQuestion } from '@/features/chat/attentionNotification'
-import type { StreamHandler } from '@/features/chat/composables/agUiStreamHandler'
+import type { StreamHandler } from '@/features/chat/composables/streamHandlerContract'
 import {
   isAbortLikeError,
   isCleanStreamEndError,

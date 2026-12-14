@@ -16,6 +16,8 @@ on:
       - 'internal/run/httpapi/testdata/web-messages.json'
       - 'internal/files/domain/testdata/chat-image-types.json'
       - 'internal/resourceuri/testdata/cases.json'
+      - 'internal/activity/httpapi/testdata/web-list.json'
+      - 'internal/model/httpapi/testdata/web-provider.json'
   pull_request:
     branches:
       - main
@@ -27,6 +29,8 @@ on:
       - 'internal/run/httpapi/testdata/web-messages.json'
       - 'internal/files/domain/testdata/chat-image-types.json'
       - 'internal/resourceuri/testdata/cases.json'
+      - 'internal/activity/httpapi/testdata/web-list.json'
+      - 'internal/model/httpapi/testdata/web-provider.json'
 
 # One run per branch/PR at a time: a newer push cancels the older run. Without this,
 # near-simultaneous merges race to push :latest and a slower, older commit can land last.

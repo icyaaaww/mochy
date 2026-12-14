@@ -3,7 +3,6 @@
 package hostexec
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +10,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/mochyai/mochy/internal/kernel"
 )
 
 // worldRec is <dir>/worlds/<hash(key)>/world.json. The root is a directory
@@ -112,9 +113,7 @@ func canonicalRoot(root string) (string, error) {
 }
 
 func newInc() string {
-	b := make([]byte, 8)
-	rand.Read(b)
-	return hex.EncodeToString(b)
+	return kernel.RandomHex(8)
 }
 
 // destroy kills every process and terminal of the world and deletes its

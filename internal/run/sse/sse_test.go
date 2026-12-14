@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	filesapp "github.com/mochyai/mochy/internal/files/app"
 	filesdata "github.com/mochyai/mochy/internal/files/data"
+	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/logicalclock"
@@ -874,6 +876,50 @@ func TestDrainAbortsHandler(t *testing.T) {
 	if !errors.Is(err, http.ErrAbortHandler) {
 		t.Fatalf("drain recovered = %v, want http.ErrAbortHandler", recovered)
 	}
+}
+
+// A client that stalls while its run is idle ends the stream: the failed
+// keepalive ends the handler without waiting for the run's next chunk, and
+// with no abort, since the client is already gone.
+func TestStalledClientEndsIdleStream(t *testing.T) {
+	f := newFixture(t)
+	se := f.startRun(t, "o1", "t1", "b1", "r-stall", "k-stall", agentdomain.ModeAgent, "", "")
+	f.emit(t, se, runevent.NewTextMessageStart("m1"))
+	f.cut(t, se)
+
+	req := httptest.NewRequest("GET", "/branches/b1/events", nil).WithContext(
+		identity.WithPrincipal(t.Context(), kernel.Principal{Owner: "o1"}),
+	)
+	sw := &stallWriter{notifyWriter: newNotifyWriter()}
+	recCh := make(chan any, 1)
+	go func() {
+		defer func() { recCh <- recover() }()
+		f.handler.ServeHTTP(sw, req)
+	}()
+	sw.waitFor(t, `"TEXT_MESSAGE_START"`)
+	sw.stalled.Store(true)
+	select {
+	case recovered := <-recCh:
+		if recovered != nil {
+			t.Fatalf("handler panicked with %v, want a plain return", recovered)
+		}
+	case <-time.After(3 * httpkit.Keepalive):
+		t.Fatal("the stream outlived a failed keepalive")
+	}
+}
+
+// stallWriter fails every write once stalled, as a stalled client's
+// connection does at its write deadline.
+type stallWriter struct {
+	*notifyWriter
+	stalled atomic.Bool
+}
+
+func (w *stallWriter) Write(p []byte) (int, error) {
+	if w.stalled.Load() {
+		return 0, errors.New("write deadline exceeded")
+	}
+	return w.notifyWriter.Write(p)
 }
 
 func TestLostCursorAndMidStreamResume(t *testing.T) {

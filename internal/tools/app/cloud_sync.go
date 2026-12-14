@@ -23,9 +23,10 @@ import (
 // tree as one tar archive; any other moves files one at a time, in
 // batches. Both decide alike: a file is unchanged when its size and
 // SHA-256 match, a local file the listing did not hash being read and
-// hashed; a pulled object that cannot be read or is too large is counted
-// and skipped, a failed write into the world fails the pull; any failed
-// upload fails the push.
+// hashed; a pulled object that cannot be read or is too large is counted,
+// logged and skipped. A failed write into the world fails the pull; any
+// failed upload fails the push. A panic in external code fails the
+// transfer, never the process.
 type transfer struct {
 	ctx      context.Context
 	d        CloudDeps
@@ -177,7 +178,8 @@ func (x *transfer) sameAs(l localFile, remote filesdomain.EntryView) bool {
 // tooLarge reports a size over the configured limit.
 func (x *transfer) tooLarge(size int64) bool { return x.d.MaxFileSize > 0 && size > x.d.MaxFileSize }
 
-// readRemote reads a whole cloud file, refusing more than the limit.
+// readRemote reads a whole cloud file, refusing more than the limit. The
+// caller names the file.
 func (x *transfer) readRemote(ctx context.Context, p filesdomain.Path) ([]byte, error) {
 	_, rc, err := x.d.Space.Read(ctx, x.sc.Owner, p, 0, -1)
 	if err != nil {
@@ -190,7 +192,7 @@ func (x *transfer) readRemote(ctx context.Context, p filesdomain.Path) ([]byte, 
 	}
 	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
 	if err == nil && int64(len(data)) > limit {
-		err = fmt.Errorf("%w: %s", filesdomain.ErrTooLarge, p)
+		err = fmt.Errorf("%w: more than %d bytes", filesdomain.ErrTooLarge, limit)
 	}
 	return data, err
 }

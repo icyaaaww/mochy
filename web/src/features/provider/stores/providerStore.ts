@@ -1,6 +1,7 @@
-import { reactive, ref, watch } from 'vue'
+import { onScopeDispose, reactive, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { debounce } from '@/shared/lib/debounce'
+import { onAccountReset } from '@/shared/lib/accountReset'
 import { readJsonCache, writeJsonCache } from '@/shared/lib/storage/jsonCache'
 import { randomUUID } from '@/shared/utils/randomUUID'
 import {
@@ -78,7 +79,10 @@ export const useProviderStore = defineStore('provider', () => {
 
   const loadRequestFormats = async () => {
     try {
-      requestFormats.value = await fetchRequestFormats()
+      const version = accountVersion
+      const formats = await fetchRequestFormats()
+      if (version !== accountVersion) return
+      requestFormats.value = formats
       writeJsonCache('requestFormats', requestFormats.value, CACHE_VERSION)
     } catch (err) {
       console.warn('Failed to load request formats:', err)
@@ -132,6 +136,7 @@ export const useProviderStore = defineStore('provider', () => {
   const fetchRoutingPolicy = async (force = false) => {
     if (routingPolicyLoaded.value && !force) return
     if (routingPolicyPromise) return routingPolicyPromise
+    const account = accountVersion
     const version = routingPolicyVersion
     routingPolicyPromise = (async () => {
       try {
@@ -143,7 +148,7 @@ export const useProviderStore = defineStore('provider', () => {
       } catch (err) {
         console.warn('Failed to load routing policy:', err)
       } finally {
-        routingPolicyPromise = null
+        if (account === accountVersion) routingPolicyPromise = null
       }
     })()
     return routingPolicyPromise
@@ -159,14 +164,18 @@ export const useProviderStore = defineStore('provider', () => {
     return updated
   }
 
+  let accountVersion = 0
   const loadFromApi = async () => {
+    const version = accountVersion
     syncing.value = true
     try {
-      providers.value = await fetchProviders()
+      const data = await fetchProviders()
+      if (version !== accountVersion) return
+      providers.value = data
     } catch (err) {
       console.warn('Failed to load providers from API:', err)
     } finally {
-      syncing.value = false
+      if (version === accountVersion) syncing.value = false
     }
   }
 
@@ -457,6 +466,21 @@ export const useProviderStore = defineStore('provider', () => {
       useModelCatalogStore().loadFromApi(),
     ])
   }
+
+  // Another account's channels, balances and routing never show to the next one. The
+  // known channels are the server's, the same for everyone, and stay.
+  const reset = () => {
+    accountVersion++
+    syncing.value = false
+    providers.value = []
+    requestFormats.value = []
+    for (const id of Object.keys(balances)) delete balances[id]
+    routingPolicyVersion++
+    routingPolicyPromise = null
+    routingPolicy.value = { ...DEFAULT_ROUTING_POLICY }
+    routingPolicyLoaded.value = false
+  }
+  onScopeDispose(onAccountReset(reset), true)
 
   return {
     providers,

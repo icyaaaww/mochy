@@ -32,3 +32,14 @@ func TestDecodeBase64(t *testing.T) {
 		t.Fatal("invalid base64 accepted")
 	}
 }
+
+func TestBase64DecodedLen(t *testing.T) {
+	for n := range 10 {
+		for _, enc := range base64Variants {
+			s := enc.EncodeToString(make([]byte, n))
+			if got := Base64DecodedLen(s); got != int64(n) {
+				t.Fatalf("decoded length of %q = %d, want %d", s, got, n)
+			}
+		}
+	}
+}

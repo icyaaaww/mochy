@@ -101,8 +101,7 @@ func (e *qTestEnv) mux(t *testing.T) *http.ServeMux {
 	httpapi.Register(mux, httpapi.UseCases{
 		Questions: qs,
 		Clock:     e.clock,
-		Branches:  actapp.NewBranchAccess(qDB{e: e}, sessions),
-	})
+	}, actapp.NewBranchAccess(qDB{e: e}, sessions))
 	return mux
 }
 

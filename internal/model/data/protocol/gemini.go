@@ -257,10 +257,6 @@ func (m *geminiModel) send(ctx context.Context, body []byte, stream bool) (*http
 	if err != nil {
 		return nil, fmt.Errorf("protocol: gemini request: %w", err)
 	}
-	// The request names the app that sends it, not genai's client (its UA
-	// would claim to be genai) and not the HTTP library's default, which
-	// tells an upstream nothing about who calls it.
-	req.Header.Set("User-Agent", "Mochy")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-goog-api-key", egress.PlaceholderKey)
 	resp, err := m.hc.Do(req)

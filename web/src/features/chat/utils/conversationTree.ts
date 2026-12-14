@@ -1,6 +1,10 @@
 import { collapseConversationTools } from './collapseConversationTools'
 import type { Message } from '@/features/chat/types'
-import type { BranchActivity, NativeMessageRow, SessionMessagesResponse } from '@/shared/types'
+import type {
+  BranchActivity,
+  NativeMessageRow,
+  SessionMessagesResponse,
+} from '@/features/chat/wire'
 import { mapSessionMessages } from '@/features/chat/mappers/sessionMappers'
 import { conversationDisplayMessages } from './conversationDisplayMessages'
 import { liveNodeId, type ConversationMapNode } from './conversationMapLayout'

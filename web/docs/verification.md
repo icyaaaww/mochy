@@ -57,7 +57,7 @@
 - 配置里开了 `mockReset`，它会清掉 mock 的实现，所以浏览器 API 的 mock 必须在 `beforeEach` 里重装。
 - vm 上下文缺的浏览器全局对象（如 `ReadableStream`）在 setup 里从 `node:stream/web` 补，缺别的也照这个办法补。
 - jsdom 里所有盒子尺寸都是 0。要测聊天列表的虚拟化，用 `setChatLayout()` 给 scroller 和行设尺寸。
-- `vi.stubEnv` 必须在 `afterEach` 里用 `vi.unstubAllEnvs()` 还原，不要写在模块顶层。vmThreads 下同一线程的文件共用 `process.env`，`isolate` 挡不住；漏还原会让同线程的下一个文件整体加载失败，而且时好时坏（取决于文件分到哪个线程）。CI 出现"整文件加载失败、mock 少某个导出"而你没改相关代码时，先怀疑这个。今天仍有文件在顶层 stubEnv（`useAuth.test.ts`、`router/index.test.ts`、`router/chatRoutes.test.ts`），属于存量，动到时改掉。
+- `vi.stubEnv` 必须在 `afterEach` 里用 `vi.unstubAllEnvs()` 还原，不要写在模块顶层。vmThreads 下同一线程的文件共用 `process.env`，`isolate` 挡不住；漏还原会让同线程的下一个文件整体加载失败，而且时好时坏（取决于文件分到哪个线程）。CI 出现"整文件加载失败、mock 少某个导出"而你没改相关代码时，先怀疑这个。今天仍有文件在顶层 stubEnv（`router/index.test.ts`、`router/chatRoutes.test.ts`），属于存量，动到时改掉。
 - 模块 mock 用文件顶部的 `vi.mock`，不要在单个用例里 `vi.doMock`：后者有时不生效，会发出真实请求。
 
 ### 3.2 架构测试与生成物测试 【已强制】
@@ -73,8 +73,9 @@
 | `src/shared/motion/spring.test.ts` | 动效 token 样式表逐字节等于生成器输出。改动效 token 后跑 `bun scripts/gen-motion.ts`。 |
 | `src/features/experience/replay.test.ts` | 回放 frame 只有一个入口；产品代码（含回放 frame）不 import 本地 dev 入口。 |
 | `src/shared/lib/staleBuildRecovery.test.ts` | `index.html` 里内联的旧构建恢复脚本的行为。 |
+| `src/shared/api/sse/mochyProfile.test.ts`、`*.contract.test.ts`（`features/chat/api`、`features/provider/api`） | 和服务端的接口约定：读服务端测试写出的样本，过一遍真实的解析函数，断言映射结果。运行事件流在 `src/shared/api/sse/testdata/`；活动列表与搜索、模型列表与内置目录、渠道列表在服务端包里（`internal/activity/httpapi/testdata/web-list.json`、`internal/model/httpapi/testdata/web-provider.json`），和其他两端共读的样本一样列在 `web.yml` 的触发路径里，任一侧改了它，两边的 CI 都会跑。服务端改了字段，它的测试先报文件过期（`-update-streams`、`-update-web-list`、`-update-web-provider` 重写），重写后这里失败；前端改读法同样失败。服务端逐字节比对，所以 web 下的那份不经 Prettier 格式化（`.prettierignore`）。 |
 
-ESLint（`eslint.config.js`）另有两组 `no-restricted-imports`：兼容层和 feature 反向依赖。
+ESLint（`eslint.config.js`）另有一组 `no-restricted-imports`：feature 不得反向依赖应用壳层（`@/components`、`@/layout`、`@/router` 等）。
 
 已知缺口：
 

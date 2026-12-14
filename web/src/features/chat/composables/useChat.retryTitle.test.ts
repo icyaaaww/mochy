@@ -7,7 +7,7 @@ import { useChatStore } from '../stores/chatStore'
 import { useDraftStore } from '../stores/draftStore'
 import { conversationTitle } from '../utils/conversationPreview'
 import { fetchSessionMessages, streamChatMessage } from '../api/chatApi'
-import type { StreamChatCallbacks } from '@/shared/api/chatApi'
+import type { StreamChatCallbacks } from '@/features/chat/api/chatApi'
 
 vi.mock('../api/chatApi', () => ({
   streamChatMessage: vi.fn(),

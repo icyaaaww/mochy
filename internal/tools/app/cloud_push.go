@@ -19,13 +19,27 @@ import (
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
+// pushDir is cloud_push's cloud destination: dest read as cloudPrefix
+// reads it, or with none given the name domain.PushDest takes from src,
+// which is an environment file's name, never a reference.
+func pushDir(src, dest string) (filesdomain.Path, error) {
+	if dest != "" {
+		return cloudPrefix(dest)
+	}
+	return filesdomain.ParseDir(domain.PushDest(src))
+}
+
 // push copies the world's file or folder at src to the cloud at dest
 // (default: src with /cloud/ taken off), skipping files already there.
 func (x *transfer) push(src, dest string) (PushOutput, error) {
 	if !domain.SafeCloudPath(src) {
 		return PushOutput{}, domain.UnsafePathError(src)
 	}
-	cloudDest := domain.PushDest(src, dest)
+	destDir, err := pushDir(src, dest)
+	if err != nil {
+		return PushOutput{}, err
+	}
+	cloudDest := destDir.String()
 	t, err := x.resolve(src)
 	if err != nil {
 		return PushOutput{}, err
@@ -36,10 +50,6 @@ func (x *transfer) push(src, dest string) (PushOutput, error) {
 	st, err := x.fs.Stat(x.ctx, t)
 	if err != nil {
 		return PushOutput{}, fmt.Errorf("stat %s: %w", src, err)
-	}
-	destDir, err := cloudPrefix(cloudDest)
-	if err != nil {
-		return PushOutput{}, err
 	}
 	if !st.IsDir && destDir.IsRoot() {
 		return PushOutput{}, fmt.Errorf("%w: a file needs a cloud path", filesdomain.ErrInvalidPath)
@@ -191,7 +201,7 @@ func (x *transfer) streamPush(tr execenv.Trees, t execenv.Target, st execenv.Inf
 				x.progress.add(1, hdr.Size)
 			} else {
 				name := hdr.Name
-				g.Go(func() error {
+				safeGo(g, func() error {
 					defer sem.Release(w)
 					return x.put(gctx, p, path.Base(name), data, exists)
 				})
@@ -221,7 +231,7 @@ func (x *transfer) streamPush(tr execenv.Trees, t execenv.Target, st execenv.Inf
 			x.progress.add(1, src.size)
 			continue
 		}
-		lg.Go(func() error {
+		safeGo(lg, func() error {
 			data, err := x.readRemote(lctx, src.path)
 			if err != nil {
 				return fmt.Errorf("read link target %s: %w", src.path, err)
@@ -344,10 +354,10 @@ func (x *transfer) batchPush(t execenv.Target, st execenv.Info, dest string, rem
 		g.SetLimit(domain.BulkConcurrency / domain.BatchConcurrency)
 		for i, it := range small {
 			data := smallData[i]
-			g.Go(func() error { return uploadData(gctx, it, data) })
+			safeGo(g, func() error { return uploadData(gctx, it, data) })
 		}
 		for _, it := range rest {
-			g.Go(func() error {
+			safeGo(g, func() error {
 				data, err := x.readLocal(gctx, it.local.t)
 				if err != nil {
 					return err

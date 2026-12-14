@@ -122,7 +122,7 @@ func (p *Probe) channel(ctx context.Context, owner kernel.OwnerID, t ProbeTarget
 	}
 	preset, ok := domain.MatchPreset(c.BaseURL())
 	return ProbeChannel{Channel: c, Key: key, Preset: preset, HasPreset: ok, Target: tg,
-		Header: presetHeader(c.BaseURL(), p.opts.site)}, nil
+		Header: channelHeader(c.BaseURL(), p.opts.site)}, nil
 }
 
 func (p *Probe) target(ctx context.Context, t ProbeTarget) (*domain.Channel, kernel.Secret, error) {

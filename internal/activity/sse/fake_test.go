@@ -5,6 +5,7 @@ import (
 	"context"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -175,6 +176,9 @@ type recorder struct {
 	flushes int
 	flushed chan struct{}
 	frames  []string
+	// stalled makes every write deadline fail, as on a connection whose
+	// client stopped reading.
+	stalled bool
 }
 
 func newRecorder() *recorder {
@@ -192,7 +196,20 @@ func (r *recorder) Flush() {
 	default:
 	}
 }
-func (r *recorder) SetWriteDeadline(t time.Time) error { return nil }
+func (r *recorder) SetWriteDeadline(t time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stalled {
+		return os.ErrDeadlineExceeded
+	}
+	return nil
+}
+
+func (r *recorder) stall() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stalled = true
+}
 
 func (r *recorder) flushCount() int {
 	r.mu.Lock()

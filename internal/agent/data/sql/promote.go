@@ -11,7 +11,8 @@ import (
 
 // Promote writes updated over its base at baseVersion and deletes the
 // draft at draftVersion in one transaction; either CAS failing rolls both
-// back.
+// back. updated carries the draft's whole Spec, so the base row the CAS
+// replaces lends it only its place.
 func (s *Store) Promote(ctx context.Context, updated domain.Preset, baseVersion int64, owner kernel.OwnerID, tree kernel.TreeID, draftVersion int64) (domain.Preset, error) {
 	var stored domain.Preset
 	err := s.write(ctx, func(tx store.Tx) error {
@@ -20,7 +21,9 @@ func (s *Store) Promote(ctx context.Context, updated domain.Preset, baseVersion 
 			return err
 		}
 		var err error
-		stored, err = s.replacePreset(tx, updated, baseVersion)
+		stored, err = s.editPreset(tx, updated.Owner(), updated.ID(), baseVersion, func(domain.Preset) (domain.Preset, error) {
+			return updated, nil
+		})
 		return err
 	})
 	return stored, err

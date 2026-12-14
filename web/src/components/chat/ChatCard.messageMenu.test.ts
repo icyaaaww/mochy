@@ -14,7 +14,7 @@ vi.mock('@/features/chat/composables/useModelManagement', () => ({
 vi.mock('@/features/agent', () => ({
   useAgentManagement: () => ({ agents: ref([]) }),
 }))
-vi.mock('@/composables/useTheme', () => ({
+vi.mock('@/shared/composables/useTheme', () => ({
   useTheme: () => ({ isDark: ref(false) }),
 }))
 

@@ -139,7 +139,8 @@ func newRichServer(t *testing.T, db store.DB, acceptImages bool) *richServer {
 
 	imgModel := imgModels{accept: acceptImages}
 	rcfg := &richConfig{model: string(mv.ID), agentID: "agent_custom", agentName: "Coder", mode: agentdomain.ModeAgent, models: imgModel}
-	admission := app.NewAdmission(w.runs, w.Stores.Conversation, rcfg, w.Stores, fkeys, imgModel, app.WithRouter(router))
+	w.Stores.Models = router
+	admission := app.NewAdmission(w.runs, w.Stores.Conversation, rcfg, w.Stores, fkeys, imgModel)
 	sendNow := app.NewSendNow(admission)
 	queries := app.NewQueries(w.runs)
 	inboxDeps := inboxapp.Deps{Tx: db, Bind: w.inbox.Bind, Activity: w.Activity}

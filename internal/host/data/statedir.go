@@ -5,8 +5,6 @@
 package data
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -54,11 +52,7 @@ func (d *Dir) InstallID() (string, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	var raw [16]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", err
-	}
-	id := hex.EncodeToString(raw[:])
+	id := kernel.RandomHex(16)
 	err = d.writeExclusive(installFile, []byte(id))
 	if errors.Is(err, os.ErrExist) {
 		b, err := d.read(installFile)

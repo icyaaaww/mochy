@@ -1,12 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { AxiosError, type AxiosResponse } from 'axios'
 import { chatApiClient } from '@/shared/api/base'
 import type { PreviewFile } from '../types'
-import {
-  buildPreviewContentUrl,
-  fetchCloudDownloadUrl,
-  fetchPreviewRange,
-  PreviewApiError,
-} from './filePreviewApi'
+import { buildPreviewContentUrl, fetchCloudDownloadUrl, fetchPreviewRange } from './filePreviewApi'
 
 const cloudFile: PreviewFile = {
   source: 'cloud-space',
@@ -74,13 +70,18 @@ describe('filePreviewApi', () => {
     const data = new TextEncoder().encode(
       JSON.stringify({ error: code, message: `detail ${code}` })
     ).buffer
-    vi.spyOn(chatApiClient, 'get').mockRejectedValue({ response: { status, data } })
+    vi.spyOn(chatApiClient, 'get').mockRejectedValue(
+      new AxiosError('Request failed', 'ERR_BAD_REQUEST', undefined, undefined, {
+        status,
+        data,
+      } as AxiosResponse)
+    )
 
     await expect(fetchPreviewRange(cloudFile, 0, 10)).rejects.toMatchObject({
-      cause: expect.any(PreviewApiError),
-    })
-    await expect(fetchPreviewRange(cloudFile, 0, 10)).rejects.toMatchObject({
-      cause: expect.objectContaining({ code, detail: `detail ${code}` }),
+      name: 'ApiClientError',
+      status,
+      code,
+      message: `detail ${code}`,
     })
   })
 })

@@ -58,7 +58,7 @@ func TestFailureText(t *testing.T) {
 // either is complete, so it has no failure text to show.
 func TestCompleteFinishIsNoFailure(t *testing.T) {
 	for _, r := range []string{"STOP", "stop", ""} {
-		if _, ok := cutFailure(ClassifyFinish(r).Stop()); ok {
+		if _, ok := cutFailure(FinishStop(r)); ok {
 			t.Errorf("finish %q is a failure", r)
 		}
 	}

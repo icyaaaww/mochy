@@ -79,9 +79,15 @@ func deleteIdentitySession(t *testing.T, dsn, subject string) {
 	}
 }
 
-// seedLegacyPG populates a legacy PostgreSQL database with raw DDL/DML
-// statements before running `server import-v0`.
-func seedLegacyPG(t *testing.T, dsn string, stmts ...string) {
+// expireMemoryWindow advances the only conversation's pending work
+// without changing worker timers or waiting for the hour-long window.
+func expireMemoryWindow(t *testing.T, dsn string) {
+	t.Helper()
+	seedPG(t, dsn, "UPDATE memory_cursors SET due_at = now() WHERE due_at IS NOT NULL")
+}
+
+// seedPG applies the fixture's statements in a single transaction.
+func seedPG(t *testing.T, dsn string, stmts ...string) {
 	t.Helper()
 	db, err := pg.Open(t.Context(), dsn, nil)
 	if err != nil {

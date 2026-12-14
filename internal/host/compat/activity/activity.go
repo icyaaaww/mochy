@@ -55,6 +55,7 @@ type deps struct {
 	ack    acker
 	branch kit.BranchTrees
 	models catalog
+	clk    kernel.Clock
 	log    *slog.Logger
 }
 
@@ -63,7 +64,7 @@ var errForbidden = errors.New("activity: another owner's branch")
 // Register adds the old activity routes to mux.
 func Register(mux *http.ServeMux, s kit.Services) {
 	a := s.Activity
-	d := &deps{list: a.List, read: a.Read, unread: a.Unread, ack: a.Ack, branch: kit.Owners{Branches: s.Branches}, log: s.Log()}
+	d := &deps{list: a.List, read: a.Read, unread: a.Unread, ack: a.Ack, branch: kit.Owners{Branches: s.Branches}, clk: s.Clock, log: s.Log()}
 	if s.Models != nil {
 		d.models = s.Models
 	}

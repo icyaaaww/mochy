@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { Message } from '@/features/chat/types'
-import { messageResponders, resolveAvatarModels, responderAvatars } from './responders'
+import {
+  extractConversationAvatars,
+  messageResponders,
+  resolveAvatarModels,
+  responderAvatars,
+} from './responders'
 
 const reply = (partial: Partial<Message>): Message => ({
   id: String(Math.random()),
@@ -79,5 +84,30 @@ describe('responder avatars', () => {
       { type: 'model', id: 'claude-sonnet' },
       { type: 'agent', id: 'mode:agent:claude-sonnet', modelId: 'claude-sonnet' },
     ])
+  })
+})
+
+describe('conversation avatars with the listed responders', () => {
+  const model = (id: string) => ({ type: 'model' as const, id })
+  const listed = (...models: string[]) => models.map((m) => ({ model: m }))
+  const page = (...models: string[]) => models.map((m) => reply({ model: m }))
+
+  it('shows what the whole history would: the page, topped up with older responders', () => {
+    // The branch answered with a, b, c, d, e; the loaded page holds only d and e.
+    expect(
+      extractConversationAvatars(page('d', 'e'), undefined, listed('b', 'c', 'd', 'e'))
+    ).toEqual(['b', 'c', 'd', 'e'].map(model))
+  })
+
+  it('keeps a newer responder the server has not listed yet, newest last', () => {
+    expect(
+      extractConversationAvatars(page('e', 'x'), undefined, listed('b', 'c', 'd', 'e'))
+    ).toEqual(['c', 'd', 'e', 'x'].map(model))
+  })
+
+  it('a responder the page reloads moves to its newer place', () => {
+    expect(extractConversationAvatars(page('a'), undefined, listed('a', 'b'))).toEqual(
+      ['b', 'a'].map(model)
+    )
   })
 })

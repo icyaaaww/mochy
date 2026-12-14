@@ -2,6 +2,7 @@ package httpapi_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -49,6 +50,10 @@ type accounts struct {
 	// racing saves lose to a concurrent write: each moves the stored
 	// version on before it compares.
 	racing int
+	// byOwnerErr fails every read by owner, and unknownErr every read of a
+	// subject without an account, as a store that is down does; signed-in
+	// subjects still resolve.
+	byOwnerErr, unknownErr error
 }
 
 func (a *accounts) GetBySubject(_ context.Context, ref domain.SubjectRef) (domain.Account, uint64, error) {
@@ -56,7 +61,7 @@ func (a *accounts) GetBySubject(_ context.Context, ref domain.SubjectRef) (domai
 	defer a.mu.Unlock()
 	acc, ok := a.rows[ref]
 	if !ok {
-		return domain.Account{}, 0, app.ErrNotFound
+		return domain.Account{}, 0, cmp.Or(a.unknownErr, app.ErrNotFound)
 	}
 	return acc, a.ver[ref], nil
 }
@@ -64,6 +69,9 @@ func (a *accounts) GetBySubject(_ context.Context, ref domain.SubjectRef) (domai
 func (a *accounts) GetByOwner(_ context.Context, owner kernel.OwnerID) (domain.Account, uint64, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.byOwnerErr != nil {
+		return domain.Account{}, 0, a.byOwnerErr
+	}
 	for ref, acc := range a.rows {
 		if acc.Owner() == owner {
 			return acc, a.ver[ref], nil

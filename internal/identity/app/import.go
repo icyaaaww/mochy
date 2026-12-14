@@ -35,9 +35,7 @@ func (u *ImportAccount) Do(ctx context.Context, issuer, subject string, owner ke
 		return "", err
 	}
 	if owner == "" {
-		if owner, err = newOwnerID(); err != nil {
-			return "", err
-		}
+		owner = kernel.NewID[kernel.OwnerID]("")
 	}
 	acc, ev, err := domain.Register(ref, owner, name)
 	if err != nil {

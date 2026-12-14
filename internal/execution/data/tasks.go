@@ -11,7 +11,9 @@ import (
 
 // taskSelect uses the current caller for delegated tasks and the original
 // parent tree for independently resumed sub-agents.
-var taskSelect = `SELECT ` + prefixed("x.", readCols) + `, COALESCE(r.tree, pr.tree), COALESCE(r.run_kind, pr.run_kind, ''), COALESCE(r.config_body, pr.config_body) FROM execution_executions x
+var taskSelect = `SELECT ` + prefixed("x.", readCols) + `, COALESCE(r.tree, pr.tree), COALESCE(r.run_kind, pr.run_kind, ''), COALESCE(r.config_body, pr.config_body)` + taskFrom
+
+var taskFrom = ` FROM execution_executions x
  LEFT JOIN execution_runs r ON r.id = x.parent
  LEFT JOIN execution_executions d ON x.parent IS NULL AND x.kind = 'run'
  AND d.id = (` + firstDelegation("x.branch") + `)
@@ -63,4 +65,33 @@ func scanTask(s scanner) (app.Task, error) {
 		return app.Task{}, err
 	}
 	return app.Task{Exec: e, Tree: kernel.TreeID(tree), ParentKind: kind, ParentConfig: cfg}, nil
+}
+
+// RunningTasks reads only matching live sessions. The handle belongs to
+// the execution row, so a separate settlement query per task is unnecessary.
+func (r RunReader) RunningTasks(ctx context.Context, sc app.ToolScope, tool string) (out []app.Session, err error) {
+	err = r.read(ctx, func(q query.Q) error {
+		out = nil
+		var tree string
+		if err := q.QueryRow(`SELECT tree FROM execution_runs WHERE id = ?`, string(sc.RunExec)).Scan(&tree); err != nil {
+			return mapErr(err)
+		}
+		rows, err := q.Query(`SELECT `+prefixed("x.", readCols)+`, x.handle`+taskFrom+`
+ WHERE x.owner = ? AND COALESCE(r.tree, pr.tree) = ? AND x.delivery = 'background'
+ AND x.state IN ('live', 'stopping') AND x.tool = ? ORDER BY x.started_at, x.id`, string(sc.Owner), tree, tool)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var handle []byte
+			e, err := scanExec(rows, &handle)
+			if err != nil {
+				return err
+			}
+			out = append(out, app.Task{Exec: e}.Session(handle))
+		}
+		return rows.Err()
+	})
+	return out, err
 }

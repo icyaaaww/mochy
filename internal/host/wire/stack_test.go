@@ -62,7 +62,7 @@ func TestBuildStack(t *testing.T) {
 		plan.Sandbox = hostdomain.SandboxDocker
 		opt := memoryOn()
 		opt.Machines = &Machines{} // machine.sweep is a job only with user machines
-		s, err := buildStack(ctx, db, testKeys(t), plan, cat, opt)
+		s, err := buildStack(ctx, db, testKeys(t), plan, cat, opt, "")
 		if err != nil {
 			t.Fatalf("buildStack: %v", err)
 		}

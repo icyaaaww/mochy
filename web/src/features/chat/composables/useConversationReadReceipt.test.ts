@@ -4,7 +4,7 @@ import { effectScope, nextTick, ref } from 'vue'
 import { useConversationReadReceipt } from './useConversationReadReceipt'
 import { markRunsRead } from '../api/activityApi'
 import { useChatStore } from '../stores/chatStore'
-import type { ConversationActivity } from '@/shared/types'
+import type { ConversationActivity } from '@/features/chat/wire'
 import type { Message } from '../types'
 vi.mock('../api/activityApi', () => ({ markRunsRead: vi.fn() }))
 function setup(overrides: { atBottom?: boolean; live?: boolean } = {}) {

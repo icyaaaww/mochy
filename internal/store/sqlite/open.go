@@ -6,8 +6,6 @@ package sqlite
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -17,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/app"
 	storedata "github.com/mochyai/mochy/internal/store/data"
@@ -162,9 +161,7 @@ func instanceBus(ctx context.Context, cfg config, path string) (hintbus.Bus, err
 // newBoot names one Open of the state directory; every holder registered
 // under it starts with it.
 func newBoot() string {
-	var b [6]byte
-	_, _ = rand.Read(b[:])
-	return "b" + hex.EncodeToString(b[:]) + "."
+	return "b" + kernel.RandomHex(6) + "."
 }
 
 // noLock: the state-directory lock already keeps every other process out,

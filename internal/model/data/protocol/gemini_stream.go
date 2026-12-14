@@ -2,7 +2,6 @@ package protocol
 
 import (
 	"bytes"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -75,7 +74,7 @@ func readGeminiChunk(data []byte, top *geminiTop, calls *int) (geminiChunk, erro
 	var c geminiChunk
 	var err error
 	if c.usage, err = geminiUsage(top.UsageMetadata); err != nil {
-		return c, fmt.Errorf("%w: %s", err, data[:min(len(data), 512)])
+		return c, fmt.Errorf("%w: %s", err, replyExcerpt(data))
 	}
 	if errorShape(data) {
 		return c, fmt.Errorf("protocol: gemini reply error: %s", bytes.TrimSpace(data))
@@ -94,7 +93,8 @@ func readGeminiChunk(data []byte, top *geminiTop, calls *int) (geminiChunk, erro
 			return c, geminiBroken("prompt feedback does not decode", data)
 		}
 		if fb.BlockReason != "" && fb.BlockReason != genai.BlockedReasonUnspecified {
-			return c, fmt.Errorf("protocol: gemini blocked the prompt (%s): %s", fb.BlockReason, bytes.TrimSpace(data))
+			return c, &app.ProtocolError{Class: domain.FailContentFiltered,
+				Message: fmt.Sprintf("protocol: gemini blocked the prompt (%s): %s", fb.BlockReason, replyExcerpt(bytes.TrimSpace(data)))}
 		}
 		return c, nil
 	}
@@ -109,7 +109,7 @@ func readGeminiChunk(data []byte, top *geminiTop, calls *int) (geminiChunk, erro
 	if cand.Content != nil {
 		for _, raw := range cand.Content.Parts {
 			if err := c.part(raw, calls); err != nil {
-				return c, fmt.Errorf("%w: %s", err, data[:min(len(data), 512)])
+				return c, fmt.Errorf("%w: %s", err, replyExcerpt(data))
 			}
 		}
 	}
@@ -127,7 +127,7 @@ func readGeminiChunk(data []byte, top *geminiTop, calls *int) (geminiChunk, erro
 }
 
 func geminiBroken(what string, data []byte) error {
-	return fmt.Errorf("protocol: gemini reply broken, %s: %s", what, data[:min(len(data), 512)])
+	return fmt.Errorf("protocol: gemini reply broken, %s: %s", what, replyExcerpt(data))
 }
 
 // geminiPart is a reply part, each field raw until the row reads it.
@@ -182,7 +182,7 @@ func (c *geminiChunk) part(raw json.RawMessage, calls *int) error {
 		if err != nil {
 			return err
 		}
-		idx, id := *calls, geminiCallID()
+		idx, id := *calls, kernel.NewUUID()
 		*calls++
 		c.calls = append(c.calls, schema.ToolCall{Index: &idx, ID: id, Function: schema.FunctionCall{Name: call.Name, Arguments: args}})
 		c.callSigList = append(c.callSigList, nonEmpty(sig))
@@ -289,15 +289,6 @@ func geminiCallArgs(raw json.RawMessage) (string, error) {
 	return out.String(), nil
 }
 
-// geminiCallID is a fresh call id, a random (version 4) UUID.
-func geminiCallID() string {
-	var b [16]byte
-	rand.Read(b[:]) // crypto/rand.Read never returns an error
-	b[6] = b[6]&0x0f | 0x40
-	b[8] = b[8]&0x3f | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
-}
-
 // geminiUsage is a usage snapshot from its counts as raw JSON, nil without
 // one. The prompt counts the tool use prompt (a search's results) too, and
 // the output the thoughts, which Gemini reports beside it.
@@ -383,7 +374,7 @@ func (s *geminiStream) handle(data []byte) (end bool, err error) {
 	}
 	if c.finish != "" {
 		s.finish = c.finish
-		if isFilteredFinish(c.finish) && !s.filtered {
+		if domain.ClassifyFinish(c.finish) == domain.FinishStoppedEarly && !s.filtered {
 			s.filtered = true
 			s.filteredReason = c.finish
 		}
@@ -410,7 +401,7 @@ func (s *geminiStream) eof() bool {
 	if sigs := s.split.allCallSigs(); len(sigs) > 0 {
 		extra[geminiCallSigList] = sigs
 	}
-	if !s.filtered && isLengthFinish(finish) {
+	if !s.filtered && domain.ClassifyFinish(finish).CutAtLength() {
 		if sp := s.split.buildSplit(finish); sp != nil {
 			extra[app.StreamSplitKey] = sp
 		}
@@ -477,7 +468,7 @@ func (m *geminiModel) reply(data []byte, top *geminiTop) (*schema.Message, error
 		return nil, fail(err)
 	}
 	if !c.candidate {
-		return nil, fail(fmt.Errorf("protocol: gemini reply is empty: %s", data[:min(len(data), 512)]))
+		return nil, fail(fmt.Errorf("protocol: gemini reply is empty: %s", replyExcerpt(data)))
 	}
 	out := &schema.Message{Role: schema.Assistant, ReasoningContent: c.reasoning, Content: c.content,
 		AssistantGenMultiContent: c.parts, ToolCalls: c.calls,
@@ -498,7 +489,7 @@ func (m *geminiModel) reply(data []byte, top *geminiTop) (*schema.Message, error
 	if m.cfg.Search != nil {
 		extra[geminiSearchKey] = c.pages
 	}
-	if isLengthFinish(c.finish) && !isFilteredFinish(c.finish) {
+	if domain.ClassifyFinish(c.finish).CutAtLength() {
 		if sp := geminiSplitFromChunk(c); sp != nil {
 			extra[app.StreamSplitKey] = sp
 		}

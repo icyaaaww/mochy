@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, onScopeDispose, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { isApiClientError, normalizeApiError } from '@/shared/api/errors'
 import {
@@ -19,6 +19,7 @@ import {
 } from '../api/machineApi'
 import type { PairPreview, UserMachine } from '../types'
 import { isEphemeralConversationId } from '@/shared/utils/conversationId'
+import { onAccountReset } from '@/shared/lib/accountReset'
 
 // Per-conversation mount. `synced` is what the backend last knew; `selected` is
 // what the chip shows. A persisted conversation writes a change through PUT at
@@ -107,16 +108,22 @@ export const useMachineStore = defineStore('machines', () => {
 
   const onlineMachines = computed(() => machines.value.filter((m) => m.online))
 
+  let accountVersion = 0
   const load = async () => {
+    const version = accountVersion
     loading.value = true
     try {
-      machines.value = await fetchMachines()
+      const data = await fetchMachines()
+      if (version !== accountVersion) return
+      machines.value = data
       error.value = ''
     } catch (e) {
-      error.value = actionErrorMessage(e, '设备列表加载失败')
+      if (version === accountVersion) error.value = actionErrorMessage(e, '设备列表加载失败')
     } finally {
-      loading.value = false
-      loaded.value = true
+      if (version === accountVersion) {
+        loading.value = false
+        loaded.value = true
+      }
     }
   }
 
@@ -380,6 +387,26 @@ export const useMachineStore = defineStore('machines', () => {
     const m = machines.value.find((m) => m.id === id)
     return m && { name: m.name || m.hostname, online: m.online }
   }
+
+  // Another account's computers, mounts and default never show to the next one; this
+  // server's own host and sandbox are the same for everyone and stay.
+  const reset = () => {
+    accountVersion++
+    machines.value = []
+    loading.value = false
+    for (const id of mountVersions.keys()) bump(id)
+    loaded.value = false
+    error.value = ''
+    resetPair()
+    mounts.value = {}
+    mountErrors.value = {}
+    defaultVersion++
+    defaultLoaded = false
+    defaultLoadPromise = null
+    defaultMount.value = { selected: '', synced: '' }
+    defaultError.value = ''
+  }
+  onScopeDispose(onAccountReset(reset), true)
 
   return {
     machines,

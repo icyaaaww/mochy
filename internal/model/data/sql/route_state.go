@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -77,25 +78,32 @@ func (r *Routes) Route(ctx context.Context, owner kernel.OwnerID, branch kernel.
 	var state *domain.RouteState
 	var manual bool
 	err := read(ctx, r.db, func(q query.Q) error {
-		var raw string
-		var on int64
-		err := q.QueryRow(`SELECT COALESCE((SELECT state FROM model_routes WHERE owner = ? AND branch_id = ?), ''),
-			COALESCE((SELECT manual_channel_switch FROM model_settings WHERE owner = ?), 0)`,
-			string(owner), string(branch), string(owner)).Scan(&raw, &on)
-		if err != nil {
-			return err
-		}
-		manual = on != 0
-		if raw == "" {
-			return nil
-		}
-		state, err = decodeRoute(raw)
+		var err error
+		state, manual, err = readRoute(q, owner, branch)
 		return err
 	})
 	if errors.Is(err, store.ErrNotFound) {
 		err = nil
 	}
 	return state, manual, err
+}
+
+// RouteIn reads the chain after the caller has claimed the branch's run slot.
+func (r *Routes) RouteIn(_ context.Context, tx store.Tx, owner kernel.OwnerID, branch kernel.BranchID) (*domain.RouteState, bool, error) {
+	return readRoute(query.Of(tx), owner, branch)
+}
+
+func readRoute(q query.Q, owner kernel.OwnerID, branch kernel.BranchID) (*domain.RouteState, bool, error) {
+	var raw string
+	var on int64
+	err := q.QueryRow(`SELECT COALESCE((SELECT state FROM model_routes WHERE owner = ? AND branch_id = ?), ''),
+			COALESCE((SELECT manual_channel_switch FROM model_settings WHERE owner = ?), 0)`,
+		string(owner), string(branch), string(owner)).Scan(&raw, &on)
+	if err != nil || raw == "" {
+		return nil, on != 0, err
+	}
+	state, err := decodeRoute(raw)
+	return state, on != 0, err
 }
 
 // SaveRoute upserts the branch's chain, under store.Fenced(*lease) when a
@@ -119,6 +127,21 @@ func (r *Routes) SaveRouteIn(_ context.Context, tx store.Tx, owner kernel.OwnerI
 	}
 	_, err = query.Of(tx).Exec(`INSERT INTO model_routes (owner, branch_id, state) VALUES (?, ?, ?)
 		ON CONFLICT (owner, branch_id) DO UPDATE SET state = excluded.state`, string(owner), string(branch), raw)
+	return err
+}
+
+// ForgetBranchesIn deletes the chains of bs within the caller's Tx. Branch
+// ids are unique across owners, so the owner is not needed; the
+// model_routes_branch index serves the lookup.
+func (r *Routes) ForgetBranchesIn(_ context.Context, tx store.Tx, bs []kernel.BranchID) error {
+	if len(bs) == 0 {
+		return nil
+	}
+	args := make([]any, len(bs))
+	for i, b := range bs {
+		args[i] = string(b)
+	}
+	_, err := query.Of(tx).Exec(`DELETE FROM model_routes WHERE branch_id IN (?`+strings.Repeat(", ?", len(bs)-1)+`)`, args...)
 	return err
 }
 

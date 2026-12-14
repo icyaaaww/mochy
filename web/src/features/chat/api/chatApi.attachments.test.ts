@@ -25,8 +25,8 @@ import {
   queueMessage,
   resolveBranchAttachments,
   streamChatMessage,
-} from '@/shared/api/chatApi'
-import type { TurnInput, TurnInputContentPart } from '@/shared/types'
+} from '@/features/chat/api/chatApi'
+import type { TurnInput, TurnInputContentPart } from '@/features/chat/wire'
 
 // New image, quoted image, new image: the order the composer holds them.
 const quote: TurnInputContentPart = {

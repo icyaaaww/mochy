@@ -68,7 +68,7 @@ func run3(t *testing.T, plan Plan, follow func(context.Context, kernel.Cursor) i
 	t.Helper()
 	h := &handler{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	rec := httptest.NewRecorder()
-	out := newWriter(rec, logicalclock.New(time.Unix(0, 0)), profile3)
+	out := newWriter(t.Context(), rec, logicalclock.New(time.Unix(0, 0)), profile3)
 	err := h.streamRun(context.Background(), out, kernel.Principal{Owner: "o1"}, "r1", startedMeta{}, plan, false, follow)
 	var frames []string
 	for f, ferr := range agui.ReadFrames(bytes.NewReader(rec.Body.Bytes())) {

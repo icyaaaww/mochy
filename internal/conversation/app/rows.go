@@ -62,7 +62,7 @@ func (u ReadBranchRows) Do(ctx context.Context, owner kernel.OwnerID, b kernel.B
 }
 
 // ReadTreeRows reads every live branch's visible messages of an owner's
-// tree in one call (domain.TreeRows).
+// tree in one call (domain.LiveTree.TreeRows).
 type ReadTreeRows struct {
 	trees    TreeRepo
 	branches BranchRepo
@@ -107,12 +107,21 @@ func (u ReadBranchTreeRows) Do(ctx context.Context, owner kernel.OwnerID, b kern
 	return treeRows(ctx, u.branches, m)
 }
 
+// treeRows reads only what the live user paths show: each branch of the
+// live cover up to its covered seq, so a deleted tail, or a delegate
+// branch no live user branch forks from, costs no read.
 func treeRows(ctx context.Context, br BranchRepo, m domain.TreeMap) ([]domain.Row, error) {
-	logs, err := treeLogs(ctx, br, m)
+	tree, err := m.LiveTree()
 	if err != nil {
 		return nil, err
 	}
-	return domain.TreeRows(m, logs)
+	logs := make(map[kernel.BranchID][]domain.LogEntry)
+	for b, upTo := range tree.Cover() {
+		if logs[b], err = br.ReadLog(ctx, b, 1, upTo); err != nil {
+			return nil, err
+		}
+	}
+	return tree.TreeRows(logs)
 }
 
 // ownedMap reads the map of b's tree after authorizing owner on b.
@@ -129,18 +138,4 @@ func ownedMap(ctx context.Context, br BranchRepo, owner kernel.OwnerID, b kernel
 	}
 	m, _, err := br.Map(ctx, v.Tree)
 	return m, err
-}
-
-// treeLogs reads every branch log of m to its head; the domain decodes
-// only what live paths read. Only the whole-tree read needs every body.
-func treeLogs(ctx context.Context, br BranchRepo, m domain.TreeMap) (map[kernel.BranchID][]domain.LogEntry, error) {
-	out := make(map[kernel.BranchID][]domain.LogEntry, len(m.Rows))
-	for b, r := range m.Rows {
-		es, err := br.ReadLog(ctx, b, 1, r.Head)
-		if err != nil {
-			return nil, err
-		}
-		out[b] = es
-	}
-	return out, nil
 }

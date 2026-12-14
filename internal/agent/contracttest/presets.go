@@ -80,15 +80,17 @@ func presetListPerOwner(t *testing.T, p Ports) {
 }
 
 // presetSave: a version CAS; a stale version is ErrConflict, a missing row
-// ErrPresetNotFound, a clashing name ErrNameTaken with nothing written.
+// ErrPresetNotFound, a clashing name ErrNameTaken with nothing written. The
+// Spec replaces the stored one (domain.Preset.Replace), memory sections it
+// leaves unset keeping the stored row's and an empty list clearing them.
 func presetSave(t *testing.T, p Ports) {
 	ctx := context.Background()
 	owner := ownerOf(t, "o")
 	v1 := create(t, p, newPreset(t, owner, "p1", agentSpec("One")))
 	create(t, p, newPreset(t, owner, "p2", agentSpec("Two")))
-	v2, _, err := v1.Update(chatSpec("Renamed"))
-	must(t, "Update", err)
-	saved, err := p.Presets.Save(ctx, v2, 1)
+	v2, _, err := v1.Replace(chatSpec("Renamed"))
+	must(t, "Replace", err)
+	saved, err := p.Presets.Save(ctx, owner, "p1", 1, chatSpec("Renamed"))
 	must(t, "Save", err)
 	if !reflect.DeepEqual(saved.Snapshot(), v2.Snapshot()) {
 		t.Fatalf("Save returned %+v, want %+v", saved.Snapshot(), v2.Snapshot())
@@ -98,11 +100,9 @@ func presetSave(t *testing.T, p Ports) {
 	if !reflect.DeepEqual(got.Snapshot(), v2.Snapshot()) {
 		t.Fatalf("after Save = %+v, want %+v", got.Snapshot(), v2.Snapshot())
 	}
-	_, err = p.Presets.Save(ctx, v2, 1)
+	_, err = p.Presets.Save(ctx, owner, "p1", 1, chatSpec("Renamed"))
 	wantErr(t, "stale Save", err, domain.ErrConflict)
-	clash, _, err := v2.Update(agentSpec("Two"))
-	must(t, "Update", err)
-	_, err = p.Presets.Save(ctx, clash, 2)
+	_, err = p.Presets.Save(ctx, owner, "p1", 2, agentSpec("Two"))
 	wantErr(t, "Save to a taken name", err, domain.ErrNameTaken)
 	got, err = p.Presets.Get(ctx, owner, "p1")
 	must(t, "Get", err)
@@ -111,9 +111,26 @@ func presetSave(t *testing.T, p Ports) {
 	}
 	// The freed old name is usable again.
 	create(t, p, newPreset(t, owner, "p3", agentSpec("One")))
-	ghost := newPreset(t, owner, "ghost", chatSpec("Ghost"))
-	_, err = p.Presets.Save(ctx, ghost, 1)
+	_, err = p.Presets.Save(ctx, owner, "ghost", 1, chatSpec("Ghost"))
 	wantErr(t, "Save of a missing row", err, domain.ErrPresetNotFound)
+
+	withSections := agentSpec("Four")
+	withSections.MemorySections = []string{"notes"}
+	create(t, p, newPreset(t, owner, "p4", withSections))
+	kept, err := p.Presets.Save(ctx, owner, "p4", 1, agentSpec("Four"))
+	must(t, "Save leaving memory sections unset", err)
+	if got := kept.Spec().MemorySections; !reflect.DeepEqual(got, []string{"notes"}) {
+		t.Fatalf("Save leaving memory sections unset stored %v, want the stored row's [notes]", got)
+	}
+	cleared := agentSpec("Four")
+	cleared.MemorySections = []string{}
+	emptied, err := p.Presets.Save(ctx, owner, "p4", 2, cleared)
+	must(t, "Save clearing memory sections", err)
+	got, err = p.Presets.Get(ctx, owner, "p4")
+	must(t, "Get", err)
+	if len(emptied.Spec().MemorySections) != 0 || len(got.Spec().MemorySections) != 0 {
+		t.Fatalf("Save of [] kept memory sections: returned %v, stored %v", emptied.Spec().MemorySections, got.Spec().MemorySections)
+	}
 }
 
 // presetDelete: a version CAS on a hard delete.
@@ -135,11 +152,9 @@ func presetHint(t *testing.T, p Ports) {
 	ctx := context.Background()
 	owner := ownerOf(t, "o")
 	ch := subscribe(t, p)
-	v1 := create(t, p, newPreset(t, owner, "p1", agentSpec("One")))
+	create(t, p, newPreset(t, owner, "p1", agentSpec("One")))
 	expectHint(t, p, ch, string(owner))
-	v2, _, err := v1.Update(agentSpec("Two"))
-	must(t, "Update", err)
-	_, err = p.Presets.Save(ctx, v2, 1)
+	_, err := p.Presets.Save(ctx, owner, "p1", 1, agentSpec("Two"))
 	must(t, "Save", err)
 	expectHint(t, p, ch, string(owner))
 	must(t, "Delete", p.Presets.Delete(ctx, owner, "p1", 2))

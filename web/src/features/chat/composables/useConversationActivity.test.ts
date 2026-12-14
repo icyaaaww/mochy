@@ -315,7 +315,7 @@ describe('feed state, silence and manual sync', () => {
     wrapper.unmount()
   })
 
-  it('passes store.activityStreamParams and forwards snapshot nextCursor to store.applyActivityPage', async () => {
+  it('passes store.activityStreamParams and forwards the snapshot page to store.applyActivityPage', async () => {
     const store = useChatStore()
     vi.spyOn(store, 'activityStreamParams').mockReturnValue({
       limit: 80,
@@ -332,10 +332,33 @@ describe('feed state, silence and manual sync', () => {
       nextCursor: 'cur-1',
     }
     connections[0]!.apply(update)
-    expect(applyPage).toHaveBeenCalledWith(update.activities, {
-      nextCursor: 'cur-1',
-      isHead: true,
-    })
+    expect(applyPage).toHaveBeenCalledWith(
+      update.activities,
+      { nextCursor: 'cur-1', isHead: true },
+      new Map()
+    )
+    wrapper.unmount()
+  })
+
+  it('keeps a tree loaded while the snapshot was on its way', async () => {
+    const store = useChatStore()
+    const wrapper = mountFeed()
+    const branch = {
+      session_id: 'b_new',
+      tree_id: 't_new',
+      title: 'New',
+      last_message: 'hi',
+      pinned: false,
+      updated_at: '2026-10-12T00:00:00Z',
+      running: false,
+      has_unread: false,
+      unread_runs: [],
+    }
+    // Loaded on its own after the connection asked, the tree is newer than the snapshot.
+    store.applyActivities({ t_new: { version: 1, branches: [branch] } })
+    connections[0]!.apply(snapshot)
+    expect(store.treeActivities.t_new?.deleted).toBeFalsy()
+    expect(store.conversations.some((c) => c.id === 'b_new')).toBe(true)
     wrapper.unmount()
   })
 

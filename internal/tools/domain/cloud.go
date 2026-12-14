@@ -75,14 +75,12 @@ func FileTooLargeTransfer(name string, size, limit int64) error {
 }
 
 // PushDest is cloud_push's cloud destination for the environment path src
-// when dest is empty: src with /cloud/ taken off, else its last segment.
+// when none is given: src with /cloud/ taken off, else its last segment.
 // A leading '/' never reaches the cloud.
-func PushDest(src, dest string) string {
-	if dest == "" {
-		dest = strings.TrimPrefix(src, CloudDir+"/")
-		if dest == src {
-			dest = path.Base(src)
-		}
+func PushDest(src string) string {
+	dest := strings.TrimPrefix(src, CloudDir+"/")
+	if dest == src {
+		dest = path.Base(src)
 	}
 	return strings.Trim(dest, "/")
 }
@@ -262,11 +260,11 @@ func capLines(s string, n int) string {
 // TransferDetails is the old details text: the first maxDetails files
 // sorted, then how many more there were.
 func TransferDetails(details []string, total int) string {
+	lines := slices.Sorted(slices.Values(details))
 	if len(details) < total {
-		details = append(details, fmt.Sprintf("... and %d more", total-len(details)))
+		lines = append(lines, fmt.Sprintf("... and %d more", total-len(details)))
 	}
-	slices.Sort(details)
-	return strings.Join(details, "\n")
+	return strings.Join(lines, "\n")
 }
 
 // MaxDetails is how many files a transfer names.

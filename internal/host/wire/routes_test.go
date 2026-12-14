@@ -54,7 +54,7 @@ func buildFullStack(t *testing.T) *stack {
 	plan.Sandbox = hostdomain.SandboxDocker
 	opt := memoryOn()
 	opt.Machines = &Machines{}
-	s, err := buildStack(t.Context(), db, testKeys(t), plan, cat, opt)
+	s, err := buildStack(t.Context(), db, testKeys(t), plan, cat, opt, "")
 	if err != nil {
 		t.Fatalf("buildStack: %v", err)
 	}

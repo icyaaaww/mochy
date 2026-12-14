@@ -45,6 +45,7 @@ mochy/
 ├── runevent/                      # L0 纯语言包：run 流里存储的事件与 FailureKind
 ├── tool/                          # L0 纯语言包，归 tools 所有：Pos、Selection、Traits 等值类型
 ├── resourceuri/                   # L0 纯语言包：应用资源 URI（space:/、attachment:/）的语法，前后端共用夹具
+├── httpkit/                       # L0 路由共用的线上形状：唯一的 JSON 错误体 {error, message} 和唯一的 SSE 写出器
 ├── msg/                           # L0 eino 绑定包，归 conversation 所有：schema 别名、Node、ToWire/FromWire
 │   └── wire/                      # L0 纯语言包：版本化 Entry、读模型、事件载荷、哨兵错误
 ├── inject/                        # L0 eino 绑定包，归 run 所有：Contributor

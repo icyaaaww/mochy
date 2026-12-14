@@ -4,14 +4,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
-// The memories block keeps defaults for what it leaves out, applies bounds, and
-// continues accepting deprecated compatibility fields without error; without a
-// file memory is off.
+// The memories block keeps defaults for what it leaves out, applies bounds,
+// and still loads with retired keys in it; without a file memory is off.
 func TestMemoryConfig(t *testing.T) {
-	if cfg, err := loadMemory(""); err != nil || cfg.Enabled || !cfg.GenerateMemories || !cfg.UseMemories || cfg.MaxRolloutAgeDays != 10 {
+	if cfg, err := memoryOfFile(""); err != nil || cfg.Enabled || !cfg.GenerateMemories || !cfg.UseMemories || cfg.MaxRolloutAgeDays != 10 {
 		t.Fatalf("no file: %+v %v", cfg, err)
 	}
 	path := filepath.Join(t.TempDir(), "deploy.yaml")
@@ -19,7 +19,7 @@ func TestMemoryConfig(t *testing.T) {
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := loadMemory(path)
+	cfg, err := memoryOfFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,8 +29,34 @@ func TestMemoryConfig(t *testing.T) {
 	if err := os.WriteFile(path, []byte("memories: [1]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadMemory(path); err == nil {
+	if _, err := memoryOfFile(path); err == nil {
 		t.Fatal("a malformed block loaded")
+	}
+}
+
+// A key of the memories block that is not a setting, retired or misspelt,
+// is one warning each, in order, and never stops the server.
+func TestMemoryUnknownKeysWarn(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "deploy.yaml")
+	body := "memories:\n  enabled: true\n  state_dir: /data/memory-state\n  max_rollouts_per_startup: 500\n  dedicated_tools: true\n  vector_pre_recall: true\n  min_rollout_idle_hours: 12\n  min_rate_limit_remaining_percent: 50\n  max_raw_memories_for_consolidation: 100\n  max_unused_days: 60\n  extract_modle: small\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := parseConfig([]string{"--state-dir", dir, "-conf", path}, func(string) string { return "" }, io.Discard)
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	want := []string{}
+	for _, k := range []string{"dedicated_tools", "extract_modle", "max_raw_memories_for_consolidation", "max_rollouts_per_startup",
+		"max_unused_days", "min_rate_limit_remaining_percent", "min_rollout_idle_hours", "state_dir", "vector_pre_recall"} {
+		want = append(want, "memories."+k+" is not a setting; ignored")
+	}
+	if !slices.Equal(cfg.Warnings, want) {
+		t.Fatalf("warnings = %q\nwant %q", cfg.Warnings, want)
+	}
+	if !cfg.Memory.Enabled || cfg.Memory.ExtractModel != "" {
+		t.Fatalf("memory = %+v, want enabled with no extract model", cfg.Memory)
 	}
 }
 
@@ -56,9 +82,9 @@ func TestMemoryDisableOnExternalContextWarning(t *testing.T) {
 	for _, tc := range warnCases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := write(tc.file, tc.body)
-			memCfg, err := loadMemory(p)
+			memCfg, err := memoryOfFile(p)
 			if err != nil || !memCfg.Enabled {
-				t.Fatalf("loadMemory = (%+v, %v), want enabled without error", memCfg, err)
+				t.Fatalf("memoryOfFile = (%+v, %v), want enabled without error", memCfg, err)
 			}
 			cfg, err := parseConfig([]string{"--state-dir", dir, "-conf", p}, func(string) string { return "" }, io.Discard)
 			if err != nil {
@@ -82,8 +108,8 @@ func TestMemoryDisableOnExternalContextWarning(t *testing.T) {
 	for _, tc := range quietCases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := write(tc.file, tc.body)
-			if _, err := loadMemory(p); err != nil {
-				t.Fatalf("loadMemory: %v", err)
+			if _, err := memoryOfFile(p); err != nil {
+				t.Fatalf("memoryOfFile: %v", err)
 			}
 			cfg, err := parseConfig([]string{"--state-dir", dir, "-conf", p}, func(string) string { return "" }, io.Discard)
 			if err != nil {

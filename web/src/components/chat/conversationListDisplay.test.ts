@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Conversation } from '@/features/chat'
-import type { ActivityRun, ConversationActivity } from '@/shared/types'
+import type { ActivityRun, ConversationActivity } from '@/features/chat/wire'
 import {
   branchStaysVisible,
   conversationAgentState,

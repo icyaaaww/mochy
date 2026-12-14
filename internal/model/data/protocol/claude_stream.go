@@ -11,6 +11,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/mochyai/mochy/internal/model/app"
+	"github.com/mochyai/mochy/internal/model/domain"
 )
 
 // claudeStream turns Messages API events into message chunks: text into
@@ -230,7 +231,7 @@ func (s *claudeStream) messageDelta(ev anthropic.MessageStreamEventUnion) error 
 // searches leave, once.
 func (s *claudeStream) settle(out *schema.Message, stop string) {
 	s.settled = true
-	if isFilteredFinish(stop) {
+	if domain.ClassifyFinish(stop) == domain.FinishStoppedEarly {
 		s.refused = true
 	}
 	if out.ResponseMeta == nil {
@@ -246,7 +247,7 @@ func (s *claudeStream) settle(out *schema.Message, stop string) {
 		}
 		out.Extra[claudeSearchKey] = s.search
 	}
-	if isLengthFinish(stop) && !s.refused {
+	if domain.ClassifyFinish(stop).CutAtLength() && !s.refused {
 		if sp := s.buildSplit(true, stop); sp != nil {
 			if out.Extra == nil {
 				out.Extra = map[string]any{}

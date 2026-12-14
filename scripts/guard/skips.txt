@@ -98,6 +98,7 @@ skip internal/execenv/docker TestTrees no-docker requires a real Docker daemon
 skip internal/store/hintbus/redisbus TestRealRedisContract no-docker no Docker, so no real Redis to disconnect; the bus still runs on the in-process Redis
 skip cmd/server TestSmoke(S3SQLite|S3Postgres|DockerSandbox) no-docker no Docker, so no object store or sandbox for the server's smoke tests
 skip internal/e2e TestS41DockerSandboxAutoCreates no-docker the sandbox smoke test needs a Docker daemon
+skip internal/e2e TestLibrarianSettlesOnceAcrossPeers no-pg,no-docker two servers share PostgreSQL and an S3-compatible bucket
 skip internal/e2e TestCloudForm no-pg,no-docker the cloud form needs the PostgreSQL leg and an S3-compatible container
 
 # ripgrep: the native search is compared with rg, which CI installs.
@@ -134,5 +135,5 @@ skip internal/legacy/data Test(ReadLatestShape|ReadOlderReleaseShape|OpenRefuses
 skip internal/store/storetest/matrix TestRedosCountsRealConflicts/pg_deadlock no-pg the PostgreSQL deadlock probe needs TEST_DATABASE_DSN
 skip cmd/server TestSmoke(Postgres|S3Postgres|RedisPostgres) no-pg PostgreSQL boot smoke tests need TEST_DATABASE_DSN
 skip cmd/server TestRunHintBusRefused/unreachable no-pg the Redis rejection smoke test uses PostgreSQL
-skip internal/e2e Test(AskAwayClockSurvivesSecondBoot|HintReachesTheComputerAfterItMovedProcess|StopOnHolderAndOnPeer|StopOnHolderAndOnPeerRedisBus|S4KillTakeover|S4StoppedHolderFenced|SchemaAheadStaysReady|FirstAttemptRunsWhereAdmitted|SwitchNowOnPeer|OIDCSessionAcrossInstances|AskAnsweredOnBothInstances|DrainUnderLoad|LongSessionAcrossKillAndPeer|PartitionOneInstanceFromPG|PGOutageMidRun|StopMissedDuringPartitionReachesHolder|ReadsDoNotExpireRunsAndCrashRecovers|TakeoverChainResume|TakeoverResumesSelectedSource|SkipActiveSourceFromPeer) no-pg multi-instance scenarios need TEST_DATABASE_DSN
+skip internal/e2e Test(MonitorFiresOnSurvivingPeer|AskAwayClockSurvivesSecondBoot|HintReachesTheComputerAfterItMovedProcess|StopOnHolderAndOnPeer|StopOnHolderAndOnPeerRedisBus|S4KillTakeover|S4StoppedHolderFenced|SchemaAheadStaysReady|FirstAttemptRunsWhereAdmitted|SwitchNowOnPeer|OIDCSessionAcrossInstances|AskAnsweredOnBothInstances|DrainUnderLoad|LongSessionAcrossKillAndPeer|PartitionOneInstanceFromPG|PGOutageMidRun|StopMissedDuringPartitionReachesHolder|ReadsDoNotExpireRunsAndCrashRecovers|TakeoverChainResume|TakeoverResumesSelectedSource|SkipActiveSourceFromPeer) no-pg multi-instance scenarios need TEST_DATABASE_DSN
 skip internal/e2e Test(PlannedRestart(HandsMachineCommandsOver|CommandExitsBeforeTakeover|StopWhileQueuedStopsTheCommand|CommandGoneAfterTheClientStopped|KeepsTheUnconsumedReceipt|DuringStdinPollKeepsTheCommand)|StopWhileOfflineStopsTheCommandOnReconnect|ClientKilledMidCommand|ComputerHeldOnBStoppedOnB|KillAtToolBoundary|S16DeleteOnPeerKills(Background)?Command) no-pg the two-server computer rig needs TEST_DATABASE_DSN

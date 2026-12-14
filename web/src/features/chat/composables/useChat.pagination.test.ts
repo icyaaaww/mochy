@@ -8,7 +8,7 @@ import { writeConversationListCache } from '../conversationListCache'
 import { fetchSessionMessages } from '../api/chatApi'
 import { fetchActivityPage, fetchActivityTree, setConversationRead } from '../api/activityApi'
 import { nativeRow } from '../__tests__/nativeRowFixture'
-import type { BranchActivity, TreeActivity } from '@/shared/types'
+import type { BranchActivity, TreeActivity } from '@/features/chat/wire'
 
 vi.mock('../api/activityApi', () => ({
   fetchActivityPage: vi.fn(async () => ({ activities: {} })),

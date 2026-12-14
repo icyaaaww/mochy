@@ -11,9 +11,13 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/activity/app"
+	"github.com/mochyai/mochy/internal/activity/domain"
 	"github.com/mochyai/mochy/internal/activity/sse"
+	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/kernel/wallclock"
+	"github.com/mochyai/mochy/internal/testkit"
 )
 
 var alice = kernel.Principal{Owner: "alice"}
@@ -22,7 +26,7 @@ var alice = kernel.Principal{Owner: "alice"}
 // the handler returns.
 func open(ctx context.Context, w sse.Watcher, rec *recorder) (done chan struct{}) {
 	mux := http.NewServeMux()
-	sse.Register(mux, w)
+	sse.Register(mux, w, wallclock.Clock{})
 	r := httptest.NewRequest("GET", "/activity/stream", nil).WithContext(identity.WithPrincipal(ctx, alice))
 	done = make(chan struct{})
 	go func() {
@@ -103,11 +107,31 @@ func TestKeepaliveNeverReadsTheStore(t *testing.T) {
 		time.Sleep(time.Hour)
 		synctest.Wait()
 		n := len(rec.snapshot()) - len(rec.events())
-		if n != int(time.Hour/sse.Keepalive) || v.readCount() != reads {
-			t.Fatalf("keepalives %d (want %d), reads %d -> %d", n, time.Hour/sse.Keepalive, reads, v.readCount())
+		if n != int(time.Hour/httpkit.Keepalive) || v.readCount() != reads {
+			t.Fatalf("keepalives %d (want %d), reads %d -> %d", n, time.Hour/httpkit.Keepalive, reads, v.readCount())
 		}
 		cancel()
 		<-done
+	})
+}
+
+// A stalled client ends its stream even while the feed has nothing to
+// send: the failed keepalive ends the handler, and its feed with it.
+func TestStalledClientEndsIdleStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		v := newView("alice")
+		v.put("t1", "a", "A")
+		rec := newRecorder()
+		done := open(t.Context(), app.NewFollowFeed(v, v, realClock{}, app.DefaultCoalesce), rec)
+		synctest.Wait()
+		rec.stall()
+		<-time.After(2 * httpkit.Keepalive)
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("the stream outlived a failed keepalive")
+		}
 	})
 }
 
@@ -129,6 +153,29 @@ func TestStreamUnavailableAndClosed(t *testing.T) {
 			t.Fatal("handler still running after the feed closed")
 		}
 	})
+}
+
+// A snapshot the server cannot encode ends the stream and is logged, not
+// dropped as if the client had left.
+func TestStreamLogsASnapshotItCannotWrite(t *testing.T) {
+	logged := testkit.CaptureLogs(t)
+
+	far := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC) // JSON cannot write a year past 9999
+	snap := domain.Snapshot{NextCursor: &domain.TreeCursor{LastActivityAt: far, Tree: "t1"}}
+	rec := newRecorder()
+	<-open(t.Context(), oneFrame{app.Frame{Snapshot: &snap}}, rec)
+	if len(rec.events()) != 0 || !strings.Contains(logged.String(), "activity: snapshot frame") {
+		t.Fatalf("events %q, log %q", rec.events(), logged.String())
+	}
+}
+
+// oneFrame sends f and nothing after it.
+type oneFrame struct{ f app.Frame }
+
+func (o oneFrame) WatchWith(context.Context, kernel.Principal, app.WatchOptions) <-chan app.Frame {
+	ch := make(chan app.Frame, 1)
+	ch <- o.f
+	return ch
 }
 
 type closing struct{}
@@ -183,7 +230,7 @@ func TestStreamFlushesHeadersBeforeSnapshot(t *testing.T) {
 
 func openPost(ctx context.Context, w sse.Watcher, body string, p *kernel.Principal, rec *recorder) (done chan struct{}) {
 	mux := http.NewServeMux()
-	sse.Register(mux, w)
+	sse.Register(mux, w, wallclock.Clock{})
 	r := httptest.NewRequest("POST", "/activity/stream", strings.NewReader(body))
 	if p != nil {
 		r = r.WithContext(identity.WithPrincipal(ctx, *p))

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { extractUserAttachments, mapSessionMessages } from './sessionMappers'
 import { parseTokenUsage } from '../usage'
-import type { NativeMessageRow } from '@/shared/types'
+import type { NativeMessageRow } from '@/features/chat/wire'
 
 const baseRow = (
   no: number,

@@ -235,7 +235,7 @@ ErrUnknownEntryVersion 由 wire.Upcast 返回，domain 也用别名。store 校�
   - 已删或不存在返回 ErrBranchNotFound，别人的分支返回 ErrForbidden；对外怎样映射由调用方决定。
 - **ReadHistory**：返回完整的原始历史，包括 Segment 和 Failure 条目。被段遮蔽的节点也照常返回。
 - **ReadBranchRows**：一个分支的整条可见路径，带每条消息的兄弟选项和 context start，旧前端的会话历史和准入找最后一条用户消息都用它。只读这条路径各段前缀的正文（每段读到路径离开它的地方），兄弟、父消息号和显示分支从节点索引算，不读兄弟的正文（D-hist-1）。语句数是 2 + 路径深度 + 1。
-- **ReadTreeRows**：整棵树所有活分支的可见消息，旧前端的树视图用它。它本来就要每条消息的正文，所以照旧把每个分支读到 head，索引从读到的正文里建；和 ReadBranchRows 共用同一段建行代码。
+- **ReadTreeRows**：整棵树所有活分支的可见消息，会话地图和旧前端的树视图用它。它要显示的每条消息的正文，所以只读活路径覆盖到的部分（`LiveTree.Cover`）：每个被覆盖的分支读到活路径读到的最后一个 seq，已删分支和委派分支只读到活的用户分支从它分出去的地方，没有就不读；索引从读到的正文里建，和 ReadBranchRows 共用同一段建行代码。
 - **FoldBranch**：run 的 loop 在 attempt 开始时调用一次，memory 在提取时调用。
 ### 端口
 

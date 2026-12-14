@@ -7,7 +7,7 @@ import globals from 'globals'
 export default tseslint.config(
   // 忽略文件
   {
-    ignores: ['dist/**', 'node_modules/**', '*.config.js', '*.config.ts']
+    ignores: ['dist/**', 'node_modules/**', '*.config.js', '*.config.ts'],
   },
 
   // JavaScript 基础规则
@@ -25,9 +25,9 @@ export default tseslint.config(
       globals: {
         ...globals.browser,
         ...globals.es2020,
-        __COMMIT_HASH__: 'readonly'
-      }
-    }
+        __COMMIT_HASH__: 'readonly',
+      },
+    },
   },
 
   // Vue 文件的 TypeScript 解析器配置
@@ -35,9 +35,9 @@ export default tseslint.config(
     files: ['**/*.vue'],
     languageOptions: {
       parserOptions: {
-        parser: tseslint.parser
-      }
-    }
+        parser: tseslint.parser,
+      },
+    },
   },
 
   // 项目自定义规则
@@ -49,8 +49,8 @@ export default tseslint.config(
         'warn',
         {
           argsIgnorePattern: '^_',
-          varsIgnorePattern: '^_'
-        }
+          varsIgnorePattern: '^_',
+        },
       ],
       '@typescript-eslint/no-explicit-any': 'warn',
       '@typescript-eslint/explicit-function-return-type': 'off',
@@ -66,9 +66,9 @@ export default tseslint.config(
           html: {
             void: 'always',
             normal: 'never',
-            component: 'always'
-          }
-        }
+            component: 'always',
+          },
+        },
       ],
 
       // 通用规则
@@ -76,25 +76,7 @@ export default tseslint.config(
       'no-debugger': 'warn',
       'prefer-const': 'warn',
       'no-var': 'error',
-      'no-restricted-imports': [
-        'error',
-        {
-          patterns: [
-            {
-              group: [
-                '@/api',
-                '@/api/*',
-                '@/types',
-                '@/lib/utils',
-                '@/utils/schema',
-                '@/utils/modelIcons'
-              ],
-              message: '请使用 @/shared/* 或 @/features/* 路径，避免回退到兼容层。'
-            }
-          ]
-        }
-      ]
-    }
+    },
   },
 
   // feature 层依赖方向约束：feature -> shared（禁止反向依赖应用壳层）
@@ -107,19 +89,6 @@ export default tseslint.config(
           patterns: [
             {
               group: [
-                '@/api',
-                '@/api/*',
-                '@/types',
-                '@/lib/utils',
-                '@/utils/schema',
-                '@/utils/modelIcons'
-              ],
-              message: '请使用 @/shared/* 或 @/features/* 路径，避免回退到兼容层。'
-            },
-            {
-              group: [
-                '@/composables',
-                '@/composables/*',
                 '@/components',
                 '@/components/*',
                 '@/layout',
@@ -127,14 +96,14 @@ export default tseslint.config(
                 '@/router',
                 '@/router/*',
                 '@/App.vue',
-                '@/main'
+                '@/main',
               ],
-              message: 'feature 层只能依赖自身或 shared 层，不能反向依赖应用壳层。'
-            }
-          ]
-        }
-      ]
-    }
+              message: 'feature 层只能依赖自身或 shared 层，不能反向依赖应用壳层。',
+            },
+          ],
+        },
+      ],
+    },
   },
 
   // Prettier 兼容（必须放在最后）

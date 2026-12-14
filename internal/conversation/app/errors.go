@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 
@@ -41,20 +39,7 @@ var (
 const retries = 3
 
 func retryListing(ctx context.Context, d Deps, retryOn error, fn func(Repos, *actapp.Listing) error) error {
-	var err error
-	for range retries {
-		if err = d.inTxListing(ctx, fn); !errors.Is(err, retryOn) {
-			return err
-		}
-	}
-	return err
-}
-
-// newID returns a random ID for a tree or branch created here.
-func newID[T kernel.IDType]() T {
-	var b [16]byte
-	rand.Read(b[:])
-	return T(hex.EncodeToString(b[:]))
+	return kernel.RetryConflict(retries, retryOn, func() error { return d.inTxListing(ctx, fn) })
 }
 
 // pointAt resolves ref to a PathPoint: a node through the node index, a

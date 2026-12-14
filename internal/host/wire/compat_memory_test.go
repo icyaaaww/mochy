@@ -69,7 +69,7 @@ func TestCompatDefaultChatReadsNoMemory(t *testing.T) {
 		cfg := memorydomain.DefaultConfig()
 		cfg.Enabled = true
 		up := fakeoai.New(t, fakeoai.Text("chat reply"), fakeoai.Text("agent reply"))
-		p := newCompatProcWith(t, db, Options{Memory: cfg, MemoryDir: memDir, DisableCloudSpace: true})
+		p := newCompatProcPlan(t, db, Options{Memory: cfg, DisableCloudSpace: true}, localMemoryPlan(t, memDir))
 		p.start()
 		p.configure(up)
 		p.call(http.MethodPut, "/api/v1/preferences", map[string]any{"memory_enabled": true}, http.StatusOK, nil)

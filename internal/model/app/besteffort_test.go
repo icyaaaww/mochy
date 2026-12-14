@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mochyai/mochy/internal/kernel/logicalclock"
 	"github.com/mochyai/mochy/internal/model/domain"
 	usageapp "github.com/mochyai/mochy/internal/usage/app"
 	usagedomain "github.com/mochyai/mochy/internal/usage/domain"
@@ -50,5 +52,39 @@ func TestSaveRouteFailureIsLogged(t *testing.T) {
 	cl.saveRoute(t.Context(), domain.RouteState{})
 	if states.saves != 1 {
 		t.Fatalf("saved outside a run: %d", states.saves)
+	}
+}
+
+// A serve whose route write failed leaves the row as it was, and the next
+// serve writes the chain again, even while the row's cache warmth is fresh.
+func TestFailedRouteWriteIsWrittenAtTheNextServe(t *testing.T) {
+	t0 := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
+	clock := logicalclock.New(t0)
+	e := newBindEnv(t, "a", "b")
+	e.router.opts.clock = clock
+	e.states.routes["b1"] = domain.RouteState{Model: "m1", Run: "run-0", Channel: ref("a"), WarmAt: t0.Add(-30 * time.Second)}
+	b, err := e.router.Bind(context.Background(), e.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Release()
+	e.states.mu.Lock()
+	e.states.fail = errStoreDown
+	e.states.mu.Unlock()
+	if _, err := turn(t, b); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.states.route("b1"); r.Run != "run-0" || e.states.saves != 1 {
+		t.Fatalf("after the failed write: saves=%d route=%+v", e.states.saves, r)
+	}
+	e.states.mu.Lock()
+	e.states.fail = nil
+	e.states.mu.Unlock()
+	clock.AdvanceTo(t0.Add(time.Minute))
+	if _, err := turn(t, b); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.states.route("b1"); r.Run != e.spec.Run || !r.WarmAt.Equal(t0.Add(time.Minute)) || e.states.saves != 2 {
+		t.Fatalf("next serve: saves=%d route=%+v, want this run's chain written", e.states.saves, r)
 	}
 }

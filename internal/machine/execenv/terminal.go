@@ -2,14 +2,13 @@ package execenv
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"sync"
 	"time"
 
 	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/kernel"
 )
 
 // AttachTerminal runs t.Argv on a PTY in the world as a process record of
@@ -27,10 +26,8 @@ func (p *Provider) AttachTerminal(ctx context.Context, ref execenv.Ref, t execen
 	if !caps.Process {
 		return nil, execenv.ErrUnsupported
 	}
-	b := make([]byte, 8)
-	rand.Read(b)
 	w := &world{p: p, h: h, caps: caps, proto: st.ProtocolVersion}
-	key := "term-" + hex.EncodeToString(b)
+	key := "term-" + kernel.RandomHex(8)
 	req := startReq{World: h.world(), Key: key, Argv: t.Argv, Env: t.Env, TTY: true, Rows: t.Rows, Cols: t.Cols}
 	if err := w.call(ctx, opProcessStart, req, nil, 0); err != nil {
 		return nil, err

@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -65,6 +66,27 @@ func TestEstimateContext(t *testing.T) {
 		est, ok := EstimateContext(entries, nil, "")
 		if !ok || est != 5500 {
 			t.Fatalf("got (%d, %v), want (5500, true)", est, ok)
+		}
+	})
+
+	t.Run("skips an image-only reply, which read only its prompt", func(t *testing.T) {
+		pure := func(seq kernel.Seq, id kernel.NodeID, role wire.Role, usage *wire.TokenUsage, display string, parts ...wire.Part) wire.PathEntry {
+			e := entryNode("b1", seq, id, role, usage, parts...)
+			n := e.Entry.(wire.Node)
+			n.Origin.Run, n.Display = "r_img", json.RawMessage(display)
+			e.Entry = n
+			return e
+		}
+		entries := []wire.PathEntry{
+			entryNode("b1", 1, "n1", wire.RoleUser, nil, wire.Text{Text: "hi"}),
+			entryNode("b1", 2, "n2", wire.RoleAssistant, &wire.TokenUsage{Input: 5000, Output: 500}, wire.Text{Text: "ok"}),
+			pure(3, "n3", wire.RoleUser, nil, `{"pure_image":true}`, wire.Text{Text: strings.Repeat("p", 400)}),
+			pure(4, "n4", wire.RoleAssistant, &wire.TokenUsage{Input: 12, Output: 100}, `{}`, wire.Image{Key: "out"}),
+		}
+		// 5500 + the image turn after it: 400/4 + one image.
+		est, ok := EstimateContext(entries, nil, "")
+		if !ok || est != 6600 {
+			t.Fatalf("got (%d, %v), want (6600, true)", est, ok)
 		}
 	})
 

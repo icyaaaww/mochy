@@ -56,48 +56,68 @@ func TestTurn1ImageUndeliverableDoesNotLockTurn2(t *testing.T) {
 		t.Fatalf("turn 1 reason = %q, want clear Chinese missing-image notice", res1.Outcome.Reason)
 	}
 
-	// Turn 2 on the same history: warmImageSizes records u/o1/deleted.png as missing,
-	// so Step A omits it from u1 and turn 2 succeeds.
-	h2 := newMemHarness(t, turn{text: "recovered", stop: "stop"})
-	h2.mem.Seed(
-		msg.Node{
-			ID:   "u1",
-			Meta: msg.NodeMeta{Kind: wire.RoleUser, Origin: wire.Origin{Run: "r1"}},
-			Msg: &schema.Message{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{
-				{Type: schema.ChatMessagePartTypeText, Text: "see this"}, badPart,
-			}},
-		},
-		msg.Node{
-			ID:   "u2",
-			Meta: msg.NodeMeta{Kind: wire.RoleUser, Origin: wire.Origin{Run: "r2"}},
-			Msg:  schema.UserMessage("continue without the broken image"),
-		},
-	)
-	h2.spec = func(s *app.AttemptSpec) {
-		s.Run = "r2"
-		s.Config.Mode = "chat"
-		s.Config.Caps = modeldomain.Capabilities{Modalities: modeldomain.Modalities{
-			In: []modeldomain.Modality{modeldomain.ModalityText, modeldomain.ModalityImage}, Out: []modeldomain.Modality{modeldomain.ModalityText}}}
-	}
-	h2.ports = func(p *app.Ports) {
-		p.Attachments = &failingAttachments{base: h2.mem, statErr: map[string]error{"u/o1/deleted.png": filesdomain.ErrNotFound}}
-	}
-	res2 := h2.mustDrive(app.Ended)
-	if res2.Outcome.Kind != domain.OutcomeDone {
-		t.Fatalf("turn 2 outcome = %+v, want OutcomeDone", res2.Outcome)
-	}
-	var histUser *schema.Message
-	for _, m := range h2.model.input(0) {
-		if m.Role == schema.User && strings.Contains(m.Content, "see this") {
-			histUser = m
-			break
-		}
-	}
-	if histUser == nil {
-		t.Fatalf("historical user message not found in model input: %+v", h2.model.input(0))
-	}
-	if len(histUser.UserInputMultiContent) != 0 || !strings.Contains(histUser.Content, "no longer available") {
-		t.Fatalf("turn 2 historical user msg = %+v, want missing image omitted cleanly", histUser)
+	// Turn 2 on the same history: warmImageSizes records u/o1/deleted.png as
+	// missing, so the projection omits it from u1 and turn 2 succeeds, also
+	// on a route that could send it as a link (signing a missing object
+	// fails, or yields a link the upstream cannot fetch) and in Agent mode.
+	for _, c := range []struct {
+		name  string
+		links bool
+		agent bool
+	}{
+		{"chat, must inline", false, false},
+		{"chat, takes links", true, false},
+		{"agent, must inline", false, true},
+		{"agent, takes links", true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			h2 := newMemHarness(t, turn{text: "recovered", stop: "stop"})
+			h2.linksImages = c.links
+			if c.agent {
+				h2.tool(toolsdomain.ToolRead, safeRead, reply("unused"))
+			}
+			h2.mem.Seed(
+				msg.Node{
+					ID:   "u1",
+					Meta: msg.NodeMeta{Kind: wire.RoleUser, Origin: wire.Origin{Run: "r1"}},
+					Msg: &schema.Message{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{
+						{Type: schema.ChatMessagePartTypeText, Text: "see this"}, badPart,
+					}},
+				},
+				msg.Node{
+					ID:   "u2",
+					Meta: msg.NodeMeta{Kind: wire.RoleUser, Origin: wire.Origin{Run: "r2"}},
+					Msg:  schema.UserMessage("continue without the broken image"),
+				},
+			)
+			h2.spec = func(s *app.AttemptSpec) {
+				s.Run = "r2"
+				s.Config.Mode = "chat"
+				s.Config.Caps = modeldomain.Capabilities{Modalities: modeldomain.Modalities{
+					In: []modeldomain.Modality{modeldomain.ModalityText, modeldomain.ModalityImage}, Out: []modeldomain.Modality{modeldomain.ModalityText}}}
+			}
+			h2.ports = func(p *app.Ports) {
+				p.Attachments = &failingAttachments{base: h2.mem, statErr: map[string]error{"u/o1/deleted.png": filesdomain.ErrNotFound}}
+			}
+			res2 := h2.mustDrive(app.Ended)
+			if res2.Outcome.Kind != domain.OutcomeDone {
+				t.Fatalf("turn 2 outcome = %+v, want OutcomeDone", res2.Outcome)
+			}
+			var histUser *schema.Message
+			for _, m := range h2.model.input(0) {
+				if m.Role == schema.User && strings.Contains(m.Content, "see this") {
+					histUser = m
+					break
+				}
+			}
+			if histUser == nil {
+				t.Fatalf("historical user message not found in model input: %+v", h2.model.input(0))
+			}
+			if len(histUser.UserInputMultiContent) != 0 || !strings.Contains(histUser.Content, "no longer available") {
+				t.Fatalf("turn 2 historical user msg = %+v, want missing image omitted cleanly", histUser)
+			}
+		})
 	}
 }
 

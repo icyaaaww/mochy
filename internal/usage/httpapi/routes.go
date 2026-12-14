@@ -95,7 +95,12 @@ func (h handler) requests(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, err)
 		return
 	}
-	out := requestsJSON{Requests: make([]requestJSON, 0, len(rows)), NextCursor: encodeCursor(next)}
+	cursor, err := encodeCursor(next)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	out := requestsJSON{Requests: make([]requestJSON, 0, len(rows)), NextCursor: cursor}
 	for _, x := range rows {
 		out.Requests = append(out.Requests, requestOut(x))
 	}

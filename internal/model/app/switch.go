@@ -8,6 +8,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 // skip carries the user's latest switch-now: from the channel they saw the
@@ -241,17 +242,17 @@ func (c *call) keyOf(id domain.ChannelID) (string, bool) {
 	return c.Candidates[i].Key, true
 }
 
-// Continue records where a continue admitted under admit on the owner's
-// branch starts, before it is admitted. Switching by hand, a plain
+// ContinueIn records where a continue admitted under admit on the owner's
+// branch starts, in its admission transaction after it claimed the branch. Switching by hand, a plain
 // continue stays on the branch's channel, the user's choice; a switch
 // starts past it and the channels its chain spent, or on the provider of
 // client key target (domain.RouteState.Switched). A switch with nothing
 // recorded starts on target, or from the top. A continue switching by
 // itself and not switching records nothing: it starts from the top. The
 // same admit again records nothing more.
-func (r *Router) Continue(ctx context.Context, owner kernel.OwnerID, branch kernel.BranchID, admit string,
+func (r *Router) ContinueIn(ctx context.Context, tx store.Tx, owner kernel.OwnerID, branch kernel.BranchID, admit string,
 	switchChannel bool, target string) error {
-	s, manual, err := r.states.Route(ctx, owner, branch)
+	s, manual, err := r.states.RouteIn(ctx, tx, owner, branch)
 	if err != nil || s != nil && s.Admit == admit || !switchChannel && !manual {
 		return err
 	}
@@ -270,5 +271,5 @@ func (r *Router) Continue(ctx context.Context, owner kernel.OwnerID, branch kern
 		cp.Admit, cp.Chosen = admit, true
 		next = &cp
 	}
-	return r.states.SaveRoute(ctx, owner, branch, *next, nil)
+	return r.states.SaveRouteIn(ctx, tx, owner, branch, *next)
 }

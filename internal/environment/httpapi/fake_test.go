@@ -115,8 +115,10 @@ func (allowAllReadDB) Read(ctx context.Context, fn func(context.Context, store.S
 func newRepos() (*branches, app.Repos) {
 	b := &branches{rows: map[kernel.BranchID]row{}}
 	d := &defaultsRepo{rows: map[kernel.OwnerID]kernel.MachineID{}}
-	access := actapp.NewBranchAccess(allowAllReadDB{}, actapp.NewGetSessions(func(_ store.Snapshot, q actapp.SessionPage) ([]actapp.SessionEntry, error) {
-		return []actapp.SessionEntry{{Tree: q.Tree, Branch: q.Branch}}, nil
-	}))
-	return b, app.Repos{Branches: b, Defaults: d, Access: access}
+	return b, app.Repos{Branches: b, Defaults: d}
 }
+
+// allowAll lists every branch for its caller.
+var allowAll = actapp.NewBranchAccess(allowAllReadDB{}, actapp.NewGetSessions(func(_ store.Snapshot, q actapp.SessionPage) ([]actapp.SessionEntry, error) {
+	return []actapp.SessionEntry{{Tree: q.Tree, Branch: q.Branch}}, nil
+}))

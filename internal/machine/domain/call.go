@@ -102,27 +102,29 @@ func NewDeferredCall(id CallID, m *Machine, op Op, now time.Time) (*Call, CallQu
 // Durable reports a deferred order.
 func (c *Call) Durable() bool { return c.durable }
 
-// Dispatch hands the sealed headers to the sender exactly once and records
-// the epoch it was sent under.
-func (c *Call) Dispatch(hv HolderView, now time.Time) (SealedHeaders, CallDispatched, error) {
+// Dispatch hands the op and the sealed headers to the sender exactly once
+// and records the epoch it was sent under. The call keeps no sealed headers
+// afterwards, and no payload unless it is durable, so a requeue can send it
+// again.
+func (c *Call) Dispatch(hv HolderView, now time.Time) (Op, SealedHeaders, CallDispatched, error) {
 	if c.state != CallQueuedState {
-		return nil, CallDispatched{}, ErrCallClosed
+		return Op{}, nil, CallDispatched{}, ErrCallClosed
 	}
 	if hv.Machine != c.machine {
-		return nil, CallDispatched{}, ErrWrongMachine
+		return Op{}, nil, CallDispatched{}, ErrWrongMachine
 	}
 	if hv.State != StateConnected {
-		return nil, CallDispatched{}, ErrMachineOffline
+		return Op{}, nil, CallDispatched{}, ErrMachineOffline
 	}
 	if !now.Before(c.deadline) {
-		return nil, CallDispatched{}, fmt.Errorf("%w: deadline passed", ErrCallClosed)
+		return Op{}, nil, CallDispatched{}, fmt.Errorf("%w: deadline passed", ErrCallClosed)
 	}
-	h := c.sealed
+	op, h := c.op, c.sealed
 	c.sealed, c.state, c.dispEpoch, c.dispatched = nil, CallDispatchedState, hv.Epoch, true
 	if !c.durable {
 		c.op.Payload = nil
 	}
-	return h, CallDispatched{CallID: c.id, Epoch: hv.Epoch}, nil
+	return op, h, CallDispatched{CallID: c.id, Epoch: hv.Epoch}, nil
 }
 
 // Report ends the call with the daemon's outcome. Any epoch at or above the

@@ -1,3 +1,4 @@
+import { accountStorageKey } from '@/shared/lib/storage/accountOwner'
 import { readJsonCache, writeJsonCache } from '@/shared/lib/storage/jsonCache'
 import { removeAppStorage } from '@/shared/lib/storage/appStorage'
 import type { Message } from './types'
@@ -19,15 +20,13 @@ interface CachedConversation {
   messages: Message[]
 }
 
-const account = () => readJsonCache<{ sub: string }>('authUser')?.sub ?? 'anonymous'
-
 export const readLastConversationMessages = (
   conversationId: string,
   sessionId: string
 ): Message[] | null => {
   const cached = readJsonCache<CachedConversation>('lastConversationMessages', CACHE_VERSION)
   if (
-    cached?.account !== account() ||
+    cached?.account !== accountStorageKey() ||
     cached.conversationId !== conversationId ||
     cached.sessionId !== sessionId
   )
@@ -40,7 +39,12 @@ export const writeLastConversationMessages = (
   sessionId: string,
   messages: Message[]
 ): void => {
-  const entry: CachedConversation = { account: account(), conversationId, sessionId, messages }
+  const entry: CachedConversation = {
+    account: accountStorageKey(),
+    conversationId,
+    sessionId,
+    messages,
+  }
   if (!writeJsonCache('lastConversationMessages', entry, CACHE_VERSION, MAX_CHARS))
     forgetLastConversationMessages()
 }

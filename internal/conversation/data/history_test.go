@@ -343,6 +343,83 @@ func total(r domain.Row) int {
 	return r.Siblings.Total
 }
 
+// testTreeReadsOnlyLiveCover: the whole-tree read reads each branch only
+// as far as a live path shows it: a deleted branch up to where its live
+// descendant forks, a deleted leaf and a delegate not at all.
+func testTreeReadsOnlyLiveCover(t *testing.T, f *fixture) {
+	ctx := context.Background()
+	tree, root, live, mid, leaf := f.tree("t"), f.branch("root"), f.branch("live"), f.branch("mid"), f.branch("leaf")
+	gone, sub := f.branch("gone"), f.branch("sub")
+	big := strings.Repeat("x", 64<<10)
+	f.openRoot(t, tree, root)
+	lr := f.acquire(t, root)
+	if _, err := f.append(root, 1, &lr, user(f.node("u"), "q"), assistant(f.node("a"), "a")); err != nil {
+		t.Fatal(err)
+	}
+	f.fork(t, root, f.node("u"), live)
+	ll := f.acquire(t, live)
+	if _, err := f.append(live, 1, &ll, assistant(f.node("la"), "l")); err != nil {
+		t.Fatal(err)
+	}
+	// mid is deleted under its live leaf: only its prefix up to m1 shows.
+	f.fork(t, root, f.node("u"), mid)
+	lm := f.acquire(t, mid)
+	if _, err := f.append(mid, 1, &lm, assistant(f.node("m1"), "m"), user(f.node("m2"), big)); err != nil {
+		t.Fatal(err)
+	}
+	f.fork(t, mid, f.node("m1"), leaf)
+	lf := f.acquire(t, leaf)
+	if _, err := f.append(leaf, 1, &lf, user(f.node("lu"), "l")); err != nil {
+		t.Fatal(err)
+	}
+	f.fork(t, root, f.node("u"), gone)
+	lg := f.acquire(t, gone)
+	if _, err := f.append(gone, 1, &lg, assistant(f.node("ga"), big)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ctxDelegate(root, sub); err != nil {
+		t.Fatal(err)
+	}
+	ls := f.acquire(t, sub)
+	if _, err := f.append(sub, 1, &ls, user(f.node("su"), big)); err != nil {
+		t.Fatal(err)
+	}
+	f.deleteBranch(t, mid)
+	f.deleteBranch(t, gone)
+
+	x := (&randTree{f: f, tree: tree}).read(t)
+	for b, dead := range map[kernel.BranchID]bool{root: false, live: false, mid: true, leaf: false, gone: true} {
+		if x.m.Rows[b].Deleted != dead {
+			t.Fatalf("%s deleted %v, want %v", b, x.m.Rows[b].Deleted, dead)
+		}
+	}
+	var ranges []domain.PrefixRef
+	var bytes int
+	var got []domain.Row
+	err := f.st.View(ctx, func(ctx context.Context, r app.Reads) (err error) {
+		got, err = app.NewReadTreeRows(r.Trees(), bodyReads{r.Branches(), &ranges, &bytes}).Do(ctx, "owner", tree)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.SortFunc(ranges, func(a, c domain.PrefixRef) int { return strings.Compare(string(a.Branch), string(c.Branch)) })
+	want := []domain.PrefixRef{{Branch: leaf, UpTo: 2}, {Branch: live, UpTo: 2}, {Branch: mid, UpTo: 2}, {Branch: root, UpTo: 3}}
+	if !reflect.DeepEqual(ranges, want) {
+		t.Errorf("read %v, want %v", ranges, want)
+	}
+	if limit := 4 << 10; bytes > limit {
+		t.Errorf("read %d body bytes, want at most %d", bytes, limit)
+	}
+	wantRows, err := oracleTreeRows(x.m, x.logs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, wantRows) {
+		t.Errorf("rows\n got %+v\nwant %+v", got, wantRows)
+	}
+}
+
 // TestNodeRoleBackfill: the migration gives every node written before it
 // the role of its log entry, a hidden injection included.
 func TestNodeRoleBackfill(t *testing.T) {

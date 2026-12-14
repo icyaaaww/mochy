@@ -1,5 +1,5 @@
 import { computed, ref, watch, type Ref } from 'vue'
-import type { ConversationActivity } from '@/shared/types'
+import type { ConversationActivity } from '@/features/chat/wire'
 
 export interface BubbleRenderState {
   units: string[]

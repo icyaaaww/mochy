@@ -46,7 +46,7 @@ import type { SaveTargetSnapshot, WorkMode } from '@/features/agent/sessionTypes
 import { useSessionResources } from './sessionPanel/useSessionResources'
 import type { SessionResource } from './sessionPanel/sessionResources'
 import { useAgentSession } from '@/features/agent/composables/useAgentSession'
-import { agentConflictMessage, apiErrorCode } from '@/features/agent/api/agentApi'
+import { agentConflictMessage } from '@/features/agent/api/agentApi'
 import { useAgentStore } from '@/features/agent/stores/agentStore'
 import { useModelManagement } from '@/features/chat'
 import { useModelWorld } from '@/features/settings/models/useModelWorld'
@@ -133,6 +133,7 @@ let mapLoadController: AbortController | undefined
 let persistedTree: ConversationTree | undefined
 let mapSync: Promise<void> | undefined
 let mapSyncQueued = false
+let mapHoldTimer: ReturnType<typeof setTimeout> | undefined
 let mapSyncTimer: ReturnType<typeof setTimeout> | undefined
 onBeforeUnmount(stopMapSync)
 let pendingRetry: string | undefined
@@ -197,8 +198,10 @@ const LIVE_END_HOLD_MS = 3000
 const seenRunning = new Set<string>()
 const runEndedAt = new Map<string, number>()
 function projectMapTree() {
+  clearTimeout(mapHoldTimer)
   if (!persistedTree) return
   const now = Date.now()
+  let held = Infinity
   const shown = mapBranches.value.filter((branch) => {
     const run = liveRun(branch)
     if (!run) return false
@@ -209,17 +212,18 @@ function projectMapTree() {
     if (!seenRunning.has(run.run_id)) return false
     const ended = runEndedAt.get(run.run_id) ?? now
     runEndedAt.set(run.run_id, ended)
-    return now - ended < LIVE_END_HOLD_MS
+    const left = ended + LIVE_END_HOLD_MS - now
+    if (left > 0) held = Math.min(held, left)
+    return left > 0
   })
   tree.value = addLiveRunPlaceholders(persistedTree, shown, props.conversationId || '')
+  // A held end state lets go on its own clock, with no request.
+  if (held < Infinity) mapHoldTimer = setTimeout(projectMapTree, held)
 }
+
 // While a run is on the map, poll too: an activity event may be late or lost.
-// A held end state also needs the next refresh to let it go.
 const mapLive = () =>
-  props.isRunning ||
-  props.isStreaming ||
-  mapBranches.value.some((branch) => branch.running) ||
-  [...runEndedAt.values()].some((ended) => Date.now() - ended < LIVE_END_HOLD_MS)
+  props.isRunning || props.isStreaming || mapBranches.value.some((branch) => branch.running)
 
 /** One tree request at a time; a refresh asked for meanwhile runs once after it. */
 function syncMap(): Promise<void> {
@@ -273,6 +277,7 @@ function scheduleMapSync(delay: number) {
   mapSyncTimer = setTimeout(() => void syncMap(), delay)
 }
 function stopMapSync() {
+  clearTimeout(mapHoldTimer)
   clearTimeout(mapSyncTimer)
   mapSyncTimer = undefined
   mapSyncQueued = false
@@ -325,6 +330,7 @@ async function toggleMap() {
   mapError.value = ''
   clearTopNotice()
   persistedTree = undefined
+  const seen = chatStore.treeActivities[mapTreeId.value]?.version
   const [loaded] = await Promise.all([mapView.load().then(Boolean, () => false), syncMap()])
   if (conversationId !== props.conversationId) return
   mapLoading.value = false
@@ -335,8 +341,11 @@ async function toggleMap() {
   if (!loaded || !persistedTree) return
   await nextTick()
   if (surface.value) await map.value?.open(surface.value)
-  // Open now: keep following the runs it shows.
-  if (mapLive()) scheduleMapSync(1000)
+  // While the map loaded the activity watcher could not refresh it.
+  if (chatStore.treeActivities[mapTreeId.value]?.version !== seen) {
+    projectMapTree()
+    scheduleMapSync(80)
+  } else if (mapLive()) scheduleMapSync(1000)
 }
 function prepareMap(id: string, action?: ConversationMapAction) {
   pendingRetry = action?.type === 'retry' ? action.nodeId : undefined
@@ -580,6 +589,9 @@ function continueRun(options: ContinueOptions = {}) {
 const hasCompactableTurn = computed(() => {
   const msgs = props.messages
   const start = msgs.findIndex((m) => m.compactedAbove)
+  // A partial page cannot rule out older turns before the first visible message.
+  const id = props.conversationId
+  if (start < 0 && id && chatStore.hasMoreMessages[id] && !chatStore.showsView(id)) return true
   const startSource = start >= 0 ? (msgs[start]?.sourceMessageId ?? msgs[start]?.id) : undefined
   const slice = start >= 0 ? msgs.slice(start + 1) : msgs
   return slice.some(
@@ -644,7 +656,7 @@ async function openSave() {
 function formatSaveError(err: unknown): string {
   const conflict = agentConflictMessage(err)
   if (conflict) return conflict
-  if (isApiClientError(err) && (err.status === 404 || apiErrorCode(err) === 'preset_not_found')) {
+  if (isApiClientError(err) && (err.status === 404 || err.code === 'preset_not_found')) {
     return '该 Agent 已被删除，无法更新。'
   }
   return err instanceof Error ? err.message : '保存失败，请重试。'

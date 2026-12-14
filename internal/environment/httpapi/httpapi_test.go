@@ -42,10 +42,10 @@ func fixture(t *testing.T) (*branches, http.Handler) {
 	clk := logicalclock.New(t0)
 	mux := http.NewServeMux()
 	httpapi.Register(mux, httpapi.UseCases{
-		GetBranchEnv: app.NewGetBranchEnv(repos, ms),
-		SetFocus:     app.NewSetFocus(repos),
-		MountMachine: app.NewMountMachine(repos, ms, clk),
-		DetachMount:  app.NewDetachMount(repos),
+		GetBranchEnv: app.NewGetBranchEnv(repos, allowAll, ms),
+		SetFocus:     app.NewSetFocus(repos, allowAll),
+		MountMachine: app.NewMountMachine(repos, allowAll, ms, clk),
+		DetachMount:  app.NewDetachMount(repos, allowAll),
 		Default:      app.NewOwnerDefault(repos, ms, app.SandboxPlan{}, clk),
 		NotFound:     errNotFound,
 	})
@@ -215,7 +215,7 @@ func TestGetBranchEnvHidesRevokedMount(t *testing.T) {
 	ms := machines{"m-1": {Machine: "m-1", Owner: me, Revoked: true}}
 	h := http.NewServeMux()
 	httpapi.Register(h, httpapi.UseCases{
-		GetBranchEnv: app.NewGetBranchEnv(repos, ms),
+		GetBranchEnv: app.NewGetBranchEnv(repos, allowAll, ms),
 		NotFound:     errNotFound,
 	})
 	w := call(h, "GET", "/branches/b-1/environment", "", true)

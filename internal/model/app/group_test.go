@@ -278,6 +278,49 @@ func TestGroupResumeAndExplicitSwitch(t *testing.T) {
 	}
 }
 
+// The run's salvage retry counters on an aggregate channel and its source
+// survive reclaiming a source. Only the round commit clears them.
+func TestGroupKeepsSalvageCountersUntilTheRoundCommits(t *testing.T) {
+	e := newBindEnv(t, "own")
+	list := []SystemListing{{Model: "m1"}}
+	ch := SystemChannel{ID: "public", Models: list}
+	for _, id := range []string{"one", "two"} {
+		ch.Sources = append(ch.Sources, SystemChannel{ID: id, Format: domain.FormatOpenAI, BaseURL: "https://" + id + ".example", Key: kernel.NewSecret(id), Models: list})
+	}
+	s, err := NewSystemChannels([]SystemChannel{ch}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.routes.order = []domain.ChannelID{"managed:public", "own"}
+	e.router = NewRouter(e.routes, e.states, e.sender, e.chats, e.creds, e.images, e.usage.log(), true, WithSystem(s), noBackoff)
+	route, _, _, err := e.router.resolve(t.Context(), owner, "m1", "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := route.Candidates[0]
+	e.states.routes[e.spec.Branch] = domain.RouteState{Model: "m1", Run: e.spec.Run, Channel: public.Ref(), Calls: 1,
+		Inner: &domain.InnerRoute{Model: public.Group.Model, Channel: public.Group.Candidates[0].Ref(), Calls: 1}}
+	// The same run reclaims a row whose saved admit key is absent.
+	e.spec.Admit = "current"
+	e.spec.AllowSalvage = true
+	b, err := e.router.Bind(t.Context(), e.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Release()
+	n := 0
+	if got, err := agentRun(t, b, true, &n); err != nil || got != "ok" {
+		t.Fatalf("response %q: %v", got, err)
+	}
+	if st := e.states.route(e.spec.Branch); e.states.saves != 1 || st.Admit != e.spec.Admit || st.Calls != 1 || st.Inner == nil || st.Inner.Calls != 1 {
+		t.Fatalf("before the commit: %d writes, route %+v", e.states.saves, st)
+	}
+	clear := b.TakeRouteClear()
+	if clear == nil || clear.Calls != 0 || clear.Inner == nil || clear.Inner.Calls != 0 || clear.Inner.Channel != public.Group.Candidates[0].Ref() {
+		t.Fatalf("route clear %+v", clear)
+	}
+}
+
 func TestGroupRetryRecordsSourceBeforeSendAndRefreshesHealth(t *testing.T) {
 	e := newBindEnv(t)
 	list := []SystemListing{{Model: "m1"}}

@@ -7,7 +7,7 @@ package httpapi
 
 import (
 	"encoding/base64"
-	"encoding/json"
+
 	"errors"
 	"log/slog"
 	"net/http"
@@ -17,6 +17,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/files/domain"
+	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
 )
@@ -121,9 +122,7 @@ func principal(w http.ResponseWriter, r *http.Request) (kernel.Principal, bool) 
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	httpkit.WriteJSON(w, status, v)
 }
 
 type errorJSON struct {

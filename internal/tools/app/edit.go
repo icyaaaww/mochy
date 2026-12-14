@@ -111,7 +111,7 @@ func (f worldFile) edit(ctx context.Context, sc toolrt.Scope, a editArgs) (strin
 	if a.OldString == "" && strings.TrimSpace(content) != "" {
 		return "", nil, domain.ErrFileExists
 	}
-	w, err := f.writeBase(sc)
+	w, err := f.witness(sc)
 	if err != nil {
 		return "", nil, err
 	}
@@ -135,7 +135,6 @@ func (f worldFile) edit(ctx context.Context, sc toolrt.Scope, a editArgs) (strin
 		out = domain.WithLineEndings(string(raw), out)
 	}
 	s, err := f.put(ctx, []byte(out), execenv.IfVersion(v), false)
-	f.wrote(w, s, err)
 	if conflict(err) {
 		return "", nil, errModified
 	}

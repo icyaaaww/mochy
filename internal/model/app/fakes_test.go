@@ -110,6 +110,10 @@ func (f *fakeStates) Route(_ context.Context, _ kernel.OwnerID, b kernel.BranchI
 	return f.route(b), manual, nil
 }
 
+func (f *fakeStates) RouteIn(ctx context.Context, _ store.Tx, owner kernel.OwnerID, b kernel.BranchID) (*domain.RouteState, bool, error) {
+	return f.Route(ctx, owner, b)
+}
+
 func (f *fakeStates) SaveRoute(_ context.Context, _ kernel.OwnerID, b kernel.BranchID, s domain.RouteState,
 	_ *kernel.LeaseRef) error {
 	f.mu.Lock()
@@ -132,6 +136,15 @@ func (f *fakeStates) SaveRoute(_ context.Context, _ kernel.OwnerID, b kernel.Bra
 
 func (f *fakeStates) SaveRouteIn(ctx context.Context, _ store.Tx, owner kernel.OwnerID, b kernel.BranchID, s domain.RouteState) error {
 	return f.SaveRoute(ctx, owner, b, s, nil)
+}
+
+func (f *fakeStates) ForgetBranchesIn(_ context.Context, _ store.Tx, bs []kernel.BranchID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, b := range bs {
+		delete(f.routes, b)
+	}
+	return nil
 }
 
 func (f *fakeStates) savedLog() []string {

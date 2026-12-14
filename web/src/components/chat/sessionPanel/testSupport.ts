@@ -3,7 +3,7 @@ import type { DraftConfig } from '@/features/agent/sessionTypes'
 import type { Conversation, Message, ToolCallState } from '@/features/chat'
 import type { BackgroundTask } from '@/features/chat/composables/backgroundTasks'
 import type { Monitor } from '@/features/chat/composables/monitors'
-import type { ActivityRun, ConversationActivity } from '@/shared/types'
+import type { ActivityRun, ConversationActivity } from '@/features/chat/wire'
 
 export const machine = (overrides: Partial<UserMachine> = {}): UserMachine => ({
   id: 'm-1',

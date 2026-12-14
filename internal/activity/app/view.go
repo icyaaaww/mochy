@@ -1,9 +1,6 @@
 package app
 
 import (
-	"bytes"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -88,42 +85,30 @@ type cursorWire struct {
 	T string     `json:"t"`
 }
 
-// EncodeCursor turns a keyset TreeCursor into an opaque URL-safe string.
-func EncodeCursor(c *domain.TreeCursor) string {
+// EncodeCursor turns a keyset TreeCursor into an opaque page cursor; nil is
+// no cursor.
+func EncodeCursor(c *domain.TreeCursor) (string, error) {
 	if c == nil {
-		return ""
+		return "", nil
 	}
 	p := c.Pinned
 	a := c.LastActivityAt.UTC()
-	b, err := json.Marshal(cursorWire{P: &p, A: &a, T: string(c.Tree)})
-	if err != nil {
-		return ""
-	}
-	return base64.RawURLEncoding.EncodeToString(b)
+	return kernel.EncodePageCursor(cursorWire{P: &p, A: &a, T: string(c.Tree)})
 }
 
-// ParseCursor decodes an opaque cursor from EncodeCursor; malformed input
-// returns domain.ErrInvalidCursor.
+// ParseCursor decodes an opaque cursor from EncodeCursor; anything else is
+// kernel.ErrInvalidPageCursor.
 func ParseCursor(raw string) (domain.TreeCursor, error) {
-	if raw == "" {
-		return domain.TreeCursor{}, domain.ErrInvalidCursor
-	}
-	b, err := base64.RawURLEncoding.DecodeString(raw)
-	if err != nil {
-		return domain.TreeCursor{}, errors.Join(domain.ErrInvalidCursor, err)
-	}
 	var w cursorWire
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&w); err != nil {
-		return domain.TreeCursor{}, errors.Join(domain.ErrInvalidCursor, err)
+	if err := kernel.DecodeStrictPageCursor(raw, &w); err != nil {
+		return domain.TreeCursor{}, err
 	}
-	if dec.More() || w.P == nil || w.A == nil || w.T == "" {
-		return domain.TreeCursor{}, domain.ErrInvalidCursor
+	if w.P == nil || w.A == nil || w.T == "" {
+		return domain.TreeCursor{}, kernel.ErrInvalidPageCursor
 	}
 	tree, err := kernel.ParseID[kernel.TreeID](w.T)
 	if err != nil {
-		return domain.TreeCursor{}, errors.Join(domain.ErrInvalidCursor, err)
+		return domain.TreeCursor{}, errors.Join(kernel.ErrInvalidPageCursor, err)
 	}
 	return domain.TreeCursor{Pinned: *w.P, LastActivityAt: w.A.UTC(), Tree: tree}, nil
 }
@@ -131,7 +116,7 @@ func ParseCursor(raw string) (domain.TreeCursor, error) {
 // SnapshotView encodes a Snapshot into TreesJSON. When an optional known map
 // is supplied, trees whose Version matches known[tree] emit {version,
 // unchanged: true} with Branches omitted.
-func SnapshotView(s domain.Snapshot, known ...map[kernel.TreeID]kernel.Seq) TreesJSON {
+func SnapshotView(s domain.Snapshot, known ...map[kernel.TreeID]kernel.Seq) (TreesJSON, error) {
 	var k map[kernel.TreeID]kernel.Seq
 	if len(known) > 0 {
 		k = known[0]
@@ -144,7 +129,11 @@ func SnapshotView(s domain.Snapshot, known ...map[kernel.TreeID]kernel.Seq) Tree
 		}
 		out[t.Tree] = TreeJSON{Deleted: t.Deleted, Version: t.Version, Branches: ItemsView(t.Items)}
 	}
-	return TreesJSON{Trees: out, NextCursor: EncodeCursor(s.NextCursor)}
+	next, err := EncodeCursor(s.NextCursor)
+	if err != nil {
+		return TreesJSON{}, err
+	}
+	return TreesJSON{Trees: out, NextCursor: next}, nil
 }
 
 func TreesView(ts []domain.TreeView) TreesJSON {

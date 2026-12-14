@@ -1,4 +1,4 @@
-import type { ContextStart, NativeContextNotice, NativeSkillChanges } from '@/shared/types'
+import type { ContextStart, NativeContextNotice, NativeSkillChanges } from '@/features/chat/wire'
 import type { ToolProgressMeta } from '@/features/chat/types'
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

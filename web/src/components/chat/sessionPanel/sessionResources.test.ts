@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { sessionResources } from './sessionResources'
 import type { Conversation, Message } from '@/features/chat'
 import type { BackgroundTask } from '@/features/chat/composables/backgroundTasks'
-import type { ConversationActivity } from '@/shared/types'
+import type { ConversationActivity } from '@/features/chat/wire'
 import { activity, agentCall, child, commandCall, reply, task } from './testSupport'
 
 const derive = (
@@ -176,4 +176,153 @@ it('puts the newest first, tasks and sub-agents together', () => {
 it('is empty for a conversation that started nothing', () => {
   expect(derive([])).toEqual([])
   expect(derive([reply([])])).toEqual([])
+})
+
+describe('sessionResources: history above the loaded page', () => {
+  const page = (
+    messages: Message[],
+    options: {
+      tasks?: BackgroundTask[]
+      conversations?: Conversation[]
+      activities?: Record<string, ConversationActivity>
+    }
+  ) =>
+    sessionResources({
+      messages,
+      tasks: options.tasks ?? [],
+      treeId: 'tree-1',
+      branchId: 'thread-1',
+      conversations: options.conversations ?? [],
+      activities: options.activities ?? {},
+    })
+
+  it("lists the branch's own tasks whose calls are not loaded, below the loaded ones", () => {
+    const list = page([reply([commandCall('c2', 't2', 'loaded')])], {
+      tasks: [
+        task({ id: 't1', call_id: 'c1', session_id: 'thread-1' }),
+        task({ id: 't2', call_id: 'c2', session_id: 'thread-1' }),
+        task({ id: 't-other', call_id: 'c9', session_id: 'thread-other' }),
+      ],
+    })
+    expect(list.map((r) => r.taskId)).toEqual(['t2', 't1'])
+    expect(list[1]).toMatchObject({ kind: 'task', running: true, key: 'task:t1' })
+    expect(list[1]!.title).not.toBe('')
+  })
+
+  it('does not hide an older task whose call id was reused in another turn', () => {
+    const list = page([reply([commandCall('c1', 't2', 'loaded')])], {
+      tasks: [
+        task({ id: 't1', call_id: 'c1', session_id: 'thread-1' }),
+        task({ id: 't2', call_id: 'c1', session_id: 'thread-1' }),
+      ],
+    })
+    expect(list.map((r) => r.taskId)).toEqual(['t2', 't1'])
+  })
+
+  it("lists the branch's sub-agents whose calls are not loaded, with their run state", () => {
+    const list = page([reply([])], {
+      conversations: [
+        child('s-old', 'a-old', '早先的子 Agent'),
+        {
+          ...child('s-elsewhere', 'a-x'),
+          origin: { kind: 'agent', parent_session_id: 'thread-2' },
+        },
+      ],
+      activities: { 's-old': activity(true) },
+    })
+    expect(list).toHaveLength(1)
+    expect(list[0]).toMatchObject({
+      kind: 'agent',
+      title: '早先的子 Agent',
+      running: true,
+      sessionId: 's-old',
+    })
+  })
+
+  it('lists a backgrounded sub-agent above the page once, stoppable through its task', () => {
+    const list = page([], {
+      tasks: [
+        task({
+          id: 't-agent',
+          call_id: 'a-old',
+          tool: 'Agent',
+          session_id: 's-old',
+          cancel_requested_at: '2026-10-24T08:01:00Z',
+        }),
+      ],
+      conversations: [child('s-old', 'a-old', '后台子 Agent')],
+      activities: { 's-old': activity(true) },
+    })
+    expect(list).toHaveLength(1)
+    expect(list[0]).toMatchObject({
+      kind: 'agent',
+      taskId: 't-agent',
+      sessionId: 's-old',
+      stopping: true,
+    })
+  })
+
+  it.each(['completed', 'running'] as const)(
+    'stops a foreground continuation by branch despite an old %s task',
+    (status) => {
+      const list = page([], {
+        tasks: [
+          task({
+            id: 'old',
+            tool: 'Agent',
+            session_id: 's-old',
+            status,
+            cancel_requested_at: '2026-10-24T08:01:00Z',
+          }),
+        ],
+        conversations: [child('s-old', 'a1')],
+        activities: {
+          's-old': {
+            ...activity(true),
+            active_run: {
+              run_id: 'next',
+              session_id: 's-old',
+              status: 'running',
+              final_message_id: 0,
+            },
+          },
+        },
+      })
+      expect(list).toHaveLength(1)
+      expect(list[0]).toMatchObject({
+        running: true,
+        sessionId: 's-old',
+        taskId: undefined,
+        stopping: false,
+      })
+    }
+  )
+
+  it('uses the latest continuation once, with its own task', () => {
+    const list = page([reply([agentCall('a2', { session_id: 's-child' }, { taskId: 't2' })])], {
+      tasks: [task({ id: 't2', tool: 'Agent', call_id: 'a2', session_id: 's-child' })],
+      conversations: [child('s-child', 'a1')],
+    })
+    expect(list.map((r) => [r.key, r.taskId])).toEqual([['agent:s-child', 't2']])
+  })
+
+  it('interleaves older commands with sub-agents by time', () => {
+    const list = page([], {
+      tasks: [task({ id: 't1', session_id: 'thread-1' })],
+      conversations: [
+        child('older', 'a1'),
+        { ...child('newer', 'a2'), updatedAt: Date.parse('2026-10-24T08:02:00Z') },
+      ],
+    })
+    expect(list.map((r) => r.key)).toEqual(['agent:newer', 'task:t1', 'agent:older'])
+  })
+
+  it('adds nothing when the loaded messages hold every call', () => {
+    const messages = [reply([agentCall('a1'), commandCall('c1', 't1', 'cmd')])]
+    const options = {
+      tasks: [task({ id: 't1', call_id: 'c1', session_id: 'thread-1' })],
+      conversations: [child('s-child', 'a1', 'child')],
+    }
+    expect(page(messages, options)).toEqual(derive(messages, options))
+  })
 })

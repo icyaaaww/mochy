@@ -24,7 +24,7 @@ import type {
   NativeSiblings,
   SessionMessage,
   SessionMessagesResponse,
-} from '@/shared/types'
+} from '@/features/chat/wire'
 import { hasMessageBody, messageUid, toolMessageId } from '@/features/chat/messageIdentity'
 
 const BUILTIN_AGENT_PREFIX = 'builtin:'

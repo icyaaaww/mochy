@@ -1,0 +1,241 @@
+{
+  "page": {
+    "trees": {
+      "t2": {
+        "version": 1,
+        "branches": [
+          {
+            "branch_id": "b3",
+            "tree_id": "t2",
+            "title": "Plan the rollout",
+            "last_message": "",
+            "pinned": false,
+            "created_at": "2026-10-30T12:00:05Z",
+            "updated_at": "2026-10-30T12:00:05Z",
+            "status": "running",
+            "responders": [],
+            "origin": {
+              "kind": "delegation",
+              "parent_tree_id": "t1",
+              "parent_branch_id": "b1",
+              "root_tree_id": "t1",
+              "depth": 1,
+              "spawned_by_tool_call_id": "call_1",
+              "spawned_by_agent_id": "agent_2",
+              "spawned_by_agent_name": "Planner",
+              "task": "Plan the rollout"
+            },
+            "running": true,
+            "has_unread": false,
+            "read_up_to": 0,
+            "active_run": {
+              "run_id": "c3",
+              "status": "running",
+              "final_message_id": 0
+            },
+            "latest_run": {
+              "run_id": "c3",
+              "status": "running",
+              "final_message_id": 0
+            },
+            "unread_runs": []
+          }
+        ]
+      },
+      "t3": {
+        "version": 2,
+        "branches": [
+          {
+            "branch_id": "b4",
+            "tree_id": "t3",
+            "title": "",
+            "last_message": "notes",
+            "pinned": true,
+            "created_at": "2026-10-30T12:00:00Z",
+            "updated_at": "2026-10-30T12:00:00Z",
+            "status": "idle",
+            "responders": [],
+            "group": "0",
+            "primary": true,
+            "path_end": 1,
+            "marked_unread": true,
+            "running": false,
+            "has_unread": true,
+            "read_up_to": 0,
+            "unread_runs": []
+          }
+        ]
+      }
+    },
+    "next_cursor": "eyJwIjpmYWxzZSwiYSI6IjIwMjYtMTAtMzBUMTI6MDA6MDVaIiwidCI6InQyIn0"
+  },
+  "search": {
+    "branches": [
+      {
+        "branch_id": "b2",
+        "tree_id": "t1",
+        "title": "Deploy",
+        "last_message": "deploy to staging",
+        "pinned": false,
+        "created_at": "2026-10-30T12:00:03Z",
+        "updated_at": "2026-10-30T12:00:03Z",
+        "status": "idle",
+        "responders": [],
+        "group": "0",
+        "primary": true,
+        "path_end": 2,
+        "running": false,
+        "has_unread": true,
+        "read_up_to": 1,
+        "latest_run": {
+          "run_id": "c2",
+          "status": "failed",
+          "final_message_id": 1,
+          "stop": {
+            "kind": "all_channels_failed",
+            "channel": "ch",
+            "provider_id": "p1",
+            "error": "429",
+            "at": "2026-10-30T12:00:04Z"
+          }
+        },
+        "unread_runs": [
+          {
+            "run_id": "c2",
+            "status": "failed",
+            "final_message_id": 1,
+            "stop": {
+              "kind": "all_channels_failed",
+              "channel": "ch",
+              "provider_id": "p1",
+              "error": "429",
+              "at": "2026-10-30T12:00:04Z"
+            }
+          }
+        ]
+      },
+      {
+        "branch_id": "b1",
+        "tree_id": "t1",
+        "title": "Deploy",
+        "last_message": "Deployed.",
+        "pinned": false,
+        "created_at": "2026-10-30T12:00:01Z",
+        "updated_at": "2026-10-30T12:00:02Z",
+        "status": "idle",
+        "responders": [
+          {
+            "mode": "agent",
+            "model": "model-a",
+            "upstream": "model-a-2026",
+            "agent_id": "agent_1"
+          }
+        ],
+        "group": "0",
+        "path_end": 2,
+        "running": false,
+        "has_unread": true,
+        "read_up_to": 1,
+        "latest_run": {
+          "run_id": "c1",
+          "status": "succeeded",
+          "final_message_id": 2
+        },
+        "unread_runs": [
+          {
+            "run_id": "c1",
+            "status": "succeeded",
+            "final_message_id": 2
+          }
+        ]
+      }
+    ]
+  },
+  "tree": {
+    "trees": {
+      "t1": {
+        "version": 1,
+        "branches": [
+          {
+            "branch_id": "b1",
+            "tree_id": "t1",
+            "title": "Deploy",
+            "last_message": "Deployed.",
+            "pinned": false,
+            "created_at": "2026-10-30T12:00:01Z",
+            "updated_at": "2026-10-30T12:00:02Z",
+            "status": "idle",
+            "responders": [
+              {
+                "mode": "agent",
+                "model": "model-a",
+                "upstream": "model-a-2026",
+                "agent_id": "agent_1"
+              }
+            ],
+            "group": "0",
+            "path_end": 2,
+            "running": false,
+            "has_unread": true,
+            "read_up_to": 1,
+            "latest_run": {
+              "run_id": "c1",
+              "status": "succeeded",
+              "final_message_id": 2
+            },
+            "unread_runs": [
+              {
+                "run_id": "c1",
+                "status": "succeeded",
+                "final_message_id": 2
+              }
+            ]
+          },
+          {
+            "branch_id": "b2",
+            "tree_id": "t1",
+            "title": "Deploy",
+            "last_message": "deploy to staging",
+            "pinned": false,
+            "created_at": "2026-10-30T12:00:03Z",
+            "updated_at": "2026-10-30T12:00:03Z",
+            "status": "idle",
+            "responders": [],
+            "group": "0",
+            "primary": true,
+            "path_end": 2,
+            "running": false,
+            "has_unread": true,
+            "read_up_to": 1,
+            "latest_run": {
+              "run_id": "c2",
+              "status": "failed",
+              "final_message_id": 1,
+              "stop": {
+                "kind": "all_channels_failed",
+                "channel": "ch",
+                "provider_id": "p1",
+                "error": "429",
+                "at": "2026-10-30T12:00:04Z"
+              }
+            },
+            "unread_runs": [
+              {
+                "run_id": "c2",
+                "status": "failed",
+                "final_message_id": 1,
+                "stop": {
+                  "kind": "all_channels_failed",
+                  "channel": "ch",
+                  "provider_id": "p1",
+                  "error": "429",
+                  "at": "2026-10-30T12:00:04Z"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

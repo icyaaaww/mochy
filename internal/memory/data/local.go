@@ -3,7 +3,6 @@ package data
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -367,11 +366,7 @@ func (l *Local) writeRelLocked(ctx context.Context, rel string, data []byte, exp
 }
 
 func writeTempFile(root *os.Root, dir string, data []byte) (_ string, err error) {
-	var id [16]byte
-	if _, err := rand.Read(id[:]); err != nil {
-		return "", err
-	}
-	name := ".tmp-" + hex.EncodeToString(id[:])
+	name := ".tmp-" + kernel.RandomHex(16)
 	if dir != "." && dir != "" {
 		name = path.Join(dir, name)
 	}

@@ -72,23 +72,27 @@ func (s *Store) Create(ctx context.Context, p domain.Preset) (domain.Preset, err
 	return stored, err
 }
 
-func (s *Store) Save(ctx context.Context, p domain.Preset, expectedVersion int64) (domain.Preset, error) {
-	var stored domain.Preset
-	err := s.write(ctx, func(tx store.Tx) error {
-		stored = domain.Preset{}
-		var err error
-		stored, err = s.replacePreset(tx, p, expectedVersion)
-		return err
+func (s *Store) Save(ctx context.Context, owner kernel.OwnerID, id domain.PresetID, expectedVersion int64, spec domain.Spec) (domain.Preset, error) {
+	return s.edit(ctx, owner, id, expectedVersion, func(cur domain.Preset) (domain.Preset, error) {
+		next, _, err := cur.Replace(spec)
+		return next, err
 	})
-	return stored, err
 }
 
 func (s *Store) Patch(ctx context.Context, owner kernel.OwnerID, id domain.PresetID, expectedVersion int64, name *string, ov domain.PresetOverrides) (domain.Preset, error) {
+	return s.edit(ctx, owner, id, expectedVersion, func(cur domain.Preset) (domain.Preset, error) {
+		next, _, err := cur.ApplyOverrides(ov, name)
+		return next, err
+	})
+}
+
+// edit runs editPreset in a write transaction of its own.
+func (s *Store) edit(ctx context.Context, owner kernel.OwnerID, id domain.PresetID, expectedVersion int64, apply func(domain.Preset) (domain.Preset, error)) (domain.Preset, error) {
 	var stored domain.Preset
 	err := s.write(ctx, func(tx store.Tx) error {
 		stored = domain.Preset{}
 		var err error
-		stored, err = s.patchPreset(tx, owner, id, expectedVersion, name, ov)
+		stored, err = s.editPreset(tx, owner, id, expectedVersion, apply)
 		return err
 	})
 	return stored, err
@@ -96,7 +100,7 @@ func (s *Store) Patch(ctx context.Context, owner kernel.OwnerID, id domain.Prese
 
 func (s *Store) Delete(ctx context.Context, owner kernel.OwnerID, id domain.PresetID, expectedVersion int64) error {
 	return s.write(ctx, func(tx store.Tx) error {
-		if _, _, err := deletePreset(tx, owner, id, expectedVersion); err != nil {
+		if _, err := deletePreset(tx, owner, id, expectedVersion); err != nil {
 			return err
 		}
 		return publish(s.db.Hints(), tx, actdomain.PrefHint{Owner: owner, Topic: topicPresets})
@@ -214,48 +218,21 @@ func millis(t time.Time) int64 {
 	return t.UnixMilli()
 }
 
-// replacePreset rewrites the row at expectedVersion as delete plus insert,
-// so a name clash shows as a skipped insert (ErrNameTaken) rather than an
-// engine-specific unique-violation error; the caller's Tx then rolls back.
-// The row keeps its stored position and creation time, whatever p carries,
-// and is stamped updated now.
-func (s *Store) replacePreset(tx store.Tx, p domain.Preset, expectedVersion int64) (domain.Preset, error) {
-	pos, created, err := deletePreset(tx, p.Owner(), p.ID(), expectedVersion)
+// editPreset atomically removes the row at expectedVersion, applies the
+// edit to the exact deleted row (a PUT's Replace, a PATCH's ApplyOverrides,
+// a promoted draft), and reinserts the result keeping its stored position
+// and creation time, stamped updated now. Reading the row by the delete
+// itself means a row deleted and recreated under the same id and version
+// since the client read it is the one edited, never a copy read before. A
+// name clash shows as a skipped insert (ErrNameTaken) rather than an
+// engine-specific unique-violation error; it and any validation error roll
+// back the delete with the caller's Tx.
+func (s *Store) editPreset(tx store.Tx, owner kernel.OwnerID, id domain.PresetID, expectedVersion int64, apply func(domain.Preset) (domain.Preset, error)) (domain.Preset, error) {
+	row, err := deletePreset(tx, owner, id, expectedVersion)
 	if err != nil {
 		return domain.Preset{}, err
 	}
-	stored := p.AtPosition(pos).Stamped(unixMilli(created), s.now())
-	n, err := insertPresetRow(tx, stored)
-	if err != nil {
-		return domain.Preset{}, err
-	}
-	if n != 1 {
-		return domain.Preset{}, domain.ErrNameTaken
-	}
-	return stored, publish(s.db.Hints(), tx, actdomain.PrefHint{Owner: p.Owner(), Topic: topicPresets})
-}
-
-// patchPreset atomically removes the row at expectedVersion, applies sparse
-// overrides (and optional name) onto the exact deleted row's Spec via
-// domain.Preset.ApplyOverrides, and reinserts it keeping its stored position
-// and creation time. Any validation error or name clash rolls back the delete.
-func (s *Store) patchPreset(tx store.Tx, owner kernel.OwnerID, id domain.PresetID, expectedVersion int64, name *string, ov domain.PresetOverrides) (domain.Preset, error) {
-	var specJSON string
-	var pos, created, updated int64
-	err := query.Of(tx).QueryRow(
-		`DELETE FROM agent_presets WHERE owner = ? AND id = ? AND version = ? RETURNING position, created_at, updated_at, spec`,
-		string(owner), string(id), expectedVersion,
-	).Scan(&pos, &created, &updated, &specJSON)
-	if errors.Is(err, store.ErrNotFound) {
-		if _, err := getPreset(query.Of(tx), owner, id); err != nil {
-			return domain.Preset{}, err
-		}
-		return domain.Preset{}, domain.ErrConflict
-	}
-	if err != nil {
-		return domain.Preset{}, err
-	}
-	sp, err := decodeSpec(specJSON)
+	sp, err := decodeSpec(row.spec)
 	if err != nil {
 		return domain.Preset{}, err
 	}
@@ -263,12 +240,11 @@ func (s *Store) patchPreset(tx store.Tx, owner kernel.OwnerID, id domain.PresetI
 	if err != nil {
 		return domain.Preset{}, err
 	}
-	cur = cur.AtPosition(pos).Stamped(unixMilli(created), unixMilli(updated))
-	next, _, err := cur.ApplyOverrides(ov, name)
+	next, err := apply(cur.AtPosition(row.position).Stamped(unixMilli(row.created), unixMilli(row.updated)))
 	if err != nil {
 		return domain.Preset{}, err
 	}
-	stored := next.AtPosition(pos).Stamped(unixMilli(created), s.now())
+	stored := next.AtPosition(row.position).Stamped(unixMilli(row.created), s.now())
 	n, err := insertPresetRow(tx, stored)
 	if err != nil {
 		return domain.Preset{}, err
@@ -279,20 +255,26 @@ func (s *Store) patchPreset(tx store.Tx, owner kernel.OwnerID, id domain.PresetI
 	return stored, publish(s.db.Hints(), tx, actdomain.PrefHint{Owner: owner, Topic: topicPresets})
 }
 
-// deletePreset removes the row at expectedVersion and returns its
-// position and creation time, read by the delete so a concurrent Reorder
-// cannot move it in between: a missing row is ErrPresetNotFound, another
-// version ErrConflict.
-func deletePreset(tx store.Tx, owner kernel.OwnerID, id domain.PresetID, expectedVersion int64) (pos, created int64, err error) {
-	err = query.Of(tx).QueryRow(`DELETE FROM agent_presets WHERE owner = ? AND id = ? AND version = ? RETURNING position, created_at`,
-		string(owner), string(id), expectedVersion).Scan(&pos, &created)
+// deletedRow is a preset row as its delete returned it.
+type deletedRow struct {
+	position, created, updated int64
+	spec                       string
+}
+
+// deletePreset removes the row at expectedVersion and returns it, read by
+// the delete so a concurrent Reorder cannot move it in between: a missing
+// row is ErrPresetNotFound, another version ErrConflict.
+func deletePreset(tx store.Tx, owner kernel.OwnerID, id domain.PresetID, expectedVersion int64) (deletedRow, error) {
+	var row deletedRow
+	err := query.Of(tx).QueryRow(`DELETE FROM agent_presets WHERE owner = ? AND id = ? AND version = ? RETURNING position, created_at, updated_at, spec`,
+		string(owner), string(id), expectedVersion).Scan(&row.position, &row.created, &row.updated, &row.spec)
 	if !errors.Is(err, store.ErrNotFound) {
-		return pos, created, err
+		return row, err
 	}
 	if _, err := getPreset(query.Of(tx), owner, id); err != nil {
-		return 0, 0, err
+		return deletedRow{}, err
 	}
-	return 0, 0, domain.ErrConflict
+	return deletedRow{}, domain.ErrConflict
 }
 
 func nameTaken(q query.Q, owner kernel.OwnerID, name string) (bool, error) {

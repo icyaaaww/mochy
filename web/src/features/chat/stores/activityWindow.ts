@@ -1,6 +1,6 @@
 import { branchToActivity, branchToConversation } from '@/features/chat/mappers/sessionMappers'
 import type { Conversation } from '@/features/chat/types'
-import type { BranchActivity, ConversationActivity, TreeActivity } from '@/shared/types'
+import type { BranchActivity, ConversationActivity, TreeActivity } from '@/features/chat/wire'
 
 /** Updates an existing conversation row in place from a mapped branch entry. */
 export const syncConversationFromBranch = (
@@ -298,50 +298,68 @@ export interface ProjectTreeContext {
   settleEnded: (id: string, activity: ConversationActivity) => ConversationActivity
   keepsEntry: (id: string) => boolean
   isStreaming: (id: string) => boolean
+  /** Rows the caller says are gone, dropped in the same write. */
+  isGone?: (conversation: Conversation) => boolean
 }
 
-/** Projects one non-deleted ledger tree's branches into `activities` and windowed `conversations`. */
-export const projectTreeBranches = (
-  treeId: string,
-  activity: TreeActivity,
-  updateExisting: boolean,
-  ctx: ProjectTreeContext
-): void => {
+export interface ProjectedTree {
+  treeId: string
+  tree: TreeActivity
+  updateExisting: boolean
+}
+
+/**
+ * Projects non-deleted ledger trees' branches into `activities` and windowed
+ * `conversations`, and drops the rows `isGone` names: one lookup index and
+ * at most one write to it, however many trees a page holds.
+ */
+export const projectTreeBranches = (trees: ProjectedTree[], ctx: ProjectTreeContext): void => {
+  const current = ctx.conversations.value
+  const byId = new Map(current.map((c) => [c.id, c]))
+  const added: Conversation[] = []
   const listed = new Set<string>()
   const visible = new Set<string>()
-  for (const branch of activity.branches) {
-    if (ctx.deletedConversationIds.has(branch.session_id)) continue
-    listed.add(branch.session_id)
-    ctx.recordBranchTree(branch.session_id, treeId)
-    if (updateExisting || !ctx.activities.value[branch.session_id]) {
-      ctx.activities.value[branch.session_id] = ctx.settleEnded(
-        branch.session_id,
-        branchToActivity(branch, activity.version)
-      )
-    }
-    if (isBranchInWindow(treeId, branch, ctx.windowTail) || ctx.keepsEntry(branch.session_id)) {
-      visible.add(branch.session_id)
-      const mapped = branchToConversation(branch)
-      const existing = ctx.conversations.value.find((c) => c.id === mapped.id)
-      if (!existing) {
-        ctx.conversations.value.push(mapped)
-      } else if (updateExisting) {
-        syncConversationFromBranch(existing, mapped, treeId, {
-          keepPin: ctx.pendingPins.has(mapped.id),
-          streaming: ctx.isStreaming(mapped.id),
-        })
+  for (const { treeId, tree, updateExisting } of trees) {
+    for (const branch of tree.branches) {
+      if (ctx.deletedConversationIds.has(branch.session_id)) continue
+      listed.add(branch.session_id)
+      ctx.recordBranchTree(branch.session_id, treeId)
+      if (updateExisting || !ctx.activities.value[branch.session_id]) {
+        ctx.activities.value[branch.session_id] = ctx.settleEnded(
+          branch.session_id,
+          branchToActivity(branch, tree.version)
+        )
+      }
+      if (isBranchInWindow(treeId, branch, ctx.windowTail) || ctx.keepsEntry(branch.session_id)) {
+        visible.add(branch.session_id)
+        const mapped = branchToConversation(branch)
+        const existing = byId.get(mapped.id)
+        if (!existing) {
+          added.push(mapped)
+          byId.set(mapped.id, mapped)
+        } else if (updateExisting) {
+          syncConversationFromBranch(existing, mapped, treeId, {
+            keepPin: ctx.pendingPins.has(mapped.id),
+            streaming: ctx.isStreaming(mapped.id),
+          })
+        }
       }
     }
   }
-  for (const conversation of ctx.conversations.value.filter((c) => c.treeId === treeId)) {
+  // Every tree has placed its rows first, so a row one tree no longer lists but another
+  // of this page does stays, whichever comes first.
+  const projected = new Set(trees.map((t) => t.treeId))
+  const kept = current.filter((conversation) => {
+    if (ctx.isGone?.(conversation)) return false
+    if (!conversation.treeId || !projected.has(conversation.treeId)) return true
     if (!listed.has(conversation.id)) {
       const stale = ctx.activities.value[conversation.id]
       if (stale) ctx.activities.value[conversation.id] = { ...stale, running: false }
     }
-    if (!visible.has(conversation.id) && !ctx.keepsEntry(conversation.id)) {
-      ctx.conversations.value = ctx.conversations.value.filter((c) => c !== conversation)
-    }
-  }
+    return visible.has(conversation.id) || ctx.keepsEntry(conversation.id)
+  })
+  if (added.length === 0 && kept.length === current.length) return
+  ctx.conversations.value = [...kept, ...added]
 }
 
 /** Removes a deleted branch from its ledger tree so cached trees cannot resurrect it on reload. */

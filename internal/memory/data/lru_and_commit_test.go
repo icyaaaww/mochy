@@ -12,7 +12,7 @@ import (
 
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/kernel"
-	machineexec "github.com/mochyai/mochy/internal/machine/execenv"
+	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
 	"github.com/mochyai/mochy/internal/memory/app"
 	memorydata "github.com/mochyai/mochy/internal/memory/data"
 	"github.com/mochyai/mochy/internal/memory/domain"
@@ -112,13 +112,13 @@ func TestOnReadZeroSQLAndDesktopWorldIsolation(t *testing.T) {
 		local, err := memorydata.NewLocal(root)
 		must(t, "NewLocal", err)
 
+		const install = machinedomain.InstallID("install-1")
 		f := newFxWith(t, db, func(d app.Deps) app.Deps {
-			d.Cloud = local
+			d.Cloud, d.LocalInstall = local, install
 			return d
 		})
 		f.enable(true)
-		localPrefix := machineexec.LocalWorldKeyPrefix(f.owner, "local-mach")
-		f.svc.SetLocalWorldPrefix(localPrefix)
+		localPrefix := machinedomain.WorldKeyPrefix(f.owner, machinedomain.LocalMachineID(f.owner, install))
 
 		watched := m.Watch(f.ctx())
 		before := m.Counts()
@@ -145,7 +145,8 @@ func TestOnReadZeroSQLAndDesktopWorldIsolation(t *testing.T) {
 		// execute 0 DB queries and enqueue 0 refreshes.
 		cardAbs := filepath.Join(root, "global", "cards", "a.md")
 		for _, remoteKey := range []string{
-			machineexec.LocalWorldKeyPrefix(f.owner, "remote-mach") + "k/1",
+			machinedomain.WorldKeyPrefix(f.owner, "remote-mach") + "k/1",
+			machinedomain.WorldKeyPrefix("other-owner", machinedomain.LocalMachineID("other-owner", install)) + "k/1",
 			"docker:container-42",
 			"",
 		} {

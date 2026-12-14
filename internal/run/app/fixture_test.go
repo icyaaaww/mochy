@@ -11,6 +11,7 @@ import (
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdata "github.com/mochyai/mochy/internal/inbox/data"
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
 	modelsql "github.com/mochyai/mochy/internal/model/data/sql"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	runapp "github.com/mochyai/mochy/internal/run/app"
@@ -107,7 +108,8 @@ func newFx(t *testing.T, db store.DB, clk wallclock.Clock, ws *workdata.Store, s
 	runs := runapp.NewRuns(exec)
 	return fx{DB: db, Stores: runapp.Stores{Tx: db, Leases: db.Leases(), Process: db.Process(), Hints: db.Hints(), Clock: clk, Conversation: convapp.NewService(conv.Bind, conv),
 		Runs: runs, BindRuns: runs.Bind, Exec: exec, Inbox: inboxapp.NewService(inbox.Bind, inbox), Work: q, Env: environmentdata.Bind,
-		Activity: activitydata.New(db).Bind}, Runs: runs, Conversation: conv, ExecStore: es, Inbox: inbox, Work: ws}
+		Activity: activitydata.New(db).Bind, Models: modelapp.NewRouter(nil, modelsql.NewRoutes(db), nil, nil, nil, nil, modelapp.UsageLog{}, false)},
+		Runs: runs, Conversation: conv, ExecStore: es, Inbox: inbox, Work: ws}
 }
 
 // both runs fn on SQLite and, with TEST_DATABASE_DSN, PG.

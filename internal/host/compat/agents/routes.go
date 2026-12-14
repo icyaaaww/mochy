@@ -1,8 +1,6 @@
 package agents
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,13 +33,6 @@ func fail(w http.ResponseWriter, status int, msg string) {
 func (d *deps) internal(w http.ResponseWriter, r *http.Request, err error) {
 	d.log.ErrorContext(r.Context(), "compat/agents: request failed", "path", r.URL.Path, "err", err)
 	fail(w, http.StatusInternalServerError, "internal error")
-}
-
-// newID is the old server-generated agent id.
-func newID() domain.PresetID {
-	var b [16]byte
-	_, _ = rand.Read(b[:]) // crypto/rand.Read never fails
-	return domain.PresetID("agent_" + hex.EncodeToString(b[:]))
 }
 
 // readAgent decodes and checks an old agent body; ok is false once the

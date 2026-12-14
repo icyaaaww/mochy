@@ -10,6 +10,8 @@ describe('file preview text handling', () => {
 
     const gb18030 = new Uint8Array([0xd6, 0xd0, 0xce, 0xc4])
     expect(decodePreviewText(gb18030)).toEqual({ text: '中文', encoding: 'gb18030' })
+
+    expect(decodePreviewText(new Uint8Array([0xff]))).toBeNull()
   })
 
   it('keeps HTML, XML, SVG, and scripts in the plain-text renderer', () => {

@@ -2,12 +2,13 @@
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { storeToRefs } from 'pinia'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
+import { useChatStore } from '@/features/chat/stores/chatStore'
 import { PanelLeft, Search, Plus, Loader2 } from '@/shared/icons'
 import { usePullToRefresh } from '@/shared/composables/usePullToRefresh'
 import type { ActivityFeedState } from '@/features/chat/composables/useConversationActivity'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 import type { Conversation } from '@/features/chat'
-import type { ConversationActivity } from '@/shared/types'
+import type { ConversationActivity } from '@/features/chat/wire'
 import { useSidebarLoadMore } from '@/features/chat/composables/useSidebarLoadMore'
 import { useSidebarSearch } from '@/features/chat/composables/useSidebarSearch'
 import ConversationSidebarItem from './ConversationSidebarItem.vue'
@@ -73,6 +74,7 @@ const emit = defineEmits<{
   (e: 'hide'): void
 }>()
 
+const chatStore = useChatStore()
 const { conversationListCompact, hideSubagentConversations: hideSubagents } =
   storeToRefs(usePreferenceStore())
 // The rail's header content box (its footprint less the shell chrome and the 16px
@@ -249,10 +251,14 @@ watch(
     // Search results come from the server and may live outside `props.conversations`:
     // never treat search transitions as row deletions.
     if (isSearching || wasSearching) return
-    // Only rows removed from the data leave animated: not filtered ones, nor a spent draft's.
+    // Only rows removed from the data leave animated: not filtered ones, nor a spent draft's,
+    // nor one that only left the loaded window.
     const listed = new Set(props.conversations.map(({ id }) => id))
     const removed = previous.flatMap(({ conversation }, index) =>
-      listed.has(conversation.id) || leavingIds.value.has(conversation.id) || conversation.draft
+      listed.has(conversation.id) ||
+      leavingIds.value.has(conversation.id) ||
+      conversation.draft ||
+      !chatStore.leftData(conversation)
         ? []
         : [{ conversation, index }]
     )

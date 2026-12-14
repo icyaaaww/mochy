@@ -31,13 +31,14 @@ const (
 
 // Task is the JSON payload for memory work items.
 type Task struct {
-	Owner       kernel.OwnerID  `json:"owner"`
-	ScopeID     string          `json:"scope_id,omitempty"`
-	Epoch       int64           `json:"epoch"`
-	Branch      kernel.BranchID `json:"branch,omitempty"`
-	Run         kernel.RunID    `json:"run,omitempty"`
-	Succeeded   bool            `json:"succeeded,omitempty"`
-	FirstEnable bool            `json:"first_enable,omitempty"`
+	Owner            kernel.OwnerID  `json:"owner"`
+	ScopeID          string          `json:"scope_id,omitempty"`
+	Epoch            int64           `json:"epoch"`
+	Branch           kernel.BranchID `json:"branch,omitempty"`
+	Run              kernel.RunID    `json:"run,omitempty"`
+	Succeeded        bool            `json:"succeeded,omitempty"`
+	RefreshScheduled bool            `json:"refresh_scheduled,omitempty"`
+	FirstEnable      bool            `json:"first_enable,omitempty"`
 }
 
 // ParseTask decodes a memory work payload; a payload without an owner is invalid.

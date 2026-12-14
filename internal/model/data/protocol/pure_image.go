@@ -95,10 +95,10 @@ func (m *pureImageModel) Generate(ctx context.Context, input []*schema.Message, 
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(body)) > maxImageResponseBytes {
+	if int64(len(body)) > maxImageRequestBytes {
 		return nil, &app.ProtocolError{
 			Class:   domain.FailBadRequest,
-			Message: fmt.Sprintf("protocol: image request exceeds %d MiB frame budget", maxImageResponseBytes>>20),
+			Message: fmt.Sprintf("protocol: image request exceeds %d MiB frame budget", maxImageRequestBytes>>20),
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
@@ -275,7 +275,7 @@ func decodeAndVerifyUpstreamImage(raw string) (decoded []byte, mime, cleanB64 st
 		b64 = raw
 	}
 	b64 = strings.TrimSpace(b64)
-	if int64(base64.StdEncoding.DecodedLen(len(b64)))-2 > egress.MaxPublicImageBytes {
+	if kernel.Base64DecodedLen(b64) > egress.MaxPublicImageBytes {
 		return nil, "", "", &app.ProtocolError{Class: domain.FailUnavailable, Message: "upstream image exceeds 16 MiB limit"}
 	}
 	decoded, err = base64.StdEncoding.DecodeString(b64)

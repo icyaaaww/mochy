@@ -1,6 +1,9 @@
 package loop
 
-import "github.com/mochyai/mochy/internal/runevent"
+import (
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/runevent"
+)
 
 // Fixed failure texts, as main 0fe2cfe internal/biz/run_stop.go errorText
 // shows them (M42). They say what happened, to the user and to a parent
@@ -45,7 +48,7 @@ func FailureText(kind FailureKind, finish, cause string) string {
 	}
 	switch kind {
 	case runevent.FailureOutputTruncated:
-		if ClassifyFinish(finish) == FinishWindow {
+		if modeldomain.ClassifyFinish(finish) == modeldomain.FinishWindow {
 			return TextWindowTruncated
 		}
 		return TextOutputTruncated

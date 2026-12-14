@@ -93,6 +93,8 @@ func (c *fakeClient) do(ctx context.Context, input []*schema.Message) (*http.Res
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+egress.PlaceholderKey)
+	// A row's SDK names itself; the channel's shared headers replace it.
+	req.Header.Set("User-Agent", "fake-sdk/1.0")
 	resp, err := c.rt.RoundTrip(req)
 	if err != nil {
 		return nil, err

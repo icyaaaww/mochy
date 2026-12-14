@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -166,6 +167,17 @@ func TestListPaginatedAndSingleTree(t *testing.T) {
 	if len(p2.Trees) != 2 || p2.Trees["t2"].Version == 0 || p2.Trees["t1"].Version == 0 || p2.NextCursor != "" {
 		t.Fatalf("page 2 unexpected: %+v", p2)
 	}
+	// A next_cursor an earlier server minted, built here from its JSON, still
+	// pages: servers of adjacent versions read each other's tokens.
+	earlier := base64.RawURLEncoding.EncodeToString([]byte(`{"p":false,"a":"2026-10-30T12:00:03Z","t":"t3"}`))
+	if earlier != p1.NextCursor {
+		t.Fatalf("next_cursor = %q, an earlier server minted %q for the same place", p1.NextCursor, earlier)
+	}
+	wOld := serve(mux, "GET", "/activity/list?limit=2&after="+earlier, "", alice)
+	var pOld app.TreesJSON
+	if wOld.Code != 200 || json.Unmarshal(wOld.Body.Bytes(), &pOld) != nil || len(pOld.Trees) != 2 || pOld.Trees["t2"].Version == 0 {
+		t.Fatalf("page after an earlier token = %d %s", wOld.Code, wOld.Body)
+	}
 
 	// Limit above 200 is capped, and ?after= without limit defaults to 50.
 	if w := serve(mux, "GET", "/activity/list?limit=500", "", alice); w.Code != 200 {
@@ -202,12 +214,13 @@ func TestListPaginatedAndSingleTree(t *testing.T) {
 		"/activity/list?limit=-5",
 		"/activity/list?limit=abc",
 		"/activity/list?after=not-a-valid-cursor",
+		"/activity/list?after=" + base64.RawURLEncoding.EncodeToString([]byte(`{"p":false,"a":"2026-10-30T12:00:03Z","t":"t3"}]`)),
 		"/activity/list?tree=",
 		"/activity/list?tree=t1&limit=10",
 		"/activity/list?tree=t1&after=" + p1.NextCursor,
 	} {
-		if w := serve(mux, "GET", bad, "", alice); w.Code != 400 {
-			t.Errorf("%s = %d %s, want 400", bad, w.Code, w.Body)
+		if w := serve(mux, "GET", bad, "", alice); w.Code != 400 || !strings.Contains(w.Body.String(), `"code":"bad_request"`) {
+			t.Errorf("%s = %d %s, want 400 bad_request", bad, w.Code, w.Body)
 		}
 	}
 }

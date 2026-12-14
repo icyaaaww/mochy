@@ -154,28 +154,21 @@ func (c *Writes) root(w Write) (*execapp.Attempt, error) {
 	return a, nil
 }
 
-// SegmentWrite is one compaction: Summary stands in for the path through
-// UpTo, and Keep, the node after it, is where the path stays raw.
-type SegmentWrite struct {
-	UpTo    wire.NodeRef
-	Keep    kernel.NodeID
-	Summary string
-}
-
-// CommitSegment appends s after w.Expected, the head the summary was
-// planned over, so a write since makes it ErrSeqConflict and writes
-// nothing. It returns the head and Keep's message number.
-func (c *Writes) CommitSegment(ctx context.Context, w Write, s SegmentWrite) (kernel.Seq, int64, error) {
+// CommitSegment appends seg, one compaction, after w.Expected, the head the
+// summary was planned over, so a write since makes it ErrSeqConflict and
+// writes nothing. keep, the node after seg.UpTo, is where the path stays
+// raw. It returns the head and keep's message number.
+func (c *Writes) CommitSegment(ctx context.Context, w Write, seg wire.Segment, keep kernel.NodeID) (kernel.Seq, int64, error) {
 	var head kernel.Seq
-	var keep int64
+	var keepNo int64
 	err := c.s.InTx(ctx, func(ctx context.Context, _ store.Tx, l *actapp.Listing) error {
 		lease := w.Ref.Lease
 		var err error
-		head, keep, err = convapp.AppendSegment(ctx, c.s.conv(l), w.Branch, w.Expected, &lease, s.UpTo, s.Keep, s.Summary)
+		head, keepNo, err = convapp.AppendSegment(ctx, c.s.conv(l), w.Branch, w.Expected, &lease, seg, keep)
 		if errors.Is(err, wire.ErrSeqConflict) {
 			return fmt.Errorf("%w: %w", ErrSeqConflict, err)
 		}
 		return err
 	}, store.Fenced(w.Ref.Lease))
-	return head, keep, fenced(err)
+	return head, keepNo, fenced(err)
 }

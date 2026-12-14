@@ -16,14 +16,17 @@ export const streamSse = async (
   options?: StreamSseOptions
 ): Promise<void> => {
   const response = await fetchWithPolicy(url, init, options)
-  if (await options?.onResponse?.(response)) return
+  try {
+    if (await options?.onResponse?.(response)) return
+  } catch (error) {
+    if (!response.body?.locked) void response.body?.cancel().catch(() => {})
+    throw error
+  }
 
   const reader = response.body?.getReader()
   if (!reader) {
     throw new Error('Response body is not readable')
   }
-
-  options?.onOpen?.()
 
   // Connect abort signal directly to stream reader so abort works
   // after fetchWithPolicy resolves (its internal listener is already cleaned up).
@@ -31,7 +34,7 @@ export const streamSse = async (
   let aborted = false
   const onAbort = () => {
     aborted = true
-    reader.cancel()
+    void reader.cancel().catch(() => {})
   }
   signal?.addEventListener('abort', onAbort, { once: true })
 
@@ -46,6 +49,7 @@ export const streamSse = async (
   const decoder = new TextDecoder()
 
   try {
+    options?.onOpen?.()
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
@@ -75,6 +79,11 @@ export const streamSse = async (
     })
 
     options?.onComplete?.()
+  } catch (error) {
+    // A failed callback leaves the underlying HTTP connection reading indefinitely.
+    // A broken stream may reject cancellation too; preserve the original failure.
+    if (!aborted) void reader.cancel().catch(() => {})
+    throw error
   } finally {
     signal?.removeEventListener('abort', onAbort)
   }

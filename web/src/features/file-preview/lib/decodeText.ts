@@ -12,17 +12,18 @@ const decode = (
   return decoder.decode(bytes, { stream: allowTrailingPartial })
 }
 
+// UTF-8, else GB18030; null when the bytes are neither.
 export const decodePreviewText = (
   bytes: Uint8Array<ArrayBuffer>,
   allowTrailingPartial = false
-): DecodedText => {
+): DecodedText | null => {
   try {
     return { text: decode(bytes, 'utf-8', allowTrailingPartial), encoding: 'utf-8' }
   } catch {
     try {
       return { text: decode(bytes, 'gb18030', allowTrailingPartial), encoding: 'gb18030' }
     } catch {
-      throw new Error('unsupported_text_encoding')
+      return null
     }
   }
 }

@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -416,6 +417,13 @@ func TestListRecordingsQueryAndPagination(t *testing.T) {
 		q.Regression == nil || !*q.Regression || !q.ErrorsOnly ||
 		!q.From.Equal(baseTime) || !q.To.Equal(baseTime.Add(24*time.Hour+500*time.Millisecond)) || q.Limit != 7 || q.After != nil {
 		t.Fatalf("query = %+v", q)
+	}
+
+	// The token an earlier server minted for the same place: servers of
+	// adjacent versions read each other's tokens.
+	earlier := `{"started_at":"` + cursor.StartedAt.Format(time.RFC3339Nano) + `","id":"client:alice:x"}`
+	if want := base64.RawURLEncoding.EncodeToString([]byte(earlier)); page.NextCursor != want {
+		t.Fatalf("next_cursor = %q, an earlier server minted %q", page.NextCursor, want)
 	}
 
 	rs.next = nil

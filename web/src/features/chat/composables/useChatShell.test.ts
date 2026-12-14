@@ -36,8 +36,8 @@ vi.mock('@/features/chat/composables/useChat', () => ({
 }))
 
 const resolveBranchAttachments = vi.fn()
-vi.mock('@/shared/api/chatApi', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/shared/api/chatApi')>()),
+vi.mock('@/features/chat/api/chatApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/chat/api/chatApi')>()),
   resolveBranchAttachments: (...args: unknown[]) => resolveBranchAttachments(...args),
 }))
 

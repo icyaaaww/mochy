@@ -146,9 +146,13 @@ func leaseRef(id kernel.MachineID, epoch domain.Epoch) kernel.LeaseRef {
 // do runs fn as one commit on the Tx bound to it; an Emit that failed to
 // register rolls it back.
 func (s *Service) do(ctx context.Context, fn func(tx Tx) error) error {
+	return s.doWithStore(ctx, func(t Tx, _ store.Tx) error { return fn(t) })
+}
+
+func (s *Service) doWithStore(ctx context.Context, fn func(Tx, store.Tx) error) error {
 	return s.tx.InTx(ctx, func(_ context.Context, stx store.Tx) error {
 		t := s.bind(stx)
-		if err := fn(t); err != nil {
+		if err := fn(t, stx); err != nil {
 			return err
 		}
 		return t.Err()

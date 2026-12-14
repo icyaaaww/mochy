@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import type { LocalRunTiming } from '@/features/chat/types'
-import type { ActivityRun } from '@/shared/types'
+import type { ActivityRun } from '@/features/chat/wire'
 import { springDriver, type SpringDriver } from '@/shared/motion/springAnimate'
 import AgentSymbol from './AgentSymbol.vue'
 import { runStatusState, type AgentState } from './agentState'

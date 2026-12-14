@@ -19,7 +19,7 @@ import type {
   QueuedInput,
 } from '@/features/chat/types'
 
-import type { ContextStart, ConversationActivity, TreeActivity } from '@/shared/types'
+import type { ContextStart, ConversationActivity, TreeActivity } from '@/features/chat/wire'
 import {
   buildActivityStreamParams,
   hydrateLedgerFromCache,
@@ -28,10 +28,12 @@ import {
   reconcileActivityPageLedger,
   removeBranchFromLedger,
   type ActivityPageOptions,
+  type ProjectedTree,
   type TreeSortKey,
 } from './activityWindow'
 import { clearInboxRecovery, readInboxRecovery, writeInboxRecovery } from '../inboxRecoveryStorage'
 import { clearQuestionRecovery } from '../questionRecoveryStorage'
+import { clearFollowedEntries } from '../followedEntriesStorage'
 import {
   clearComposerDrafts,
   readComposerDrafts,
@@ -105,20 +107,11 @@ export const useChatStore = defineStore('chat', () => {
       pendingPins.delete(id)
     }
   }
-  const removeTree = (treeId: string) => {
-    for (const conversation of conversations.value.filter((c) => c.treeId === treeId)) {
-      removeConversation(conversation.id)
-    }
-  }
   // An entry the server no longer lists stopped being a leaf (another branch grew
   // from its tail), or was deleted. The open or streaming one stays until left.
   const keepsEntry = (id: string) => activeConversationId.value === id || !!runs.get(id)?.stream
-  const projectTree = (treeId: string, activity: TreeActivity, updateExisting: boolean) => {
-    if (activity.deleted) {
-      removeTree(treeId)
-      return
-    }
-    projectTreeBranches(treeId, activity, updateExisting, {
+  const projectTrees = (trees: ProjectedTree[], isGone?: (c: Conversation) => boolean) =>
+    projectTreeBranches(trees, {
       conversations,
       activities,
       windowTail: activityWindowTail.value,
@@ -128,11 +121,24 @@ export const useChatStore = defineStore('chat', () => {
       settleEnded,
       keepsEntry,
       isStreaming: (id) => !!runs.get(id)?.stream,
+      isGone,
     })
+  // An entry that left the list because its data went (deleted, or no longer a leaf of
+  // its tree), not because it left the loaded window: its tree still holds it there, or
+  // the tree itself fell out of the window.
+  const leftData = (conversation: Conversation) => {
+    if (deletedConversationIds.has(conversation.id) || !conversation.treeId) return true
+    const tree = treeActivities.value[conversation.treeId]
+    if (!tree) return false
+    return tree.deleted || !tree.branches.some((b) => b.session_id === conversation.id)
   }
-  const applyTree = (treeId: string, activity: TreeActivity) => {
-    treeActivities.value[treeId] = activity
-    projectTree(treeId, activity, true)
+  // Deleted trees have already left the ledger. Clear their per-entry state here,
+  // and remove their rows in the same write as the rest of the frame.
+  const clearDeleted = (deleted: Set<string>) => {
+    if (!deleted.size) return
+    for (const c of conversations.value) {
+      if (c.treeId && deleted.has(c.treeId)) clearConversation(c.id)
+    }
   }
   const setEntryRead = (id: string, read: boolean) => {
     const current = activities.value[id]
@@ -144,11 +150,17 @@ export const useChatStore = defineStore('chat', () => {
   // Changed trees: newer versions only. Trees outside `activityWindowTail` update the
   // ledger without entering `conversations` unless `keepsEntry` holds them.
   const applyActivities = (delta: Record<string, TreeActivity>) => {
-    for (const [treeId, activity] of Object.entries(delta)) {
-      if (activity.unchanged) continue
-      if (activity.version <= (treeActivities.value[treeId]?.version ?? -1)) continue
-      applyTree(treeId, activity)
+    const changed: ProjectedTree[] = []
+    const deleted = new Set<string>()
+    for (const [treeId, tree] of Object.entries(delta)) {
+      if (tree.unchanged || tree.version <= (treeActivities.value[treeId]?.version ?? -1)) continue
+      treeActivities.value[treeId] = tree
+      if (tree.deleted) deleted.add(treeId)
+      else changed.push({ treeId, tree, updateExisting: true })
     }
+    if (!changed.length && !deleted.size) return
+    clearDeleted(deleted)
+    projectTrees(changed, (c) => !!c.treeId && deleted.has(c.treeId))
   }
   // Another server: its trees are another set, at versions of their own.
   const forgetActivity = () => {
@@ -178,30 +190,40 @@ export const useChatStore = defineStore('chat', () => {
       activityWindowTail.value,
       base
     )
-    for (const treeId of result.deletedTrees) removeTree(treeId)
+    const deleted = new Set(result.deletedTrees)
     for (const { treeId, old } of result.tombstonedTrees) {
-      applyTree(treeId, { ...old, deleted: true, branches: [] })
+      treeActivities.value[treeId] = { ...old, deleted: true, branches: [] }
+      deleted.add(treeId)
     }
-    for (const { old } of result.forgottenTrees) {
+    clearDeleted(deleted)
+    const forgotten = new Set<string>()
+    for (const { treeId, old } of result.forgottenTrees) {
+      forgotten.add(treeId)
       for (const branch of old.branches) {
-        if (keepsEntry(branch.session_id)) continue
-        delete activities.value[branch.session_id]
-        conversations.value = conversations.value.filter((c) => c.id !== branch.session_id)
+        if (!keepsEntry(branch.session_id)) delete activities.value[branch.session_id]
       }
     }
     activityNextCursor.value = result.nextCursor
     hasMoreActivities.value = Boolean(result.nextCursor)
     activityWindowTail.value = result.pageTail
-    for (const [treeId, tree] of Object.entries(treeActivities.value)) {
-      if (tree.deleted) continue
-      projectTree(treeId, tree, result.updatedTrees.has(treeId))
-    }
-    if (isHead) {
-      conversations.value = conversations.value.filter(
-        (c) => !c.treeId || !!treeActivities.value[c.treeId] || keepsEntry(c.id)
-      )
-      activityPageCount.value++
-    }
+    // A row whose tree left the ledger goes unless kept: on a head page every such row,
+    // on a continuation the rows of the trees it forgot.
+    projectTrees(
+      Object.entries(treeActivities.value)
+        .filter(([, tree]) => !tree.deleted)
+        .map(([treeId, tree]) => ({
+          treeId,
+          tree,
+          updateExisting: result.updatedTrees.has(treeId),
+        })),
+      (c) =>
+        !!c.treeId &&
+        (deleted.has(c.treeId) ||
+          (!treeActivities.value[c.treeId] &&
+            !keepsEntry(c.id) &&
+            (isHead || forgotten.has(c.treeId))))
+    )
+    if (isHead) activityPageCount.value++
   }
   // Complete snapshot: full-range head page with no cursor.
   const applySnapshot = (
@@ -531,11 +553,14 @@ export const useChatStore = defineStore('chat', () => {
 
   const removeConversation = (id: string) => {
     const treeId = treeIdOf(id)
+    conversations.value = conversations.value.filter((conversation) => conversation.id !== id)
+    removeBranchFromLedger(treeActivities.value, id, treeId)
+    clearConversation(id)
+  }
+  const clearConversation = (id: string) => {
     deletedConversationIds.add(id)
     abortStreamingRequest(id)
     runs.delete(id)
-    conversations.value = conversations.value.filter((conversation) => conversation.id !== id)
-    removeBranchFromLedger(treeActivities.value, id, treeId)
     delete messages.value[id]
     delete hasMoreMessages.value[id]
     delete loadingOlderMessages.value[id]
@@ -614,7 +639,7 @@ export const useChatStore = defineStore('chat', () => {
     if (conversationId) {
       const treeId = treeIdOf(conversationId)
       const tree = treeId ? treeActivities.value[treeId] : undefined
-      if (treeId && tree && !tree.deleted) projectTree(treeId, tree, false)
+      if (treeId && tree && !tree.deleted) projectTrees([{ treeId, tree, updateExisting: false }])
     }
   }
 
@@ -860,6 +885,7 @@ export const useChatStore = defineStore('chat', () => {
     clearInboxRecovery()
     clearComposerDrafts()
     clearQuestionRecovery()
+    clearFollowedEntries()
   }
 
   return {
@@ -877,6 +903,7 @@ export const useChatStore = defineStore('chat', () => {
     treeIdOf,
     deletedConversationIds,
     removeConversation,
+    leftData,
     applyActivities,
     applyActivityPage,
     applySnapshot,

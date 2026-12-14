@@ -85,6 +85,10 @@ func unique[T ~string](what string, xs []T, valid func(T) bool) error {
 // IsBuiltinID reports whether id is in the built-in ID space.
 func IsBuiltinID(id PresetID) bool { return strings.HasPrefix(string(id), BuiltinPrefix) }
 
+// NewPresetID mints the ID of a user preset the server names: "agent_"
+// and 32 hex digits, which ValidateUserPresetID accepts.
+func NewPresetID() PresetID { return kernel.NewID[PresetID]("agent_") }
+
 // ValidateUserPresetID rejects the reserved prefix and malformed IDs.
 func ValidateUserPresetID(id PresetID) error {
 	if IsBuiltinID(id) {

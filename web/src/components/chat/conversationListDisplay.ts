@@ -1,5 +1,5 @@
 import type { Conversation } from '@/features/chat'
-import type { ConversationActivity } from '@/shared/types'
+import type { ConversationActivity } from '@/features/chat/wire'
 import { SHELL_CHROME } from '@/shared/theme/shell'
 import { conversationTitle } from '@/features/chat/utils/conversationPreview'
 import { isEphemeralConversationId } from '@/shared/utils/conversationId'

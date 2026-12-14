@@ -283,11 +283,7 @@ func (a *attempt) closingHeldEvents(n wire.Node, m *schema.Message, thoughtMs in
 	if n.Usage != nil {
 		ev, err := runevent.NewCustom(runevent.MessageUsageName, runevent.MessageUsage{
 			MessageID: string(n.ID),
-			Usage: runevent.Usage{
-				Input: n.Usage.Input, CacheRead: n.Usage.CacheRead, CacheWrite: n.Usage.CacheWrite,
-				Output: n.Usage.Output, Reasoning: n.Usage.Reasoning, Total: n.Usage.Total,
-				GeneratedImages: n.Usage.GeneratedImages,
-			},
+			Usage:     runevent.Usage(*n.Usage),
 		})
 		if err != nil {
 			return nil, err

@@ -14,7 +14,34 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/host/wire"
+	memorydomain "github.com/mochyai/mochy/internal/memory/domain"
 )
+
+// deployOfFile is deployOf over the deploy file at path, decoded as
+// parseConfig decodes it, with the process environment. Layering the
+// file's env section under it is parseConfig's (TestLoadChannelKeyFromEnv).
+func deployOfFile(path string) (*wire.DeployConfig, string, error) {
+	if path == "" {
+		return deployOf(nil, path, os.Getenv)
+	}
+	f := &deployFile{}
+	if err := readDeploy(path, f); err != nil {
+		return nil, "", err
+	}
+	return deployOf(f, path, os.Getenv)
+}
+
+// memoryOfFile is memoryOf over the deploy file at path.
+func memoryOfFile(path string) (memorydomain.Config, error) {
+	if path == "" {
+		return memoryOf(nil), nil
+	}
+	f := &deployFile{}
+	if err := readDeploy(path, f); err != nil {
+		return memorydomain.Config{}, err
+	}
+	return memoryOf(f), nil
+}
 
 // The deployment config file: the old YAML file and its JSON form give the
 // same eino block; no file is the built-in catalog; the key leaves the
@@ -56,7 +83,7 @@ eino:
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		got, skills, err := loadDeploy(path)
+		got, skills, err := deployOfFile(path)
 		if err != nil || skills != DefaultSkillsDir {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -71,18 +98,18 @@ eino:
 			t.Fatalf("%s: the key prints: %s", name, s)
 		}
 	}
-	if got, skills, err := loadDeploy(""); err != nil || got == nil || len(got.Channels) != 0 || got.DefaultModel != "" ||
+	if got, skills, err := deployOfFile(""); err != nil || got == nil || len(got.Channels) != 0 || got.DefaultModel != "" ||
 		got.Agent.ToolGroups != nil || skills != DefaultSkillsDir {
 		t.Fatalf("no file = %+v %q %v", got, skills, err)
 	}
-	if _, _, err := loadDeploy(filepath.Join(dir, "missing.yaml")); !errors.Is(err, fs.ErrNotExist) {
+	if _, _, err := deployOfFile(filepath.Join(dir, "missing.yaml")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("missing file err = %v", err)
 	}
 	bad := filepath.Join(dir, "bad.yaml")
 	if err := os.WriteFile(bad, []byte("eino: [not, a, map"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := loadDeploy(bad); err == nil {
+	if _, _, err := deployOfFile(bad); err == nil {
 		t.Fatal("a malformed file loads")
 	}
 }
@@ -104,7 +131,7 @@ eino:
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, _, err := loadDeploy(path)
+	got, _, err := deployOfFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +156,7 @@ func TestLoadDeployAgentDefaults(t *testing.T) {
 		}
 		return path
 	}
-	got, skills, err := loadDeploy(write("a.yaml", `
+	got, skills, err := deployOfFile(write("a.yaml", `
 skills:
   dirs: [/opt/skills, ./more]
 eino:
@@ -156,7 +183,7 @@ eino:
 		"eino: {agent_defaults: {thinking: null, tools: ~}}": {unset: true},
 		"eino: {default_model: m1}":                          {unset: true},
 	} {
-		got, _, err := loadDeploy(write("b.yaml", body))
+		got, _, err := deployOfFile(write("b.yaml", body))
 		if err != nil || (got.Agent.ToolGroups == nil) != want.unset || string(got.Agent.Thinking) != want.thinking ||
 			(!want.unset && !slices.Equal(*got.Agent.ToolGroups, want.tools)) {
 			t.Fatalf("%s: %+v %v", body, got.Agent, err)
@@ -164,7 +191,7 @@ eino:
 	}
 	// Any level word loads, as old thinking.Parse; only a malformed one fails.
 	for _, bad := range []string{"eino: {agent_defaults: {thinking: Ultra}}", "eino: {agent_defaults: {thinking: 3}}"} {
-		if _, _, err := loadDeploy(write("c.yaml", bad)); err == nil {
+		if _, _, err := deployOfFile(write("c.yaml", bad)); err == nil {
 			t.Fatalf("%s loads", bad)
 		}
 	}
@@ -185,7 +212,7 @@ func TestLoadDeployAPIKeyEnv(t *testing.T) {
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		got, _, err := loadDeploy(path)
+		got, _, err := deployOfFile(path)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -199,8 +226,8 @@ func TestLoadDeployAPIKeyEnv(t *testing.T) {
 // from the variable it names, which the file's own env section can
 // provide (the process environment wins); otherwise from api_key.
 func TestLoadChannelKeyFromEnv(t *testing.T) {
-	t.Setenv("CHANNEL_KEY_SET", "from-process")
-	path := filepath.Join(t.TempDir(), "config.yaml")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(path, []byte(`database: {dsn: "postgres://x"}
 env:
   CHANNEL_KEY_SET: from-config-loses
@@ -213,12 +240,13 @@ eino:
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg, _, err := loadDeploy(path)
+	process := map[string]string{"CHANNEL_KEY_SET": "from-process"}
+	cfg, err := parseConfig([]string{"--state-dir", dir, "-conf", path}, func(k string) string { return process[k] }, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i, want := range []string{"from-process", "from-config", "literal"} {
-		if got := cfg.Channels[i].Key.Reveal(); got != want {
+		if got := cfg.Deploy.Channels[i].Key.Reveal(); got != want {
 			t.Errorf("channel %d key %q, want %q", i, got, want)
 		}
 	}
@@ -267,9 +295,9 @@ eino:
 		{"json", jsonPath},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, _, err := loadDeploy(tc.path)
+			got, _, err := deployOfFile(tc.path)
 			if err != nil {
-				t.Fatalf("loadDeploy: %v", err)
+				t.Fatalf("deployOfFile: %v", err)
 			}
 			if got.Retry == nil || got.Retry.MaxRetries != 2 || got.Retry.FirstFrameTimeout != 15*time.Second || got.Retry.IdleTimeout != 45*time.Second {
 				t.Fatalf("outer retry = %+v", got.Retry)
@@ -305,7 +333,7 @@ eino:
 
 	t.Run("invalid remaining retry policy is still rejected", func(t *testing.T) {
 		p := write("bad.yaml", "eino:\n  retry:\n    idle_timeout: -1s\n    max_elapsed: 60s\n")
-		if _, _, err := loadDeploy(p); err == nil {
+		if _, _, err := deployOfFile(p); err == nil {
 			t.Fatal("negative idle_timeout loaded")
 		}
 	})

@@ -344,8 +344,7 @@ func commitSegment(t *testing.T, s *subject) {
 		t.Fatal(err)
 	}
 	node1, node2 := refOf(before.View.Entries, "node1"), refOf(before.View.Entries, "node2")
-	seg := loopapp.SegmentWrite{UpTo: node1, Keep: "node2", Summary: "sum"}
-	head, no, err := s.CommitSegment(ctx, planned, seg)
+	head, no, err := s.CommitSegment(ctx, planned, wire.Segment{UpTo: node1, Summary: "sum"}, "node2")
 	h, rerr := s.ReadMessages(ctx, s.Branch())
 	if err != nil || rerr != nil || head != planned.Expected+1 || h.View.Head != head {
 		t.Fatalf("commit: head %d, %v; read %v", head, err, rerr)
@@ -354,11 +353,11 @@ func commitSegment(t *testing.T, s *subject) {
 		t.Fatalf("segment %+v, keep no %d, nodes %+v", h.Segment, no, h.View.Entries)
 	}
 	// The same summary again, planned at the head before the first.
-	_, _, err = s.CommitSegment(ctx, planned, loopapp.SegmentWrite{UpTo: node2, Keep: "node2", Summary: "late"})
+	_, _, err = s.CommitSegment(ctx, planned, wire.Segment{UpTo: node2, Summary: "late"}, "node2")
 	wantIs(t, err, loopapp.ErrSeqConflict)
 	stale := f.w()
 	copen(t, s)
-	_, _, err = s.CommitSegment(ctx, stale, loopapp.SegmentWrite{UpTo: node2, Keep: "node2", Summary: "late"})
+	_, _, err = s.CommitSegment(ctx, stale, wire.Segment{UpTo: node2, Summary: "late"}, "node2")
 	wantIs(t, err, loopapp.ErrFenced)
 	if h2, _ := s.ReadMessages(ctx, s.Branch()); h2.View.Head != head || h2.Segment.Summary != "sum" {
 		t.Fatalf("a refused segment was written: %+v", h2.Segment)

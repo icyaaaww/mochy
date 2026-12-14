@@ -28,17 +28,6 @@ type callInfo struct {
 	Name, Args, WireID string
 }
 
-// timelineEntry is a committed node or context entry as the attempt holds
-// it: where it was committed, its message number (0 for context entries),
-// the entry the view folds, and Msg, the message the model is shown for it
-// (nil for a context entry with no text).
-type timelineEntry struct {
-	Ref   wire.NodeRef
-	No    int64
-	Entry wire.Entry
-	Msg   *schema.Message
-}
-
 // attempt is the in-memory state of one Drive. History is read once; after
 // that the attempt applies its own commits, and ExpectedSeq catches any
 // drift (D-alapp-5). mu serialises every commit and the state it changes,
@@ -48,18 +37,21 @@ type attempt struct {
 	spec AttemptSpec
 	in   DriveInput
 
-	mu           sync.Mutex
-	ref          domain.AttemptRef
-	entries      []timelineEntry
-	view         domain.AttemptView
-	head         kernel.Seq
-	cursor       kernel.Cursor
-	segment      *convdomain.SegmentView
-	snapshots    map[string]wire.ToolSnapshot
-	activeTraits map[string]tool.Traits
-	calls        map[domain.CallKey]callInfo
-	byWire       map[string]domain.CallKey
-	dispatched   map[domain.CallKey]bool
+	mu  sync.Mutex
+	ref domain.AttemptRef
+	// apply appends both slices together. Plans index the committed path
+	// directly, and renderOne reads the corresponding model message.
+	entries       []wire.PathEntry
+	entryMessages []*schema.Message
+	view          domain.AttemptView
+	head          kernel.Seq
+	cursor        kernel.Cursor
+	segment       *convdomain.SegmentView
+	snapshots     map[string]wire.ToolSnapshot
+	activeTraits  map[string]tool.Traits
+	calls         map[domain.CallKey]callInfo
+	byWire        map[string]domain.CallKey
+	dispatched    map[domain.CallKey]bool
 	// Batch barrier state, reset per batch in scheduleBatch.
 	gates     map[domain.CallKey]*gate
 	batchKeys []domain.CallKey
@@ -168,7 +160,8 @@ func (a *attempt) apply(ref wire.NodeRef, no int64, e wire.Entry, shown *schema.
 		return err
 	}
 	a.view, a.emptyTurn = v, false
-	a.entries = append(a.entries, timelineEntry{Ref: ref, No: no, Entry: e, Msg: shown})
+	a.entries = append(a.entries, wire.PathEntry{Ref: ref, No: no, Entry: e})
+	a.entryMessages = append(a.entryMessages, shown)
 	if isNode && n.Role == wire.RoleAssistant {
 		if n.Origin.Run == a.spec.Run {
 			a.lastRound = n.ID
@@ -435,19 +428,16 @@ func (a *attempt) context(n int) domain.ModelContext {
 func (a *attempt) path(n int) []domain.PlanItem {
 	path := make([]domain.PlanItem, n)
 	for i, e := range a.entries[:n] {
-		path[i] = domain.PlanItemOf(wire.PathEntry{Ref: e.Ref, Entry: e.Entry})
+		path[i] = domain.PlanItemOf(e)
 	}
 	return path
 }
 
-// timeline is the attempt's committed path as domain functions and
-// contributors read it. Caller holds mu (or owns a alone).
+// timeline returns a read-only view of the committed prefix. Entries
+// never change after apply. Cap the slice so an append by a reader cannot
+// overwrite a later commit. Caller holds mu or owns the attempt alone.
 func (a *attempt) timeline() []wire.PathEntry {
-	out := make([]wire.PathEntry, len(a.entries))
-	for i, e := range a.entries {
-		out[i] = wire.PathEntry{Ref: e.Ref, No: e.No, Entry: e.Entry}
-	}
-	return out
+	return slices.Clip(a.entries)
 }
 
 // load reads the branch path once and folds its timeline and CAS tool
@@ -457,6 +447,8 @@ func (a *attempt) load(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read history: %w", err)
 	}
+	a.entries = slices.Grow(a.entries, len(h.View.Entries))
+	a.entryMessages = slices.Grow(a.entryMessages, len(h.View.Entries))
 	for _, e := range h.View.Entries {
 		if err := a.apply(e.Ref, e.No, e.Entry, nil); err != nil {
 			return fmt.Errorf("fold history: %w", err)

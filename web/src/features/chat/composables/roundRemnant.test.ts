@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createWireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
-import { type StreamHandlerConfig } from '@/features/chat/composables/agUiStreamHandler'
+import type { StreamHandlerConfig } from '@/features/chat/composables/streamHandlerContract'
 import type { Message } from '@/features/chat/types'
 
 function makeHandler(overrides: Partial<StreamHandlerConfig> = {}) {

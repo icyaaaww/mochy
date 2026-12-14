@@ -5,13 +5,14 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/execution/domain"
+	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
 )
@@ -133,11 +134,20 @@ func serve(w http.ResponseWriter, r *http.Request, fn func(kernel.Principal, ker
 	}
 	body, err := fn(p, id)
 	if err != nil {
-		writeError(w, statusOf(err), err.Error())
+		fail(w, r, err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(body) // the status is sent; a failed write has no one to tell
+	httpkit.WriteJSON(w, http.StatusOK, body)
+}
+
+// fail answers err with its status; a 500 keeps its cause in the server
+// log, the one place it is recorded.
+func fail(w http.ResponseWriter, r *http.Request, err error) {
+	code := statusOf(err)
+	if code == http.StatusInternalServerError {
+		slog.ErrorContext(r.Context(), "execution/httpapi", "path", r.URL.Path, "err", err)
+	}
+	writeError(w, code, err.Error())
 }
 
 func statusOf(err error) int {
@@ -154,7 +164,5 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 	if code == http.StatusInternalServerError {
 		msg = http.StatusText(code) // internal detail stays in the server
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	httpkit.WriteJSON(w, code, map[string]string{"error": msg})
 }

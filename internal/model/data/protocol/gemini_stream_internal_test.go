@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"unicode/utf8"
 
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
@@ -305,6 +306,24 @@ func TestGeminiWholeReplyCandidates(t *testing.T) {
 	if _, _, err, _ = geminiRun(t, false, `{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"}}`); err == nil ||
 		!strings.Contains(err.Error(), "PROHIBITED_CONTENT") {
 		t.Fatalf("a blocked prompt streamed: %v", err)
+	}
+}
+
+func TestBlockedPromptReportsFilterWithWholeRunes(t *testing.T) {
+	for _, count := range []int{0, 1, 2} {
+		body := `{"promptFeedback":{"blockReason":"SAFETY"},"note":"` + strings.Repeat("a", count) + strings.Repeat("文", 180) + `"}`
+		_, err := geminiWhole(t, false, body)
+		_, _, streamErr, _ := geminiRun(t, false, body)
+		for _, failure := range []error{err, streamErr} {
+			p, ok := errors.AsType[*app.ProtocolError](failure)
+			if !ok || p.Class != domain.FailContentFiltered {
+				t.Fatalf("blocked prompt = %v", failure)
+			}
+			_, data, ok := strings.Cut(p.Message, "(SAFETY): ")
+			if !ok || len(data) < 510 || len(data) > 512 || !utf8.ValidString(data) || !strings.HasPrefix(body, data) {
+				t.Fatalf("bad excerpt %q", p.Message)
+			}
+		}
 	}
 }
 

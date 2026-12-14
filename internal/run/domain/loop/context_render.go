@@ -68,7 +68,10 @@ func hasLegacyUntrustedNote(text string) bool {
 	return body == untrustedDataNote || strings.HasSuffix(body, "\n\n"+untrustedDataNote)
 }
 
-var reSystemReminderTag = regexp.MustCompile(`(?i)<(\s*(?:/\s*)?system-reminder\b)`)
+// reSystemReminderTag matches the start of an opening or closing
+// system-reminder tag in any case, with any whitespace inside it: Go's \s
+// leaves out the vertical tab and the Unicode spaces, so they are named.
+var reSystemReminderTag = regexp.MustCompile(`(?i)<([\s\v\p{Z}]*(?:/[\s\v\p{Z}]*)?system-reminder\b)`)
 
 // WrapSystemReminder wraps non-empty ambient context or notice text in
 // <system-reminder> tags, escaping any embedded system-reminder tags so

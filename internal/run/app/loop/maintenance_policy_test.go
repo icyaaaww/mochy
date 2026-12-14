@@ -18,18 +18,21 @@ import (
 	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
+	"github.com/mochyai/mochy/internal/toolrt/pathpolicytest"
 )
 
 type testPolicyResolver struct {
 	prefix  string
 	world   execenv.World
 	err     error
-	calls   atomic.Int32
+	observe func(toolrt.PathPolicyReq)
 	enabled atomic.Bool
 }
 
 func (r *testPolicyResolver) ResolvePathPolicy(_ context.Context, req toolrt.PathPolicyReq) (*toolrt.PathPolicy, error) {
-	r.calls.Add(1)
+	if r.observe != nil {
+		r.observe(req)
+	}
 	if r.err != nil {
 		return nil, r.err
 	}
@@ -39,6 +42,18 @@ func (r *testPolicyResolver) ResolvePathPolicy(_ context.Context, req toolrt.Pat
 		return p, nil
 	}
 	return nil, nil
+}
+
+func hiddenPolicyRequest() toolrt.PathPolicyReq {
+	return toolrt.PathPolicyReq{
+		Owner: "o1", Tree: "t1", Branch: "b1", Run: "r1",
+		SourceKind: string(agentdomain.RefBuiltin), SourceID: rundomain.MaintenancePresetID, Hidden: true,
+	}
+}
+
+func TestPathPolicyResolverContract(t *testing.T) {
+	r := &testPolicyResolver{prefix: ".agents/memories"}
+	pathpolicytest.Run(t, r, hiddenPolicyRequest(), toolrt.PathRule{Space: toolrt.PathSpaceCloud, Prefix: r.prefix}, nil)
 }
 
 type sourceAwareEpochContrib struct {
@@ -123,6 +138,9 @@ func TestLoopPathPolicyResolverFailsClosed(t *testing.T) {
 	if _, err := h.drive(t.Context(), false); !errors.Is(err, wantErr) {
 		t.Fatalf("drive err = %v, want %v", err, wantErr)
 	}
+	if h.model.calls() != 0 || h.worldResolves() != 0 {
+		t.Fatalf("resolver error reached model %d times, world %d times", h.model.calls(), h.worldResolves())
+	}
 	if called {
 		t.Fatal("tool ran despite PathPolicyResolver error")
 	}
@@ -141,7 +159,11 @@ func TestLoopHiddenRunUsesPolicyWorldAndFiltersEveryRunAndWorldTools(t *testing.
 	}
 	ec := &sourceAwareEpochContrib{}
 	h.epochContrib = []inject.EpochContributor{ec}
-	h.pathPolicy = &testPolicyResolver{prefix: ".agents/memories", world: rw}
+	h.pathPolicy = &testPolicyResolver{prefix: ".agents/memories", world: rw, observe: func(req toolrt.PathPolicyReq) {
+		if want := hiddenPolicyRequest(); req != want {
+			t.Errorf("PathPolicyReq = %+v, want %+v", req, want)
+		}
+	}}
 	h.spec = func(sp *app.AttemptSpec) {
 		sp.Hidden = true
 		sp.SourceKind = string(agentdomain.RefBuiltin)
@@ -185,10 +207,17 @@ func TestLoopHiddenRunUsesPolicyWorldAndFiltersEveryRunAndWorldTools(t *testing.
 	}
 	// Verify EveryRun and Needs.World tools were filtered out of the declared
 	// tool list sent to the model (RootWorld has Process=false).
+	var sawRead bool
 	for _, info := range h.model.toolsAt(0) {
+		if info.Name == "read_mem" {
+			sawRead = true
+		}
 		if info.Name == "ask_user" || info.Name == "run_shell" {
 			t.Fatalf("hidden/non-process run exposed forbidden tool %q in model declarations", info.Name)
 		}
+	}
+	if !sawRead {
+		t.Fatal("hidden run omitted read_mem from model declarations")
 	}
 }
 

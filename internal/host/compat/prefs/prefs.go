@@ -67,6 +67,7 @@ type deps struct {
 	manual  manualSwitch
 	tx      transactor
 	watch   func(ctx context.Context, owner kernel.OwnerID) <-chan struct{}
+	clk     kernel.Clock
 	log     *slog.Logger
 }
 
@@ -75,7 +76,7 @@ type deps struct {
 // JSON fallback (difftest s14 "post").
 func Register(mux *http.ServeMux, s kit.Services) {
 	d := &deps{memory: s.Prefs.Memory, consent: s.Prefs.Consent, manual: s.ModelSettings, tx: s.Prefs.Tx,
-		watch: s.Prefs.Watch, log: s.Log()}
+		watch: s.Prefs.Watch, clk: s.Clock, log: s.Log()}
 	d.register(mux)
 }
 

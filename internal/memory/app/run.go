@@ -326,7 +326,7 @@ func (s *Service) onMaintenanceEndedLocked(ctx context.Context, tx store.Tx, rep
 	}
 	return s.enqueue(ctx, tx, KindCleanup, workdomain.DedupeKey(e.Run), Task{
 		Owner: e.Owner, ScopeID: scope, Epoch: st.ResetEpoch, Branch: e.Branch, Run: e.Run,
-		Succeeded: holder && e.Succeeded,
+		Succeeded: holder && e.Succeeded, RefreshScheduled: holder,
 	}, now)
 }
 

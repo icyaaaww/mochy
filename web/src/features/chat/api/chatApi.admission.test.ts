@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { upcast } from '@/shared/api/sse/mochyProfile'
-import type { TurnInput } from '@/shared/types'
+import type { TurnInput } from '@/features/chat/wire'
 import { chatApiClient } from '@/shared/api/base'
 import { ApiClientError } from '@/shared/api/errors'
-import { cancelRunAdmission, streamChatMessage } from '@/shared/api/chatApi'
+import { cancelRunAdmission, streamChatMessage } from '@/features/chat/api/chatApi'
 
 vi.mock('@/shared/api/base', () => ({
   chatApiClient: { post: vi.fn() },

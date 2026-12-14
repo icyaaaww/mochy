@@ -167,8 +167,10 @@ func (u *Attempts) driveRun(ctx context.Context, r domain.Record, a Attempt) (At
 // park admits every delegation the loop deferred in one Tx, so a parked
 // run always has the child runs it waits for; the item then sleeps past
 // WaitGen, until next at the latest: the earliest deadline of the children
-// already waited on, or of those just admitted. The run itself stores
-// nothing: the loop folds what it waits for from history.
+// already waited on, or of those just admitted. A parent stopping by then
+// admits none: its stop woke the item, whose next attempt ends the run
+// stopped. The run itself stores nothing: the loop folds what it waits for
+// from history.
 func (u *Attempts) park(ctx context.Context, r domain.Record, a Attempt, calls []DelegationCall, next time.Time) (AttemptResult, error) {
 	n, err := u.admitChildren(ctx, r, a.Lease, calls)
 	if err != nil {

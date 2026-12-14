@@ -5,7 +5,7 @@ import type {
   RunStop,
   SessionOrigin,
   TreeActivity,
-} from '@/shared/types'
+} from '@/features/chat/wire'
 import type { PreferenceTopic } from '@/shared/api/preferencesApi'
 import {
   chatApiClient,
@@ -41,7 +41,6 @@ interface NativeResponderJSON {
 
 interface NativeRunJSON {
   run_id: string
-  session_id?: string
   status: ActivityRun['status']
   final_message_id: number
   stop?: RunStop
@@ -51,7 +50,6 @@ interface NativeOriginJSON {
   kind: string
   parent_tree_id?: string
   parent_branch_id?: string
-  parent_session_id?: string
   root_tree_id?: string
   depth?: number
   spawned_by_tool_call_id?: string
@@ -61,8 +59,7 @@ interface NativeOriginJSON {
 }
 
 interface NativeItemJSON {
-  branch_id?: string
-  session_id?: string
+  branch_id: string
   tree_id: string
   title: string
   last_message: string
@@ -123,7 +120,7 @@ const mapRun = (run: NativeRunJSON | undefined, branchId: string): ActivityRun |
   if (!run) return undefined
   return {
     run_id: run.run_id,
-    session_id: run.session_id || branchId,
+    session_id: branchId,
     status: run.status,
     final_message_id: run.final_message_id,
     ...(run.stop ? { stop: run.stop } : {}),
@@ -132,11 +129,10 @@ const mapRun = (run: NativeRunJSON | undefined, branchId: string): ActivityRun |
 
 const mapOrigin = (origin: NativeOriginJSON | undefined): SessionOrigin | undefined => {
   if (!origin) return undefined
-  const parentSessionId = origin.parent_branch_id || origin.parent_session_id
   return {
     kind: origin.kind === 'delegation' ? 'agent' : origin.kind,
     ...(origin.parent_tree_id ? { parent_tree_id: origin.parent_tree_id } : {}),
-    ...(parentSessionId ? { parent_session_id: parentSessionId } : {}),
+    ...(origin.parent_branch_id ? { parent_session_id: origin.parent_branch_id } : {}),
     ...(origin.root_tree_id ? { root_tree_id: origin.root_tree_id } : {}),
     ...(origin.depth !== undefined ? { depth: origin.depth } : {}),
     ...(origin.spawned_by_tool_call_id
@@ -151,7 +147,7 @@ const mapOrigin = (origin: NativeOriginJSON | undefined): SessionOrigin | undefi
 }
 
 const mapBranch = (item: NativeItemJSON): BranchActivity => {
-  const sessionId = item.branch_id || item.session_id || ''
+  const sessionId = item.branch_id
   return {
     session_id: sessionId,
     tree_id: item.tree_id,

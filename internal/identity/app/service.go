@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -88,10 +86,7 @@ func account(ctx context.Context, accounts Accounts, ref domain.SubjectRef, name
 	if !errors.Is(err, ErrNotFound) {
 		return domain.Account{}, 0, undetermined("get account", err)
 	}
-	owner, err := newOwnerID()
-	if err != nil {
-		return domain.Account{}, 0, undetermined("owner id", err)
-	}
+	owner := kernel.NewID[kernel.OwnerID]("")
 	acc, ev, err := domain.Register(ref, owner, name)
 	if err != nil {
 		return domain.Account{}, 0, fmt.Errorf("identity/app: register: %w: %w", identity.ErrRejected, err)
@@ -107,12 +102,4 @@ func account(ctx context.Context, accounts Accounts, ref domain.SubjectRef, name
 		return domain.Account{}, 0, undetermined("reread account", err)
 	}
 	return acc, ver, nil
-}
-
-func newOwnerID() (kernel.OwnerID, error) {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	return kernel.ParseID[kernel.OwnerID](hex.EncodeToString(b[:]))
 }

@@ -96,6 +96,9 @@ type AdmissionPlan struct {
 	Message     *msg.Message
 	// ClientID is the client's id of Message, empty when it gave none.
 	ClientID string
+	// Channel selection for a continue is applied only if the run is admitted.
+	SwitchChannel bool
+	Channel       string
 	// Config is the config the request resolved; a queued Message stores
 	// it, so the wake run that delivers it starts with it.
 	Config      domain.ConfigSnapshot

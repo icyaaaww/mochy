@@ -55,10 +55,6 @@ type Options struct {
 	// Memory is the deployment's memory configuration; memory is off
 	// unless it has Enabled.
 	Memory memorydomain.Config
-	// MemoryDir, when non-empty, backs memory with real local Markdown files
-	// at that directory instead of cloud space. Refused on authenticated
-	// (multi-user) deployments.
-	MemoryDir string
 	// RetryBackoff replaces the wait before each retry of a model call; nil
 	// is the retry curve (model/domain.Backoff).
 	RetryBackoff func(attempt int) time.Duration

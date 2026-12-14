@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { profile2 } from '@/features/chat/__tests__/profile2'
 import { createPinia, setActivePinia } from 'pinia'
-import type { StreamChatCallbacks } from '@/shared/api/chatApi'
-import type { TurnInput } from '@/shared/types'
+import type { StreamChatCallbacks } from '@/features/chat/api/chatApi'
+import type { TurnInput } from '@/features/chat/wire'
 
 vi.mock('@/features/chat/api/chatApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/chat/api/chatApi')>()),

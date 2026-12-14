@@ -141,8 +141,7 @@ func TestInboxTurnsSigningFilterAndBranchAccess(t *testing.T) {
 		Turns:    app.NewListTurns(f),
 		Files:    keys,
 		Clock:    logicalclock.New(t0),
-		Branches: actapp.NewBranchAccess(fakeReadDB{}, sessions),
-	})
+	}, actapp.NewBranchAccess(fakeReadDB{}, sessions))
 
 	do := func(owner kernel.OwnerID, path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)

@@ -29,9 +29,23 @@ type cloudFile struct {
 	path    filesdomain.Path
 	display string
 	world   string
-	run     kernel.RunID
-	op      *fileOp
 	policy  *toolrt.PathPolicy
+}
+
+// spaceFilePath validates both a file reference and the current run's access.
+// Reference images need no editing witness or persistent space ID.
+func spaceFilePath(sc toolrt.Scope, display string, ref resourceuri.Parsed, opKind toolrt.PathOp) (filesdomain.Path, error) {
+	if ref.Dir {
+		if opKind == toolrt.PathRead {
+			return filesdomain.Path{}, domain.SpaceDirError(display, ref.Path)
+		}
+		return filesdomain.Path{}, domain.DirError(display)
+	}
+	p, err := filesdomain.ParsePath(ref.Path)
+	if err != nil {
+		return filesdomain.Path{}, err
+	}
+	return p, sc.PathPolicy.Check(toolrt.PathSpaceCloud, opKind, p.String())
 }
 
 // openCloudFile checks the space file ref names, resolves the owner's
@@ -41,21 +55,12 @@ func openCloudFile(ctx context.Context, space CloudSpace, sc toolrt.Scope, displ
 	if space == nil {
 		return cloudFile{}, nil, errCloudUnavailable
 	}
-	if ref.Dir {
-		if isRead {
-			return cloudFile{}, nil, domain.SpaceDirError(display, ref.Path)
-		}
-		return cloudFile{}, nil, domain.DirError(display)
-	}
-	p, err := filesdomain.ParsePath(ref.Path)
-	if err != nil {
-		return cloudFile{}, nil, err
-	}
 	opKind := toolrt.PathWrite
 	if isRead {
 		opKind = toolrt.PathRead
 	}
-	if err := sc.PathPolicy.Check(toolrt.PathSpaceCloud, opKind, p.String()); err != nil {
+	p, err := spaceFilePath(sc, display, ref, opKind)
+	if err != nil {
 		return cloudFile{}, nil, err
 	}
 	spaceID, err := space.SpaceID(ctx, sc.Owner)
@@ -66,15 +71,13 @@ func openCloudFile(ctx context.Context, space CloudSpace, sc toolrt.Scope, displ
 		return cloudFile{}, nil, errCloudNoSpaceID
 	}
 	world := cloudWorldKey(spaceID)
-	op, unlock := lockFile(world, p.String())
+	unlock := lockFile(world, p.String())
 	return cloudFile{
 		space:   space,
 		owner:   sc.Owner,
 		path:    p,
 		display: resourceuri.FormatSpace(p.String()),
 		world:   world,
-		run:     sc.Run,
-		op:      op,
 		policy:  sc.PathPolicy,
 	}, unlock, nil
 }
@@ -83,12 +86,9 @@ func (f cloudFile) state(tok filesdomain.EntryToken) *tool.FileState {
 	return &tool.FileState{World: f.world, Path: f.path.String(), Version: string(tok)}
 }
 
-func (f cloudFile) writeBase(sc toolrt.Scope) (tool.FileState, error) {
-	return writeBaseOf(sc, f.world, f.path.String(), f.run, f.op)
-}
-
-func (f cloudFile) wrote(base tool.FileState, s *tool.FileState, err error) {
-	recordWrite(f.op, f.run, base, s, err)
+// witness is the baseline the model can see for the file.
+func (f cloudFile) witness(sc toolrt.Scope) (tool.FileState, error) {
+	return domain.Witness(sc.Files, f.world, f.path.String())
 }
 
 func (f cloudFile) saw(tok filesdomain.EntryToken, text string) {
@@ -222,7 +222,7 @@ func writeCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, display 
 		}
 		return "File created successfully at: " + f.display + domain.FileStateCurrent, s, nil
 	}
-	w, err := f.writeBase(sc)
+	w, err := f.witness(sc)
 	switch {
 	case err != nil:
 		return "", nil, err
@@ -246,7 +246,6 @@ func writeCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, display 
 		}
 	}
 	s, err := f.putExpected(ctx, []byte(data), filesdomain.EntryToken(w.Version), false)
-	f.wrote(w, s, err)
 	if errors.Is(err, filesdomain.ErrVersionConflict) {
 		return "", nil, errModified
 	}
@@ -302,7 +301,7 @@ func editCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, a editArg
 	if a.OldString == "" && strings.TrimSpace(content) != "" {
 		return "", nil, domain.ErrFileExists
 	}
-	w, err := f.writeBase(sc)
+	w, err := f.witness(sc)
 	if err != nil {
 		return "", nil, err
 	}
@@ -326,7 +325,6 @@ func editCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, a editArg
 		out = domain.WithLineEndings(string(raw), out)
 	}
 	s, err := f.putExpected(ctx, []byte(out), v.Token, false)
-	f.wrote(w, s, err)
 	if errors.Is(err, filesdomain.ErrVersionConflict) {
 		return "", nil, errModified
 	}

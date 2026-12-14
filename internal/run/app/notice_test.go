@@ -74,7 +74,8 @@ func failChild(t *testing.T, d fx, child rundomain.Record) {
 
 // A background delegated child's notice carries its report (old
 // formatSubagentResult): its answer, or the error the user saw when it
-// has none, with source and status.
+// has none, with source and status. Like any task output it is escaped as
+// data, its <result> wrapper included.
 func TestRunEndBackgroundChildNotice(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -83,7 +84,7 @@ func TestRunEndBackgroundChildNotice(t *testing.T) {
 		status string
 		output string
 	}{
-		{"answered", func(t *testing.T, d fx, c rundomain.Record) { endChild(t, d, c) }, "completed", "<result>\nok c1\n</result>"},
+		{"answered", func(t *testing.T, d fx, c rundomain.Record) { endChild(t, d, c) }, "completed", "&lt;result&gt;\nok c1\n&lt;/result&gt;"},
 		{"failed", failChild, "failed", "status: error"},
 	}
 	for _, tc := range cases {

@@ -18,7 +18,7 @@ import (
 )
 
 // ProviderID is Ref.Provider of every machine world.
-const ProviderID = "machine"
+const ProviderID = domain.WorldProvider
 
 // Machines is what the provider calls on the machine context.
 type Machines interface {

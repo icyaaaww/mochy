@@ -4,7 +4,6 @@
 package experience
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -129,12 +128,12 @@ func (d *deps) list(w http.ResponseWriter, r *http.Request) {
 	}
 	page := recordingPage{Items: rows}
 	if next != nil {
-		raw, err := json.Marshal(next)
+		cursor, err := kernel.EncodePageCursor(next)
 		if err != nil {
 			d.fail(w, r, err)
 			return
 		}
-		page.NextCursor = base64.RawURLEncoding.EncodeToString(raw)
+		page.NextCursor = cursor
 	}
 	kit.JSON(w, http.StatusOK, page)
 }
@@ -191,8 +190,7 @@ func captureQuery(r *http.Request) (domain.CaptureQuery, error) {
 	}
 	if raw := v.Get("cursor"); raw != "" {
 		var cursor domain.CaptureCursor
-		decoded, err := base64.RawURLEncoding.DecodeString(raw)
-		if err != nil || json.Unmarshal(decoded, &cursor) != nil {
+		if kernel.DecodePageCursor(raw, &cursor) != nil {
 			return q, errors.New("invalid cursor")
 		}
 		q.After = &cursor

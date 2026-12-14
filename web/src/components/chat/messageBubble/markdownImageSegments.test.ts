@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { splitMarkdownImages, type MarkdownSegment } from './markdownImageSegments'
+import {
+  messageMarkdownImages,
+  splitMarkdownImages,
+  type MarkdownSegment,
+} from './markdownImageSegments'
 
 // The segments as [kind, text or refs]: keys are checked on their own.
 const shape = (segments: MarkdownSegment[]) =>
@@ -165,4 +169,13 @@ describe('splitMarkdownImages: what never splits', () => {
       textRefs: [],
     })
   })
+})
+
+it('reuses a message split until the streamed text changes', () => {
+  const message = {}
+  const first = messageMarkdownImages(message, 'intro')
+  expect(messageMarkdownImages(message, 'intro')).toBe(first)
+  const full = messageMarkdownImages(message, 'intro\n\n![pic](attachment:/n1/0)')
+  expect(full).not.toBe(first)
+  expect(full.segments.at(-1)?.kind).toBe('images')
 })

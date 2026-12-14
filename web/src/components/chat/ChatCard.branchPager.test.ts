@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import ChatCard from './ChatCard.vue'
 import { mapSessionMessages } from '@/features/chat/mappers/sessionMappers'
 import { nativeRow, nativeToolResultRow } from '@/features/chat/__tests__/nativeRowFixture'
-import type { NativeMessageRow, NativeSiblings } from '@/shared/types'
+import type { NativeMessageRow, NativeSiblings } from '@/features/chat/wire'
 
 vi.mock('@/features/chat/composables/useModelManagement', () => ({
   useModelManagement: () => ({ models: ref([]), getModelById: () => undefined }),

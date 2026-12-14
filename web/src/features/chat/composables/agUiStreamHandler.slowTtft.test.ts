@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createWireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
-import { type StreamHandlerConfig } from '@/features/chat/composables/agUiStreamHandler'
+import type { StreamHandlerConfig } from '@/features/chat/composables/streamHandlerContract'
 import { keepsWaitingDots } from '@/features/chat/composables/runTroubleState'
 import type { Message } from '@/features/chat/types'
 import type { WireEvent } from '@/shared/types'

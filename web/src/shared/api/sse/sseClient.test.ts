@@ -27,9 +27,12 @@ describe('streamSse', () => {
   it('aborts stream when signal fires during read', async () => {
     const controller = new AbortController()
     const cancel = vi.fn().mockResolvedValue(undefined)
+    let reading!: () => void
+    const started = new Promise<void>((resolve) => (reading = resolve))
     const read = vi.fn().mockImplementation(
       () =>
         new Promise((resolve) => {
+          reading()
           controller.signal.addEventListener('abort', () => {
             resolve({ done: true, value: undefined })
           })
@@ -50,12 +53,40 @@ describe('streamSse', () => {
       }
     )
 
+    await started
     controller.abort()
 
     await expect(promise).rejects.toThrow('The operation was aborted.')
     expect(cancel).toHaveBeenCalled()
     expect(onComplete).not.toHaveBeenCalled()
   })
+
+  it.each(['onResponse', 'onOpen', 'onChunk', 'onMessage'])(
+    'closes the connection and preserves the error when %s throws',
+    async (callback) => {
+      const cancel = vi.fn()
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('data: hi\n\n'))
+        },
+        cancel,
+      })
+      vi.mocked(fetchWithPolicy).mockResolvedValue(new Response(stream))
+      const failure = new Error('callback failed')
+      await expect(
+        streamSse(
+          '/sse',
+          {},
+          {
+            [callback]: () => {
+              throw failure
+            },
+          }
+        )
+      ).rejects.toBe(failure)
+      expect(cancel).toHaveBeenCalledOnce()
+    }
+  )
 
   it('throws immediately if signal is already aborted', async () => {
     const controller = new AbortController()

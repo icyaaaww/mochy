@@ -379,6 +379,7 @@ func (c *call) consumeRouteClearLocked() *domain.RouteState {
 	c.pendingRouteClear = nil
 	if s != nil {
 		c.hadPersistedCalls = false
+		c.claimed = true
 		if sameChannel(s.Channel, c.Candidates[c.At]) {
 			c.savedServedAt = s.ServedAt
 			c.savedWarmAt = s.WarmAt
@@ -529,7 +530,7 @@ func (c *call) failedSplit(ctx context.Context, cand domain.Candidate, f domain.
 			c.salvage = &Salvage{Split: split, NextRoute: &s}
 		case domain.Switch:
 			fb := c.advanceLocked(d)
-			s := c.stateLocked()
+			s := c.routeState()
 			c.salvage = &Salvage{Split: split, NextRoute: &s, Fallback: &fb}
 		case domain.Stop:
 			stopCE := withCallStop(err, f, d.Stop, cand, now)
@@ -610,7 +611,7 @@ func (c *call) failoverModel(ctx context.Context, _ *adk.FailoverContext[*schema
 	var save domain.RouteState
 	if d.Verdict == domain.Switch {
 		f := c.advanceLocked(d)
-		fb, save = &f, c.stateLocked()
+		fb, save = &f, c.routeState()
 	}
 	c.pending = true
 	tools := c.tools
@@ -693,11 +694,11 @@ func (c *call) servedOrSkipped(ctx context.Context, cand, public domain.Candidat
 	if c.hadPersistedCalls && c.spec.AllowSalvage {
 		// Defer clearing persisted Calls to CommitRound so model_routes only
 		// resets atomically when the successful or length-salvaged round lands.
-		s = c.stateLocked()
+		s = c.routeState()
 		c.pendingRouteClear = &s
 		write = false
 	} else if write {
-		s = c.stateLocked()
+		s = c.routeState()
 	}
 	if hasSalvageSplit {
 		if keepUsage != nil {

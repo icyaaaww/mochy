@@ -6,8 +6,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useChat } from '@/features/chat/composables/useChat'
 import { useConversationSync } from '@/features/chat/composables/useConversationSync'
 import { useChatStore } from '@/features/chat/stores/chatStore'
-import type { NativeMessageRow } from '@/shared/types'
-import type { StreamChatCallbacks } from '@/shared/api/chatApi'
+import type { NativeMessageRow } from '@/features/chat/wire'
+import type { StreamChatCallbacks } from '@/features/chat/api/chatApi'
 import { nativeRow } from '@/features/chat/__tests__/nativeRowFixture'
 
 vi.mock('@/features/chat/api/chatApi', () => ({

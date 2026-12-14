@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -75,5 +76,77 @@ func TestConcurrentDispatchSendsOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireOneEnd(t, done)
+	})
+}
+
+// redoAfter makes the next transaction fail at its commit, runs between, and
+// runs the transaction again, as an engine redoes one whose commit failed
+// retryably.
+type redoAfter struct {
+	app.Transactor
+	armed   atomic.Bool
+	between func()
+}
+
+var errCommit = errors.New("commit failed")
+
+func (r *redoAfter) InTx(ctx context.Context, fn func(context.Context, store.Tx) error, opts ...store.TxOption) error {
+	if !r.armed.CompareAndSwap(true, false) {
+		return r.Transactor.InTx(ctx, fn, opts...)
+	}
+	err := r.Transactor.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		if err := fn(ctx, tx); err != nil {
+			return err
+		}
+		return errCommit
+	}, opts...)
+	if !errors.Is(err, errCommit) {
+		return err
+	}
+	r.between()
+	return r.Transactor.InTx(ctx, fn, opts...)
+}
+
+// A dispatch is decided by the attempt that commits: when the first commit
+// fails and the call is canceled before the redo, the redo finds the call
+// ended and the daemon gets nothing.
+func TestRedoneDispatchSendsWhatTheCommitDecided(t *testing.T) {
+	onEngines(t, func(t *testing.T, w *world) {
+		redo := &redoAfter{}
+		holder := w.service("holder", func(cfg *app.Config) {
+			redo.Transactor = cfg.Tx
+			cfg.Tx = redo
+		})
+		caller := w.process("caller")
+		id := w.local(holder)
+		c := &conn{}
+		w.connect(holder, id, c)
+		req := execReq("canceled-before-redo", id)
+		done := streamAsync(t, caller, req)
+		w.queued(req.CallID)
+
+		redo.between = func() {
+			if err := caller.CancelCall(t.Context(), req.CallID); err != nil {
+				t.Error(err)
+			}
+		}
+		redo.armed.Store(true)
+		if err := holder.DispatchQueued(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+		if redo.armed.Load() {
+			t.Fatal("the dispatch ran no transaction")
+		}
+		if calls, _, _, _ := c.snapshot(); len(calls) != 0 {
+			t.Fatalf("daemon got %d calls, want none", len(calls))
+		}
+		if st := w.call(req.CallID).State(); st != domain.CallEndedState {
+			t.Fatalf("state %v, want Ended", st)
+		}
+		select {
+		case <-done:
+		case <-time.After(testkit.Patience):
+			t.Fatal("the canceled call did not end")
+		}
 	})
 }

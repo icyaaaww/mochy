@@ -18,6 +18,8 @@ type RunReader interface {
 	ByKey(ctx context.Context, o kernel.OwnerID, key string) (*RunRow, error)
 	ListActive(ctx context.Context, o kernel.OwnerID) ([]*RunRow, error)
 	LiveBranchRuns(ctx context.Context, o kernel.OwnerID, bs []kernel.BranchID) ([]kernel.ExecID, error)
+	// RunningTasks reads live background sessions and their handles in the caller's tree.
+	RunningTasks(ctx context.Context, sc ToolScope, tool string) ([]Session, error)
 	// ReadTasks reads the task view of tree for o, as RunRepo.Tasks, in a
 	// snapshot of its own that never waits for the writer, and runs fn on
 	// its rows and that snapshot's streams.

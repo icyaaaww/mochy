@@ -10,14 +10,9 @@ import (
 	"github.com/mochyai/mochy/internal/store/query"
 )
 
-func sessionTimeKey(t time.Time) string {
-	key := t.UTC().Format("2006-01-02T15:04:05.000000000")
-	return key[:19] + key[20:]
-}
-
 // SessionEntries uses the same normalized UTC key as the history index.
 func (s *Store) SessionEntries(sn store.Snapshot, p app.SessionPage) ([]app.SessionEntry, error) {
-	stamp := query.Pick(s.db.Engine(), pgSessionTime, sqliteSessionTime)
+	stamp := timeKeyExpr(s.db.Engine(), "body")
 	order := stamp + " DESC, e.branch DESC"
 	if p.IDsOnly {
 		sql := "SELECT e.branch FROM activity_entries e WHERE e.owner = ?"
@@ -29,7 +24,7 @@ func (s *Store) SessionEntries(sn store.Snapshot, p app.SessionPage) ([]app.Sess
 		}
 		if !p.Since.IsZero() {
 			sql += " AND " + stamp + " >= ?"
-			args = append(args, sessionTimeKey(p.Since))
+			args = append(args, domain.TimeKey(p.Since))
 		}
 		sql += " ORDER BY " + order
 		if p.Limit > 0 {
@@ -88,10 +83,10 @@ func (s *Store) SessionEntries(sn store.Snapshot, p app.SessionPage) ([]app.Sess
 		}
 		if !p.Since.IsZero() {
 			sql += " AND " + stamp + " >= ?"
-			args = append(args, sessionTimeKey(p.Since))
+			args = append(args, domain.TimeKey(p.Since))
 		}
 		if p.AfterID != "" {
-			key := sessionTimeKey(p.Before)
+			key := domain.TimeKey(p.Before)
 			sql += " AND " + stamp + " <= ? AND (" + stamp + ",e.branch) < (?,?)"
 			args = append(args, key, key, string(p.AfterID))
 		}
@@ -171,7 +166,3 @@ const sqliteSessionSelect = `SELECT e.branch, e.tree, e.title, COALESCE(e.body->
  COALESCE(json_array_length(e.body,'$.inputs'),0),
  COALESCE(json_array_length(e.body,'$.questions'),0)>0, COALESCE(e.body->>'pinned',0)
  FROM activity_entries e`
-
-const pgSessionTime = `(substr((body::jsonb ->> 'last_activity_at'),1,19) || substr(replace(substr((body::jsonb ->> 'last_activity_at'),21),'Z','') || '000000000',1,9))`
-
-const sqliteSessionTime = `(substr((body ->> 'last_activity_at'),1,19) || substr(replace(substr((body ->> 'last_activity_at'),21),'Z','') || '000000000',1,9))`

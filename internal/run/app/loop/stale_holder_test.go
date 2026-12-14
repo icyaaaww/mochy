@@ -128,8 +128,8 @@ func TestStaleHolderWritesNothing(t *testing.T) {
 			if err != nil || len(h.View.Entries) < 2 {
 				t.Fatalf("history %+v, %v", h.View.Entries, err)
 			}
-			s := loopapp.SegmentWrite{UpTo: h.View.Entries[0].Ref, Keep: h.View.Entries[1].Entry.(wire.Node).ID, Summary: "sum"}
-			return w, func() error { _, _, err := writes(d).CommitSegment(ctx, w, s); return err }
+			seg, keep := wire.Segment{UpTo: h.View.Entries[0].Ref, Summary: "sum"}, h.View.Entries[1].Entry.(wire.Node).ID
+			return w, func() error { _, _, err := writes(d).CommitSegment(ctx, w, seg, keep); return err }
 		}},
 	}
 	for _, c := range cases {

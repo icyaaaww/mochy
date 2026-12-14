@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 
@@ -91,14 +90,7 @@ func (a txRepos) do(ctx context.Context, fn func(Repos) error) error {
 }
 
 func retry(ctx context.Context, a txRepos, fn func(Repos) error) error {
-	var err error
-	for range markAttempts {
-		err = a.do(ctx, fn)
-		if !errors.Is(err, domain.ErrVersionConflict) {
-			return err
-		}
-	}
-	return err
+	return kernel.RetryConflict(markAttempts, domain.ErrVersionConflict, func() error { return a.do(ctx, fn) })
 }
 
 // saveReceipts runs cmd on the receipt of each entry; the tree of every

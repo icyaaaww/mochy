@@ -124,6 +124,8 @@ func TestChangeNoticeDoesNotAuthorise(t *testing.T) {
 
 // Port of TestEditFile_ConcurrentEditsPreserveBothChanges: two calls on
 // one file in one process run one after the other, so both edits land.
+// Both were handed the same witness, so the second sees the first's write
+// as a change on disk.
 func TestConcurrentEditsSerialise(t *testing.T) {
 	s := newSession(t)
 	s.put(t, "c.txt", "first\nsecond\n")
@@ -152,6 +154,7 @@ func TestConcurrentEditsSerialise(t *testing.T) {
 	}
 	select {
 	case <-started:
+		t.Error("second edit entered while the first still held the file")
 	case <-time.After(100 * time.Millisecond):
 	}
 	close(release)
@@ -159,6 +162,7 @@ func TestConcurrentEditsSerialise(t *testing.T) {
 	for _, o := range outs {
 		wantText(t, o, false, "has been updated")
 	}
+	wantOneChangedNote(t, outs)
 	if got := s.content(t, "c.txt"); got != "FIRST\nSECOND\n" {
 		t.Fatalf("content = %q", got)
 	}
@@ -266,5 +270,20 @@ func TestEditAfterExternalChangeNoMatch(t *testing.T) {
 	wantText(t, o, true, `Here are the changes:\n@@ -1,1 +1,1 @@\n-target\n+gone\nString: target`)
 	if got := s.content(t, "f"); got != "gone\n" {
 		t.Fatalf("content = %q", got)
+	}
+}
+
+// wantOneChangedNote checks that of two Edits handed one witness, exactly
+// the one that ran second reports the file changed on disk.
+func wantOneChangedNote(t *testing.T, outs []toolrt.Outcome) {
+	t.Helper()
+	n := 0
+	for _, o := range outs {
+		if strings.Contains(text(o), domain.FileChangedNote) {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d of %d edits report a change on disk, want 1", n, len(outs))
 	}
 }

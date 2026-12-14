@@ -85,11 +85,11 @@ func dispatchedCall(t *testing.T, op OpKind, route RouteKind) (*Call, *Machine) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, ev, err := c.Dispatch(connectedView(m, 5), t0)
-	if err != nil || string(h) != "h" || ev.Epoch != 5 {
-		t.Fatalf("dispatch %q %+v %v", h, ev, err)
+	sent, h, ev, err := c.Dispatch(connectedView(m, 5), t0)
+	if err != nil || string(h) != "h" || ev.Epoch != 5 || sent.Kind != op {
+		t.Fatalf("dispatch %+v %q %+v %v", sent, h, ev, err)
 	}
-	if _, _, err := c.Dispatch(connectedView(m, 5), t0); !errors.Is(err, ErrCallClosed) {
+	if _, _, _, err := c.Dispatch(connectedView(m, 5), t0); !errors.Is(err, ErrCallClosed) {
 		t.Fatalf("second dispatch: %v", err)
 	}
 	return c, m
@@ -179,7 +179,10 @@ func TestCancel(t *testing.T) {
 	}
 }
 
-func TestDispatchClearsPayloadUnlessDurable(t *testing.T) {
+// Dispatch hands the sender the whole op, payload included, exactly once.
+// Afterwards a call no one requeues keeps no payload, and a durable one
+// keeps it so it can be sent again.
+func TestDispatchHandsOverPayload(t *testing.T) {
 	m := capableMachine()
 	hv := connectedView(m, 5)
 	payload := []byte(`{"path":"a.txt"}`)
@@ -189,11 +192,18 @@ func TestDispatchClearsPayloadUnlessDurable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := c.Dispatch(hv, t0); err != nil {
+	sent, _, _, err := c.Dispatch(hv, t0)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if sent.Kind != "fs.write" || string(sent.Payload) != string(payload) {
+		t.Fatalf("non-durable dispatch handed over %+v, want the whole op", sent)
 	}
 	if c.Op().Payload != nil || c.Op().Kind != "fs.write" {
 		t.Fatalf("non-durable after dispatch: op=%+v, want Kind=fs.write Payload=nil", c.Op())
+	}
+	if _, _, _, err := c.Dispatch(hv, t0); !errors.Is(err, ErrCallClosed) {
+		t.Fatalf("second dispatch: %v, want ErrCallClosed", err)
 	}
 
 	d, _, err := NewDeferredCall("c-durable", m, Op{Kind: "process.release", Payload: payload}, t0)
@@ -203,8 +213,12 @@ func TestDispatchClearsPayloadUnlessDurable(t *testing.T) {
 	if !d.Durable() {
 		t.Fatal("deferred call is not durable")
 	}
-	if _, _, err := d.Dispatch(hv, t0); err != nil {
+	sent, _, _, err = d.Dispatch(hv, t0)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if sent.Kind != "process.release" || string(sent.Payload) != string(payload) {
+		t.Fatalf("durable dispatch handed over %+v, want the whole op", sent)
 	}
 	if string(d.Op().Payload) != string(payload) || d.Op().Kind != "process.release" {
 		t.Fatalf("durable after dispatch: op=%+v, want payload preserved", d.Op())

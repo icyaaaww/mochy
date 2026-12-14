@@ -8,7 +8,7 @@ import {
   writeLastConversationMessages,
 } from '../lastConversationCache'
 import { ApiClientError, createHttpStatusError } from '@/shared/api/errors'
-import type { NativeMessageRow } from '@/shared/types'
+import type { NativeMessageRow } from '@/features/chat/wire'
 import type { Message } from '../types'
 import { nativeRow, nativeToolResultRow, type NativeRowInput } from '../__tests__/nativeRowFixture'
 

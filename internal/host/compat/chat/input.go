@@ -1,8 +1,6 @@
 package chat
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"strings"
 
@@ -216,9 +214,7 @@ func parseAgentConfig(p map[string]any) (*agentConfig, error) {
 }
 
 func newRunID() string {
-	var b [16]byte
-	_, _ = rand.Read(b[:]) // crypto/rand.Read never fails
-	return "run_" + hex.EncodeToString(b[:])
+	return kernel.NewID[string]("run_")
 }
 
 // trimmedMachine is the request's machineId, trimmed; nil when omitted.

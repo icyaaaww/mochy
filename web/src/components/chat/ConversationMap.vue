@@ -33,7 +33,7 @@ import {
   conversationMapAction,
   type ConversationMapAction,
 } from '@/features/chat/utils/conversationMapActions'
-import { useTheme } from '@/composables/useTheme'
+import { useTheme } from '@/shared/composables/useTheme'
 import { createBranchFill, type EdgeCoverage } from '@/features/chat/utils/conversationBranchFill'
 import { createReversibleProgress } from '@/features/chat/utils/reversibleProgress'
 import {

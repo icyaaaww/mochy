@@ -8,7 +8,8 @@ import { useConversationSync } from '@/features/chat/composables/useConversation
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { useDraftStore } from '@/features/chat/stores/draftStore'
 import { ApiClientError } from '@/shared/api/errors'
-import type { NativeMessageRow, TemporaryAgentSelection } from '@/shared/types'
+import type { TemporaryAgentSelection } from '@/shared/types'
+import type { NativeMessageRow } from '@/features/chat/wire'
 import { nativeRow, nativeToolResultRow } from '@/features/chat/__tests__/nativeRowFixture'
 import {
   abortError as createAbortError,

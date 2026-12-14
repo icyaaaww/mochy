@@ -173,7 +173,7 @@ ReadReceipt 记的是“用户在这个分支上读到哪了”，算未读状�
   upTo 由客户端传。如果改成服务端读当前值，会出错：用户看了列表之后、请求发出之前，又有 run 结束了，这个新结束的 run 会被误标为已读（D-act-16）。
 - **GetList**（取列表）：支持三种只读查询，都在单个 `db.Read` 快照里完成：
   - `Do`：读该账户全部列出树（无参 `GET /activity/list` 与兼容层沿用，保向后兼容）。
-  - `Page(after, limit)`：按树级键集 `(any_branch_pinned DESC, max_last_activity_at DESC, tree_id DESC)` 分页（`GROUP BY tree` + `(pinned, ts, tree) < (?, ?, ?)` + `LIMIT limit+1` 探下一页），再在同一个只读快照里取出这页树的全部列出分支；默认 50、封顶 200，不加新表、新列、迁移或锁（Anchored Window，取代原不分页约定 D-act-24）。
+  - `Page(after, limit)`：按树级键集 `(any_branch_pinned DESC, max_last_activity_at DESC, tree_id DESC)` 分页（`GROUP BY tree` + `(pinned, ts, tree) < (?, ?, ?)` + `LIMIT limit+1` 探下一页），时间转成 UTC 固定九位小数，树 ID 按字节序比较，保证两种数据库与游标的顺序一致。再在同一个只读快照里取出这页树的全部列出分支；默认 50、封顶 200，不加新表、新列、迁移或锁（Anchored Window，取代原不分页约定 D-act-24）。
   - `Tree(treeID)`：按 `ListView.Trees` 查单棵树（用于点开窗口外的深链会话），不存在或不属于调用者返回空集合。
 - **Search**（搜索）：搜投影里的 `title`、`line_title`（`body` JSON 内）和 `preview`，不搜消息正文（D-act-22）；在 SQL 里按列表顺序 `pinned DESC, last_activity_at DESC, branch ASC`（与 `domain.Order` 一致）排序后再截断 `LIMIT`。
 - **FollowFeed**（持续推送列表变化）：每个 Owner 一条单 reader goroutine，内部状态只有整账户的 `seen map[TreeID]Seq`（与客户端窗口大小 K 无关）和客户端集合，不再缓存整份 `latest` 快照，也去掉“只在快照里存在才发”的过滤条件。按下面的顺序执行：

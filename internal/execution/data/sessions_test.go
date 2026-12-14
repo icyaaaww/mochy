@@ -71,7 +71,7 @@ func testSessionsScopedByTree(t *testing.T, f *runFx) {
 		t.Fatalf("BeginRead of an ended session = %+v, %v; want it as it is, unmarked", got, err)
 	}
 	running, err := te.Running(ctx, sc, "exec_command")
-	if err != nil || len(running) != 1 || running[0].View.ID != sess {
+	if err != nil || len(running) != 1 || running[0].View.ID != sess || string(running[0].Handle) != "{}" || running[0].Read.Reader != "reader" {
 		t.Fatalf("Running = %+v, %v; want only %s", running, err, sess)
 	}
 	if got, err := te.BeginRead(ctx, sc, fetch, "reader"); err != nil || got.View.Tool != "WebFetch" {
@@ -84,6 +84,9 @@ func testSessionsScopedByTree(t *testing.T, f *runFx) {
 		"other owner": {Owner: "o2", RunExec: later.ID},
 		"other tree":  {Owner: other.Owner, RunExec: other.ID},
 	} {
+		if got, err := te.Running(ctx, s, "exec_command"); err != nil || len(got) != 0 {
+			t.Errorf("%s: Running = %+v, %v", name, got, err)
+		}
 		if _, err := te.BeginRead(ctx, s, sess, "reader"); !errors.Is(err, app.ErrTaskNotFound) {
 			t.Errorf("%s: %v; want ErrTaskNotFound", name, err)
 		}

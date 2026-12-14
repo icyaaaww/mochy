@@ -81,11 +81,14 @@ export const transportAdapter: AxiosAdapter = (config) => {
       touchRequestProgress(signal)
       onDownloadProgress?.(progressEvent)
     },
-    ...(onUploadProgress
+    // Upload progress counts toward the idle timeout whether or not the caller
+    // watches it. Only a request with a body gets the listener: on XHR an
+    // upload listener makes even a simple cross-origin GET preflight.
+    ...(config.data !== undefined
       ? {
           onUploadProgress: (progressEvent) => {
             touchRequestProgress(signal)
-            onUploadProgress(progressEvent)
+            onUploadProgress?.(progressEvent)
           },
         }
       : {}),

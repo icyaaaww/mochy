@@ -190,7 +190,7 @@ func (a *attempt) renderProjected(entries []domain.ProjectedEntry, headerCut int
 }
 
 func (a *attempt) renderOne(s domain.Shown) *schema.Message {
-	m := a.entries[s.Index].Msg
+	m := a.entryMessages[s.Index]
 	switch s.Kind {
 	case domain.ShowText:
 		return &schema.Message{Role: schema.Assistant, Content: m.Content, Name: m.Name}

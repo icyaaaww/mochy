@@ -12,8 +12,6 @@ import (
 	identityapp "github.com/mochyai/mochy/internal/identity/app"
 	identitydata "github.com/mochyai/mochy/internal/identity/data"
 	"github.com/mochyai/mochy/internal/identity/httpmw"
-	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
-	machineexec "github.com/mochyai/mochy/internal/machine/execenv"
 	"github.com/mochyai/mochy/internal/store"
 	workapp "github.com/mochyai/mochy/internal/work/app"
 	workworker "github.com/mochyai/mochy/internal/work/worker"
@@ -53,7 +51,15 @@ func (a *Assembler) Assemble(ctx context.Context, plan hostdomain.DeploymentPlan
 	if err != nil {
 		return nil, err
 	}
-	s, err := buildStack(ctx, db, keys, plan, a.cat, a.opt)
+	// Desktop's install id names its local machine, whose worlds are the
+	// host the local memory directory is on.
+	var install string
+	if desktop {
+		if install, err = a.inst.InstallID(); err != nil {
+			return nil, err
+		}
+	}
+	s, err := buildStack(ctx, db, keys, plan, a.cat, a.opt, install)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +94,7 @@ func (a *Assembler) Assemble(ctx context.Context, plan hostdomain.DeploymentPlan
 	// the user's time.
 	steps := []func(context.Context) error{s.Questions.RestartAwayClocks}
 	if desktop {
-		steps = append(steps, a.localMachineStep(l, s, ids, *idp.Local))
+		steps = append(steps, a.localMachineStep(l, s, ids, *idp.Local, install))
 	}
 	rt := NewRuntime(plan.Cfg.Listen, nil, l, steps...)
 	rt.caps = caps
@@ -118,22 +124,14 @@ func (a *Assembler) Assemble(ctx context.Context, plan hostdomain.DeploymentPlan
 	return rt, nil
 }
 
-// localMachineStep resolves desktop's owner, reads the install id and
-// opens the local machine link; once open, a later Start skips it.
-func (a *Assembler) localMachineStep(l *loops, s *stack, ids *identityapp.Service, ext identity.External) func(context.Context) error {
+// localMachineStep resolves desktop's owner and opens the local machine
+// link for install; once open, a later Start skips it.
+func (a *Assembler) localMachineStep(l *loops, s *stack, ids *identityapp.Service, ext identity.External, install string) func(context.Context) error {
 	return func(ctx context.Context) error {
 		return l.connect(ctx, func(ctx context.Context) (io.Closer, error) {
 			p, err := ids.Resolve(ctx, ext)
 			if err != nil {
 				return nil, err
-			}
-			install, err := a.inst.InstallID()
-			if err != nil {
-				return nil, err
-			}
-			if s.Memory != nil {
-				mid := machinedomain.LocalMachineID(p.Owner, machinedomain.InstallID(install))
-				s.Memory.SetLocalWorldPrefix(machineexec.LocalWorldKeyPrefix(p.Owner, mid))
 			}
 			return a.opt.LocalMachine(ctx, s.Machine.Service, p.Owner, install)
 		})

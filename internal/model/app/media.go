@@ -23,118 +23,6 @@ import (
 // signedURLTTL covers one request, including a slow upstream fetch.
 const signedURLTTL = 15 * time.Minute
 
-// textImageLost replaces a tool result image that cannot be read.
-const textImageLost = "\n[An image of this result could not be loaded.]"
-
-// ImageUndeliverableReason classifies why an image could not be delivered to
-// the model.
-type ImageUndeliverableReason string
-
-const (
-	ImageReasonTooLarge       ImageUndeliverableReason = "too_large"
-	ImageReasonPixelsTooLarge ImageUndeliverableReason = "pixels_too_large"
-	ImageReasonDecodeFailed   ImageUndeliverableReason = "decode_failed"
-	ImageReasonIncompressible ImageUndeliverableReason = "incompressible"
-	ImageReasonNotFound       ImageUndeliverableReason = "not_found"
-	ImageReasonForbidden      ImageUndeliverableReason = "forbidden"
-	ImageReasonReadFailed     ImageUndeliverableReason = "read_failed"
-)
-
-// ImageUndeliverable reports an image that could not be delivered to the model.
-// It carries no blob key so internal storage keys never surface in user-facing
-// errors.
-type ImageUndeliverable struct {
-	Index  int
-	Reason ImageUndeliverableReason
-	Size   int64
-	Limit  int64
-	MaxDim int
-}
-
-func (e *ImageUndeliverable) Error() string {
-	prefix := "图片"
-	if e.Index > 0 {
-		prefix = fmt.Sprintf("第 %d 张图片", e.Index)
-	}
-	switch e.Reason {
-	case ImageReasonTooLarge:
-		if e.Size > 0 && e.Limit > 0 {
-			return fmt.Sprintf("%s无法发送给模型：大小 %s 超过上限 %s", prefix, formatImageSize(e.Size), formatImageSize(e.Limit))
-		}
-		if e.Limit > 0 {
-			return fmt.Sprintf("%s无法发送给模型：大小超过上限 %s", prefix, formatImageSize(e.Limit))
-		}
-		return fmt.Sprintf("%s无法发送给模型：文件过大", prefix)
-	case ImageReasonPixelsTooLarge:
-		if e.MaxDim > 0 {
-			return fmt.Sprintf("%s无法发送给模型：图片边长超过解码上限（%dpx）", prefix, e.MaxDim)
-		}
-		if e.Limit > 0 {
-			return fmt.Sprintf("%s无法发送给模型：像素尺寸超过解码上限（%d 万像素）", prefix, e.Limit/10_000)
-		}
-		return fmt.Sprintf("%s无法发送给模型：像素尺寸超过解码上限", prefix)
-	case ImageReasonDecodeFailed:
-		return fmt.Sprintf("%s无法发送给模型：图片内容损坏或格式无法解码", prefix)
-	case ImageReasonIncompressible:
-		if e.Limit > 0 {
-			return fmt.Sprintf("%s无法发送给模型：压缩后仍超过上限 %s", prefix, formatImageSize(e.Limit))
-		}
-		return fmt.Sprintf("%s无法发送给模型：无法压缩至限制大小内", prefix)
-	case ImageReasonNotFound:
-		return fmt.Sprintf("%s无法发送给模型：图片文件已缺失或被删除", prefix)
-	case ImageReasonForbidden:
-		return fmt.Sprintf("%s无法发送给模型：无权限读取该图片", prefix)
-	default:
-		return fmt.Sprintf("%s无法发送给模型：读取图片失败", prefix)
-	}
-}
-
-func formatImageSize(n int64) string {
-	switch {
-	case n >= 1<<20:
-		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
-	case n >= 1<<10:
-		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
-	default:
-		return fmt.Sprintf("%d B", n)
-	}
-}
-
-func wrapImageUndeliverable(ctx context.Context, index int, maxBytes int64, err error) error {
-	if ctx.Err() != nil {
-		return err
-	}
-	var existing *ImageUndeliverable
-	if errors.As(err, &existing) {
-		return existing
-	}
-	var tooLarge *filesdomain.ImageTooLargeError
-	var pixelsErr *filesdomain.ImagePixelsError
-	var out *ImageUndeliverable
-	switch {
-	case errors.As(err, &tooLarge):
-		out = &ImageUndeliverable{Index: index, Reason: ImageReasonTooLarge, Size: tooLarge.Size, Limit: tooLarge.Limit}
-	case errors.Is(err, filesdomain.ErrTooLarge):
-		out = &ImageUndeliverable{Index: index, Reason: ImageReasonTooLarge, Limit: filesdomain.MaxFitSourceBytes}
-	case errors.As(err, &pixelsErr):
-		out = &ImageUndeliverable{Index: index, Reason: ImageReasonPixelsTooLarge, Limit: pixelsErr.Limit, MaxDim: pixelsErr.MaxDim}
-	case errors.Is(err, filesdomain.ErrImagePixelsTooLarge):
-		out = &ImageUndeliverable{Index: index, Reason: ImageReasonPixelsTooLarge, Limit: filesdomain.MaxDecodePixels}
-	case errors.Is(err, filesdomain.ErrImageDecode), errors.Is(err, filesdomain.ErrMediaUnsupported):
-		out = &ImageUndeliverable{Index: index, Reason: ImageReasonDecodeFailed}
-	case errors.Is(err, filesdomain.ErrImageIncompressible):
-		out = &ImageUndeliverable{Index: index, Reason: ImageReasonIncompressible, Limit: maxBytes}
-	case errors.Is(err, filesdomain.ErrNotFound), errors.Is(err, ErrNotFound):
-		out = &ImageUndeliverable{Index: index, Reason: ImageReasonNotFound}
-	case errors.Is(err, filesdomain.ErrForbiddenKey):
-		out = &ImageUndeliverable{Index: index, Reason: ImageReasonForbidden}
-	default:
-		out = &ImageUndeliverable{Index: index, Reason: ImageReasonReadFailed}
-	}
-	slog.WarnContext(ctx, "model: image undeliverable", "index", index, "reason", out.Reason, "err", err)
-	return out
-}
-
 // mediaState is one call's media memory, shared by every round and
 // failover attempt of a Bound: each blob is read once per call, and a channel
 // that refused a link gets images inline from then on.
@@ -352,31 +240,6 @@ func isDefinitiveLocalImageErr(err error) bool {
 		errors.Is(err, filesdomain.ErrImageDecode)
 }
 
-func fitLimitReason(err error) string {
-	var tooLarge *filesdomain.ImageTooLargeError
-	var pixErr *filesdomain.ImagePixelsError
-	switch {
-	case errors.As(err, &tooLarge):
-		if tooLarge.Limit > 0 {
-			return fmt.Sprintf("exceeds %s inline image limit", formatImageSize(tooLarge.Limit))
-		}
-		return "exceeds inline image size limit"
-	case errors.Is(err, filesdomain.ErrTooLarge):
-		return fmt.Sprintf("exceeds %s inline image limit", formatImageSize(filesdomain.MaxFitSourceBytes))
-	case errors.As(err, &pixErr):
-		if pixErr.MaxDim > 0 {
-			return fmt.Sprintf("dimensions %dx%d exceed %dpx inline limit", pixErr.Width, pixErr.Height, pixErr.MaxDim)
-		}
-		return fmt.Sprintf("dimensions %dx%d exceed inline pixel limit", pixErr.Width, pixErr.Height)
-	case errors.Is(err, filesdomain.ErrImagePixelsTooLarge):
-		return "exceeds inline pixel limit"
-	case errors.Is(err, filesdomain.ErrImageIncompressible):
-		return "could not be compressed within inline byte limit"
-	default:
-		return "cannot be sent inline"
-	}
-}
-
 func resizedImageNote(v inlined, pullHint string) string {
 	if !v.resized {
 		return ""
@@ -398,10 +261,10 @@ func (u *userMedia) resolveImage(ctx context.Context, p *schema.MessagePartCommo
 	handleFitErr := func(rerr error) (string, bool, error) {
 		if allowUserNotes && !u.pureImage && filesdomain.IsFitLimitError(rerr) {
 			if u.pullHint != "" {
-				return fmt.Sprintf("[image omitted: %s; %s]", fitLimitReason(rerr), u.pullHint), true, nil
+				return fmt.Sprintf("[image omitted: %s; %s]", classifyImage(index, u.maxBytes, rerr).omitted(), u.pullHint), true, nil
 			}
 			if u.historical && errors.Is(rerr, filesdomain.ErrImagePixelsTooLarge) {
-				return fmt.Sprintf("[image omitted: %s]", fitLimitReason(rerr)), true, nil
+				return fmt.Sprintf("[image omitted: %s]", classifyImage(index, u.maxBytes, rerr).omitted()), true, nil
 			}
 		}
 		return "", false, wrapImageUndeliverable(ctx, index, u.maxBytes, rerr)
@@ -461,7 +324,7 @@ func fitBareBase64(ctx context.Context, rawIn string, maxBytes int64, pureImage 
 		return inlined{}, &ImageUndeliverable{Index: index, Reason: ImageReasonDecodeFailed}
 	}
 	// Bound decoded size before allocating the decoded byte slice.
-	est := base64UpperBound(rawB64)
+	est := kernel.Base64DecodedLen(rawB64)
 	if est > filesdomain.MaxFitSourceBytes {
 		return inlined{}, &ImageUndeliverable{Index: index, Reason: ImageReasonTooLarge, Size: est, Limit: filesdomain.MaxFitSourceBytes}
 	}
@@ -493,21 +356,6 @@ func fitBareBase64(ctx context.Context, rawIn string, maxBytes int64, pureImage 
 		origHeight: fitted.OrigHeight,
 		resized:    fitted.Resized(),
 	}, nil
-}
-
-func base64UpperBound(s string) int64 {
-	n := int64(len(s))
-	if n == 0 {
-		return 0
-	}
-	pad := int64(0)
-	if s[len(s)-1] == '=' {
-		pad++
-		if len(s) >= 2 && s[len(s)-2] == '=' {
-			pad++
-		}
-	}
-	return (n*3)/4 - pad
 }
 
 func isStdBase64(s string) bool {
@@ -607,7 +455,7 @@ func (c *call) toolShape(ctx context.Context, m *schema.Message, maxBytes int64)
 				if p.Image.Base64Data != nil {
 					v, err := fitBareBase64(ctx, *p.Image.Base64Data, maxBytes, false, len(images)+1)
 					if err != nil {
-						text.WriteString(textImageLost)
+						fmt.Fprintf(&text, "\n[image omitted: %s]", classifyImage(0, maxBytes, err).omitted())
 						continue
 					}
 					b64 := v.b64
@@ -621,7 +469,7 @@ func (c *call) toolShape(ctx context.Context, m *schema.Message, maxBytes int64)
 			}
 			v, err := c.readImage(ctx, key, maxBytes, false)
 			if err != nil {
-				text.WriteString(textImageLost)
+				fmt.Fprintf(&text, "\n[image omitted: %s]", classifyImage(0, maxBytes, err).omitted())
 				continue
 			}
 			images = append(images, schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL,

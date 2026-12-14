@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -136,9 +134,7 @@ func newSandboxKey(callExec kernel.ExecID) execenv.WorldKey {
 	if callExec != "" {
 		return execenv.WorldKey("new/" + string(callExec))
 	}
-	b := make([]byte, 12)
-	rand.Read(b) // never fails (crypto/rand)
-	return execenv.WorldKey("new/" + hex.EncodeToString(b))
+	return execenv.WorldKey("new/" + kernel.RandomHex(12))
 }
 
 // Switch focuses p's branch b on the sandbox world id. The world is not

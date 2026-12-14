@@ -6,7 +6,7 @@ import { computed, defineComponent, h, nextTick, ref } from 'vue'
 import MessageBubble from '../MessageBubble.vue'
 import type { Message } from '@/features/chat'
 import type { MessageImageItem } from '@/shared/models/imageCapabilities'
-import type { ResolvedAttachment } from '@/shared/types'
+import type { ResolvedAttachment } from '@/features/chat/wire'
 import {
   SESSION_IMAGE_REFRESH_KEY,
   type SessionImageRefreshHost,
@@ -14,7 +14,7 @@ import {
 import { BRANCH_ATTACHMENTS_KEY } from '../image/branchAttachments'
 import { RESOLVE_DEBOUNCE_MS } from './useMarkdownAttachments'
 
-vi.mock('@/composables/useTheme', () => ({ useTheme: () => ({ isDark: ref(false) }) }))
+vi.mock('@/shared/composables/useTheme', () => ({ useTheme: () => ({ isDark: ref(false) }) }))
 vi.mock('@/features/chat/composables/useModelManagement', () => ({
   useModelManagement: () => ({ getModelById: () => undefined, resolveModelKey: () => undefined }),
 }))

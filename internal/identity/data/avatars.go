@@ -2,8 +2,6 @@ package data
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -26,11 +24,7 @@ func avatarPath(key domain.FileKey) (filesdomain.Path, error) {
 }
 
 func (a Avatars) Put(ctx context.Context, owner kernel.OwnerID, contentType string, data []byte) (domain.FileKey, error) {
-	var b [12]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	key := domain.FileKey(domain.AvatarPrefix + "avatar-" + hex.EncodeToString(b[:]))
+	key := domain.FileKey(domain.AvatarPrefix + "avatar-" + kernel.RandomHex(12))
 	p, err := avatarPath(key)
 	if err != nil {
 		return "", err

@@ -1,15 +1,15 @@
 import type { TokenUsage } from './usage'
 import type { ImageGenMeta, ImageParams, MessageImageItem } from '@/shared/models/imageCapabilities'
+import type { JsonValue, NativeAgentSelection } from '@/shared/types'
 import type {
   ContextStart,
-  JsonValue,
   InboxDelivery,
-  NativeAgentSelection,
   ResolvedAttachment,
   InboxDeliveryRequest,
   RunStopKind,
   SessionOrigin,
-} from '@/shared/types'
+  TurnInputContentPart,
+} from '@/features/chat/wire'
 
 export interface User {
   id: string
@@ -344,7 +344,7 @@ export interface QueuedInput {
   // shown as it was until that turn takes over.
   status: 'sending' | 'queued' | 'withdrawing' | 'uncertain' | 'delivered'
   error?: string
-  content?: import('@/shared/types').TurnInputContentPart[]
+  content?: TurnInputContentPart[]
   deliver: InboxDelivery
   // A delivery change in flight.
   changing?: InboxDeliveryRequest

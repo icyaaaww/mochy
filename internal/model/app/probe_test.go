@@ -3,6 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"net/http"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -119,7 +122,8 @@ func TestProviderProbeTarget(t *testing.T) {
 
 // Port of TestProviderProbeClient: the read is sent from where the
 // channel's chat requests are (browser or machine, for the caller), with
-// the known channel's headers; a draft is checked as creating it would be.
+// the User-Agent and the known channel's headers; a draft is checked as
+// creating it would be.
 func TestProviderProbeClient(t *testing.T) {
 	var c ProbeChannel
 	reader := readerFunc(func(_ context.Context, got ProbeChannel) domain.ProbeResult { c = got; return domain.ProbeResult{} })
@@ -135,14 +139,16 @@ func TestProviderProbeClient(t *testing.T) {
 	if c.Target != (egress.Target{Location: egress.LocationBrowser, Owner: owner}) {
 		t.Fatalf("browser target %+v", c.Target)
 	}
-	if c.Header.Get("HTTP-Referer") != "https://chat.example.com" || c.Header.Get("X-OpenRouter-Title") != "Mochy" {
+	if c.Header.Get("HTTP-Referer") != "https://chat.example.com" || c.Header.Get("X-OpenRouter-Title") != "Mochy" ||
+		!slices.Equal(c.Header.Values("User-Agent"), []string{"Mochy"}) {
 		t.Fatalf("headers %v", c.Header)
 	}
 	m := &ProbeDraft{BaseURL: "https://api.deepseek.com", Location: domain.Location{Kind: egress.LocationMachine, Machine: "mbp"}}
 	if _, err := p.Probe(ctx, owner, ProbeTarget{Scope: alice, Draft: m}); err != nil {
 		t.Fatal(err)
 	}
-	if c.Target != (egress.Target{Location: egress.LocationMachine, Owner: owner, Machine: "mbp"}) || len(c.Header) != 0 {
+	if c.Target != (egress.Target{Location: egress.LocationMachine, Owner: owner, Machine: "mbp"}) ||
+		!reflect.DeepEqual(c.Header, http.Header{"User-Agent": {"Mochy"}}) {
 		t.Fatalf("machine target %+v headers %v", c.Target, c.Header)
 	}
 	if got := c.Channel.Formats(); len(got) != 1 || got[0] != domain.FormatOpenAI {
@@ -179,7 +185,8 @@ func TestProviderProbeServerSender(t *testing.T) {
 	if c.Target != (egress.Target{Location: egress.LocationServer, Owner: owner}) {
 		t.Fatalf("server target %+v", c.Target)
 	}
-	if _, has := c.Header["Http-Referer"]; has || c.Header.Get("X-OpenRouter-Title") != "Mochy" {
+	if _, has := c.Header["Http-Referer"]; has || c.Header.Get("X-OpenRouter-Title") != "Mochy" ||
+		!slices.Equal(c.Header.Values("User-Agent"), []string{"Mochy"}) {
 		t.Fatalf("headers %v", c.Header)
 	}
 }

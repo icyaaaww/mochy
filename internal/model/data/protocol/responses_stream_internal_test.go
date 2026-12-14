@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -214,6 +215,11 @@ func TestResponsesTerminalStates(t *testing.T) {
 			out, _, err := feed(t, text, c.ev)
 			if c.errHas == "" && err != nil || c.errHas != "" && (err == nil || !strings.Contains(err.Error(), c.errHas)) {
 				t.Fatalf("err = %v, want one naming %q", err, c.errHas)
+			}
+			if c.errHas == "max_messages" {
+				if pe, ok := errors.AsType[*app.ProtocolError](err); !ok || pe.Class != domain.FailUnavailable {
+					t.Fatalf("unknown incomplete reason = %v, want unavailable", err)
+				}
 			}
 			if out.Content != "part" {
 				t.Fatalf("shown text lost: %q", out.Content)

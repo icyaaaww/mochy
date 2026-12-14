@@ -175,14 +175,6 @@ func retryWarnings(f *deployFile) []string {
 	return out
 }
 
-func memoryWarnings(f *deployFile) []string {
-	raw := f.Memories.DisableOnExternalContext
-	if raw.Kind != 0 && raw.Tag != "!!null" {
-		return []string{"memories.disable_on_external_context is removed and ignored; external context no longer blocks memory"}
-	}
-	return nil
-}
-
 // layered is getenv with the file's env section below it.
 func layered(getenv func(string) string, section map[string]string) func(string) string {
 	return func(k string) string {
@@ -209,21 +201,16 @@ func readDeploy(path string, out any) error {
 // working directory.
 const DefaultSkillsDir = ".agents/skills"
 
-// loadDeploy reads the deployment config at path; "" is the built-in
-// catalog with no deployment channel. skills is its skills.dirs, comma
-// separated, DefaultSkillsDir when it names none. A key leaves the file
-// only as a kernel.Secret, so neither an error nor a log line can carry
-// it.
-func loadDeploy(path string) (cfg *wire.DeployConfig, skills string, err error) {
+// deployOf is the deployment the config f, read from path, describes; nil
+// is the built-in catalog with no deployment channel. skills is its
+// skills.dirs, comma separated, DefaultSkillsDir when it names none. A key
+// leaves the file only as a kernel.Secret, so neither an error nor a log
+// line can carry it.
+func deployOf(f *deployFile, path string, getenv func(string) string) (cfg *wire.DeployConfig, skills string, err error) {
 	out := &wire.DeployConfig{}
-	if path == "" {
+	if f == nil {
 		return out, DefaultSkillsDir, nil
 	}
-	var f deployFile
-	if err := readDeploy(path, &f); err != nil {
-		return nil, "", err
-	}
-	getenv := layered(os.Getenv, f.Env)
 	e := f.Eino
 	out.DefaultModel = e.DefaultModel
 	skills = strings.Join(f.Skills.Dirs, ",")

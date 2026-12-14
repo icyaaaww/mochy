@@ -13,6 +13,7 @@ import (
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	"github.com/mochyai/mochy/internal/kernel"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/store"
 )
 
@@ -38,6 +39,7 @@ type DeleteDeps struct {
 	Exec         *execapp.Service
 	Agent        agentapp.Binder
 	Activity     actapp.Binder
+	Models       *modelapp.Router
 	Clock        kernel.Clock
 }
 
@@ -52,8 +54,9 @@ type DeleteDeps struct {
 // nothing is woken. Nothing on a tombstone notifies anyone when it ends
 // later (the background completion, RunEnd). Each holder stops through
 // its process's StopWatch once the Tx commits (D-r4-2); a holder's append
-// after the delete is refused as the branch is deleted. The routes are the
-// caller's.
+// after the delete is refused as the branch is deleted. The branch's
+// channel chain stays like its other rows; PurgeDeleted drops it with the
+// branch.
 type DeleteBranch struct{ d DeleteDeps }
 
 func NewDeleteBranch(d DeleteDeps) DeleteBranch { return DeleteBranch{d: d} }
@@ -244,9 +247,9 @@ func activeOf(ctx context.Context, runs RunRepos, bs []kernel.BranchID) (map[ker
 // PurgeDeleted is the purge of deleted branches past their retention, so
 // a recoverable delete does not keep its rows for good. Each round is one Tx: conversation's PurgeDeletedIn cuts and
 // drops what is due, and the branches it dropped lose their inbox items
-// and questions and their executions in the same Tx, so no row of a
-// dropped branch outlives it elsewhere. Usage stays: balances and usage
-// history read it.
+// and questions, their executions and their channel chains in the same Tx,
+// so no row of a dropped branch outlives it elsewhere. Usage stays:
+// balances and usage history read it.
 type PurgeDeleted struct{ d DeleteDeps }
 
 func NewPurgeDeleted(d DeleteDeps) PurgeDeleted { return PurgeDeleted{d: d} }
@@ -275,6 +278,9 @@ func (u PurgeDeleted) round(ctx context.Context) (bool, error) {
 				return err
 			}
 			if _, err := u.d.Exec.PurgeBranchesIn(ctx, u.d.Exec.Unit(tx), p.Dropped); err != nil {
+				return err
+			}
+			if err := u.d.Models.ForgetBranchesIn(ctx, tx, p.Dropped); err != nil {
 				return err
 			}
 		}

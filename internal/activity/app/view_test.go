@@ -142,17 +142,17 @@ func TestItemViewDelegationOriginWithoutSpawn(t *testing.T) {
 }
 
 func TestCursorRoundTripAndMalformed(t *testing.T) {
-	if got := EncodeCursor(nil); got != "" {
-		t.Fatalf("EncodeCursor(nil) = %q, want empty", got)
+	if got, err := EncodeCursor(nil); got != "" || err != nil {
+		t.Fatalf("EncodeCursor(nil) = %q, %v; want empty", got, err)
 	}
 	cases := []domain.TreeCursor{
 		{Pinned: true, LastActivityAt: time.Date(2026, 10, 30, 12, 0, 0, 123456789, time.UTC), Tree: "t-pin"},
 		{Pinned: false, LastActivityAt: time.Time{}, Tree: "t-zero"},
 	}
 	for _, want := range cases {
-		enc := EncodeCursor(&want)
-		if enc == "" || strings.ContainsAny(enc, "+/=") {
-			t.Fatalf("cursor %q is not URL-safe raw base64", enc)
+		enc, err := EncodeCursor(&want)
+		if err != nil || enc == "" || strings.ContainsAny(enc, "+/=") {
+			t.Fatalf("cursor %q (%v) is not URL-safe raw base64", enc, err)
 		}
 		got, err := ParseCursor(enc)
 		if err != nil {
@@ -172,10 +172,28 @@ func TestCursorRoundTripAndMalformed(t *testing.T) {
 		"eyJwIjpmYWxzZSwiYSI6IjIwMjYtMTAtMzBUMTI6MDA6MDBaIiwidCI6IiJ9",            // empty t
 		"eyJwIjpmYWxzZSwiYSI6IjIwMjYtMTAtMzBUMTI6MDA6MDBaIiwidCI6InQxIiwieCI6MX0", // unknown field
 		"eyJwIjpmYWxzZSwiYSI6IjIwMjYtMTAtMzBUMTI6MDA6MDBaIiwidCI6InQxIn17fQ",      // trailing data
+		"eyJwIjpmYWxzZSwiYSI6IjIwMjYtMTAtMzBUMTI6MDA6MDBaIiwidCI6InQxIn1d",        // trailing ]
+		"eyJwIjpmYWxzZSwiYSI6IjIwMjYtMTAtMzBUMTI6MDA6MDBaIiwidCI6InQgMSJ9",        // t is not an id
 	} {
-		if _, err := ParseCursor(bad); !errors.Is(err, domain.ErrInvalidCursor) {
-			t.Errorf("ParseCursor(%q) err = %v, want ErrInvalidCursor", bad, err)
+		if _, err := ParseCursor(bad); !errors.Is(err, kernel.ErrInvalidPageCursor) {
+			t.Errorf("ParseCursor(%q) err = %v, want ErrInvalidPageCursor", bad, err)
 		}
+	}
+}
+
+// A next_cursor an earlier server minted, from the JSON
+// {"p":true,"a":"2026-10-30T12:00:00.123456789Z","t":"t-pin"}: during a
+// rolling deploy servers of both versions read each other's tokens.
+func TestCursorKeepsTheTokenEarlierServersMinted(t *testing.T) {
+	const golden = "eyJwIjp0cnVlLCJhIjoiMjAyNi0xMC0zMFQxMjowMDowMC4xMjM0NTY3ODlaIiwidCI6InQtcGluIn0"
+	at := time.Date(2026, 10, 30, 20, 0, 0, 123456789, time.FixedZone("UTC+8", 8*3600))
+	want := domain.TreeCursor{Pinned: true, LastActivityAt: at, Tree: "t-pin"}
+	if got, err := EncodeCursor(&want); got != golden || err != nil {
+		t.Fatalf("EncodeCursor = %q, %v; want %q", got, err, golden)
+	}
+	got, err := ParseCursor(golden)
+	if err != nil || got.Pinned != want.Pinned || !got.LastActivityAt.Equal(at) || got.Tree != want.Tree {
+		t.Fatalf("ParseCursor(golden) = %+v, %v; want %+v", got, err, want)
 	}
 }
 
@@ -191,7 +209,11 @@ func TestSnapshotViewUnchangedAndEmptyBranches(t *testing.T) {
 		NextCursor: &cur,
 	}
 	known := map[kernel.TreeID]kernel.Seq{"t1": 12, "t4": 4, "t99": 7}
-	raw, err := json.Marshal(SnapshotView(snap, known))
+	view, err := SnapshotView(snap, known)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(view)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,8 +221,12 @@ func TestSnapshotViewUnchangedAndEmptyBranches(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["next_cursor"] != EncodeCursor(&cur) {
-		t.Fatalf("next_cursor = %v, want %q", got["next_cursor"], EncodeCursor(&cur))
+	want, err := EncodeCursor(&cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["next_cursor"] != want {
+		t.Fatalf("next_cursor = %v, want %q", got["next_cursor"], want)
 	}
 	trees := got["trees"].(map[string]any)
 	t1 := trees["t1"].(map[string]any)
@@ -224,11 +250,21 @@ func TestSnapshotViewUnchangedAndEmptyBranches(t *testing.T) {
 	}
 
 	// Unpaged snapshot without known omits next_cursor and unchanged.
-	rawNoCursor, err := json.Marshal(SnapshotView(domain.Snapshot{Trees: []domain.TreeView{{Tree: kernel.TreeID("t3"), Version: 2}}}))
+	noCursor, err := SnapshotView(domain.Snapshot{Trees: []domain.TreeView{{Tree: kernel.TreeID("t3"), Version: 2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawNoCursor, err := json.Marshal(noCursor)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(rawNoCursor), "next_cursor") || strings.Contains(string(rawNoCursor), "unchanged") {
 		t.Fatalf("nil NextCursor / no known should omit next_cursor and unchanged: %s", rawNoCursor)
+	}
+}
+func TestSnapshotViewFailsOnACursorItCannotWrite(t *testing.T) {
+	cur := domain.TreeCursor{LastActivityAt: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC), Tree: "t1"}
+	if _, err := SnapshotView(domain.Snapshot{NextCursor: &cur}); err == nil {
+		t.Fatal("SnapshotView with an unencodable cursor succeeded; a page must not end silently")
 	}
 }

@@ -100,16 +100,12 @@ func (s *SettingsService) retry(ctx context.Context, fn func(Repos) (domain.Memo
 
 func retrySet(ctx context.Context, tx txRepos, fn func(Repos) (domain.MemorySettings, error)) (domain.MemorySettings, error) {
 	var cur domain.MemorySettings
-	var err error
-	for range setRetries {
-		err = tx.do(ctx, func(r Repos) (err error) {
+	err := kernel.RetryConflict(setRetries, ErrVersionConflict, func() error {
+		return tx.do(ctx, func(r Repos) (err error) {
 			cur, err = fn(r)
 			return err
 		})
-		if !errors.Is(err, ErrVersionConflict) {
-			break
-		}
-	}
+	})
 	return cur, err
 }
 

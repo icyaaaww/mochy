@@ -183,7 +183,7 @@ func TestCompactionLeavesNoTrace(t *testing.T) {
 						if err != nil {
 							return err
 						}
-						_, _, err = convapp.AppendSegment(ctx, h.mem.conv(l), "b1", v.Head, &lease, refOf(path.Entries, "s5"), "s6", "Winning summary")
+						_, _, err = convapp.AppendSegment(ctx, h.mem.conv(l), "b1", v.Head, &lease, wire.Segment{UpTo: refOf(path.Entries, "s5"), Summary: "Winning summary"}, "s6")
 						return err
 					})
 				case "database-error":

@@ -1,6 +1,8 @@
 package kernel_test
 
 import (
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -30,5 +32,31 @@ func TestReadRetryDelay(t *testing.T) {
 			t.Fatalf("ReadRetryDelay(%d) = %v after %v: want a positive, non-decreasing delay up to the cap", n, d, prev)
 		}
 		prev = d
+	}
+}
+
+func TestRetryConflict(t *testing.T) {
+	conflict := errors.New("version conflict")
+	wrapped := fmt.Errorf("saving: %w", conflict)
+	other := errors.New("write failed")
+	for _, tc := range []struct {
+		name    string
+		results []error
+	}{
+		{"success", []error{nil}},
+		{"recover", []error{wrapped, nil}},
+		{"other failure", []error{conflict, other}},
+		{"exhausted", []error{conflict, conflict, wrapped}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			err := kernel.RetryConflict(3, conflict, func() error {
+				calls++
+				return tc.results[calls-1]
+			})
+			if calls != len(tc.results) || err != tc.results[len(tc.results)-1] {
+				t.Fatalf("attempts = %d, err = %v, want sequence %v", calls, err, tc.results)
+			}
+		})
 	}
 }

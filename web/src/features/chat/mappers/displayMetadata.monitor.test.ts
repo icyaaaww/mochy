@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { SessionMessage } from '@/shared/types'
+import type { SessionMessage } from '@/features/chat/wire'
 import { parseSystemReminder } from './displayMetadata'
 import { mapSessionMessages, sessionMessageToMessage } from './sessionMappers'
 import { systemNoticeLabel } from '../utils/systemNotice'

@@ -10,12 +10,14 @@ import (
 	"testing"
 	"time"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/inbox/app"
 	"github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/inbox/httpapi"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/testkit"
 )
 
 type fakeTx struct{ store.TxSeal }
@@ -66,11 +68,18 @@ func serve(f *fake, method, path, body string, authed bool) *httptest.ResponseRe
 			return app.Repos{Items: f, Facts: f}
 		},
 	}
+	// o1's b1 is the one branch listed.
+	branches := actapp.NewBranchAccess(fakeReadDB{}, actapp.NewGetSessions(func(_ store.Snapshot, q actapp.SessionPage) ([]actapp.SessionEntry, error) {
+		if q.Owner == "o1" && q.Branch == "b1" {
+			return []actapp.SessionEntry{{Branch: q.Branch}}, nil
+		}
+		return nil, nil
+	}))
 	mux := http.NewServeMux()
 	httpapi.Register(mux, httpapi.UseCases{
 		Withdraw: app.NewWithdrawItem(deps),
 		Turns:    app.NewListTurns(f),
-	})
+	}, branches)
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	if authed {
 		req = req.WithContext(identity.WithPrincipal(req.Context(), kernel.Principal{Owner: "o1"}))
@@ -96,6 +105,10 @@ func sampleItem(t *testing.T, owner kernel.OwnerID, claimed bool) domain.Item {
 }
 
 func TestRoutes(t *testing.T) {
+	withdrawn := sampleItem(t, "o1", false)
+	if _, changed, err := withdrawn.Withdraw(); err != nil || !changed {
+		t.Fatalf("withdraw: changed %v, err %v", changed, err)
+	}
 	pending := map[domain.ItemID]domain.Item{"it1": sampleItem(t, "o1", false)}
 	foreign := map[domain.ItemID]domain.Item{"it1": sampleItem(t, "o2", false)}
 	claimed := map[domain.ItemID]domain.Item{"it1": sampleItem(t, "o1", true)}
@@ -110,6 +123,8 @@ func TestRoutes(t *testing.T) {
 		{name: "unauthenticated", method: "GET", path: "/branches/b1/inbox", code: 401},
 		{name: "withdraw", method: "DELETE", path: "/inbox/it1", authed: true,
 			f: fake{byID: pending}, code: 204, seen: "it1"},
+		{name: "repeat withdrawal", method: "DELETE", path: "/inbox/it1", authed: true,
+			f: fake{byID: map[domain.ItemID]domain.Item{"it1": withdrawn}}, code: 204, seen: "it1"},
 		{name: "withdraw foreign", method: "DELETE", path: "/inbox/it1", authed: true,
 			f: fake{byID: foreign}, code: 404, seen: "it1"},
 		{name: "withdraw claimed", method: "DELETE", path: "/inbox/it1", authed: true,
@@ -117,13 +132,23 @@ func TestRoutes(t *testing.T) {
 		{name: "bad id", method: "DELETE", path: "/inbox/a:b", authed: true, code: 400},
 		{name: "empty queue", method: "GET", path: "/branches/b1/inbox", authed: true, code: 200,
 			seen: "o1 b1", inBody: []string{`"items":[]`}},
+		{name: "unlisted branch", method: "GET", path: "/branches/b9/inbox", authed: true, code: 404},
 		{name: "internal", method: "DELETE", path: "/inbox/it1", authed: true,
 			f: fake{err: errors.New("db password leaked")}, code: 500, seen: "it1",
 			inBody: []string{"Internal Server Error"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			logs := testkit.CaptureLogs(t)
 			f := c.f
 			rec := serve(&f, c.method, c.path, c.body, c.authed)
+			logged := logs.String()
+			if c.code == 500 && (strings.Count(logged, "\n") != 1 || !strings.Contains(logged, c.path) ||
+				!strings.Contains(logged, c.f.err.Error())) {
+				t.Fatalf("log = %q, want one line with the path and the cause", logged)
+			}
+			if c.code != 500 && logged != "" {
+				t.Fatalf("a %d was logged: %s", c.code, logged)
+			}
 			if rec.Code != c.code || f.seen != c.seen {
 				t.Fatalf("%s %s = %d (seen %q), want %d (seen %q): %s", c.method, c.path, rec.Code, f.seen,
 					c.code, c.seen, rec.Body)

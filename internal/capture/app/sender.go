@@ -13,6 +13,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/capture/domain"
 	"github.com/mochyai/mochy/internal/egress"
+	"github.com/mochyai/mochy/internal/kernel"
 )
 
 // Sender records the model calls that pass through it, one recording per
@@ -94,7 +95,7 @@ func (r *Recorder) newCall(ctx context.Context, t egress.Target, a egress.Attemp
 	if t.Owner == "" || a.Run == "" || !r.admitCall(ctx, t.Owner) {
 		return nil
 	}
-	id, run := newUUID(), string(a.Run)
+	id, run := kernel.NewUUID(), string(a.Run)
 	if a.Admit != "" {
 		run = a.Admit
 	}
@@ -157,7 +158,7 @@ func (c *call) addLocked(kind string, body []byte, meta any) {
 	}
 	now := c.rec.clock.Now()
 	e := domain.Event{
-		Identity: c.id, ID: newUUID(), RecordingID: c.recordingID, Source: domain.SourceServer, Kind: kind,
+		Identity: c.id, ID: kernel.NewUUID(), RecordingID: c.recordingID, Source: domain.SourceServer, Kind: kind,
 		ConnectionID: c.connection, CallID: c.callID, At: now.UTC(), ReceivedAt: now.UTC(),
 		OffsetMS: float64(now.Sub(c.start)) / float64(time.Millisecond),
 		Body:     bytes.Clone(body), // callers reuse their read buffers

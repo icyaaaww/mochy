@@ -208,13 +208,14 @@ func runOnce(ctx context.Context, sc toolrt.Scope, prefix string, c execenv.Cmd)
 // release drops a finished process (a search, a command whose result is
 // durable) in the background: the call's end, a stopped run's too, does
 // not wait for the world to reap it, which a silent machine connection
-// holds for up to 30s (main #160). A failure is only logged; a machine
-// that is offline gets the release on its next connection.
+// holds for up to 30s (main #160). A failure, a panic in the world's
+// Release too, is only logged; a machine that is offline gets the release
+// on its next connection.
 func release(ctx context.Context, p execenv.Process, key execenv.StartKey) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), domain.ReleaseTimeout)
 		defer cancel()
-		if err := p.Release(ctx, key); err != nil {
+		if err := recovered(func() error { return p.Release(ctx, key) }); err != nil {
 			slog.Warn("tools: release a process", "key", key, "err", err)
 		}
 	}()

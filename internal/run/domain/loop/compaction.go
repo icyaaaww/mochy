@@ -106,7 +106,8 @@ const imageEstimateTokens = 1000
 // EstimateContext estimates the prompt tokens for the next model request over
 // entries under active segment seg. It anchors on the latest non-superseded
 // assistant node committed strictly after seg took effect that carries real
-// upstream TokenUsage (Input + Output), then adds UTF-8 bytes / 4 (plus a flat
+// upstream TokenUsage (Input + Output) and read the conversation: a
+// pure-image run's reply measured only its own prompt. It then adds UTF-8 bytes / 4 (plus a flat
 // allowance per image) for what the next request shows beyond the anchored
 // one: the messages committed after the anchor, and the change in context
 // state. An epoch opened after the anchor replaces the snapshot the anchored
@@ -142,9 +143,10 @@ func EstimateContext(entries []wire.PathEntry, seg *convdomain.SegmentView, mode
 	anchorIdx := -1
 	base := 0
 	anchorMode := ""
+	pureImage := collectPureImageRuns(entries)
 	for i := len(entries) - 1; i > minIdx; i-- {
 		n, ok := entries[i].Entry.(wire.Node)
-		if !ok || n.Superseded || n.Role != wire.RoleAssistant || n.Usage == nil {
+		if !ok || n.Superseded || n.Role != wire.RoleAssistant || n.Usage == nil || pureImage[n.Origin.Run] {
 			continue
 		}
 		total := n.Usage.Input + n.Usage.Output

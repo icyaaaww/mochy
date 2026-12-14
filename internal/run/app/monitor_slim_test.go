@@ -119,7 +119,7 @@ func TestMonitorNoticeSlimmingAcrossCompaction(t *testing.T) {
 			t.Fatalf("CommitRound: %v", err)
 		}
 		w.Expected = head(t, d, w.Branch)
-		if _, _, err := writes(d).CommitSegment(ctx, w, loopapp.SegmentWrite{UpTo: ref2, Keep: asst.ID, Summary: "compacted fires 1-2"}); err != nil {
+		if _, _, err := writes(d).CommitSegment(ctx, w, wire.Segment{UpTo: ref2, Summary: "compacted fires 1-2"}, asst.ID); err != nil {
 			t.Fatalf("CommitSegment: %v", err)
 		}
 

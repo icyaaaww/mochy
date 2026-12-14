@@ -41,7 +41,7 @@ type keyRig struct {
 
 func newKeyRig(t *testing.T, db store.DB) *keyRig {
 	t.Helper()
-	s, err := buildStack(t.Context(), db, testKeys(t), testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, ""), catalogWith(nil), Options{})
+	s, err := buildStack(t.Context(), db, testKeys(t), testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, ""), catalogWith(nil), Options{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

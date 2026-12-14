@@ -6,7 +6,7 @@
 >
 > - 一次调用失败后只问一个纯函数 `domain.Decide(Failure, Chain)`，答案是结束、同渠道重试、换渠道、停下四选一。重试和换渠道都经 eino 的 `GetFailoverModel`（同一候选是重试，另一候选是换渠道），不用 ModelRetryConfig。每个渠道在热缓存或兜底时最多重试 10 次，退避 `domain.Backoff`；存在健康替代的冷启动自动渠道与上游拒绝类失败（鉴权、欠费、400、内容过滤）统一收口为 `FastRetries=2` 次静默快速重试，只有取消、超长和发不出的本地请求结束调用，只有 key 解不开、客户端建不起来等设置故障直接放弃渠道（D-i-1、D-i-2 及其修订）。
 > - 渠道链按 (owner, branch) 记在 `model_routes`，起点由 `domain.StartChain` 算：自动模式的新 run 总从候选列表顶开始（恢复成旧行为）；接管、重建和继续从记录的渠道开始，带着失败名单；手动模式留在记录的渠道。链内用尽的渠道不再试，一次成功清空名单（D-i-4）。重试全用完的渠道记进 `model_channel_failures`，30 分钟内只给 1 次重试（D-i-5）。
-> - `Router.SwitchNow` 打断调用的重试等待和挂起的请求：调用在本进程就直接打断，在别的进程就经 store Hint `model.switch` 送过去，每个进程的 `Router.WatchSwitches` 收下（D-i-6、D-ifu-1）；`Router.Continue` 在继续准入前记下“换渠道继续”的意图，按 admit key 认领（D-i-7）。
+> - `Router.SwitchNow` 打断调用的重试等待和挂起的请求：调用在本进程就直接打断，在别的进程就经 store Hint `model.switch` 送过去，每个进程的 `Router.WatchSwitches` 收下（D-i-6、D-ifu-1）；`Router.ContinueIn` 在继续准入事务内取得分支运行名额后记下“换渠道继续”的意图，按 admit key 认领（D-i-7）。
 > - 调用经 `CallSpec.Notices` 告诉调用方每次重试（`Retry`）和每次换渠道（`Fallback`）；停在渠道上的失败在 `CallError.Stop` 里带上停的方式和渠道（D-i-8）。
 > - 路径故障（经电脑、浏览器）等 MP-44/45 有发送方时再加（D-i-9）。
 
@@ -320,7 +320,7 @@ model 没有日志类聚合（D-model-10）。故障切换体现在 execution �
 - 已保存的渠道和草稿走同一条路，只是 key 的来源不同：已保存的用请求里给的 key，没给就 `Resolve` 库里的；草稿用表单里的 key，不落库、不经过 Resolve（D-model-app-11、D-cred-12）。草稿按新建渠道的规则校验地址、格式、端点和电脑归属。停用的渠道照样能读，只有删除的算不存在。
 - 断言 `MayReleaseKey` 后交给 ChannelReader。它按知名渠道（`domain.MatchPreset`，按 base URL 的 host 匹配）或第一个格式选读法，列表、check、余额三个请求并行，每个都经 `egress.Sender.Send` 从渠道的发送位置发出，key 只放 `egress.Auth`，Caller 为 nil。总超时 15s，响应体上限 16MiB。
 - 失败只回传固定的类别（`ClassifyProbe`：auth、network、region、quota、http）和状态码，不回传上游原文；Key 是否可用由 `JudgeProbe` 从带 key 的请求里判断。没有 key 也读列表（公开列表、本地服务）。
-- 知名渠道专用的请求头（`Preset.RequestHeaders(siteURL)`，例如 OpenRouter 的 HTTP-Referer 和 X-OpenRouter-Title）由 model/app 加在它组装的每个上游请求上：Probe 和 Bind 的每次尝试。egress 不认识渠道，不动。siteURL 由 `WithSiteURL` 传入，来自 cmd/server 的 `--site-url` / `MOCHY_SITE_URL`（没设时沿用旧名 `OIDC_FRONTEND_URL`、部署文件的 `auth.frontend_url`）；桌面版不设，不发 Referer。
+- 渠道公共头（`channelHeader`）由 model/app 加在它组装的每个上游请求上：Probe 的非公开读取和 Bind 的每次尝试。它先设 `User-Agent: Mochy`（覆盖各行 SDK 自己的 UA），再加知名渠道专用的请求头（`Preset.RequestHeaders(siteURL)`，例如 OpenRouter 的 HTTP-Referer 和 X-OpenRouter-Title）。egress 不认识渠道，不动。siteURL 由 `WithSiteURL` 传入，来自 cmd/server 的 `--site-url` / `MOCHY_SITE_URL`（没设时沿用旧名 `OIDC_FRONTEND_URL`、部署文件的 `auth.frontend_url`）；桌面版不设，不发 Referer。
 - 新系统的 `/channels/{id}/remote-models` 用 Probe 的模型列表，列表读失败时回 502 `upstream_<kind>`。
 
 **Bind（交出可调用的模型）**：分三段。
@@ -358,9 +358,9 @@ model 没有日志类聚合（D-model-10）。故障切换体现在 execution �
 **SwitchNow 与 Continue（换渠道的两个入口，D-i-6、D-i-7、D-ifu-1）**：
 
 - `SwitchNow(owner, branch, model, from, to)`：打断这个分支上调用的重试等待和挂着的请求，立刻放弃当前渠道，去 client key 为 to 的渠道，to 为空就去下一条。from 是用户看到调用所在的渠道的 client key；调用已经不在它上面就丢弃请求，from 为空对任何渠道都算。调用在本进程就直接打断；在别的进程就经 store 的 Hint `model.switch` 送过去，每个进程的 `WatchSwitches` 收下，Hint 只带渠道 id。Hint 丢了只是少了催促，重试照常进行。to 不能提供该模型返回 `ErrUnknownChannel`。
-- `Continue(owner, branch, admit, switchChannel, target)`：继续准入之前，把意图记进分支的链。手动模式的普通继续把链标成用户选的；换渠道继续把当前渠道加入用尽名单，记下目标。意图按准入键认领：只有用这个键准入的 run 会采用它，同一个键再来一次什么都不改。自动模式且不换渠道的继续什么也不记，从列表顶开始。此时还没有 attempt，写入不带围栏。
+- `ContinueIn(tx, owner, branch, admit, switchChannel, target)`：在取得分支运行名额的准入事务中，把意图记进分支的链。手动模式的普通继续把链标成用户选的；换渠道继续把当前渠道加入用尽名单，记下目标。意图按准入键认领：只有用这个键准入的 run 会采用它，同一个键再来一次什么都不改。自动模式且不换渠道的继续什么也不记，从列表顶开始。此时还没有 attempt，写入不带围栏。
 
-run 结束时 model 没有要清理的东西：链留在 `model_routes` 里，给下一个 run 或手动继续接着用。
+run 结束时 model 没有要清理的东西：链留在 `model_routes` 里，给下一个 run 或手动继续接着用。分支过了保留期、物理清除时，同一事务按分支批量删除对应的 model_routes。
 
 ### 端口与契约
 
@@ -567,7 +567,7 @@ type Capabilities struct {
 
 **进程内入口**：run 的 loop（`run/app/loop`）直接调 `app.Bind`（D-r3-8），每个 attempt 调一次，把结果放进 `ChatModelAgent{Model, ModelFailoverConfig}`（D-int-65）。`GetCapabilities` 只由 host 转给 agent 的 `ModelCatalog.Caps`。
 
-**换渠道入口**：兼容层的 chat 路由调 `Router.SwitchNow`（立即切换）和 `Router.Continue`（继续准入前记换渠道的意图）；host/wire 的 loops 起 `Router.WatchSwitches`，收别的进程发来的立即切换。run 结束时 model 不再有事务里的清理（原来的 RunEndTx 随 RunPin 一起删除）。
+**换渠道入口**：立即切换调 `Router.SwitchNow`，继续时由 run 在准入事务内调 `Router.ContinueIn`，准入失败不改渠道；host/wire 的 loops 起 `Router.WatchSwitches`，收别的进程发来的立即切换。run 结束时 model 不再有事务里的清理（原来的 RunEndTx 随 RunPin 一起删除）。
 
 **启动**：host.Assemble 组装 `NewCredentials`，调 `protocol.RegisterExtras`，再调一次 `CheckKeyring`。
 

@@ -1,4 +1,4 @@
-import type { ActivityRun, RunStop } from '@/shared/types'
+import type { ActivityRun, RunStop } from '@/features/chat/wire'
 import type { Message, RunTrouble } from '../types'
 import { canContinueBranch } from './runContinuation'
 

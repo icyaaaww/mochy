@@ -47,7 +47,8 @@ const (
 	// quoted folds to a note naming the original and how to Read it (unless
 	// the original exceeds MaxFitSourceBytes or is missing), the user's other
 	// images stay, unless they were input to an earlier pure-image run or are
-	// historical images over MaxFitSourceBytes / missing when mustInline.
+	// historical images that are missing, or over MaxFitSourceBytes when they
+	// must be inlined.
 	ProjectAgentLazyRead
 )
 
@@ -111,6 +112,7 @@ type imgOcc struct {
 	isCurrentTurn bool
 	mustInline    bool
 	missing       bool
+	stored        bool
 	displayOnly   bool
 }
 
@@ -221,8 +223,8 @@ func projectAgentLazyRead(in ImageProjectionInput) ImageProjectionResult {
 				continue
 			}
 			raw := imageRawBytes(img, in.ImageSizes)
-			missing := img.Key != "" && in.MissingImages[img.Key]
 			mustInline := !in.LinksImages || n.Role == wire.RoleTool || img.Key == ""
+			missing := in.missing(img, i, lastUserIdx, mustInline)
 			act := agentImageAction(n, img, pureInput, isCurrent, mustInline, raw, missing)
 			if act == imgDegradeOversized && (!pullHint || img.Key == "") {
 				oversized++
@@ -244,14 +246,7 @@ func agentImageAction(n wire.Node, img wire.Image, pureInput, isCurrent, mustInl
 		if isDisplayOnlyToolNode(n) {
 			return imgDropDisplayOnly
 		}
-		if mustInline {
-			if missing {
-				return imgDegradeMissing
-			}
-			if raw > filesdomain.MaxFitSourceBytes {
-				return imgDegradeOversized
-			}
-		}
+		return degradeAction(missing, mustInline, raw)
 	case wire.RoleUser:
 		if isQuoted(img) {
 			if missing {
@@ -265,14 +260,33 @@ func agentImageAction(n wire.Node, img wire.Image, pureInput, isCurrent, mustInl
 		if pureInput {
 			return imgFoldRef
 		}
-		if !isCurrent && mustInline {
-			if missing {
-				return imgDegradeMissing
-			}
-			if raw > filesdomain.MaxFitSourceBytes {
-				return imgDegradeOversized
-			}
+		if !isCurrent {
+			return degradeAction(missing, mustInline, raw)
 		}
+	}
+	return imgKeep
+}
+
+// A continue or regeneration has no new user node. Leave delivery of
+// the last question on link-capable routes to the existing request path.
+func (in ImageProjectionInput) missing(img wire.Image, bodyIdx, lastUserIdx int, mustInline bool) bool {
+	if in.AllowHistoricalAnchor && bodyIdx == lastUserIdx && !mustInline && !(in.Mode == ProjectAgentLazyRead && isQuoted(img)) {
+		return false
+	}
+	return img.Key != "" && in.MissingImages[img.Key]
+}
+
+// degradeAction is what becomes of a stored image outside the user's
+// current turn that cannot reach the model: a missing one always becomes a
+// note, since neither inlining nor a link can deliver it and failing would
+// fail every later turn of the branch too; one over MaxFitSourceBytes only
+// when it must be inlined.
+func degradeAction(missing, mustInline bool, raw int64) imageAction {
+	switch {
+	case missing:
+		return imgDegradeMissing
+	case mustInline && raw > filesdomain.MaxFitSourceBytes:
+		return imgDegradeOversized
 	}
 	return imgKeep
 }
@@ -299,7 +313,7 @@ func projectVisionChat(in ImageProjectionInput) ImageProjectionResult {
 				continue
 			}
 			mustInline := !in.LinksImages || n.Role == wire.RoleTool || img.Key == ""
-			raw, wireSz := imageByteSizes(img, in.ImageSizes, mustInline)
+			raw, wireSz := imageByteSizes(img, in.ImageSizes)
 			occs = append(occs, imgOcc{
 				bodyIdx:       bodyIdx,
 				partIdx:       pIdx,
@@ -308,29 +322,28 @@ func projectVisionChat(in ImageProjectionInput) ImageProjectionResult {
 				wireBytes:     wireSz,
 				isCurrentTurn: isCurrent,
 				mustInline:    mustInline,
-				missing:       img.Key != "" && in.MissingImages[img.Key],
+				missing:       in.missing(img, bodyIdx, lastUserIdx, mustInline),
+				stored:        img.Key != "",
 				displayOnly:   displayOnly,
 			})
 		}
 	}
 
+	pullHint := in.HasCloudPull && !in.DisableReadHint
 	actions := make([]imageAction, len(occs))
 	oversized := 0
 
-	// Step A: a historical image that must be inlined and exceeds
-	// MaxFitSourceBytes (32 MiB) or is missing on Stat degrades to an
-	// explanatory text note so oversized or deleted history images do not
+	// Step A: a historical image that is missing on Stat, or must be
+	// inlined and exceeds MaxFitSourceBytes (32 MiB), degrades to an
+	// explanatory text note so deleted or oversized history images do not
 	// block subsequent turns. Only size-cap degradation counts toward
 	// OversizedCount so missing attachments are not misreported as oversized.
 	for i, o := range occs {
-		if o.isCurrentTurn || !o.mustInline {
+		if o.isCurrentTurn {
 			continue
 		}
-		switch {
-		case o.missing:
-			actions[i] = imgDegradeMissing
-		case o.rawBytes > filesdomain.MaxFitSourceBytes:
-			actions[i] = imgDegradeOversized
+		actions[i] = degradeAction(o.missing, o.mustInline, o.rawBytes)
+		if actions[i] == imgDegradeOversized && (!pullHint || !o.stored) {
 			oversized++
 		}
 	}
@@ -404,7 +417,7 @@ func projectVisionChat(in ImageProjectionInput) ImageProjectionResult {
 			continue
 		}
 		n, _ := in.Entries[s.Index].Entry.(wire.Node)
-		entries[i] = projectNode(s, n, m, false, false)
+		entries[i] = projectNode(s, n, m, false, pullHint)
 	}
 	return ImageProjectionResult{Entries: entries, OversizedCount: oversized}
 }
@@ -446,24 +459,9 @@ func imageNodeOf(in ImageProjectionInput, s Shown) (wire.Node, bool) {
 	return n, hasWireImage(n.Parts)
 }
 
-func base64RawLen(s string) int64 {
-	n := int64(len(s))
-	if n == 0 {
-		return 0
-	}
-	pad := int64(0)
-	if s[len(s)-1] == '=' {
-		pad++
-		if len(s) >= 2 && s[len(s)-2] == '=' {
-			pad++
-		}
-	}
-	return (n*3)/4 - pad
-}
-
 func imageRawBytes(img wire.Image, sizes map[string]int64) int64 {
 	if img.Key == "" && img.Data != "" {
-		return base64RawLen(img.Data)
+		return kernel.Base64DecodedLen(img.Data)
 	}
 	if img.Key != "" && sizes != nil {
 		return sizes[img.Key]
@@ -471,9 +469,9 @@ func imageRawBytes(img wire.Image, sizes map[string]int64) int64 {
 	return 0
 }
 
-func imageByteSizes(img wire.Image, sizes map[string]int64, _ bool) (raw, wireBytes int64) {
+func imageByteSizes(img wire.Image, sizes map[string]int64) (raw, wireBytes int64) {
 	if img.Key == "" && img.Data != "" {
-		raw = base64RawLen(img.Data)
+		raw = kernel.Base64DecodedLen(img.Data)
 		eff := min(raw, filesdomain.MaxInlineFitBytes)
 		if eff == raw {
 			return raw, int64(len(img.Data))

@@ -5,12 +5,12 @@ import {
   fetchCloudDownloadUrl,
   fetchPreviewBlob,
   fetchPreviewRange,
-  PreviewApiError,
 } from '../api/filePreviewApi'
 import { decodePreviewText } from '../lib/decodeText'
 import { hostUi } from '@/shared/services/hostUi'
 import { openOnHost, saveOnHost } from '@/shared/api/hostUiApi'
-import type { PreviewErrorBody, PreviewFile } from '../types'
+import { isApiClientError } from '@/shared/api/errors'
+import type { PreviewFile } from '../types'
 
 export const TEXT_CHUNK_BYTES = 256 * 1024
 export const MAX_TEXT_BYTES = 2 * 1024 * 1024
@@ -26,34 +26,14 @@ const appendBytes = (
   return merged
 }
 
+// The server's error body gives the code and its text; any other failure
+// is preview_failed and reads as its own message.
 const extractError = (error: unknown): { code: string; message: string } => {
-  if (error instanceof PreviewApiError) {
-    return { code: error.code, message: error.detail }
+  if (isApiClientError(error) && typeof error.code === 'string' && error.code) {
+    return { code: error.code, message: error.message }
   }
-  const value = error as {
-    message?: string
-    cause?: unknown
-    response?: { data?: PreviewErrorBody }
-    payload?: PreviewErrorBody
-  }
-  if (value?.cause) {
-    const cause = extractError(value.cause)
-    if (cause.code !== 'preview_failed') return cause
-  }
-  const body = value?.response?.data ?? value?.payload
-  const code = body?.error ?? value?.message ?? 'preview_failed'
-  const messages: Record<string, string> = {
-    invalid_path: 'The file path is invalid.',
-    container_not_running: 'The container is not running.',
-    file_not_found: 'The file no longer exists.',
-    forbidden: 'You do not have permission to preview this file.',
-    unsupported_file_node: 'Only regular files can be previewed.',
-    unsupported_preview_type: 'This file type cannot be previewed yet.',
-    unsupported_text_encoding: 'This text encoding is not supported.',
-    preview_too_large: 'This file is too large to preview.',
-    range_not_satisfiable: 'The requested file range is no longer available.',
-  }
-  return { code, message: body?.message || messages[code] || value?.message || 'Preview failed.' }
+  const message = error instanceof Error ? error.message : ''
+  return { code: 'preview_failed', message: message || 'Preview failed.' }
 }
 
 export const useFilePreviewStore = defineStore('filePreview', () => {
@@ -103,10 +83,14 @@ export const useFilePreviewStore = defineStore('filePreview', () => {
     totalBytes.value = 0
   }
 
+  const fail = (code: string, message: string) => {
+    errorCode.value = code
+    errorMessage.value = message
+  }
+
   const setError = (error: unknown) => {
     const normalized = extractError(error)
-    errorCode.value = normalized.code
-    errorMessage.value = normalized.message
+    fail(normalized.code, normalized.message)
   }
 
   const loadTextChunk = async () => {
@@ -126,6 +110,10 @@ export const useFilePreviewStore = defineStore('filePreview', () => {
       const nextLoaded = merged.byteLength
       const allowTrailingPartial = nextLoaded < chunk.total && nextLoaded < MAX_TEXT_BYTES
       const decoded = decodePreviewText(merged, allowTrailingPartial)
+      if (!decoded) {
+        fail('unsupported_text_encoding', 'This text encoding is not supported.')
+        return
+      }
       bytes.value = merged
       text.value = decoded.text
       encoding.value = decoded.encoding
@@ -142,7 +130,7 @@ export const useFilePreviewStore = defineStore('filePreview', () => {
     const file = currentFile.value
     if (!file) return
     if (file.source === 'container' && file.size > MAX_BINARY_PREVIEW_BYTES) {
-      setError(new Error('preview_too_large'))
+      fail('preview_too_large', 'This file is too large to preview.')
       return
     }
     if (file.previewKind === 'pdf') {

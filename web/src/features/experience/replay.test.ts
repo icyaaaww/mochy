@@ -367,7 +367,7 @@ describe('AskUserQuestion scenarios replay end to end', () => {
     questions: Array<{ multi: boolean; labels: string[] }>,
     questionId: () => string
   ) {
-    const { answerQuestion, reportQuestionPresence } = await import('@/shared/api/chatApi')
+    const { answerQuestion, reportQuestionPresence } = await import('@/features/chat/api/chatApi')
     const card = document.createElement('div')
     card.dataset.testid = 'ask-user'
     const picked = questions.map(() => [] as string[])

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { NativeMessageRow, SessionMessage } from '@/shared/types'
+import type { NativeMessageRow, SessionMessage } from '@/features/chat/wire'
 import {
   buildSessionUserDisplayContent,
   extractUserAttachments,

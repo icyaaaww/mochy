@@ -11,13 +11,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"iter"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
@@ -26,6 +24,7 @@ import (
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	filesapp "github.com/mochyai/mochy/internal/files/app"
+	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
@@ -33,13 +32,6 @@ import (
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/runevent"
-)
-
-// Keepalive is the interval of comment frames written after RUN_STARTED;
-// WriteTimeout bounds each frame write.
-const (
-	Keepalive    = 2 * time.Second
-	WriteTimeout = 10 * time.Second
 )
 
 // Config holds the concrete dependencies of the native chat SSE handler.
@@ -240,26 +232,25 @@ func (h *handler) events(w http.ResponseWriter, r *http.Request) {
 		// Profile 2 is dropped once no client asks for it; these lines count them.
 		h.log.InfoContext(r.Context(), "run/sse: profile 2 stream", "branch", b)
 	}
-	out := newWriter(w, h.clk, prof)
+	out := newWriter(r.Context(), w, h.clk, prof)
 	if out.event("", meta.event(plan)) != nil {
 		return
 	}
 	if plan.Lost {
 		panic(http.ErrAbortHandler)
 	}
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	stopKeepalive := out.keepalive(ctx)
+	ctx := out.Context()
+	stopKeepalive := out.Keepalive(httpkit.Keepalive)
 	runErr := h.streamRun(ctx, out, p, rv.Exec, meta, plan, remnant, follow)
 	stopKeepalive()
 	if errors.Is(context.Cause(r.Context()), identity.ErrStreamDeadline) &&
-		errors.Is(runErr, context.Canceled) && !errors.Is(runErr, errWrite) {
+		errors.Is(runErr, context.Canceled) && !errors.Is(runErr, httpkit.ErrWrite) {
 		if err := out.event("", runevent.Event{Type: runevent.Custom, Name: StreamResetName}); err != nil {
 			h.log.DebugContext(r.Context(), "run/sse: stream reset write failed", "branch", b, "err", err)
 		}
 		return
 	}
-	if lost(r.Context(), runErr) {
+	if lost(ctx, runErr) {
 		panic(http.ErrAbortHandler)
 	}
 }
@@ -310,18 +301,15 @@ func (h *handler) startedOf(ctx context.Context, owner kernel.OwnerID, rv runapp
 		m.ImageParams = runevent.ImageParamsOf(*cfg.ImageParams)
 	}
 	if h.models != nil && cfg.Model != "" {
-		entries, err := h.models.List(ctx, owner)
+		key, err := h.models.RunModelKey(ctx, owner, m.Model)
 		if err != nil {
-			h.log.WarnContext(ctx, "run/sse: model list", "err", err)
-		} else if found := modelapp.FindModel(entries, string(cfg.Model)); found != nil {
-			m.Model = found.Key
+			h.log.WarnContext(ctx, "run/sse: resolve model", "err", err)
+		} else {
+			m.Model = key
 		}
 	}
 	return m
 }
-
-// errWrite wraps a failed frame write: the client disconnected, nothing is lost.
-var errWrite = errors.New("run/sse: write failed")
 
 // errNoSeal: the Follow sequence ended before the Seal chunk.
 var errNoSeal = errors.New("run/sse: ended before the seal")
@@ -330,25 +318,20 @@ func lost(ctx context.Context, err error) bool {
 	if errors.Is(context.Cause(ctx), http.ErrServerClosed) {
 		return true
 	}
-	return err != nil && ctx.Err() == nil && !errors.Is(err, errWrite)
+	return err != nil && ctx.Err() == nil && !errors.Is(err, httpkit.ErrWrite)
 }
 
+// writer encodes the stream's events in its profile onto the shared SSE
+// writer, which bounds each frame by httpkit.WriteTimeout and keeps the
+// events and the keepalive frames whole and in order.
 type writer struct {
-	mu      sync.Mutex
-	w       io.Writer
-	rc      *http.ResponseController
+	*httpkit.SSE
 	clk     kernel.Clock
 	profile profile
 }
 
-func newWriter(w http.ResponseWriter, clk kernel.Clock, p profile) *writer {
-	h := w.Header()
-	h.Set("Content-Type", "text/event-stream")
-	h.Set("Cache-Control", "no-cache")
-	h.Set("Connection", "keep-alive")
-	h.Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	return &writer{w: w, rc: http.NewResponseController(w), clk: clk, profile: p}
+func newWriter(ctx context.Context, w http.ResponseWriter, clk kernel.Clock, p profile) *writer {
+	return &writer{SSE: httpkit.StartSSE(ctx, w, clk), clk: clk, profile: p}
 }
 
 // terminal writes the event an execution's outcome ends the stream with. In
@@ -389,7 +372,7 @@ func (s *writer) event3(id string, ev any) error {
 	if err != nil {
 		return err
 	}
-	return s.frame(b)
+	return s.Frame(b)
 }
 
 // event2 writes ev as encoding/json does, stamping timestamp via the
@@ -412,47 +395,9 @@ func (s *writer) event2(id string, ev any) error {
 	}
 	b.Write(data[1:])
 	b.WriteString("\n\n")
-	return s.frame(b.Bytes())
-}
-
-func (s *writer) frame(b []byte) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.rc.SetWriteDeadline(s.clk.Now().Add(WriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return fmt.Errorf("%w: %w", errWrite, err)
-	}
-	if _, err := s.w.Write(b); err != nil {
-		return fmt.Errorf("%w: %w", errWrite, err)
-	}
-	if err := s.rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return fmt.Errorf("%w: %w", errWrite, err)
-	}
-	return nil
-}
-
-func (s *writer) keepalive(ctx context.Context) (stop func()) {
-	ctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		t := time.NewTicker(Keepalive)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				if s.frame([]byte(": keepalive\n\n")) != nil {
-					return
-				}
-			}
-		}
-	}()
-	return func() { cancel(); <-done }
+	return s.Frame(b.Bytes())
 }
 
 func writeJSONError(w http.ResponseWriter, code int, msg string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	httpkit.WriteJSON(w, code, map[string]string{"error": msg})
 }

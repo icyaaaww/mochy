@@ -3,7 +3,14 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useProviderStore } from './providerStore'
 import { useOfficialChannelStore } from './officialChannelStore'
 import { useModelCatalogStore } from './modelCatalogStore'
-import type { CatalogModel, OfficialChannel, Provider, RoutingPolicy } from '../types'
+import { notifyAccountReset } from '@/shared/lib/accountReset'
+import {
+  DEFAULT_ROUTING_POLICY,
+  type CatalogModel,
+  type OfficialChannel,
+  type Provider,
+  type RoutingPolicy,
+} from '../types'
 
 // Mock the provider API so tests don't hit a real backend
 const mockFetchProviders = vi.fn()
@@ -945,6 +952,48 @@ describe('useProviderStore', () => {
       expect(mockUpdateProvider.mock.lastCall![1]).toMatchObject({
         routing_policy: { slow_ttft_sec: 30, first_frame_timeout_sec: 180 },
       })
+    })
+  })
+
+  describe('a change of account', () => {
+    it('ignores a list received after the account changed', async () => {
+      mockFetchProviders.mockResolvedValueOnce([fakeProvider({ id: 'old' })])
+      const store = useProviderStore()
+      const pending = store.loadFromApi()
+      notifyAccountReset()
+      await pending
+      expect(store.providers).toEqual([])
+    })
+    it("drops the previous account's channels, formats, balances and routing", async () => {
+      const store = useProviderStore()
+      store.providers = [fakeProvider({ id: 'mine' })]
+      store.requestFormats = ['openai']
+      store.balances.mine = { value: null, at: 1, loading: false, failed: false }
+      mockGetRoutingPolicy.mockResolvedValue({ ...DEFAULT_ROUTING_POLICY, slowTtftSec: 99 })
+      await store.fetchRoutingPolicy()
+      expect(store.routingPolicyLoaded).toBe(true)
+
+      notifyAccountReset()
+
+      expect(store.providers).toEqual([])
+      expect(store.requestFormats).toEqual([])
+      expect(store.balances).toEqual({})
+      expect(store.routingPolicy).toEqual(DEFAULT_ROUTING_POLICY)
+      expect(store.routingPolicyLoaded).toBe(false)
+    })
+
+    it("drops the previous account's routing still on its way", async () => {
+      const store = useProviderStore()
+      let answer!: (policy: RoutingPolicy) => void
+      mockGetRoutingPolicy.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+      const pending = store.fetchRoutingPolicy()
+
+      notifyAccountReset()
+      answer({ ...DEFAULT_ROUTING_POLICY, slowTtftSec: 99 })
+      await pending
+
+      expect(store.routingPolicy).toEqual(DEFAULT_ROUTING_POLICY)
+      expect(store.routingPolicyLoaded).toBe(false)
     })
   })
 })

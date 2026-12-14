@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
+	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
 	"github.com/mochyai/mochy/internal/memory/domain"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -15,30 +16,15 @@ import (
 
 const onReadTouchTimeout = 2 * time.Second
 
-// SetLocalWorldPrefix updates the trusted local machine WorldKey prefix used
-// to isolate Desktop memory card reads/writes from remote paired machines and
-// Docker containers.
-func (s *Service) SetLocalWorldPrefix(prefix string) {
-	s.localWorldMu.Lock()
-	s.localWorldPrefix = prefix
-	s.localWorldMu.Unlock()
-}
-
-func (s *Service) getLocalWorldPrefix() string {
-	s.localWorldMu.RLock()
-	p := s.localWorldPrefix
-	s.localWorldMu.RUnlock()
-	return p
-}
-
-// matchesLocalWorld reports whether worldKey belongs to the local host where
-// LocalRoot lives. When LocalWorldPrefix is configured (Desktop), only worlds
-// carrying that exact owner+localMachineID prefix match; otherwise only the
-// unprefixed local root world ("") matches, strictly rejecting remote machines
-// ("machine:...") and containers ("docker:...").
-func (s *Service) matchesLocalWorld(worldKey string) bool {
-	if prefix := s.getLocalWorldPrefix(); prefix != "" {
-		return strings.HasPrefix(worldKey, prefix)
+// matchesLocalWorld reports whether worldKey, in a run of owner, belongs to
+// the host the local memory directory lives on. With a LocalInstall
+// (desktop), only the worlds of owner's local machine on that install
+// match; otherwise only the unprefixed local root world ("") does. Remote
+// machines ("machine:...") and containers ("docker:...") never match.
+func (s *Service) matchesLocalWorld(owner kernel.OwnerID, worldKey string) bool {
+	if s.d.LocalInstall != "" {
+		local := machinedomain.LocalMachineID(owner, s.d.LocalInstall)
+		return strings.HasPrefix(worldKey, machinedomain.WorldKeyPrefix(owner, local))
 	}
 	return worldKey == ""
 }
@@ -158,7 +144,7 @@ func (s *Service) scheduleRefreshIfEnabledTx(ctx context.Context, tx store.Tx, o
 func (s *Service) foregroundCardCommit(o kernel.OwnerID) func(context.Context, store.Tx, toolrt.WriteCommit, func() error) error {
 	root := s.memRootRule()
 	return func(ctx context.Context, tx store.Tx, ev toolrt.WriteCommit, publish func() error) error {
-		_, isCard := s.matchCardTarget(root, ev.Space, ev.WorldKey, ev.Target)
+		_, isCard := s.matchCardTarget(o, root, ev.Space, ev.WorldKey, ev.Target)
 		if tx != nil {
 			if !isCard || s.d.Work == nil {
 				return nil
@@ -193,7 +179,7 @@ func (s *Service) foregroundCardCommit(o kernel.OwnerID) func(context.Context, s
 func (s *Service) foregroundCardOnRead(o kernel.OwnerID) func(context.Context, toolrt.ReadEvent) {
 	root := s.memRootRule()
 	return func(ctx context.Context, ev toolrt.ReadEvent) {
-		rel, ok := s.matchCardTarget(root, ev.Space, ev.WorldKey, ev.Target)
+		rel, ok := s.matchCardTarget(o, root, ev.Space, ev.WorldKey, ev.Target)
 		if !ok || s.d.Clock == nil {
 			return
 		}
@@ -216,12 +202,12 @@ func (s *Service) foregroundCardOnRead(o kernel.OwnerID) func(context.Context, t
 	}
 }
 
-func (s *Service) matchCardTarget(root toolrt.PathRule, space toolrt.PathSpace, worldKey, target string) (string, bool) {
+func (s *Service) matchCardTarget(o kernel.OwnerID, root toolrt.PathRule, space toolrt.PathSpace, worldKey, target string) (string, bool) {
 	if space != root.Space {
 		return "", false
 	}
 	foldCase := root.Space == toolrt.PathSpaceWorld
-	if foldCase && !s.matchesLocalWorld(worldKey) {
+	if foldCase && !s.matchesLocalWorld(o, worldKey) {
 		return "", false
 	}
 	rel, ok := relUnderRootFold(root.Space, target, root.Prefix, foldCase)

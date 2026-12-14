@@ -121,27 +121,37 @@ func (f fakePresets) Reorder(_ context.Context, o kernel.OwnerID, order []domain
 	return nil
 }
 
-func (f fakePresets) Save(_ context.Context, p domain.Preset, expected int64) (domain.Preset, error) {
-	return f.w.save(p, expected)
+func (f fakePresets) Save(_ context.Context, o kernel.OwnerID, id domain.PresetID, expected int64, s domain.Spec) (domain.Preset, error) {
+	return f.w.edit(presetKey{o, id}, expected, func(cur domain.Preset) (domain.Preset, error) {
+		next, _, err := cur.Replace(s)
+		return next, err
+	})
 }
 
 func (f fakePresets) Patch(_ context.Context, o kernel.OwnerID, id domain.PresetID, expected int64, name *string, ov domain.PresetOverrides) (domain.Preset, error) {
-	k := presetKey{o, id}
-	if _, ok := f.w.presets[k]; !ok {
+	return f.w.edit(presetKey{o, id}, expected, func(cur domain.Preset) (domain.Preset, error) {
+		next, _, err := cur.ApplyOverrides(ov, name)
+		return next, err
+	})
+}
+
+// edit applies apply to the stored row at expected, as the store does.
+func (w *world) edit(k presetKey, expected int64, apply func(domain.Preset) (domain.Preset, error)) (domain.Preset, error) {
+	if _, ok := w.presets[k]; !ok {
 		return domain.Preset{}, domain.ErrPresetNotFound
 	}
-	cur, err := f.w.restore(k)
+	cur, err := w.restore(k)
 	if err != nil {
 		return domain.Preset{}, err
 	}
 	if cur.Version() != expected {
 		return domain.Preset{}, domain.ErrConflict
 	}
-	next, _, err := cur.ApplyOverrides(ov, name)
+	next, err := apply(cur)
 	if err != nil {
 		return domain.Preset{}, err
 	}
-	return f.w.save(next, expected)
+	return w.save(next, expected)
 }
 
 func (w *world) save(p domain.Preset, expected int64) (domain.Preset, error) {

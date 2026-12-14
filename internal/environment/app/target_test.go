@@ -306,7 +306,7 @@ func TestOpenTargetMachineGone(t *testing.T) {
 
 	h := newHarness(t)
 	_, tg := resolveCall(t, h, root)
-	if err := NewDetachMount(h.repos()).Do(ctx, me, root, laptop); err != nil {
+	if err := NewDetachMount(h.repos(), allowAllAccess()).Do(ctx, me, root, laptop); err != nil {
 		t.Fatal(err)
 	}
 	saves := h.branches.saves

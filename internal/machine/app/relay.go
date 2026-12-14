@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,7 +52,7 @@ func (s *Service) Relay(ctx context.Context, c RelayCall) (*Relayed, error) {
 	if err != nil {
 		return nil, err
 	}
-	callID := relayCallID()
+	callID := kernel.NewID[domain.CallID]("hr")
 	var (
 		phase         atomic.Int32
 		headReceived  atomic.Bool
@@ -229,10 +227,4 @@ func unfinished(ctx context.Context) error {
 		return err
 	}
 	return &domain.RelayError{Sent: true, Detail: "the call ended without an outcome"}
-}
-
-func relayCallID() domain.CallID {
-	b := make([]byte, 16)
-	rand.Read(b)
-	return domain.CallID("hr" + hex.EncodeToString(b))
 }

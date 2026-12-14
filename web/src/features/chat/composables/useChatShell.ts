@@ -8,7 +8,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useNavButton } from '@/shared/composables/useNavButton'
 import { useChat, isEphemeralConversationId } from '@/features/chat/composables/useChat'
 import { writeAppStorage, removeAppStorage } from '@/shared/lib/storage/appStorage'
-import { resolveBranchAttachments } from '@/shared/api/chatApi'
+import { resolveBranchAttachments } from '@/features/chat/api/chatApi'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 
 export function useChatShell() {

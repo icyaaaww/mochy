@@ -11,6 +11,7 @@ import (
 	"github.com/openai/openai-go/v3/responses"
 
 	"github.com/mochyai/mochy/internal/model/app"
+	"github.com/mochyai/mochy/internal/model/domain"
 )
 
 // ordered is the stream's items by output index.
@@ -200,7 +201,8 @@ func (s *responsesStream) terminal(r responses.Response, status string) error {
 			if s.refused {
 				end.ResponseMeta.FinishReason = "refusal"
 			} else {
-				err = fmt.Errorf("protocol: response incomplete: %s", r.IncompleteDetails.Reason)
+				err = &app.ProtocolError{Class: domain.FailUnavailable,
+					Message: fmt.Sprintf("protocol: response incomplete: %s", r.IncompleteDetails.Reason)}
 				split = s.buildSplit("")
 			}
 		}

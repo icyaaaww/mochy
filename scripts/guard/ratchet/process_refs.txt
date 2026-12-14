@@ -139,7 +139,7 @@ internal/model/app/compat_channels_test.go 4
 internal/model/app/compat_defaults_test.go 1
 internal/model/app/image_test.go 1
 internal/model/app/options.go 1
-internal/model/app/settings.go 2
+internal/model/app/settings.go 1
 internal/model/domain/baseurl_test.go 1
 internal/model/domain/channel_compat_test.go 1
 internal/model/domain/order_test.go 3

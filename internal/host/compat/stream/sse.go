@@ -4,40 +4,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
-	"sync"
 	"time"
+
+	"github.com/mochyai/mochy/internal/httpkit"
+	"github.com/mochyai/mochy/internal/kernel/wallclock"
 )
 
-// Keepalive is the interval of the comment frames written after
-// RUN_STARTED; WriteTimeout bounds each frame (old chat.go:1159, sse.go:13).
-const (
-	Keepalive    = 2 * time.Second
-	WriteTimeout = 10 * time.Second
-)
+// sse writes the old stream's frames on the shared writer, which bounds
+// each frame by httpkit.WriteTimeout and keeps the run's frames and the
+// keepalive (httpkit.Keepalive, the old chat.go cadence) whole and in order.
+type sse struct{ *httpkit.SSE }
 
-// errWrite wraps a failed frame write: the client is gone, nothing is lost.
-var errWrite = errors.New("stream: write failed")
-
-// sse writes frames for the run and for the keepalive loop, in order.
-type sse struct {
-	mu sync.Mutex
-	w  io.Writer
-	rc *http.ResponseController
-}
-
-func newSSE(w http.ResponseWriter) *sse {
-	h := w.Header()
-	h.Set("Content-Type", "text/event-stream")
-	h.Set("Cache-Control", "no-cache")
-	h.Set("Connection", "keep-alive")
-	h.Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	return &sse{w: w, rc: http.NewResponseController(w)}
+func newSSE(ctx context.Context, w http.ResponseWriter) *sse {
+	return &sse{httpkit.StartSSE(ctx, w, wallclock.Clock{})}
 }
 
 // event writes ev as one frame, with "id: N" unless id is noID. Every
@@ -61,49 +43,11 @@ func (s *sse) event(id int64, ev any) error {
 	}
 	b.Write(data[1:])
 	b.WriteString("\n\n")
-	return s.frame(b.Bytes())
-}
-
-func (s *sse) frame(b []byte) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.rc.SetWriteDeadline(time.Now().Add(WriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return fmt.Errorf("%w: %w", errWrite, err)
-	}
-	if _, err := s.w.Write(b); err != nil {
-		return fmt.Errorf("%w: %w", errWrite, err)
-	}
-	if err := s.rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return fmt.Errorf("%w: %w", errWrite, err)
-	}
-	return nil
-}
-
-// keepalive writes a comment frame every Keepalive until the returned stop,
-// which waits for the loop to end.
-func (s *sse) keepalive(ctx context.Context) (stop func()) {
-	ctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		t := time.NewTicker(Keepalive)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				if s.frame([]byte(": keepalive\n\n")) != nil {
-					return
-				}
-			}
-		}
-	}()
-	return func() { cancel(); <-done }
+	return s.Frame(b.Bytes())
 }
 
 // WriteOnly answers with a 200 event stream holding only ev: the old
 // pre-stream failures (RUN_ACTIVE, nothing_to_continue, ...).
-func WriteOnly(w http.ResponseWriter, ev any) {
-	_ = newSSE(w).event(noID, ev)
+func WriteOnly(w http.ResponseWriter, r *http.Request, ev any) {
+	_ = newSSE(r.Context(), w).event(noID, ev) // the 200 is sent: a client gone or an event that does not encode has no one to tell
 }

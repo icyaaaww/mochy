@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -73,6 +74,7 @@ func (s *Store) servePut(w http.ResponseWriter, r *http.Request, key string) {
 	case errors.Is(err, blob.ErrMismatch), errors.Is(err, blob.ErrInvalidKey):
 		http.Error(w, err.Error(), http.StatusBadRequest)
 	default:
+		slog.ErrorContext(r.Context(), "blob/localfs: upload", "key", key, "err", err)
 		http.Error(w, "upload failed", http.StatusInternalServerError)
 	}
 }
@@ -87,6 +89,7 @@ func (s *Store) serveGet(w http.ResponseWriter, r *http.Request, key, filename s
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	case err != nil:
+		slog.ErrorContext(r.Context(), "blob/localfs: read", "key", key, "err", err)
 		http.Error(w, "read failed", http.StatusInternalServerError)
 		return
 	}

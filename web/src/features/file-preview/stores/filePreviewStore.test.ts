@@ -1,8 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { useFilePreviewStore, MAX_TEXT_BYTES, TEXT_CHUNK_BYTES } from './filePreviewStore'
+import {
+  useFilePreviewStore,
+  MAX_BINARY_PREVIEW_BYTES,
+  MAX_TEXT_BYTES,
+  TEXT_CHUNK_BYTES,
+} from './filePreviewStore'
 import type { PreviewFile } from '../types'
 import { fetchCloudDownloadUrl, fetchPreviewBlob, fetchPreviewRange } from '../api/filePreviewApi'
 import { hostUi } from '@/shared/services/hostUi'
+import { ApiClientError } from '@/shared/api/errors'
 
 const hostApi = vi.hoisted(() => ({ saveOnHost: vi.fn(), openOnHost: vi.fn(), getHostUi: vi.fn() }))
 vi.mock('@/shared/api/hostUiApi', () => hostApi)
@@ -74,6 +80,23 @@ describe('file preview store', () => {
     expect(fetchPreviewRange).toHaveBeenCalledTimes(MAX_TEXT_BYTES / TEXT_CHUNK_BYTES)
   })
 
+  it('names text in an encoding it cannot decode, keeping nothing of it', async () => {
+    vi.mocked(fetchPreviewRange).mockResolvedValue({
+      bytes: new Uint8Array([0xff]),
+      contentType: 'text/plain',
+      start: 0,
+      end: 0,
+      total: 1,
+    })
+    const store = useFilePreviewStore()
+    await store.open(textFile(1))
+
+    expect(store.errorCode).toBe('unsupported_text_encoding')
+    expect(store.errorMessage).toBe('This text encoding is not supported.')
+    expect(store.text).toBe('')
+    expect(store.loadedBytes).toBe(0)
+  })
+
   it('releases an image Blob URL when switching files or closing', async () => {
     vi.mocked(fetchPreviewBlob).mockResolvedValue(new Blob(['image'], { type: 'image/png' }))
     const store = useFilePreviewStore()
@@ -119,8 +142,31 @@ describe('file preview store', () => {
     expect(store.contentUrl).toBe('')
   })
 
+  it('refuses a container binary over the preview limit without fetching it', async () => {
+    const store = useFilePreviewStore()
+    await store.open({
+      ...textFile(MAX_BINARY_PREVIEW_BYTES + 1),
+      source: 'container',
+      containerId: 'c-1',
+      name: 'big.png',
+      contentType: 'image/png',
+      previewKind: 'image',
+    })
+
+    expect(fetchPreviewBlob).not.toHaveBeenCalled()
+    expect(store.errorCode).toBe('preview_too_large')
+    expect(store.errorMessage).toBe('This file is too large to preview.')
+  })
+
   it('does not expose a PDF URL when the protected preflight fails', async () => {
-    vi.mocked(fetchPreviewRange).mockRejectedValue(new Error('forbidden'))
+    vi.mocked(fetchPreviewRange).mockRejectedValue(
+      new ApiClientError({
+        kind: 'forbidden',
+        status: 403,
+        code: 'forbidden',
+        message: 'access denied',
+      })
+    )
     const store = useFilePreviewStore()
     await store.open({
       ...textFile(1024),
@@ -131,6 +177,7 @@ describe('file preview store', () => {
 
     expect(store.contentUrl).toBe('')
     expect(store.errorCode).toBe('forbidden')
+    expect(store.errorMessage).toBe('access denied')
   })
   it("has the server keep a downloaded file in its host's downloads folder", async () => {
     const blob = new Blob(['data'], { type: 'text/plain' })

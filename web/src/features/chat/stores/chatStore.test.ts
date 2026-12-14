@@ -1,8 +1,9 @@
+import { watch } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { sessionTimeKey } from '@/features/chat/stores/activityWindow'
-import type { BranchActivity, RunState, TreeActivity } from '@/shared/types'
+import type { BranchActivity, RunState, TreeActivity } from '@/features/chat/wire'
 
 // Requirements under test:
 // - list entries are branches: each tree's activity carries its entries, which
@@ -240,6 +241,55 @@ describe('anchored window ledger and projection', () => {
     store.applyActivities(makeTree('t_pin', 2, '2026-10-01T00:00:00Z', { pinned: false }))
     expect(store.treeActivities.t_pin?.version).toBe(2)
     expect(store.conversations.map((c) => c.id)).toEqual(['b_t_new'])
+  })
+
+  it('projects a mixed frame and a full snapshot with one list write each', () => {
+    const store = useChatStore()
+    const stamp = '2026-10-12T00:00:00Z'
+    store.applySnapshot({ ...makeTree('a', 1, stamp), ...makeTree('b', 1, stamp) })
+    const writes = vi.fn()
+    const stop = watch(() => store.conversations, writes, { flush: 'sync' })
+    store.applyActivities({
+      a: { deleted: true, version: 2, branches: [] },
+      ...makeTree('c', 1, stamp),
+      ...makeTree('d', 1, stamp),
+    })
+    expect(store.conversations.map((c) => c.id)).toEqual(['b_b', 'b_c', 'b_d'])
+    expect(writes).toHaveBeenCalledOnce()
+    writes.mockClear()
+    store.applySnapshot(makeTree('e', 1, stamp))
+    expect(store.conversations.map((c) => c.id)).toEqual(['b_e'])
+    expect(store.activities.b_c).toBeUndefined()
+    expect(writes).toHaveBeenCalledOnce()
+    stop()
+  })
+
+  it('tells an entry that left the window from one whose data went', () => {
+    const store = useChatStore()
+    store.applyActivityPage(
+      {
+        ...makeTree('t_pin', 1, '2026-10-01T00:00:00Z', { pinned: true }),
+        ...makeTree('t_new', 1, '2026-10-12T00:00:00Z'),
+      },
+      { nextCursor: 'cursor-1', isHead: true }
+    )
+    const entry = (id: string) => store.conversations.find((c) => c.id === id)!
+    const pinned = entry('b_t_pin')
+    const fresh = entry('b_t_new')
+    // Unpinned past the window's tail: gone from the list, still in its tree.
+    store.applyActivities(makeTree('t_pin', 2, '2026-10-01T00:00:00Z', { pinned: false }))
+    expect(store.conversations.some((c) => c.id === pinned.id)).toBe(false)
+    expect(store.leftData(pinned)).toBe(false)
+    // No longer a leaf: another branch grew from its tail.
+    store.applyActivities({
+      t_new: { version: 2, branches: [branch('grown', { tree_id: 't_new' })] },
+    })
+    expect(store.leftData(fresh)).toBe(true)
+    // Deleted here.
+    store.removeConversation('grown')
+    expect(
+      store.leftData({ id: 'grown', treeId: 't_new', title: '', updatedAt: 0, unreadCount: 0 })
+    ).toBe(true)
   })
 
   it('keeps unchanged trees intact and forgets absent trees only inside the returned range', () => {

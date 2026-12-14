@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/logicalclock"
 	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/testkit"
 )
 
 var errBoom = errors.New("boom")
@@ -134,6 +136,7 @@ func TestRoutes(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	httpapi.Register(mux, svc)
+	logs := testkit.CaptureLogs(t)
 	cases := []struct {
 		name, owner, method, path string
 		code                      int
@@ -164,9 +167,19 @@ func TestRoutes(t *testing.T) {
 			}
 			continue
 		}
+		before := len(logs.String())
 		code, body := call(t, mux, kernel.OwnerID(c.owner), c.method, c.path)
 		if code != c.code || (c.body != "" && body != c.body+"\n") {
 			t.Errorf("%s: %d %s, want %d %s", c.name, code, body, c.code, c.body)
+		}
+		// Only a 500 logs, once, with its path and the cause its body hides.
+		logged := logs.String()[before:]
+		if c.code == 500 && (strings.Count(logged, "\n") != 1 || !strings.Contains(logged, "execution/httpapi") ||
+			!strings.Contains(logged, c.path) || !strings.Contains(logged, errBoom.Error())) {
+			t.Errorf("%s: log %q, want one line with the path and the cause", c.name, logged)
+		}
+		if c.code != 500 && logged != "" {
+			t.Errorf("%s: a %d was logged: %s", c.name, c.code, logged)
 		}
 	}
 	if len(f.events) == 0 || f.events[0].Reason != domain.UserStop {

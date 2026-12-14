@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	filesapp "github.com/mochyai/mochy/internal/files/app"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -175,8 +177,24 @@ func cloudPush(d CloudDeps) outcomeTool {
 }
 
 // cloudPrefix is a cloud path as a prefix of the user's space: "" is the
-// root. A path that is not a cloud path is the files refusal.
+// root. It is written relative to the space, or as a space reference
+// (space:/<path>) read by its grammar; a name whose colon makes no
+// registered scheme and is not followed by '/', such as report:2026.pdf,
+// is relative. Any other reference, a mistyped or retired scheme written
+// as one (spaec:/out, files://docs) included, and a path that is not a
+// cloud path, is refused.
 func cloudPrefix(p string) (filesdomain.Path, error) {
+	ref, err := resourceuri.Parse(p)
+	_, afterColon, _ := strings.Cut(p, ":")
+	switch {
+	case errors.Is(err, resourceuri.ErrUnknownScheme) && !strings.HasPrefix(afterColon, "/"): // a relative name
+	case err != nil:
+		return filesdomain.Path{}, err
+	case ref.Kind == resourceuri.KindSpace:
+		return filesdomain.ParseDir(ref.Path)
+	case ref.Kind != resourceuri.KindPath:
+		return filesdomain.Path{}, fmt.Errorf("%w: %s is not a cloud path", filesdomain.ErrInvalidPath, p)
+	}
 	return filesdomain.ParseDir(strings.Trim(p, "/"))
 }
 
@@ -231,11 +249,20 @@ func objectTraits(concurrent tool.Tri) tool.Traits {
 
 // objectPath is the old resolveUserS3Key: a safe key, the owner's prefix
 // taken off when it has one, as a path of the owner's space.
-func objectPath(owner kernel.OwnerID, key string) (filesdomain.Path, error) {
+func objectPath(sc toolrt.Scope, args string, op toolrt.PathOp) (filesdomain.Path, error) {
+	var a s3KeyArgs
+	if err := decode(args, &a); err != nil {
+		return filesdomain.Path{}, err
+	}
+	key := a.S3Key
 	if !filesdomain.SafeKey(key) {
 		return filesdomain.Path{}, fmt.Errorf("unsafe S3 key: %s", key)
 	}
-	return filesdomain.ParsePath(strings.TrimPrefix(key, filesdomain.OwnerPrefix(owner)))
+	p, err := filesdomain.ParsePath(strings.TrimPrefix(key, filesdomain.OwnerPrefix(sc.Owner)))
+	if err != nil {
+		return filesdomain.Path{}, err
+	}
+	return p, sc.PathPolicy.Check(toolrt.PathSpaceCloud, op, p.String())
 }
 
 type s3KeyArgs struct {
@@ -249,11 +276,7 @@ func getDownloadURL(d CloudDeps) fn {
 		}, "s3_key"),
 		traits: objectTraits(tool.Yes),
 		run: func(ctx context.Context, sc toolrt.Scope, args string) (string, error) {
-			var a s3KeyArgs
-			if err := decode(args, &a); err != nil {
-				return "", err
-			}
-			p, err := objectPath(sc.Owner, a.S3Key)
+			p, err := objectPath(sc, args, toolrt.PathRead)
 			if err != nil {
 				return "", err
 			}
@@ -277,11 +300,7 @@ func getObjectInfo(d CloudDeps) fn {
 		}, "s3_key"),
 		traits: objectTraits(tool.Yes),
 		run: func(ctx context.Context, sc toolrt.Scope, args string) (string, error) {
-			var a s3KeyArgs
-			if err := decode(args, &a); err != nil {
-				return "", err
-			}
-			p, err := objectPath(sc.Owner, a.S3Key)
+			p, err := objectPath(sc, args, toolrt.PathRead)
 			if err != nil {
 				return "", err
 			}
@@ -310,15 +329,8 @@ func deleteObject(d CloudDeps) fn {
 		}, "s3_key"),
 		traits: objectTraits(tool.No),
 		run: func(ctx context.Context, sc toolrt.Scope, args string) (string, error) {
-			var a s3KeyArgs
-			if err := decode(args, &a); err != nil {
-				return "", err
-			}
-			p, err := objectPath(sc.Owner, a.S3Key)
+			p, err := objectPath(sc, args, toolrt.PathWrite)
 			if err != nil {
-				return "", err
-			}
-			if err := sc.PathPolicy.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, p.String()); err != nil {
 				return "", err
 			}
 			check := sc.PathPolicy.CheckCommitFunc(toolrt.WriteCommit{Space: toolrt.PathSpaceCloud, Target: p.String()})

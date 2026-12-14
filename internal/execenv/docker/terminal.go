@@ -2,8 +2,6 @@ package docker
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +12,7 @@ import (
 	"github.com/docker/docker/api/types/container"
 
 	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/kernel"
 )
 
 // terminalCleanupTimeout bounds stopping a terminal's shell.
@@ -77,9 +76,7 @@ func (p *Provider) attachTerminal(ctx context.Context, cid string, t execenv.Ter
 		}
 		argv = []string{shell, "-l"}
 	}
-	b := make([]byte, 16)
-	rand.Read(b)
-	marker := recBase + "/term-" + hex.EncodeToString(b) + ".pid"
+	marker := recBase + "/term-" + kernel.RandomHex(16) + ".pid"
 	size := [2]uint{uint(t.Rows), uint(t.Cols)}
 	ex, err := p.cli.ContainerExecCreate(ctx, cid, container.ExecOptions{
 		Cmd:          append([]string{"/bin/sh", "-c", `PATH=` + systemPath + ` mkdir -p "${1%/*}" 2>/dev/null; ` + terminalMarker, "mochy-terminal", marker}, argv...),

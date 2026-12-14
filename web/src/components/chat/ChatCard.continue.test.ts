@@ -10,7 +10,7 @@ import { useChatStore } from '@/features/chat/stores/chatStore'
 import { mapSessionMessages } from '@/features/chat/mappers/sessionMappers'
 import { nativeRow } from '@/features/chat/__tests__/nativeRowFixture'
 import type { Message, ToolCallState } from '@/features/chat/types'
-import type { ActivityRun, ConversationActivity } from '@/shared/types'
+import type { ActivityRun, ConversationActivity } from '@/features/chat/wire'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { chatApiClient } from '@/shared/api/base'
 

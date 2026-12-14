@@ -44,13 +44,7 @@ func (c *call) warmLocked(cand domain.Candidate, now time.Time) bool {
 	return !now.Before(c.warmAt) && now.Sub(c.warmAt) < cand.Policy.StickyTTL
 }
 
-// stateLocked is the chain as the branch records it; recording it claims
-// the row for this run. Caller holds mu.
-func (c *call) stateLocked() domain.RouteState {
-	c.claimed = true
-	return c.routeState()
-}
-
+// routeState snapshots the current chain without marking it as saved. Caller holds mu.
 func (c *call) routeState() domain.RouteState {
 	var inner *domain.InnerRoute
 	if c.inner != nil {
@@ -71,7 +65,7 @@ func (c *call) routeState() domain.RouteState {
 // the consecutive salvage failure counts on both outer and aggregate inner
 // cursors so the next round honors the retry budget. Caller holds mu.
 func (c *call) salvageRouteStateLocked() domain.RouteState {
-	s := c.stateLocked()
+	s := c.routeState()
 	s.Calls = c.Calls
 	if c.inner != nil && s.Inner != nil {
 		s.Inner.Calls = c.inner.Calls
@@ -87,7 +81,7 @@ func (c *call) stopRouteStateLocked(d domain.Decision, cand domain.Candidate, st
 	c.savedServedAt = time.Time{}
 	c.warmAt = time.Time{}
 	c.savedWarmAt = time.Time{}
-	s := c.stateLocked()
+	s := c.routeState()
 	if d.Stop == domain.StopChannelFailed {
 		s.Failed = slices.DeleteFunc(s.Failed, func(k string) bool { return k == cand.HealthKey() })
 	}
@@ -100,7 +94,12 @@ func (c *call) stopRouteStateLocked(d domain.Decision, cand domain.Candidate, st
 // logged: the chain goes on, and a takeover starts from the row as it was.
 // So is one the fence refused: the row is a newer attempt's. It reports
 // whether the write succeeded.
-func (c *call) saveRoute(ctx context.Context, s domain.RouteState) bool {
+func (c *call) saveRoute(ctx context.Context, s domain.RouteState) (saved bool) {
+	defer func() {
+		c.mu.Lock()
+		c.claimed = saved
+		c.mu.Unlock()
+	}()
 	if c.spec.Branch == "" || c.spec.Run == "" {
 		return false
 	}

@@ -262,6 +262,32 @@ func TestPlanIdentity(t *testing.T) {
 	}
 }
 
+// A local memory directory holds one user's memory, so only the local
+// identity may have one; without it any identity plans.
+func TestPlanMemoryDir(t *testing.T) {
+	for _, tt := range []struct {
+		name, dir string
+		bin       Binary
+		form      Form
+		id        IdentityKind
+		wantErr   error
+	}{
+		{"desktop", "/m", BinaryDesktop, FormDesktop, "", nil},
+		{"single local", "/m", BinaryServer, FormSingle, IdentityLocal, nil},
+		{"single oidc", "/m", BinaryServer, FormSingle, IdentityOIDC, ErrAxisProviderNotAllowed},
+		{"single oidc without", "", BinaryServer, FormSingle, IdentityOIDC, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := RawConfig{Form: tt.form, DSN: "sqlite:/s/db", BlobDir: "/b", Listen: "127.0.0.1:0",
+				Identity: tt.id, MemoryDir: tt.dir, Timings: DefaultTimings()}
+			p, err := Plan(tt.bin, cfg)
+			if !errors.Is(err, tt.wantErr) || err == nil && p.Cfg.MemoryDir != tt.dir {
+				t.Fatalf("Plan = %q, %v; want dir %q, %v", p.Cfg.MemoryDir, err, tt.dir, tt.wantErr)
+			}
+		})
+	}
+}
+
 // TestPlanSandbox: single may run its environments in Docker; desktop has
 // no sandbox, and an unknown provider is refused.
 func TestPlanSandbox(t *testing.T) {

@@ -49,10 +49,10 @@ import {
   streamSessionEvents,
   switchChannel,
   withdrawQueuedMessage,
-} from '@/shared/api/chatApi'
+} from '@/features/chat/api/chatApi'
 import { requestWithPolicy } from '@/shared/api/request'
 import { chatApiClient } from '@/shared/api/base'
-import type { TurnInputMessage } from '@/shared/types'
+import type { TurnInputMessage } from '@/features/chat/wire'
 
 describe('streamSessionEvents', () => {
   it('sends opaque cursor via Last-Event-ID header', async () => {

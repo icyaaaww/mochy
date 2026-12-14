@@ -1,9 +1,7 @@
 package app
 
 import (
-	"crypto/rand"
-	"encoding/hex"
-
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/work/domain"
 )
 
@@ -37,7 +35,5 @@ func (r ItemRef) Validate() error {
 // NewItemID returns a random item id: 32 hex digits, never derived from
 // business identity.
 func NewItemID() domain.ItemID {
-	var b [16]byte
-	rand.Read(b[:])
-	return domain.ItemID(hex.EncodeToString(b[:]))
+	return kernel.NewID[domain.ItemID]("")
 }

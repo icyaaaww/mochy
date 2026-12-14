@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -141,16 +142,24 @@ func TestRequestsPaging(t *testing.T) {
 		if code != http.StatusOK {
 			t.Fatalf("status %d %v", code, body)
 		}
+		var last map[string]any
 		for _, r := range body["requests"].([]any) {
-			ids = append(ids, r.(map[string]any)["request_id"].(string))
+			last = r.(map[string]any)
+			ids = append(ids, last["request_id"].(string))
 		}
 		next, _ := body["next_cursor"].(string)
 		if next == "" {
 			break
 		}
+		// The token an earlier server minted for the same place: servers of
+		// adjacent versions read each other's tokens.
+		earlier := base64.RawURLEncoding.EncodeToString([]byte(`{"t":"` + last["started_at"].(string) + `","id":"` + last["request_id"].(string) + `"}`))
+		if next != earlier {
+			t.Fatalf("next_cursor = %q, an earlier server minted %q", next, earlier)
+		}
 		target = "/usage/requests?" + dayRange + "&limit=2&cursor=" + next
 	}
-	if want := []string{"q1-o-a", "q2-o-a", "q3-o-a"}; len(ids) != 3 || ids[0] != want[0] || ids[2] != want[2] {
+	if want := []string{"q1-o-a", "q2-o-a", "q3-o-a"}; len(ids) != 3 || ids[0] != want[0] || ids[1] != want[1] || ids[2] != want[2] {
 		t.Fatalf("paged ids = %v, want %v", ids, want)
 	}
 	if f := v.lastFilter; f.Purpose != "" || f.TreeID != "" {
@@ -181,6 +190,8 @@ func TestErrors(t *testing.T) {
 		{"bad run id", fixture(), "o-a", "/usage/runs/r:1", http.StatusBadRequest, "bad_request"},
 		{"bad tree filter", fixture(), "o-a", "/usage/requests?" + dayRange + "&tree=a/b", http.StatusBadRequest, "bad_request"},
 		{"bad cursor", fixture(), "o-a", "/usage/requests?" + dayRange + "&cursor=!!", http.StatusBadRequest, "bad_request"},
+		{"cursor with trailing data", fixture(), "o-a", "/usage/requests?" + dayRange + "&cursor=" +
+			base64.RawURLEncoding.EncodeToString([]byte(`{"t":"2026-10-30T09:00:00Z","id":"q1-o-a"}{}`)), http.StatusBadRequest, "bad_request"},
 		{"limit over max", fixture(), "o-a", "/usage/requests?" + dayRange + "&limit=201", http.StatusBadRequest, "invalid_query"},
 		{"limit not a number", fixture(), "o-a", "/usage/requests?" + dayRange + "&limit=x", http.StatusBadRequest, "bad_request"},
 		{"storage failure", failing, "o-a", "/usage/trees/t1", http.StatusInternalServerError, "internal"},

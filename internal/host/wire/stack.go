@@ -143,7 +143,7 @@ func (s *stack) RunBatcher(ctx context.Context) { s.ExecStore.Batcher().Run(ctx)
 // buildStack constructs the stores and use cases in dependency order.
 // Work's Terminal map is filled last: its consumers are
 // built on the work store, and work reads the maps only once it runs.
-func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.DeploymentPlan, cat app.ProviderCatalog, opt Options) (*stack, error) {
+func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.DeploymentPlan, cat app.ProviderCatalog, opt Options, install string) (*stack, error) {
 	s := &stack{DB: db, Clock: wallclock.Clock{},
 		Registry: msgwire.NewRegistry(), Kinds: workapp.NewRegistry(), Batches: loopapp.NewBatches(),
 		drain: make(chan struct{})}
@@ -178,7 +178,6 @@ func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.Dep
 	s.Env = environmentdata.New(db)
 	s.Agents = agentsql.New(db, s.Clock)
 	s.Activity = activitydata.New(db)
-	s.Env.Access = s.branchAccess()
 	s.Feed = actapp.NewFollowFeed(s.Activity, s.Activity, s.Clock, actapp.DefaultCoalesce)
 	fs, err := buildFiles(db, plan, cat, s.Queue, s.Clock, keys.FilesPut)
 	if err != nil {
@@ -216,8 +215,8 @@ func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.Dep
 		Runs: s.Runs, BindRuns: s.Runs.Bind, Exec: s.Exec, Inbox: s.InboxSvc, Work: s.Queue, Models: s.Model.Router,
 		Claim: s.localClaim(), Env: environmentdata.Bind, Agent: s.Agents.Bind, Activity: s.Activity.Bind}
 	s.deleteBranch = BranchDelete{Tx: runapp.NewDeleteBranch(tx.DeleteDeps())}
-	s.memoryDir = opt.MemoryDir
-	if err = s.buildMemory(plan, opt.Memory, opt.MemoryDir, terminal); err != nil {
+	s.memoryDir = plan.Cfg.MemoryDir
+	if err = s.buildMemory(opt.Memory, plan.Cfg.MemoryDir, install, terminal); err != nil {
 		return nil, err
 	}
 	if s.Memory != nil {

@@ -3,6 +3,7 @@
 package app_test
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -21,6 +22,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/resourceuri"
+	"github.com/mochyai/mochy/internal/testkit"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/app"
@@ -287,22 +289,27 @@ func TestCloudPullAttachmentStreamErrorsAndPanicRecovery(t *testing.T) {
 	// Both Trees and non-Trees fail cleanly on truncated/over-long streams and MaxFileSize.
 	for mode, trees := range paths {
 		w := memWorld{fs: &memFS{trees: trees, files: map[string][]byte{}}}
-		if o := runWith(w, "attachment:/n1/0"); !o.IsError {
-			t.Fatalf("%s truncated stream succeeded: %+v", mode, o)
+		for uri, cause := range map[string]error{"attachment:/n1/0": io.ErrUnexpectedEOF, "attachment:/n1/1": tar.ErrWriteTooLong} {
+			o := runWith(w, uri)
+			if !o.IsError {
+				t.Fatalf("%s %s size mismatch succeeded: %+v", mode, uri, o)
+			}
+			if trees && !errors.Is(o.Err, cause) {
+				t.Fatalf("%s %s error = %v, want %v", mode, uri, o.Err, cause)
+			}
+			if !trees && !strings.Contains(text(o), "attachment size mismatch") {
+				t.Fatalf("%s %s error = %s, want size mismatch", mode, uri, text(o))
+			}
 		}
-		if o := runWith(w, "attachment:/n1/1"); !o.IsError {
-			t.Fatalf("%s over-long stream succeeded: %+v", mode, o)
-		}
-		if o := runWith(w, "attachment:/n1/3"); !o.IsError {
-			t.Fatalf("%s >MaxFileSize succeeded: %+v", mode, o)
+		if o := runWith(w, "attachment:/n1/3"); !o.IsError || !strings.Contains(text(o), "file too large") {
+			t.Fatalf("%s >MaxFileSize result = %+v, want file too large", mode, o)
 		}
 	}
 
 	// Panic inside Trees.Extract goroutine is recovered into a tool error (Red Line 9).
 	panicW := panicMemWorld{fs: panicTreesFS{treesFS: treesFS{&memFS{trees: true, files: map[string][]byte{}}}}}
-	if o := runWith(panicW, "attachment:/n1/2"); !o.IsError || !strings.Contains(text(o), "panic") {
-		t.Fatalf("Extract panic = %+v, want recovered tool error", o)
-	}
+	logs := testkit.CaptureLogs(t)
+	wantPanicResult(t, runWith(panicW, "attachment:/n1/2"), logs)
 }
 
 type panicMemWorld struct {

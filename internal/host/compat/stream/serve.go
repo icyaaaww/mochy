@@ -9,6 +9,7 @@ import (
 
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
+	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/runevent"
 )
@@ -86,19 +87,18 @@ type Follow func(ctx context.Context, cur kernel.Cursor) iter.Seq2[execapp.Follo
 // ended for the client, which resyncs.
 func Serve(w http.ResponseWriter, r *http.Request, s Started, p Plan, follow Follow) {
 	p = settle(r.Context(), p, follow)
-	out := newSSE(w)
+	out := newSSE(r.Context(), w)
 	if out.event(noID, s.event(p)) != nil {
 		return
 	}
 	if p.Lost {
 		panic(http.ErrAbortHandler)
 	}
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	stop := out.keepalive(ctx)
+	ctx := out.Context()
+	stop := out.Keepalive(httpkit.Keepalive)
 	err := run(ctx, out, s, p, follow)
 	stop()
-	if lost(r.Context(), err) {
+	if lost(ctx, err) {
 		panic(http.ErrAbortHandler)
 	}
 }
@@ -110,5 +110,5 @@ func lost(ctx context.Context, err error) bool {
 	if errors.Is(context.Cause(ctx), http.ErrServerClosed) {
 		return true
 	}
-	return err != nil && ctx.Err() == nil && !errors.Is(err, errWrite)
+	return err != nil && ctx.Err() == nil && !errors.Is(err, httpkit.ErrWrite)
 }

@@ -55,9 +55,9 @@ func (s *Service) Refresh(ctx context.Context, in workapp.AttemptInput) workdoma
 }
 
 // Cleanup deletes the ephemeral hidden maintenance branch after a librarian
-// run completes, settles any legacy global directory layout, and enqueues
-// KindRefresh for succeeded runs (preserving rolling-upgrade handoff for N-1
-// in-flight cleanup items).
+// run completes, settles any legacy global directory layout, and hands off
+// successful legacy tasks. New tasks already scheduled the durable refresh
+// in the same transaction as cleanup, even if another worker finished it.
 func (s *Service) Cleanup(ctx context.Context, in workapp.AttemptInput) workdomain.Outcome {
 	t, err := ParseTask(in.Payload)
 	if err != nil {
@@ -78,7 +78,7 @@ func (s *Service) Cleanup(ctx context.Context, in workapp.AttemptInput) workdoma
 	} else if err != nil {
 		return s.failed(ctx, err)
 	}
-	if t.Succeeded && s.d.Work != nil {
+	if t.Succeeded && !t.RefreshScheduled && s.d.Work != nil {
 		now := s.d.Clock.Now()
 		if err := s.inEpoch(ctx, t.Owner, t.ScopeID, t.Epoch, func(ctx context.Context, tx store.Tx, _ Repos) error {
 			return s.scheduleRefreshTx(ctx, tx, t.Owner, t.ScopeID, t.Epoch, now)

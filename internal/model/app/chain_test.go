@@ -184,7 +184,7 @@ func TestManualSwitchContinuesOnAnotherChannel(t *testing.T) {
 	if _, err := e.run(t, nil, true); err == nil || e.sender.count("a") != 11 || e.sender.count("b") != 0 {
 		t.Fatalf("run on the failing channel: %v, calls %d/%d", err, e.sender.count("a"), e.sender.count("b"))
 	}
-	if err := e.router.Continue(context.Background(), owner, "b1", "k2", true, ""); err != nil {
+	if err := e.router.ContinueIn(context.Background(), nil, owner, "b1", "k2", true, ""); err != nil {
 		t.Fatal(err)
 	}
 	e.spec.Run, e.spec.Admit = "run-2", "k2"
@@ -208,14 +208,14 @@ func TestManualContinueStaysOrGoesWhereAsked(t *testing.T) {
 	e.sender.script["a"] = failing(30, 503, overloaded)
 	e.sender.script["b"] = failing(30, 503, overloaded)
 	_, _ = e.run(t, nil, true)
-	if err := e.router.Continue(context.Background(), owner, "b1", "k2", false, ""); err != nil {
+	if err := e.router.ContinueIn(context.Background(), nil, owner, "b1", "k2", false, ""); err != nil {
 		t.Fatal(err)
 	}
 	e.spec.Run, e.spec.Admit = "run-2", "k2"
 	if _, err := e.run(t, nil, true); err == nil || e.sender.count("a") != 22 || e.sender.count("b")+e.sender.count("c") != 0 {
 		t.Fatalf("plain continue: %v, calls %d/%d/%d", err, e.sender.count("a"), e.sender.count("b"), e.sender.count("c"))
 	}
-	if err := e.router.Continue(context.Background(), owner, "b1", "k3", true, "c"); err != nil {
+	if err := e.router.ContinueIn(context.Background(), nil, owner, "b1", "k3", true, "c"); err != nil {
 		t.Fatal(err)
 	}
 	e.spec.Run, e.spec.Admit = "run-3", "k3"
@@ -242,7 +242,7 @@ func TestContinueAfterEveryChannelFailedStartsOver(t *testing.T) {
 	// Continued by hand, the recorded chain is taken up: with every
 	// channel spent it starts over from the top, A in full (3 cold + 11 chosen = 14).
 	e.manual()
-	if err := e.router.Continue(context.Background(), owner, "b1", "k2", false, ""); err != nil {
+	if err := e.router.ContinueIn(context.Background(), nil, owner, "b1", "k2", false, ""); err != nil {
 		t.Fatal(err)
 	}
 	e.spec.Run, e.spec.Admit = "run-2", "k2"
@@ -257,26 +257,26 @@ func TestContinueAfterEveryChannelFailedStartsOver(t *testing.T) {
 func TestContinueRecordsTheSwitch(t *testing.T) {
 	ctx := context.Background()
 	e := newBindEnv(t, "a", "b")
-	if err := e.router.Continue(ctx, owner, "b1", "k1", false, ""); err != nil || e.states.saves != 0 {
+	if err := e.router.ContinueIn(ctx, nil, owner, "b1", "k1", false, ""); err != nil || e.states.saves != 0 {
 		t.Fatalf("auto, no switch: %v saves %d", err, e.states.saves)
 	}
-	if err := e.router.Continue(ctx, owner, "b1", "k1", true, ""); err != nil || e.states.saves != 0 {
+	if err := e.router.ContinueIn(ctx, nil, owner, "b1", "k1", true, ""); err != nil || e.states.saves != 0 {
 		t.Fatalf("switch with nothing recorded: %v saves %d", err, e.states.saves)
 	}
 	e.states.routes["b1"] = domain.RouteState{Model: "m1", Run: "run-0", Channel: ref("a")}
-	if err := e.router.Continue(ctx, owner, "b1", "k2", true, "b"); err != nil {
+	if err := e.router.ContinueIn(ctx, nil, owner, "b1", "k2", true, "b"); err != nil {
 		t.Fatal(err)
 	}
 	s := e.states.route("b1")
 	if !s.Switch || s.Target != "b" || s.Admit != "k2" || !slices.Equal(s.Failed, []string{hk("a")}) {
 		t.Fatalf("switch recorded %+v", s)
 	}
-	if err := e.router.Continue(ctx, owner, "b1", "k2", true, "b"); err != nil || e.states.saves != 1 {
+	if err := e.router.ContinueIn(ctx, nil, owner, "b1", "k2", true, "b"); err != nil || e.states.saves != 1 {
 		t.Fatalf("the same admit again: %v saves %d", err, e.states.saves)
 	}
 	e.manual()
 	e.states.routes["b1"] = domain.RouteState{Model: "m1", Run: "run-0", Channel: ref("a")}
-	if err := e.router.Continue(ctx, owner, "b1", "k3", false, ""); err != nil {
+	if err := e.router.ContinueIn(ctx, nil, owner, "b1", "k3", false, ""); err != nil {
 		t.Fatal(err)
 	}
 	if s := e.states.route("b1"); s.Admit != "k3" || !s.Chosen || s.Switch {

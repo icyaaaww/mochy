@@ -35,6 +35,7 @@ const KEY_MAP = {
   filePreviewMetrics: 'file_preview_metrics',
   lastManualChatSelection: 'last_manual_chat_selection',
   authUser: 'auth_user',
+  accountOwner: 'account_owner',
 } as const
 
 const LEGACY_KEY_MAP: Record<keyof typeof KEY_MAP, string[]> = {
@@ -69,11 +70,35 @@ const LEGACY_KEY_MAP: Record<keyof typeof KEY_MAP, string[]> = {
   filePreviewMetrics: [],
   lastManualChatSelection: [],
   authUser: [],
+  accountOwner: [],
 }
 
 export type AppStorageKey = keyof typeof KEY_MAP
 
-const getStorage = (): Storage | null => {
+// These caches share one slot per browser. Check ownership at the actual
+// read/write/remove, including when a debounced callback or a late fetch runs.
+const accountCaches = new Set<AppStorageKey>([
+  'lastConversationId',
+  'lastConversationMessages',
+  'conversationList',
+  'providerData',
+  'modelCatalog',
+  'requestFormats',
+  'lastManualChatSelection',
+  'chatModels',
+])
+
+let canUseAccountCache: (() => boolean) | undefined
+export const setAccountCacheAccess = (allowed: () => boolean) => {
+  canUseAccountCache = allowed
+}
+
+export const clearAccountCaches = () => {
+  for (const key of accountCaches) removeAppStorage(key)
+}
+
+const getStorage = (key: AppStorageKey): Storage | null => {
+  if (accountCaches.has(key) && canUseAccountCache && !canUseAccountCache()) return null
   if (typeof window === 'undefined') {
     return null
   }
@@ -148,7 +173,7 @@ const ensureMigration = (storage: Storage): void => {
 }
 
 export const readAppStorage = (key: AppStorageKey): string | null => {
-  const storage = getStorage()
+  const storage = getStorage(key)
   if (!storage) {
     return null
   }
@@ -157,7 +182,7 @@ export const readAppStorage = (key: AppStorageKey): string | null => {
 }
 
 export const writeAppStorage = (key: AppStorageKey, value: string): void => {
-  const storage = getStorage()
+  const storage = getStorage(key)
   if (!storage) {
     return
   }
@@ -166,7 +191,7 @@ export const writeAppStorage = (key: AppStorageKey, value: string): void => {
 }
 
 export const removeAppStorage = (key: AppStorageKey): void => {
-  const storage = getStorage()
+  const storage = getStorage(key)
   if (!storage) {
     return
   }

@@ -11,6 +11,9 @@ import (
 	"github.com/mochyai/mochy/internal/model/domain"
 )
 
+// maxImageRequestBytes bounds the encoded request, including its references.
+const maxImageRequestBytes = 24 << 20
+
 // maxImageResponseBytes bounds a reply that may carry inline images
 // (24 MiB), so an oversized base64 payload cannot amplify memory.
 const maxImageResponseBytes = 24 << 20

@@ -7,7 +7,7 @@ import AgentIcon from './AgentIcon.vue'
 import type { Message } from '@/features/chat'
 import { useModelCatalogStore } from '@/features/provider/stores/modelCatalogStore'
 
-vi.mock('@/composables/useTheme', () => ({
+vi.mock('@/shared/composables/useTheme', () => ({
   useTheme: () => ({ isDark: ref(false) }),
 }))
 

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/mochyai/mochy/internal/activity/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -47,27 +46,19 @@ func (s *Store) All(ctx context.Context, o kernel.OwnerID) (snap domain.Snapshot
 	return snap, err
 }
 
-type pageKey struct {
-	tree   kernel.TreeID
-	pinned int64
-	ts     string
-}
-
-func queryPageKeys(q query.Q, sql string, args ...any) ([]pageKey, error) {
+func queryTreeIDs(q query.Q, sql string, args ...any) ([]kernel.TreeID, error) {
 	rows, err := q.Query(sql, args...)
 	if err != nil {
-		return nil, fmt.Errorf("activity: page keys: %w", err)
+		return nil, fmt.Errorf("activity: page trees: %w", err)
 	}
 	defer rows.Close()
-	var out []pageKey
+	var out []kernel.TreeID
 	for rows.Next() {
-		var k pageKey
 		var tree string
-		if err := rows.Scan(&tree, &k.pinned, &k.ts); err != nil {
+		if err := rows.Scan(&tree); err != nil {
 			return nil, err
 		}
-		k.tree = kernel.TreeID(tree)
-		out = append(out, k)
+		out = append(out, kernel.TreeID(tree))
 	}
 	return out, rows.Err()
 }
@@ -75,17 +66,21 @@ func queryPageKeys(q query.Q, sql string, args ...any) ([]pageKey, error) {
 // Page reads up to limit trees of the owner in keyset order
 // (any_branch_pinned DESC, max_last_activity_at DESC, tree DESC), optionally
 // strictly after cursor, returning each tree's full listed entries and
-// NextCursor in one read snapshot.
+// NextCursor in one read snapshot. The SQL order is domain.TreeKey's, so the
+// next cursor is the last tree's key.
 func (s *Store) Page(ctx context.Context, o kernel.OwnerID, after *domain.TreeCursor, limit int) (snap domain.Snapshot, err error) {
 	if limit <= 0 {
 		return domain.Snapshot{}, nil
 	}
-	stamp := entryTimeExpr(s.db.Engine())
+	stamp := timeKeyExpr(s.db.Engine(), "e.body")
 	pinned := entryPinnedExpr(s.db.Engine())
+	// Clients compare sort_key bytes, so tied times order tree ids by bytes
+	// too, whatever collation the PG database defaults to.
+	tree := query.Pick(s.db.Engine(), `t.tree COLLATE "C"`, "t.tree")
 	err = s.db.Read(ctx, func(_ context.Context, rh store.Snapshot) error {
 		snap = domain.Snapshot{}
 		q := query.Of(rh)
-		sql := `SELECT t.tree, t.pinned, t.ts FROM (
+		sql := `SELECT t.tree FROM (
 			SELECT e.tree AS tree,
 				MAX(CASE WHEN ` + pinned + ` THEN 1 ELSE 0 END) AS pinned,
 				MAX(` + stamp + `) AS ts
@@ -99,46 +94,33 @@ func (s *Store) Page(ctx context.Context, o kernel.OwnerID, after *domain.TreeCu
 			if after.Pinned {
 				pinArg = 1
 			}
-			sql += ` WHERE (t.pinned, t.ts, t.tree) < (?, ?, ?)`
-			args = append(args, pinArg, sessionTimeKey(after.LastActivityAt), string(after.Tree))
+			sql += ` WHERE (t.pinned, t.ts, ` + tree + `) < (?, ?, ?)`
+			args = append(args, pinArg, domain.TimeKey(after.LastActivityAt), string(after.Tree))
 		}
-		sql += ` ORDER BY t.pinned DESC, t.ts DESC, t.tree DESC LIMIT ?`
+		sql += ` ORDER BY t.pinned DESC, t.ts DESC, ` + tree + ` DESC LIMIT ?`
 		args = append(args, int64(limit+1))
 
-		keys, err := queryPageKeys(q, sql, args...)
+		ids, err := queryTreeIDs(q, sql, args...)
 		if err != nil {
 			return err
 		}
-		hasMore := len(keys) > limit
+		hasMore := len(ids) > limit
 		if hasMore {
-			keys = keys[:limit]
+			ids = ids[:limit]
 		}
-		if len(keys) == 0 {
+		if len(ids) == 0 {
 			return nil
-		}
-		ids := make([]kernel.TreeID, len(keys))
-		for i, k := range keys {
-			ids[i] = k.tree
 		}
 		rows, err := queryEntries(q, entrySelect+` WHERE e.owner = ? AND e.listed AND e.tree IN (`+marks(len(ids))+`) ORDER BY e.tree, e.branch`,
 			append([]any{string(o)}, treeArgs(ids)...)...)
 		if err != nil {
 			return err
 		}
-		var next *domain.TreeCursor
-		if hasMore {
-			last := keys[len(keys)-1]
-			ts, err := parseSessionTimeKey(last.ts)
-			if err != nil {
-				return fmt.Errorf("activity: page cursor time %q: %w", last.ts, err)
-			}
-			next = &domain.TreeCursor{
-				Pinned:         last.pinned != 0,
-				LastActivityAt: ts,
-				Tree:           last.tree,
-			}
+		snap = domain.Snapshot{Trees: viewsOrdered(rows, ids)}
+		if hasMore && len(snap.Trees) > 0 {
+			next := domain.TreeKey(snap.Trees[len(snap.Trees)-1])
+			snap.NextCursor = &next
 		}
-		snap = domain.Snapshot{Trees: viewsOrdered(rows, ids), NextCursor: next}
 		return nil
 	})
 	return snap, err
@@ -222,8 +204,13 @@ func viewsOrdered(rows []viewRow, ids []kernel.TreeID) []domain.TreeView {
 	return out
 }
 
-func entryTimeExpr(engine store.Engine) string {
-	return strings.ReplaceAll(query.Pick(engine, pgSessionTime, sqliteSessionTime), "body", "e.body")
+// timeKeyExpr is domain.TimeKey in SQL, over the last_activity_at the body
+// column stores (UTC RFC 3339, trailing fraction zeros trimmed): the seconds,
+// then the fraction padded to nine digits. Only the JSON accessor differs per
+// engine.
+func timeKeyExpr(engine store.Engine, body string) string {
+	at := query.Pick(engine, "("+body+"::jsonb ->> 'last_activity_at')", "("+body+" ->> 'last_activity_at')")
+	return "(substr(" + at + ",1,19) || substr(replace(substr(" + at + ",21),'Z','') || '000000000',1,9))"
 }
 
 func entryPinnedExpr(engine store.Engine) string {
@@ -232,13 +219,6 @@ func entryPinnedExpr(engine store.Engine) string {
 
 func entryLineTitleExpr(engine store.Engine) string {
 	return query.Pick(engine, "COALESCE(e.body::jsonb ->> 'line_title', '')", "COALESCE(e.body ->> 'line_title', '')")
-}
-
-func parseSessionTimeKey(s string) (time.Time, error) {
-	if len(s) != 28 {
-		return time.Time{}, fmt.Errorf("unexpected time key %q", s)
-	}
-	return time.Parse(time.RFC3339Nano, s[:19]+"."+s[19:]+"Z")
 }
 
 func queryStamps(q query.Q, sql string, args ...any) ([]domain.TreeStamp, error) {
@@ -279,7 +259,7 @@ func (s *Store) Search(ctx context.Context, o kernel.OwnerID, q string, limit in
 		return nil, nil
 	}
 	like := query.Pick(s.db.Engine(), "ILIKE", "LIKE")
-	stamp := entryTimeExpr(s.db.Engine())
+	stamp := timeKeyExpr(s.db.Engine(), "e.body")
 	pinned := entryPinnedExpr(s.db.Engine())
 	lineTitle := entryLineTitleExpr(s.db.Engine())
 	pattern := "%" + likeEscaper.Replace(q) + "%"

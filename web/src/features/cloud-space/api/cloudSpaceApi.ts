@@ -6,6 +6,7 @@ import type {
   UploadPlanResponse,
 } from '../types'
 import { chatApiClient } from '@/shared/api/base'
+import { UPLOAD_IDLE_MS } from '@/shared/api/fileUploadApi'
 import { requestWithPolicy } from '@/shared/api/request'
 
 export const fetchCloudFiles = async (
@@ -43,7 +44,7 @@ export const uploadCloudFile = async (file: File, path?: string): Promise<CloudF
       })
       return response.data
     },
-    { retryCount: 0, timeoutMs: 120000 }
+    { retryCount: 0, timeoutMs: UPLOAD_IDLE_MS }
   )
 }
 

@@ -1,4 +1,4 @@
-import { readJsonCache } from '@/shared/lib/storage/jsonCache'
+import { accountStorageKey } from '@/shared/lib/storage/accountOwner'
 import type { AskUserAnswerPayload } from './api/chatApi'
 import type { AskUserDraft } from './composables/useAskUserCard'
 import type { AskUserStatus } from './types'
@@ -10,7 +10,7 @@ interface QuestionRecovery {
 
 const prefix = 'eino_flow_ui:v1:question_recovery:'
 export function questionRecovery(conversation: string, call: string) {
-  const user = readJsonCache<{ sub: string }>('authUser')?.sub ?? 'anonymous'
+  const user = accountStorageKey()
   const key = prefix + JSON.stringify([user, conversation, call])
   return {
     read(): QuestionRecovery | undefined {

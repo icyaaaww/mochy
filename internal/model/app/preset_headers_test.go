@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 	"testing"
 )
 
@@ -18,7 +19,8 @@ func presetEnv(t *testing.T, base, site string) *bindEnv {
 
 // Port of TestChatSendsTheChannelsHeaders (main #161): a known channel's
 // headers, with the site address, go on its chat requests; a header whose
-// value is empty, and a channel that has none, add nothing.
+// value is empty, and a channel that has none, add nothing. Every channel's
+// requests name Mochy as their only User-Agent, over the row's own.
 func TestChatSendsPresetHeaders(t *testing.T) {
 	for _, tt := range []struct {
 		name, base, site string
@@ -56,6 +58,9 @@ func TestChatSendsPresetHeaders(t *testing.T) {
 				if _, has := h[k]; has {
 					t.Errorf("%s sent: %v", k, h)
 				}
+			}
+			if ua := h.Values("User-Agent"); !slices.Equal(ua, []string{"Mochy"}) {
+				t.Errorf("User-Agent = %q, want only Mochy", ua)
 			}
 			if h.Get("X-Loc") != "server" {
 				t.Errorf("the format's own headers are kept: %v", h)

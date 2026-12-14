@@ -13,6 +13,7 @@ import (
 	"github.com/mochyai/mochy/internal/host/compat/kit"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/kernel/wallclock"
 )
 
 const (
@@ -39,7 +40,7 @@ func newFake() *fake {
 }
 
 func (f *fake) deps() *deps {
-	return &deps{list: listFake{f}, read: readFake{f}, unread: unreadFake{f}, ack: ackFake{f}, branch: f,
+	return &deps{clk: wallclock.Clock{}, list: listFake{f}, read: readFake{f}, unread: unreadFake{f}, ack: ackFake{f}, branch: f,
 		log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 }
 

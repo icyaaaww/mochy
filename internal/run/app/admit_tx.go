@@ -192,6 +192,11 @@ func (s Stores) startRun(ctx context.Context, l *actapp.Listing, conv convapp.Re
 	case err != nil:
 		return err
 	}
+	if r.Kind == domain.KindContinue && s.Models != nil {
+		if err := s.Models.ContinueIn(ctx, tx, p.Owner, p.Branch, string(p.Key), p.SwitchChannel, p.Channel); err != nil {
+			return err
+		}
+	}
 	if err := s.writeInput(ctx, l, p); err != nil {
 		return err
 	}

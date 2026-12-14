@@ -33,7 +33,7 @@ import (
 func TestStackToolsAndReminderGate(t *testing.T) {
 	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		ctx := t.Context()
-		s, err := buildStack(ctx, db, testKeys(t), testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, ""), catalogWith(nil), Options{})
+		s, err := buildStack(ctx, db, testKeys(t), testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, ""), catalogWith(nil), Options{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -88,7 +88,7 @@ func TestWebBackendWired(t *testing.T) {
 			if want := fmt.Sprintf(`"web_search":%v`, b != nil); !strings.Contains(w.Body.String(), want) {
 				t.Errorf("capabilities %s, want %s", w.Body.String(), want)
 			}
-			s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), opt)
+			s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), opt, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -188,7 +188,7 @@ func TestWebFetchUsesEnvProxyAndBlocksPrivateTargets(t *testing.T) {
 
 		t.Setenv("HTTPS_PROXY", "http://"+px.addr)
 		t.Setenv("HTTP_PROXY", "")
-		s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), Options{})
+		s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), Options{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -214,7 +214,7 @@ func TestWebFetchUsesEnvProxyAndBlocksPrivateTargets(t *testing.T) {
 		// opens 100.64.0.1 while keeping metadata blocked.
 		t.Setenv("HTTPS_PROXY", "")
 		t.Setenv("HTTP_PROXY", px.addr)
-		sPriv, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), Options{WebAllowPrivate: true})
+		sPriv, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), Options{WebAllowPrivate: true}, "")
 		if err != nil {
 			t.Fatal(err)
 		}

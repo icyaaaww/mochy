@@ -1,4 +1,4 @@
-import type { NativeMessageNode, NativeMessageView } from '@/shared/types'
+import type { NativeMessageNode, NativeMessageView } from '@/features/chat/wire'
 import { displayRecord } from './displayMetadata'
 
 // A row from a server before view (behind this build mid-release, or rolled back) or
