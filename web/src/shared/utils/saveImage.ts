@@ -1,3 +1,6 @@
+import { saveOnHost } from '@/shared/api/hostUiApi'
+import { hostUi } from '@/shared/services/hostUi'
+
 export interface PrefetchedImageBlob {
   blob: Blob
   mimeType: string
@@ -74,6 +77,7 @@ export const prefetchImageBlob = async (
 }
 
 export const prefersNativeShare = (): boolean => {
+  if (hostUi.available) return false
   if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') return false
   if (typeof window === 'undefined') return false
   const coarse = window.matchMedia?.('(pointer: coarse)')?.matches ?? false
@@ -119,6 +123,7 @@ export const saveImageFromBlob = (
 ): Promise<SaveImageOutcome> => {
   const resolvedMime = mimeType || blob.type || 'image/png'
   const resolvedName = filename || defaultImageFilename(resolvedMime)
+  if (hostUi.available) return saveOnHost(resolvedName, blob).then(() => 'downloaded' as const)
   if (prefersNativeShare()) {
     const file = new File([blob], resolvedName, { type: resolvedMime })
     if (canShareImageFile(file)) {
@@ -174,9 +179,10 @@ export const saveImage = (
   if (prefersNativeShare()) return Promise.resolve(openDirect())
   return prefetchImageBlob(src, { mimeType: options?.mimeType }).then((prefetched) => {
     if (prefetched) {
-      triggerBlobDownload(prefetched.blob, options?.filename || prefetched.filename)
-      return 'downloaded' as const
+      return saveImageFromBlob(prefetched.blob, options?.filename || prefetched.filename)
     }
+    // The desktop window cannot open a new tab or handle a download link.
+    if (hostUi.available) throw new Error('Image unavailable for download')
     return openDirect()
   })
 }

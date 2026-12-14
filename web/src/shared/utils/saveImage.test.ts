@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { saveOnHost } from '@/shared/api/hostUiApi'
+import { hostUi } from '@/shared/services/hostUi'
 import {
   blobFromDataUrl,
   defaultImageFilename,
@@ -8,12 +10,16 @@ import {
   saveImageFromBlob,
 } from './saveImage'
 
+vi.mock('@/shared/api/hostUiApi', () => ({ saveOnHost: vi.fn(), getHostUi: vi.fn() }))
+
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 const TINY_PNG_DATA_URL = `data:image/png;base64,${TINY_PNG_BASE64}`
 
 describe('saveImage helpers', () => {
   afterEach(() => {
+    hostUi.available = false
+    vi.clearAllMocks()
     vi.useRealTimers()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
@@ -53,6 +59,34 @@ describe('saveImage helpers', () => {
 
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }))
     expect(await prefetchImageBlob('https://cdn.example.test/expired.webp')).toBeNull()
+  })
+
+  it('saves both preloaded and fetched images through the host when available', async () => {
+    hostUi.available = true
+    const blob = new Blob(['image'], { type: 'image/webp' })
+    vi.mocked(saveOnHost).mockResolvedValue(undefined)
+    const fetchImage = vi.fn().mockResolvedValue({ ok: true, blob: async () => blob })
+    vi.stubGlobal('fetch', fetchImage)
+
+    await expect(
+      saveImage('/photo', { preloadedBlob: blob, filename: 'photo.webp' })
+    ).resolves.toBe('downloaded')
+    expect(fetchImage).not.toHaveBeenCalled()
+    expect(saveOnHost).toHaveBeenCalledWith('photo.webp', blob)
+    await expect(saveImage('/photo')).resolves.toBe('downloaded')
+    expect(saveOnHost).toHaveBeenLastCalledWith('mochy-image.webp', blob)
+    expect(saveOnHost).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports failed reads and writes instead of opening a link in the host window', async () => {
+    hostUi.available = true
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }))
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    await expect(saveImage('/expired')).rejects.toThrow()
+    expect(saveOnHost).not.toHaveBeenCalled()
+    vi.mocked(saveOnHost).mockRejectedValueOnce(new Error('disk full'))
+    await expect(saveImage(TINY_PNG_DATA_URL)).rejects.toThrow('disk full')
+    expect(click).not.toHaveBeenCalled()
   })
 
   it('invokes navigator.share synchronously before awaiting when preloadedBlob is provided on touch devices', async () => {
