@@ -35,7 +35,7 @@ var importRoles = map[msg.RoleType]wire.Role{
 // entries, skipping system messages and persisting inline base64 images as
 // content-addressed blobs under owner.
 func (h *handler) buildImportContent(ctx context.Context, owner kernel.OwnerID, c importConversation) (domain.ImportContent, error) {
-	out := domain.ImportContent{Title: c.Title}
+	out := domain.ImportContent{Title: c.Title, SyntheticNodeIDs: true}
 	if c.TargetSessionID != "" {
 		b, err := kernel.ParseID[kernel.BranchID](c.TargetSessionID)
 		if err != nil {

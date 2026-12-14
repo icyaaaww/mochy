@@ -29,7 +29,7 @@ const ToolActivateSkill = "activate_skill"
 const ToolUseEnvironment = "use_environment"
 
 // ToolGenerateImage is the image-generation tool's model-facing name.
-const ToolGenerateImage = "generate_image"
+const ToolGenerateImage = tool.GenerateImage
 
 // Names of the monitor tools: Monitor starts a monitor, MonitorList lists
 // the tree's monitors, MonitorOutput reads a stream monitor's output.

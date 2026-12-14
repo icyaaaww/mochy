@@ -159,7 +159,7 @@ TreeMap 的查询：
   - 一棵子树全部已删除、而且不再被活分支的前缀引用时，列为可清理。
   - 所有 user 分支都删除时，计划里附带删除整棵树。
 - `NewImportKey(source, key, content)`：先 Upcast，再对目标分支、标题、规范化编码的条目和客户端给的时间一起求哈希。不采信客户端传来的哈希。
-- `RekeyImport(entries, branch, head, newID)`：把条目放到 branch 的 head 之后，给每个节点重新签发 NodeID，同时重映射 Failure.OnNode、段端点与 `ContextEpoch.SegmentID`。不带上下文载荷的 injection 节点判为 ErrImportMalformed；原生 `context_epoch` / `context_delta` 条目与带 `context_epoch` / `context_delta` 的旧格式节点均原样保留并校验 `ToolRef`；清空 Origin.Run、Extras 和所有思考签名（D-mp23-4）。Annotations 保留。
+- `RekeyImport(entries, branch, head, newID)`：把条目放到 branch 的 head 之后，给每个节点重新签发 NodeID，同时重映射 Failure.OnNode、段端点与 `ContextEpoch.SegmentID`。有原节点 ID 的分支按导入顺序重绑助手正文、图片引用、检查副本来源和生图回执里的自身图片，只认本节点和前面节点已有存储键的图片。不带上下文载荷的 injection 节点判为 ErrImportMalformed；原生 `context_epoch` / `context_delta` 条目与带 `context_epoch` / `context_delta` 的旧格式节点均原样保留并校验 `ToolRef`；清空 Origin.Run、Extras 和所有思考签名（D-mp23-4）。Annotations 保留。
 - 导入先在写事务里查回执，命中就原样返回，没命中才校验内容（RekeyImport + ValidateImport）后写入：确保回滚后重试已成功导入仍拿到原回执。
 - `ImportTimes(given, n, base)`：客户端给了时间的条目用它，没给的用 base 加下标微秒（旧规则）。
 - `ValidateImport(entries)`：用同一套 BranchLog 不变量校验导入内容。只接受单分支、不含 Forked，并要求工具调用全部闭合。
@@ -337,7 +337,7 @@ type PathBatch struct {
   - `POST /branches/{id}/attachments/resolve` 调 ResolveAttachments：在分支路径上解析 1–64 个 `attachment:/` 引用，给出图片和新签名的 URL（`expires_in` 是 URL 实际剩余的秒数）；解析不到的引用（兄弟分支的、别人的、不存在的、文件、只存 inline 的图）直接省略，仍返回 200。消息读取（`GET /branches/{id}/messages`、`GET /trees/{id}/messages`）在助手节点的 `view.resolved_attachments` 里给出同样的结果，只在该节点自己和它的祖先里找，不另查库。
   - 删分支的 `DELETE /branches/{id}` 不在这里：它要停掉分支上的运行，由 run/httpapi 调 run 的 DeleteBranch（D-cln-1）。
 
-  错误映射：ErrTreeNotFound 和 ErrBranchDeleted 返回 404；ForkRace 重试耗尽返回 409。导入的入口只有旧协议的兼容路由 `POST /api/v1/conversation-imports`（host/compat/imports，D-mp23-7）。这里没有 fork 接口，因为用户从某条消息 fork 走的是 run.Admit。
+  错误映射：ErrTreeNotFound 和 ErrBranchDeleted 返回 404；ForkRace 重试耗尽返回 409。原生 `POST /conversation-imports` 和兼容路由 `POST /api/v1/conversation-imports` 都只接收消息，按下标生成的临时 ID 不用于重绑附件。这里没有 fork 接口，因为用户从某条消息 fork 走的是 run.Admit。
 - **被上层直接调用（没有独立包）**：有些写入要和别的上下文放在同一个事务里，由上层开事务、往下调（D-r3-1）。
   - conversation 参与准入、输入认领、round 提交和 run 结束这几个事务，它们都由 run 开（准入等在 `run/app`，输入认领和 round 提交在 `run/app/loop`）。
   - 开事务的一方经 conversation 的 Binder 拿到绑定自己事务和列表收集的 Repos，调用 OpenRoot、ForkBranch、AppendEntries。

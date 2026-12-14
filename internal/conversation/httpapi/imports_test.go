@@ -209,7 +209,8 @@ func TestImportImagesAndRoundTrip(t *testing.T) {
 					{"type":"image_url","image":{"base64data":"`+stdB64+`","mime_type":""}}
 				]},
 				{"role":"assistant","assistant_gen_multi_content":[
-					{"type":"image_url","image":{"url":"https://example.com/b.png","base64data":"`+rawURLB64+`","mime_type":"image/webp"}}
+					{"type":"image_url","image":{"url":"https://example.com/b.png","base64data":"`+rawURLB64+`","mime_type":"image/webp"}},
+					{"type":"text","text":"![example](attachment:/m0/0)"}
 				]}
 			]}]
 		}`)
@@ -233,6 +234,10 @@ func TestImportImagesAndRoundTrip(t *testing.T) {
 		uImg := msgs.Messages[0].Node.Parts[1]
 		uEmptyMime := msgs.Messages[0].Node.Parts[2]
 		aImg := msgs.Messages[1].Node.Parts[0]
+		// The positional ID assigned during conversion is not a source node.
+		if got := msgs.Messages[1].Node.Parts[1].Text; got != "![example](attachment:/m0/0)" {
+			t.Errorf("external message changed: %q", got)
+		}
 		if !strings.HasPrefix(uImg.Key, "u/o1/") || !strings.HasPrefix(uImg.URL, "/api/blob/") || uImg.Mime != "image/png" {
 			t.Fatalf("user image = %+v", uImg)
 		}

@@ -491,7 +491,7 @@ CREATE TABLE files_spaces (
 - 外部 JSON 导入（`host/compat/imports`）：仍只导入 `user`/`assistant`/`tool` 节点，无 Epoch；首次续聊时 Reconciler 自动创建基线 Epoch。
 - 原生分支导出/导入（跨部署同步 `A -> Desktop -> B`）：现在只有 `conversation/{domain,app}` 里的接收端，没有任何入口走得到它。
   - 载荷：`ImportContent` 带可选的 `ToolSnapshots []wire.ToolSnapshot`，装分支 Epoch/Delta 引用的全部 `ToolSnapshot`，导入的规范哈希把它们算在内；
-  - `conversation/domain.RekeyImport` 原样放行原生 `ContextEpochEntry` / `ContextDeltaEntry` 以及携带 `ContextEpoch` / `ContextDelta` 的旧格式 `RoleInjection` 节点（保持拒绝无结构化标记的非法外部注入）；导入先在写事务里查回执、命中即返回，没命中才校验内容，保证回滚后重试已成功导入仍拿到原回执；`conversation/app` 的导入在同一事务中先 `PutSnapshots`（`ON CONFLICT DO NOTHING`），再核对条目引用的快照都在，然后追加条目；
+  - `conversation/domain.ImportContent.RekeyImport` 原样放行原生 `ContextEpochEntry` / `ContextDeltaEntry` 以及携带 `ContextEpoch` / `ContextDelta` 的旧格式 `RoleInjection` 节点（保持拒绝无结构化标记的非法外部注入）；导入先在写事务里查回执、命中即返回，没命中才校验内容，保证回滚后重试已成功导入仍拿到原回执；`conversation/app` 的导入在同一事务中先 `PutSnapshots`（`ON CONFLICT DO NOTHING`），再核对条目引用的快照都在，然后追加条目；
   - 还没有的：把分支日志连同它引用的快照打成这份载荷的导出方，以及接收它的路由。现有的两个导入入口（`conversation/httpapi` 的 `POST /conversation-imports`、兼容层 `host/compat/imports`）都不填 `ToolSnapshots`，并且丢掉 `user`/`assistant`/`tool` 以外的消息，所以 Epoch/Delta 节点和快照目前只有测试送得进导入。
 
 ---

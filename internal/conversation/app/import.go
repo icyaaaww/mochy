@@ -132,7 +132,7 @@ func (u *Import) write(ctx context.Context, r Repos, owner kernel.OwnerID, ik do
 		}
 		return ImportResult{Tree: rc.Tree, Branch: rc.Branch, Nos: rc.Nos, Duplicate: true}, nil
 	}
-	probe, err := domain.RekeyImport(entries, "import", 1, func(int) kernel.NodeID { return kernel.NewID[kernel.NodeID]("") })
+	probe, err := c.RekeyImport(entries, "import", 1, func(int) kernel.NodeID { return kernel.NewID[kernel.NodeID]("") })
 	if err != nil {
 		return ImportResult{}, err
 	}
@@ -155,7 +155,7 @@ func (u *Import) write(ctx context.Context, r Repos, owner kernel.OwnerID, ik do
 	if err != nil {
 		return ImportResult{}, err
 	}
-	rekeyed, err := domain.RekeyImport(entries, branch, v.Head, func(int) kernel.NodeID { return kernel.NewID[kernel.NodeID]("") })
+	rekeyed, err := c.RekeyImport(entries, branch, v.Head, func(int) kernel.NodeID { return kernel.NewID[kernel.NodeID]("") })
 	if err != nil {
 		return ImportResult{}, err
 	}

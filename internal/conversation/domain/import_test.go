@@ -61,6 +61,7 @@ func TestImportKeyHash(t *testing.T) {
 }
 
 func TestImportPipeline(t *testing.T) {
+	var branch ImportContent
 	src := []wire.Entry{
 		wire.Node{ID: "s1", Role: wire.RoleUser, Origin: wire.Origin{Run: "foreign"},
 			Annotations: wire.Annotations{Sources: []wire.SourceID{"web"}}, Parts: wire.Parts{wire.Text{Text: "q"}}},
@@ -76,7 +77,7 @@ func TestImportPipeline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := RekeyImport(entries, "b", 7, newID)
+	out, err := branch.RekeyImport(entries, "b", 7, newID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +101,7 @@ func TestImportPipeline(t *testing.T) {
 	if f := out[5].(wire.Failure); f.OnNode != "new4" {
 		t.Errorf("rekeyed failure = %+v", f)
 	}
-	fresh, err := RekeyImport(entries, "root", 1, newID)
+	fresh, err := branch.RekeyImport(entries, "root", 1, newID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,6 +111,7 @@ func TestImportPipeline(t *testing.T) {
 }
 
 func TestImportRejects(t *testing.T) {
+	var branch ImportContent
 	cases := []struct {
 		name    string
 		entries []wire.Entry
@@ -123,7 +125,7 @@ func TestImportRejects(t *testing.T) {
 		{"injection", []wire.Entry{text("s1", "a"), wire.Node{ID: "s2", Role: wire.RoleInjection, Parts: wire.Parts{wire.Text{Text: "hidden"}}}}},
 	}
 	for _, c := range cases {
-		out, err := RekeyImport(c.entries, "root", 1, newID)
+		out, err := branch.RekeyImport(c.entries, "root", 1, newID)
 		if err == nil {
 			err = ValidateImport("root", out)
 		}
@@ -235,6 +237,7 @@ func TestImportKeyIncludesToolSnapshotsCanonically(t *testing.T) {
 }
 
 func TestRekeyImportAllowsContextEpochAndDelta(t *testing.T) {
+	var branch ImportContent
 	instr := "updated"
 	ep2 := &wire.ContextEpoch{
 		SegmentID:        "src:5",
@@ -275,7 +278,7 @@ func TestRekeyImportAllowsContextEpochAndDelta(t *testing.T) {
 		},
 	}
 
-	out, err := RekeyImport(src, "target", 10, newID)
+	out, err := branch.RekeyImport(src, "target", 10, newID)
 	if err != nil {
 		t.Fatalf("RekeyImport: %v", err)
 	}
@@ -295,7 +298,7 @@ func TestRekeyImportAllowsContextEpochAndDelta(t *testing.T) {
 		t.Fatalf("rekeyed d1 = %+v", rekeyedD1)
 	}
 
-	fresh, err := RekeyImport(src, "root", 1, newID)
+	fresh, err := branch.RekeyImport(src, "root", 1, newID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +324,7 @@ func TestRekeyImportAllowsContextEpochAndDelta(t *testing.T) {
 			},
 		},
 	}
-	rekeyedFork, err := RekeyImport(forkedSrc, "imported", 4, newID)
+	rekeyedFork, err := branch.RekeyImport(forkedSrc, "imported", 4, newID)
 	if err != nil {
 		t.Fatalf("RekeyImport(forked): %v", err)
 	}
@@ -357,7 +360,7 @@ func TestRekeyImportAllowsContextEpochAndDelta(t *testing.T) {
 	}
 	for _, rc := range rejects {
 		t.Run(rc.name, func(t *testing.T) {
-			got, err := RekeyImport(rc.entries, "root", 1, newID)
+			got, err := branch.RekeyImport(rc.entries, "root", 1, newID)
 			if err == nil {
 				err = ValidateImport("root", got)
 			}

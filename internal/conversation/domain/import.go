@@ -11,6 +11,8 @@ import (
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/resourceuri"
+	"github.com/mochyai/mochy/internal/tool"
 )
 
 // An owner makes at most DefaultImportsPerMinute import requests per
@@ -48,6 +50,8 @@ type ImportContent struct {
 	Raw           []wire.RawEntry
 	At            []time.Time
 	ToolSnapshots []wire.ToolSnapshot
+	// External messages have only positional IDs, never attachment targets.
+	SyntheticNodeIDs bool
 }
 
 // NewImportKey upcasts c.Raw and hashes the canonical encoding of all of c;
@@ -136,8 +140,12 @@ func (r ImportReceipt) Match(k ImportKey) error {
 // verbatim for cross-deployment sync; Origin.Run, which names a run of another
 // history, Extras and every reasoning signature, which only the provider that
 // produced them may receive back, are cleared. Annotations are kept.
-func RekeyImport(entries []wire.Entry, b kernel.BranchID, head kernel.Seq, newID func(i int) kernel.NodeID) ([]wire.Entry, error) {
+func (c ImportContent) RekeyImport(entries []wire.Entry, b kernel.BranchID, head kernel.Seq, newID func(i int) kernel.NodeID) ([]wire.Entry, error) {
 	ids := map[kernel.NodeID]kernel.NodeID{}
+	var images map[resourceuri.AttachmentRef]kernel.NodeID
+	if !c.SyntheticNodeIDs {
+		images = make(map[resourceuri.AttachmentRef]kernel.NodeID)
+	}
 	lastSegID := ""
 	out := make([]wire.Entry, len(entries))
 	for i, e := range entries {
@@ -158,7 +166,8 @@ func RekeyImport(entries []wire.Entry, b kernel.BranchID, head kernel.Seq, newID
 			}
 			id := newID(i)
 			ids[e.ID] = id
-			e.ID, e.Origin.Run, e.Extras, e.Parts = id, "", wire.Extras{}, unsigned(e.Parts)
+			e.Parts = importParts(e, id, images)
+			e.ID, e.Origin.Run, e.Extras = id, "", wire.Extras{}
 			if e.ContextEpoch != nil && e.ContextEpoch.SegmentID != "" && lastSegID != "" {
 				ep := *e.ContextEpoch
 				ep.SegmentID = lastSegID
@@ -221,15 +230,46 @@ func checkToolRefs(kind string, refs []wire.ToolRef) error {
 	return nil
 }
 
-// unsigned is ps with every reasoning signature cleared; ps is not changed.
-func unsigned(ps wire.Parts) wire.Parts {
-	if !slices.ContainsFunc(ps, func(p wire.Part) bool { r, ok := p.(wire.Reasoning); return ok && r.Signature != "" }) {
-		return ps
+// Only this node and its predecessors can supply an image. Index the
+// entire node first: assistant text can precede the image it names.
+func importParts(n wire.Node, id kernel.NodeID, images map[resourceuri.AttachmentRef]kernel.NodeID) wire.Parts {
+	if images != nil && n.ID != "" {
+		for i, idx := range wire.AttachmentIndices(n.Parts) {
+			if img, ok := n.Parts[i].(wire.Image); ok && img.Key != "" {
+				images[resourceuri.AttachmentRef{Node: n.ID, Index: idx}] = id
+			}
+		}
 	}
-	out := slices.Clone(ps)
-	for i, p := range out {
-		if r, ok := p.(wire.Reasoning); ok {
-			out[i] = wire.Reasoning{Text: r.Text}
+	if len(images) == 0 && !slices.ContainsFunc(n.Parts, func(p wire.Part) bool {
+		r, ok := p.(wire.Reasoning)
+		return ok && r.Signature != ""
+	}) {
+		return n.Parts
+	}
+	out := slices.Clone(n.Parts)
+	for i, part := range out {
+		switch p := part.(type) {
+		case wire.Reasoning:
+			out[i] = wire.Reasoning{Text: p.Text}
+		case wire.Text:
+			if n.Role == wire.RoleAssistant {
+				p.Text = resourceuri.RekeyAttachments(p.Text, images, "")
+				out[i] = p
+			}
+		case wire.ToolResult:
+			// Only the image generator writes self references in its receipt.
+			if p.Name == tool.GenerateImage && n.ID != "" {
+				p.Content = resourceuri.RekeyAttachments(p.Content, images, n.ID)
+				out[i] = p
+			}
+		case wire.Image:
+			if node := images[p.SourceRef]; node != "" {
+				p.SourceRef.Node = node
+			}
+			if node := images[p.QuotedRef]; node != "" {
+				p.QuotedRef.Node = node
+			}
+			out[i] = p
 		}
 	}
 	return out

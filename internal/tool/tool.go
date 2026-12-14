@@ -13,6 +13,9 @@ type Pos = kernel.Pos
 // tools/domain.ValidName only.
 type ToolName string
 
+// GenerateImage names the tool whose receipt refers to its own images.
+const GenerateImage = "generate_image"
+
 // DeferKind is why a tool call did not end with a result.
 type DeferKind string
 

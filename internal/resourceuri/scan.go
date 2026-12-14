@@ -1,6 +1,10 @@
 package resourceuri
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/mochyai/mochy/internal/kernel"
+)
 
 // FindAttachments is every attachment reference written in text, each once,
 // in the order it first appears. A reference starts at "attachment:" in any
@@ -14,11 +18,49 @@ func FindAttachments(text string) []AttachmentRef {
 		out  []AttachmentRef
 		seen map[AttachmentRef]bool
 	)
+	scanAttachments(text, func(_, _ int, ref AttachmentRef) {
+		if seen[ref] {
+			return
+		}
+		if seen == nil {
+			seen = map[AttachmentRef]bool{}
+		}
+		seen[ref] = true
+		out = append(out, ref)
+	})
+	return out
+}
+
+// RekeyAttachments changes just the node ID of each recognized reference
+// with a replacement, preserving the spelling of the scheme and all prose.
+// A nonempty only restricts replacements to that source node.
+func RekeyAttachments(text string, ids map[AttachmentRef]kernel.NodeID, only kernel.NodeID) string {
+	var b strings.Builder
+	last := 0
+	scanAttachments(text, func(start, end int, ref AttachmentRef) {
+		if only != "" && only != ref.Node {
+			return
+		}
+		if id := ids[ref]; id != "" {
+			b.WriteString(text[last:start])
+			b.WriteString(string(id))
+			last = end
+		}
+	})
+	if last == 0 {
+		return text
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+// visit receives the byte range of the node ID for every occurrence.
+func scanAttachments(text string, visit func(start, end int, ref AttachmentRef)) {
 	prefix := SchemeAttachment + ":"
 	for i := 0; ; {
 		j := strings.Index(text[i:], ":/")
 		if j < 0 {
-			return out
+			return
 		}
 		colon := i + j
 		i = colon + 1
@@ -31,14 +73,10 @@ func FindAttachments(text string) []AttachmentRef {
 			end++
 		}
 		p, err := Parse(text[start:end])
-		if err != nil || p.Kind != KindAttachment || seen[p.Attachment] {
-			continue
+		if err == nil && p.Kind == KindAttachment {
+			node := colon + 2
+			visit(node, node+len(p.Attachment.Node), p.Attachment)
 		}
-		if seen == nil {
-			seen = map[AttachmentRef]bool{}
-		}
-		seen[p.Attachment] = true
-		out = append(out, p.Attachment)
 	}
 }
 

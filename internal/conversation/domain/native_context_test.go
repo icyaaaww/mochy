@@ -270,6 +270,7 @@ func TestBranchHistoryContextStartAfterContextEntry(t *testing.T) {
 // nodes: empty stays empty, non-empty without a preceding segment stays as-is,
 // and non-empty after a segment remaps to the rekeyed segment ref.
 func TestRekeyImportPreservesNativeContextEntries(t *testing.T) {
+	var branch ImportContent
 	src := []wire.Entry{
 		text("s1", "q"),
 		wire.ContextEpochEntry{
@@ -314,7 +315,7 @@ func TestRekeyImportPreservesNativeContextEntries(t *testing.T) {
 		wire.Failure{Run: "r1", OnNode: "s2", Kind: "unavailable"},
 	}
 
-	out, err := RekeyImport(src, "target", 10, newID)
+	out, err := branch.RekeyImport(src, "target", 10, newID)
 	if err != nil {
 		t.Fatalf("RekeyImport: %v", err)
 	}
@@ -346,7 +347,7 @@ func TestRekeyImportPreservesNativeContextEntries(t *testing.T) {
 		t.Fatalf("failure OnNode = %q, want rekeyed s2 %q", fail.OnNode, out[2].(wire.Node).ID)
 	}
 
-	fresh, err := RekeyImport(src, "root", 1, newID)
+	fresh, err := branch.RekeyImport(src, "root", 1, newID)
 	if err != nil {
 		t.Fatalf("RekeyImport(root): %v", err)
 	}
@@ -363,13 +364,13 @@ func TestRekeyImportPreservesNativeContextEntries(t *testing.T) {
 		{"delta tool missing name", wire.ContextDeltaEntry{ContextDelta: wire.ContextDelta{AddTools: []wire.ToolRef{{Hash: "h1"}}}}},
 		{"delta tool missing hash", wire.ContextDeltaEntry{ContextDelta: wire.ContextDelta{AddTools: []wire.ToolRef{{Name: "Read"}}}}},
 	} {
-		if _, err := RekeyImport([]wire.Entry{text("s1", "q"), tc.e}, "root", 1, newID); !errors.Is(err, ErrImportMalformed) {
+		if _, err := branch.RekeyImport([]wire.Entry{text("s1", "q"), tc.e}, "root", 1, newID); !errors.Is(err, ErrImportMalformed) {
 			t.Errorf("%s: err = %v, want %v", tc.name, err, ErrImportMalformed)
 		}
 	}
 
 	openCall := []wire.Entry{text("u1", "q"), call("a1", "c1", "r1"), nativeEpoch("sys")}
-	rekeyedOpen, err := RekeyImport(openCall, "root", 1, newID)
+	rekeyedOpen, err := branch.RekeyImport(openCall, "root", 1, newID)
 	if err != nil {
 		t.Fatalf("RekeyImport(open): %v", err)
 	}

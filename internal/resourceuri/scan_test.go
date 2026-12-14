@@ -3,6 +3,8 @@ package resourceuri
 import (
 	"slices"
 	"testing"
+
+	"github.com/mochyai/mochy/internal/kernel"
 )
 
 // A reference is found wherever prose or Markdown puts it, once each, in
@@ -35,5 +37,17 @@ func TestFindAttachments(t *testing.T) {
 		if got := FindAttachments(c.text); !slices.Equal(got, c.want) {
 			t.Errorf("%s: FindAttachments(%q) = %v, want %v", c.name, c.text, got, c.want)
 		}
+	}
+}
+
+func TestRekeyAttachments(t *testing.T) {
+	ids := map[AttachmentRef]kernel.NodeID{
+		{Node: "n", Index: 1}:    "next",
+		{Node: "next", Index: 1}: "last",
+	}
+	const input = "![图](Attachment:/n/1) attachment:/n/10 attachment:/next/1 attachment:/n/1"
+	const want = "![图](Attachment:/next/1) attachment:/n/10 attachment:/last/1 attachment:/next/1"
+	if got := RekeyAttachments(input, ids, ""); got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

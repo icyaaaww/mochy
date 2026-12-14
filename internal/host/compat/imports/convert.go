@@ -35,7 +35,7 @@ var roles = map[msg.RoleType]wire.Role{"user": wire.RoleUser, "assistant": wire.
 // system prompt from the configuration, so a stored one never reached a
 // model. The extra keys and the name are not history.
 func content(ctx context.Context, s kit.ImageStore, reg *wire.Registry, owner kernel.OwnerID, c conversation) (convdomain.ImportContent, error) {
-	out := convdomain.ImportContent{Title: c.Title}
+	out := convdomain.ImportContent{Title: c.Title, SyntheticNodeIDs: true}
 	if c.TargetSessionID != "" {
 		b, err := kit.Session(c.TargetSessionID)
 		if err != nil {
