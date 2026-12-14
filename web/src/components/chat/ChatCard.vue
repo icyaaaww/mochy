@@ -961,7 +961,10 @@ const takeBottomHold = () => {
 }
 // The one place a row is measured: by its ResizeObserver, and once at mount below.
 const measureRowSize = (el: Element, _entry: unknown, instance: ChatVirtualizer) => {
-  const size = (el as HTMLElement).offsetHeight
+  // Rounding a growing row up with offsetHeight would make the list's min-height
+  // resize its already observed parent again in this frame. Read the layout height
+  // before transforms, including its fractional part.
+  const size = parseFloat(getComputedStyle(el).height) || (el as HTMLElement).offsetHeight
   const index = Number((el as HTMLElement).dataset.index)
   const msg = displayMessages.value[index]
   if (msg) measuredHeights.set(msg.id, size)
@@ -1053,10 +1056,12 @@ watchEffect(() => {
   heldOffset.clamp(first ? first.start - virtualizer.value.options.scrollMargin : 0)
 })
 // Measuring a mounted row reads layout while the patch that mounted it is still
-// running, its spacers still sized from estimates. The rows' box never shrinks below
-// the list's height then, so that read cannot find the scroller momentarily shorter
-// and clamp the reader's position. (A list that really got shorter: see above.)
-const virtualHeight = computed(() => virtualizer.value.getTotalSize() - heldOffset.held.value)
+// running, its spacers still sized from estimates. Protect the list from a temporary
+// collapse that would clamp the reader's position. Only the minimum is in whole pixels:
+// it must never exceed the measured total or chase each subpixel of a folding row.
+const virtualHeight = computed(() =>
+  Math.floor(virtualizer.value.getTotalSize() - heldOffset.held.value)
+)
 // While scrolling, the virtualizer leaves a freshly mounted row to its ResizeObserver,
 // a frame later: that frame paints the rows below shifted by the row's estimate
 // error. Measure each row's first appearance now, so its correction lands in this frame.

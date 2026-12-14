@@ -225,27 +225,24 @@ const vShut = {
     if (createdShut) Object.assign(el.style, { height: '0px', overflowY: 'clip' })
   },
 }
-const follower = useFollowHeight(
-  shell,
-  () => list.value,
-  () => (live() || settlingLoad.value) && !folded.value && !moving.value,
-  {
-    // A row opening on its own opens them with it. A shell morphing from the waiting dots
-    // heads for what it holds without them, and a row that opened whole is carried up
-    // without them: they open once that motion is done, not on top of it.
-    opens: (box) => createdShut && !box.closest('[data-flow-entering]'),
-    waits: () => {
-      const box = shell.value
-      return !!box?.closest('[data-morphing]') || followedElements().some((el) => el.contains(box!))
-    },
-    // Stretched for the distance, as a row opening is: a picture's height never outruns
-    // the room the pinned view follows growth with.
-    spring: layoutSpring,
-  }
-)
-// What shows changes in the coming patch (a picture lands, a placeholder gives way).
-watch([shownCount, skeletonCount], () => {
-  if (live() && !folded.value && !moving.value) follower.hold()
+const followsHeight = () => (live() || settlingLoad.value) && !folded.value && !moving.value
+const follower = useFollowHeight(shell, () => list.value, followsHeight, {
+  // A row opening on its own opens them with it. A shell morphing from the waiting dots
+  // heads for what it holds without them, and a row that opened whole is carried up
+  // without them: they open once that motion is done, not on top of it.
+  opens: (box) => createdShut && !box.closest('[data-flow-entering]'),
+  waits: () => {
+    const box = shell.value
+    return !!box?.closest('[data-morphing]') || followedElements().some((el) => el.contains(box!))
+  },
+  // Stretched for the distance, as a row opening is: a picture's height never outruns
+  // the room the pinned view follows growth with.
+  spring: layoutSpring,
+})
+// A history picture or a slow live picture can gain its size without adding
+// a slot. Hold the shell before the patch lets the picture size its cell.
+watch([shownCount, skeletonCount, () => naturalSizes.size], () => {
+  if (followsHeight()) follower.hold()
 })
 
 // A picture the fold makes inert loses focus: hand it to the toggle, which stays put.
@@ -577,7 +574,13 @@ function openLightbox(index: number) {
   object-fit: contain;
   transition: opacity 200ms ease-out;
 }
+/* Keep a lazy image in the clickable cell without letting its intrinsic size
+   grow the row before Vue can hold the shell. */
 .chat-image-img.is-loading {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   opacity: 0;
 }
 @media (prefers-reduced-motion: reduce) {

@@ -30,7 +30,7 @@
 
 ### 回复中到达的图片：解码后再落位，槽位在原地展开，像素不进输入框下方
 
-回复进行中到达的图片（纯画图、多模态回复、Agent 的 `generate_image` 卡片）先在后台取完并解码，拿到真实尺寸后才放进去；在此之前，出过占位格的地方占位格留在原位（运行先结束也不收），没有占位格的（多模态）不显示，后面的图也不越过它；多模态的图 1.5 秒还没解码好就照常边加载边显示。图片区的高度只有一个写入者：整行一次打开时（新的纯画图行、自成一行的工具卡）图片区从 0 展开，外层行只搬运头像那一行；之后的变化（第二张图、占位格换成另一比例的图）都在原地沿 layout 弹簧过渡。图片区所在的行自己在展开时（工具卡进入已有气泡、多模态的图片条出现）由那一行的展开唯一负责，并在纵向裁剪。工具参数传完时，如果外层气泡还在变高，就继续跟随里面的图片和详情，等高度稳定再交回自然布局。历史里的图照旧原生懒加载。截图分享的离屏副本在测量前加载图片，直接使用最终高度和不透明度，避免 JPG 里只剩占位框或淡入一半的图片。见 `exportConversationImage.ts`、`ChatCard.vue` 和 `e2e/share-image.spec.ts`。
+回复进行中到达的图片（纯画图、多模态回复、Agent 的 `generate_image` 卡片）先在后台取完并解码，拿到真实尺寸后才放进去；在此之前，出过占位格的地方占位格留在原位（运行先结束也不收），没有占位格的（多模态）不显示，后面的图也不越过它；多模态的图 1.5 秒还没解码好就照常边加载边显示。图片区的高度只有一个写入者：整行一次打开时（新的纯画图行、自成一行的工具卡）图片区从 0 展开，外层行只搬运头像那一行；之后的变化（第二张图、占位格换成另一比例的图）都在原地沿 layout 弹簧过渡。图片区所在的行自己在展开时（工具卡进入已有气泡、多模态的图片条出现）由那一行的展开唯一负责，并在纵向裁剪。工具参数传完时，如果外层气泡还在变高，就继续跟随里面的图片和详情，等高度稳定再交回自然布局。历史图仍用原生懒加载。浏览器读到图片尺寸后，透明图片仍留在 48px 占位格里，加载完成时先保住外壳高度，再让图片按原动效展开。截图分享的离屏副本在测量前加载图片，直接使用最终高度和不透明度，避免 JPG 里只剩占位框或淡入一半的图片。见 `exportConversationImage.ts`、`ChatCard.vue` 和 `e2e/share-image.spec.ts`。
 
 - 为什么：图在字节到达前排版，会先按 48px 小框出现再一帧跳到真实高度；占位格在运行结束时收起、图片还没加载，会先塌 194px 再弹回；新行带着 250px 的图一次打开时，整块会先压在输入框玻璃下停两帧。贴底时这些都表现为画面卡一下、图片短暂越过安全区。
 - 代码：`src/components/chat/image/liveImagePreload.ts`；`ChatImages.vue` 的到达判定与跟随（`useFollowHeight` 的 `opens`）；`useFlowEnterMotion.ts` 对 `data-flow-clip="y"` 的纵向裁剪和 `data-flow-entering` 标记。
@@ -95,8 +95,8 @@
 
 ### 行实测变矮导致列表变短时，在源头保住贴底，不在滚动层把读者拉回
 
-每次 flush 在测量行之前取一次底部锚点（`captureBottomAnchor`），patch 后恢复。不要把"没有输入、小于一屏的跳动"一律拉回底部。
+行高保留小数，列表用来防止临时塌陷的最小高度在合计后向下取整。这样展开时不会把外层容器额外撑高，收起时也不用为不足一像素的变化反复改最小高度。每次 flush 在测量行之前取一次底部锚点（`captureBottomAnchor`），patch 后恢复。不要把"没有输入、小于一屏的跳动"一律拉回底部。
 
 - 为什么：行实测高度小于估计时列表真的变短，测量时的强制布局会先把贴底的 scrollTop 钳上去，scroll 事件读起来像读者离开。反过来，在滚动层一律拉回会破坏页内查找和 `scrollIntoView`。
-- 代码：`ChatCard.vue` 的 `holdBottomAcrossPatch`、`takeBottomHold`；`useStickToBottom.ts` 的 `captureBottomAnchor`。
+- 代码：`ChatCard.vue` 的 `measureRowSize`、`holdBottomAcrossPatch`、`takeBottomHold`；`useStickToBottom.ts` 的 `captureBottomAnchor`。
 - 测试：`useStickToBottom.test.ts`「restores bottom before paint after measuring a collapsed tool, without pausing following」「at rest, an input-less jump within one screen but past the threshold detaches」。`holdBottomAcrossPatch` 本身无单独单测，由 `e2e/long-conversation.spec.ts`「follows a streaming reply at the bottom of a long conversation」间接守着。

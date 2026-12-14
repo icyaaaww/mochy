@@ -1,5 +1,5 @@
 import { devices } from '@playwright/test'
-import { expect, test, type Page } from './fixtures/cdp'
+import { expect, recordWindowErrors, test, type Page } from './fixtures/cdp'
 import {
   activitySnapshot,
   branchMessages,
@@ -239,6 +239,7 @@ test('follows a streaming reply at the bottom of a long conversation', async ({ 
 // A reply streamed in this session unmounts once the reader scrolls far up. Coming
 // straight back must show it as it was left, not type it out again.
 const remountStreamedReply = async (page: Page, leaveBottom: () => Promise<void>) => {
+  const windowErrors = await recordWindowErrors(page)
   const { installAgentApi } = await import('./fixtures/agent-api')
   await installAgentApi(page)
   const history: NativeMessageRow[] = Array.from({ length: 200 }, (_, i) =>
@@ -348,6 +349,7 @@ const remountStreamedReply = async (page: Page, leaveBottom: () => Promise<void>
   expect(frames.length).toBeGreaterThan(0)
   // Before: the first frame showed waiting dots, and the bubble grew back into its reply.
   expect(new Set(frames)).toEqual(new Set([frames.at(-1)]))
+  expect(await windowErrors()).toEqual([])
 }
 
 test('shows a reply streamed earlier as finished when it mounts again', async ({ page }) => {

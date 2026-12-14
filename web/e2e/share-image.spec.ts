@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises'
-import { expect, test } from './fixtures/cdp'
+import { expect, recordWindowErrors, test } from './fixtures/cdp'
 import { installAgentApi } from './fixtures/agent-api'
 
 test('repeated JPG exports include the picture at full opacity', async ({ page }) => {
+  const windowErrors = await recordWindowErrors(page)
   const { histories } = await installAgentApi(page)
   const url = await page.evaluate(() => {
     const canvas = document.createElement('canvas')
@@ -46,4 +47,5 @@ test('repeated JPG exports include the picture at full opacity', async ({ page }
     }, jpeg)
     expect(red).toBeGreaterThan(80 * 80)
   }
+  expect(await windowErrors()).toEqual([])
 })
