@@ -4,15 +4,192 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/cloudwego/eino/schema"
 
+	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/msg"
 )
+
+// The image fixtures compare the presence of a link across attempts.
+func (c *call) prepare(ctx context.Context, cand domain.Candidate, input []*schema.Message) ([]*schema.Message, bool, error) {
+	out, links, err := c.prepareMedia(ctx, cand, input)
+	return out, links != 0, err
+}
+
+func TestFileProjectionRequiresUsableRepresentation(t *testing.T) {
+	const key = "private-file.pdf"
+	file := schema.MessageInputPart{Type: schema.ChatMessagePartTypeFileURL, File: &schema.MessageInputFile{}}
+	msg.SetInputBlobKey(&file, key)
+	for _, tc := range []struct {
+		name       string
+		public     bool
+		format     domain.Format
+		wantSigns  int
+		wantInline bool
+	}{
+		{"private store", false, domain.FormatOpenAIResponses, 0, true},
+		{"native inline file", true, domain.FormatGoogle, 0, true},
+		{"file signing failed", true, domain.FormatOpenAIResponses, 1, true},
+		{"image links do not imply file support", true, domain.FormatOpenAI, 0, false},
+		{"no file representation", false, domain.FormatAnthropic, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			img := &fakeImages{signErr: errors.New(key)}
+			c := &call{r: &Router{images: img, publicURL: tc.public}, spec: CallSpec{Owner: owner}}
+			in := []*schema.Message{{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{file}}}
+			out, linked, err := c.prepareMedia(t.Context(), domain.Candidate{Format: tc.format}, in)
+			if img.signs != tc.wantSigns || linked != 0 {
+				t.Fatalf("links=%d signs=%d", linked, img.signs)
+			}
+			if !tc.wantInline {
+				if !errors.Is(err, ErrFileUndeliverable) || out != nil || img.fileReads != 0 {
+					t.Fatalf("unsupported file: reads=%d err=%v", img.fileReads, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := out[0].UserInputMultiContent[0]
+			if _, leaked := msg.InputBlobKey(p); leaked || p.File.URL != nil || p.File.Base64Data == nil || *p.File.Base64Data != base64.StdEncoding.EncodeToString([]byte("file:"+key)) {
+				t.Fatal("expected only inline file bytes")
+			}
+		})
+	}
+	img := &fakeImages{signErr: errors.New(key), readErr: errors.New(key)}
+	c := &call{r: &Router{publicURL: true, images: img}, spec: CallSpec{Owner: owner}}
+	for _, m := range []*schema.Message{
+		{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{{Type: schema.ChatMessagePartTypeFileURL, File: &schema.MessageInputFile{}}}},
+		{Role: schema.Tool, UserInputMultiContent: []schema.MessageInputPart{file}},
+		{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{file}},
+	} {
+		out, _, err := c.prepareMedia(t.Context(), domain.Candidate{Format: domain.FormatOpenAIResponses}, []*schema.Message{m})
+		if !errors.Is(err, ErrFileUndeliverable) || strings.Contains(err.Error(), key) || out != nil {
+			t.Fatalf("unrepresentable file on %s: %v", m.Role, err)
+		}
+	}
+}
+
+func TestFileProjectionSwitchesOnlyForCandidateLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		first              domain.Format
+		readErr            error
+		manual, switchable bool
+	}{
+		{"format cannot carry files", domain.FormatOpenAI, nil, false, true},
+		{"file needs a download URL", domain.FormatGoogle, filesdomain.ErrTooLarge, false, true},
+		{"missing file", domain.FormatGoogle, filesdomain.ErrNotFound, false, false},
+		{"manual selection", domain.FormatOpenAI, nil, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newBindEnvAt(t, "", domain.FormatOpenAIResponses, "a", "b")
+			first := e.routes.chans["a"]
+			first.Format, first.Formats = tc.first, []domain.Format{tc.first}
+			e.routes.chans["a"] = first
+			e.images.readErr = tc.readErr
+			if tc.manual {
+				e.manual()
+			}
+			var log noticeLog
+			e.spec.Notices = &log
+			bound, err := e.router.Bind(t.Context(), e.spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer bound.Release()
+			file := schema.MessageInputPart{Type: schema.ChatMessagePartTypeFileURL, File: &schema.MessageInputFile{Name: "doc.pdf"}}
+			msg.SetInputBlobKey(&file, "private-doc-key")
+			history := []*schema.Message{{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{textPart("read"), file}}}
+			_, err = bound.Model.Generate(t.Context(), history)
+			if !errors.Is(err, ErrFileUndeliverable) || strings.Contains(err.Error(), "private-doc-key") || bound.Failover.ShouldFailover(t.Context(), nil, err) != tc.switchable {
+				t.Fatalf("first candidate error: %v", err)
+			}
+			wantUsage := []string{"begin:a", "finish:a:failed"}
+			if tc.switchable {
+				next, _, err := bound.Failover.GetFailoverModel(t.Context(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := next.Generate(t.Context(), history); err != nil {
+					t.Fatal(err)
+				}
+				wantUsage = append(wantUsage, "begin:b", "finish:b:ok")
+				if len(e.chats.inputs) != 1 || e.chats.inputs[0][0].UserInputMultiContent[1].File.URL == nil || e.sender.count("b") != 1 {
+					t.Fatal("compatible candidate did not receive the file exactly once")
+				}
+			} else if e.sender.count("b") != 0 {
+				t.Fatal("unexpected fallback")
+			}
+			retries, moves := log.snapshot()
+			if len(retries) != 0 || (tc.switchable && (len(moves) != 1 || moves[0].Reason != domain.ReasonFileUnsupported)) || (!tc.switchable && len(moves) != 0) {
+				t.Fatalf("retries=%v moves=%v", retries, moves)
+			}
+			if e.sender.count("a") != 0 || len(e.states.failing()) != 0 || !slices.Equal(e.usage.events, wantUsage) || !e.usage.paired() {
+				t.Fatalf("sent=%v health=%v usage=%v", e.sender.channels(), e.states.failing(), e.usage.events)
+			}
+		})
+	}
+}
+
+func TestHistoricalFileProjectionPreservesOrExplains(t *testing.T) {
+	file := schema.MessageInputPart{Type: schema.ChatMessagePartTypeFileURL, File: &schema.MessageInputFile{Name: "private.pdf"}}
+	msg.SetInputBlobKey(&file, "private-doc-key")
+	original := &schema.Message{Role: schema.User, Content: "beforeafter", UserInputMultiContent: []schema.MessageInputPart{textPart("before"), file, textPart("after")}}
+	history := []*schema.Message{original, schema.AssistantMessage("ok", nil), schema.UserMessage("continue")}
+	for _, tc := range []struct {
+		name    string
+		format  domain.Format
+		readErr error
+		omit    bool
+	}{
+		{"link", domain.FormatOpenAIResponses, nil, false},
+		{"inline", domain.FormatGoogle, nil, false},
+		{"unsupported", domain.FormatAnthropic, nil, true},
+		{"too large for inline", domain.FormatGoogle, filesdomain.ErrTooLarge, true},
+		{"missing", domain.FormatGoogle, filesdomain.ErrNotFound, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &call{r: &Router{publicURL: true, images: &fakeImages{readErr: tc.readErr}}, spec: CallSpec{Owner: owner}}
+			cand := domain.Candidate{Format: tc.format}
+			out, linked, err := c.prepareMedia(t.Context(), cand, history)
+			if err != nil || len(out) != 3 || out[2].Content != "continue" {
+				t.Fatalf("follow-up blocked: %v", err)
+			}
+			if tc.omit {
+				if linked != 0 || !strings.HasPrefix(out[0].Content, "before[historical file omitted:") || !strings.HasSuffix(out[0].Content, "]after") || strings.Contains(out[0].Content, "private") {
+					t.Fatalf("missing, misplaced or unsafe omission: %q", out[0].Content)
+				}
+				current := []*schema.Message{original, msg.MarkInputNotice(schema.UserMessage("notice"))}
+				if _, _, err := c.prepareMedia(t.Context(), cand, current); !errors.Is(err, ErrFileUndeliverable) {
+					t.Fatalf("current file lost: %v", err)
+				}
+			} else {
+				parts := out[0].UserInputMultiContent
+				if len(parts) != 3 || parts[1].File == nil {
+					t.Fatal("compatible history lost its file")
+				}
+				if tc.format == domain.FormatOpenAIResponses {
+					if linked != fileLinks || parts[1].File.URL == nil {
+						t.Fatal("expected file URL")
+					}
+				} else if linked != 0 || parts[1].File.Base64Data == nil {
+					t.Fatal("expected inline file")
+				}
+			}
+			p := original.UserInputMultiContent[1]
+			if k, ok := msg.InputBlobKey(p); !ok || k != "private-doc-key" || p.File.URL != nil || p.File.Base64Data != nil {
+				t.Fatal("stored file changed")
+			}
+		})
+	}
+}
 
 func textPart(s string) schema.MessageInputPart {
 	return schema.MessageInputPart{Type: schema.ChatMessagePartTypeText, Text: s}

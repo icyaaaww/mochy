@@ -136,6 +136,11 @@ func TestParseConfig(t *testing.T) {
 			env: map[string]string{"MOCHY_SITE_URL": "https://e.example.com"},
 			want: config{StateDir: "/s", SiteURL: "https://f.example.com", Raw: domain.RawConfig{Form: domain.FormSingle,
 				Timings: def, BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		{name: "model attachment key from env only", env: map[string]string{
+			"MOCHY_STATE_DIR": "/s", "MOCHY_BASE_URL": "https://chat.example", "MOCHY_MODEL_ATTACHMENT_KEY": "synthetic model attachment key for tests"},
+			want: config{StateDir: "/s", BaseURL: "https://chat.example", ModelAttachmentKey: kernel.NewSecret("synthetic model attachment key for tests"),
+				Raw: domain.RawConfig{Form: domain.FormSingle, Timings: def, BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		{name: "model attachment key is no flag", args: []string{"--state-dir", "/s", "--model-attachment-key", "test"}, anyErr: true},
 		{name: "launch token from env only", env: map[string]string{"MOCHY_STATE_DIR": "/s", LaunchTokenEnv: "tok"},
 			want: config{StateDir: "/s", LaunchToken: "tok", Raw: domain.RawConfig{Form: domain.FormSingle,
 				Timings: def, BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},

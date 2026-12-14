@@ -49,10 +49,24 @@ func TestUnresolvedImageErrorsOrFallsBackToLink(t *testing.T) {
 			}
 			cl := &call{r: &Router{images: img, publicURL: c.publicURL}, spec: CallSpec{Owner: owner}}
 			cand := domain.Candidate{Channel: "ch-1", Format: domain.FormatOpenAI, InlineImages: c.inline}
+			in := blobMessages()
 			if c.refused {
 				cl.media.refuse(cand.Channel)
+				// The trailing user message makes this an oversized historical
+				// image. It must be explained in place without re-signing.
+				history, linked, err := cl.prepare(t.Context(), cand, in)
+				if err != nil || linked || len(history) != 2 || history[1] != in[1] || img.signs != 0 {
+					t.Fatalf("historical image: linked=%v signs=%d err=%v", linked, img.signs, err)
+				}
+				parts := history[0].UserInputMultiContent
+				if len(parts) != 3 || parts[1].Type != schema.ChatMessagePartTypeText || !strings.Contains(parts[1].Text, "[image omitted: exceeds 32.0 MiB") || strings.Contains(parts[1].Text, "img1") {
+					t.Fatal("missing or unsafe historical image explanation")
+				}
+				// An internal notice does not start a new user turn. The same
+				// image must now fail with the original typed error.
+				in[1] = msg.MarkInputNotice(in[1])
 			}
-			out, linked, err := cl.prepare(context.Background(), cand, blobMessages())
+			out, linked, err := cl.prepare(context.Background(), cand, in)
 			if img.signs != c.wantSigns {
 				t.Fatalf("signs = %d, want %d", img.signs, c.wantSigns)
 			}

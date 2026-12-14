@@ -179,7 +179,7 @@ func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.Dep
 	s.Agents = agentsql.New(db, s.Clock)
 	s.Activity = activitydata.New(db)
 	s.Feed = actapp.NewFollowFeed(s.Activity, s.Activity, s.Clock, actapp.DefaultCoalesce)
-	fs, err := buildFiles(db, plan, cat, s.Queue, s.Clock, keys.FilesPut)
+	fs, err := buildFiles(db, plan, cat, s.Queue, s.Clock, keys.FilesPut, opt)
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +201,7 @@ func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.Dep
 		return nil, err
 	}
 	if s.Model, err = buildModel(db, keys, plan, s.Clock, opt.Deploy, opt.SiteURL, opt.ModelCatalogURL, s.Machine.Service, s.Machine.sender(s.Clock),
-		s.Files.Keys, s.Files.Blob.Store.Capabilities().PublicURLReachable, opt.RetryBackoff, s.Capture.Record); err != nil {
+		s.Files.Keys, s.Files.Keys.ModelURLReachable(), opt.RetryBackoff, s.Capture.Record); err != nil {
 		return nil, err
 	}
 	if s.Worlds, err = newExecRegistry(s.Machine.Provider, cat, plan); err != nil {

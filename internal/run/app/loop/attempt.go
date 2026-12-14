@@ -109,11 +109,11 @@ type attempt struct {
 
 	// inFlightImageGen tracks generate_image calls currently executing in this
 	// round so concurrent calls see accurate per-run quota before committing.
-	// imageSizes caches raw byte sizes of stored attachment keys, and
-	// missingImages records keys whose Stat reported missing/unavailable.
 	inFlightImageGen map[domain.CallKey]bool
+	// Cached Stat results for projecting stored images across rounds.
 	imageSizes       map[string]int64
 	missingImages    map[string]bool
+	inlineOnlyImages map[string]bool
 }
 
 func (d *Driver) newAttempt(in DriveInput) *attempt {
@@ -346,6 +346,7 @@ func (a *attempt) materializeWith(p *domain.CompiledPlan, links, disableReadHint
 		Body:                  p.ProjectionBody(),
 		ImageSizes:            a.imageSizes,
 		MissingImages:         a.missingImages,
+		InlineOnlyImages:      a.inlineOnlyImages,
 	})
 	if proj.Err != nil {
 		return nil, 0, proj.Err

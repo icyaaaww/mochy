@@ -38,6 +38,7 @@ type compatEnv struct {
 	router   *app.Router
 	machines *fakeMachines
 	usage    *beginRecorder
+	images   app.Images
 }
 
 // deployCfg is a deployment: every owner's defaults and the channels it
@@ -88,7 +89,7 @@ func (e *compatEnv) realRouter(t *testing.T, states app.RouteRepo, usage app.Usa
 	t.Helper()
 	tr := egressdata.New()
 	t.Cleanup(tr.CloseIdleConnections)
-	return app.NewRouter(modelsql.NewRoutes(e.db), states, direct.New(tr, egressdomain.NetPolicy{}), protocol.Models{}, creds, nil, usage, true,
+	return app.NewRouter(modelsql.NewRoutes(e.db), states, direct.New(tr, egressdomain.NetPolicy{}), protocol.Models{}, creds, e.images, usage, true,
 		append([]app.Option{app.WithBackoff(func(int) time.Duration { return 0 })}, opts...)...)
 }
 

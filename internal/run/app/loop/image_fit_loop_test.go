@@ -238,14 +238,15 @@ func TestAgentLazyReadOversizedHistoryAndQuotedRef(t *testing.T) {
 	}
 
 	// LinksImages=true preserves the historical > 32 MiB user image untouched in Agent mode.
-	linkedRes := domain.ProjectContextImages(domain.ImageProjectionInput{
+	linked := domain.ImageProjectionInput{
 		Mode:        domain.ProjectAgentLazyRead,
 		CurrentRun:  "r2",
 		LinksImages: true,
 		Entries:     entries,
 		Body:        body,
 		ImageSizes:  sizes,
-	})
+	}
+	linkedRes := domain.ProjectContextImages(linked)
 	if linkedRes.OversizedCount != 0 {
 		t.Fatalf("linked Agent OversizedCount = %d, want 0", linkedRes.OversizedCount)
 	}
@@ -257,6 +258,13 @@ func TestAgentLazyReadOversizedHistoryAndQuotedRef(t *testing.T) {
 	}
 	if !hasImage {
 		t.Fatal("linked Agent mode dropped historical user image despite LinksImages=true")
+	}
+
+	// A private legacy image has no link even on this route.
+	linked.InlineOnlyImages = map[string]bool{"u/o1/huge.png": true}
+	legacy := domain.ProjectContextImages(linked)
+	if legacy.OversizedCount != 1 || !strings.Contains(legacy.Entries[0].Node.Parts[0].(wire.Text).Text, "exceeds 32 MiB") {
+		t.Fatalf("private legacy image did not degrade: %+v", legacy)
 	}
 
 	// Missing quoted image in Agent mode degrades to unavailable note without Read()

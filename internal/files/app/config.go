@@ -33,6 +33,7 @@ type Config struct {
 	limits domain.Limits
 	grants domain.GrantTable
 	policy ReclaimPolicy
+	model  modelURLs
 }
 
 // NewConfig checks the policy against the limits and the blob signing

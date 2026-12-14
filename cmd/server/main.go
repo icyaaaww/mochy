@@ -120,8 +120,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		cat.Exec = map[domain.SandboxProviderID]func(domain.RawConfig) (execenv.Provisioner, error){
 			domain.SandboxDocker: dockerSandbox(cfg.Sandbox, logger)}
 	}
-	opt := wire.Options{Version: version, Deploy: cfg.Deploy, SkillsDirs: cfg.SkillsDirs, SiteURL: cfg.SiteURL, BaseURL: cfg.BaseURL, Web: webDefault,
-		Memory: cfg.Memory, Machines: cfg.Machines, ModelCatalogURL: catalogsync.ResolveURL(cfg.ModelCatalogURL)}
+	opt := wire.Options{Version: version, Deploy: cfg.Deploy, SkillsDirs: cfg.SkillsDirs,
+		SiteURL: cfg.SiteURL, BaseURL: cfg.BaseURL, ModelAttachmentKey: cfg.ModelAttachmentKey,
+		Web: webDefault, Memory: cfg.Memory, Machines: cfg.Machines, ModelCatalogURL: catalogsync.ResolveURL(cfg.ModelCatalogURL)}
 	if cfg.FrontendDir != "" {
 		opt.Frontend = os.DirFS(cfg.FrontendDir)
 	}

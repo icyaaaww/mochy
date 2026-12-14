@@ -65,8 +65,8 @@ func TestKeysRefuseAndDedupe(t *testing.T) {
 		if _, _, err := k.Read(f.ctx, other.Owner, k1); !errors.Is(err, domain.ErrForbiddenKey) {
 			t.Fatalf("another owner's Read = %v, want ErrForbiddenKey", err)
 		}
-		if _, err := k.SignedURL(f.ctx, other.Owner, k1, 0); !errors.Is(err, domain.ErrForbiddenKey) {
-			t.Fatalf("another owner's SignedURL = %v, want ErrForbiddenKey", err)
+		if _, err := k.ModelURL(f.ctx, other.Owner, k1); !errors.Is(err, domain.ErrForbiddenKey) {
+			t.Fatalf("another owner's ModelURL = %v, want ErrForbiddenKey", err)
 		}
 		if b, err := k.HistoryBytesBounded(f.ctx, user.Owner, k1, app.HistoryInlineBudget); err != nil || string(b) != "img" {
 			t.Fatalf("HistoryBytesBounded on a private store = %q, %v", b, err)

@@ -102,6 +102,10 @@ func (s FormatSet) SubsetOf(channel []Format) bool {
 type FormatTraits struct {
 	// ImageURL: the upstream fetches image URLs itself.
 	ImageURL bool
+	// FileURL and FileData describe the non-image user file representations
+	// the protocol encoder can actually send.
+	FileURL  bool
+	FileData bool
 	// Chat: the format speaks Chat Completions.
 	Chat bool
 	// Search: one request can ask the provider to search the web with its
@@ -124,7 +128,7 @@ var traits = map[Format]FormatTraits{
 	FormatOpenAI:    {ImageURL: true, Chat: true, PureImage: true, PureImageInlineRef: true},
 	FormatDeepSeek:  {ImageURL: false, Chat: true},
 	FormatAnthropic: {ImageURL: true, Search: true},
-	FormatGoogle:    {ImageURL: false, Search: true, MultimodalImage: true},
+	FormatGoogle:    {ImageURL: false, FileData: true, Search: true, MultimodalImage: true},
 	FormatOllama:    {ImageURL: false, Chat: true},
 	FormatNewAPI:    {ImageURL: true, Chat: true, PureImage: true, PureImageInlineRef: true},
 	// OpenRouter fetches image URLs for the models it routes, as OpenAI does.
@@ -132,7 +136,7 @@ var traits = map[Format]FormatTraits{
 	// The Responses API fetches image URLs as Chat Completions does and
 	// searches with its web_search tool; it is not Chat Completions, so
 	// families keep their official ladder.
-	FormatOpenAIResponses: {ImageURL: true, Search: true},
+	FormatOpenAIResponses: {ImageURL: true, FileURL: true, FileData: true, Search: true},
 }
 
 // formatPolicy returns the preferred and accepted format predicates for

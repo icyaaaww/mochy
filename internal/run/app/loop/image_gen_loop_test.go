@@ -42,11 +42,12 @@ func (f runRequests) Requests(_ context.Context, _ kernel.OwnerID, _ kernel.RunI
 }
 
 type failingAttachments struct {
-	base     app.Attachments
-	failPutN atomic.Int32
-	stats    atomic.Int32
-	sizes    map[string]int64
-	statErr  map[string]error
+	base       app.Attachments
+	failPutN   atomic.Int32
+	stats      atomic.Int32
+	sizes      map[string]int64
+	inlineOnly string
+	statErr    map[string]error
 }
 
 func (f *failingAttachments) Put(ctx context.Context, owner kernel.OwnerID, idem, mime string, r io.Reader) (string, error) {
@@ -62,7 +63,7 @@ func (f *failingAttachments) Stat(ctx context.Context, owner kernel.OwnerID, key
 		return filesapp.ObjectMeta{}, err
 	}
 	if sz, ok := f.sizes[key]; ok {
-		return filesapp.ObjectMeta{Key: key, Size: sz}, nil
+		return filesapp.ObjectMeta{Key: key, Size: sz, ModelInlineOnly: key == f.inlineOnly}, nil
 	}
 	return f.base.Stat(ctx, owner, key)
 }
@@ -401,12 +402,25 @@ func TestGenerateImageToolPendingRefResolutionAndLazyRead(t *testing.T) {
 // word; otherwise it goes out whole and the reply carries no display.
 func TestVisionChatOversizedHistoricalImageNotice(t *testing.T) {
 	t.Parallel()
-	for _, links := range []bool{false, true} {
-		t.Run(map[bool]string{false: "model must inline", true: "model takes links"}[links], func(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		links, legacy bool
+	}{
+		{"model must inline", false, false},
+		{"model takes links", true, false},
+		{"model takes links except private legacy key", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := newMemHarness(t, turn{text: "noted", stop: "stop"})
-			h.linksImages = links
+			h.linksImages = tc.links
 			att := oversizedHistory(h)
+			if tc.legacy {
+				// Both exceed the inline limit. Only the second can use a model URL.
+				att.inlineOnly = "u/o1/huge.png"
+				att.sizes["u/o1/small.png"] = 33 << 20
+			}
+			wantNote := !tc.links || tc.legacy
 			h.ports = func(p *app.Ports) { p.Attachments = att }
 
 			res := h.mustDrive(app.Ended)
@@ -433,16 +447,19 @@ func TestVisionChatOversizedHistoricalImageNotice(t *testing.T) {
 					oversizedNote = true
 				}
 			}
-			if !links && (images != 1 || !oversizedNote) {
-				t.Fatalf("inline history sent with %d images, oversizedNote %v; want 1 image and oversized note: %+v",
-					images, oversizedNote, hist.AssistantGenMultiContent)
+			wantImages := 2
+			if wantNote {
+				wantImages--
 			}
-			if links && (oversizedNote || strings.Contains(hist.Content, "exceeds 32 MiB")) {
-				t.Fatalf("linked history should not trigger Step A oversized omission: content=%q parts=%+v",
-					hist.Content, hist.AssistantGenMultiContent)
+			if images != wantImages || oversizedNote != wantNote {
+				t.Fatalf("history sent %d images and oversized note %v, want %d and %v: %+v",
+					images, oversizedNote, wantImages, wantNote, hist.AssistantGenMultiContent)
 			}
 			last := h.mem.Nodes()[len(h.mem.Nodes())-1]
-			if links {
+			if !wantNote {
+				if strings.Contains(hist.Content, "exceeds 32 MiB") {
+					t.Fatalf("linked history contains an unexpected oversized note: %q", hist.Content)
+				}
 				if len(last.Meta.Display) != 0 {
 					t.Fatalf("assistant display = %s, want none", last.Meta.Display)
 				}

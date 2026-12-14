@@ -2,11 +2,14 @@ package app
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/cloudwego/eino/schema"
 
+	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/msg"
 )
 
 const refused = `{"error":{"message":"Cannot fetch content from the provided URL."}}`
@@ -68,6 +71,46 @@ func TestLinkRefusedRetriesInline(t *testing.T) {
 		if last := sentImage(t, e.chats.inputs[2]); last.URL != nil || last.Base64Data == nil {
 			t.Fatalf("later round = %+v", last.MessagePartCommon)
 		}
+	}
+}
+
+// Rejection of the remaining image link ends the alternatives. No third
+// upstream request may repeat a combination or lose an attachment.
+func TestMixedRefusalDoesNotCycleBackToImageLinks(t *testing.T) {
+	e := newBindEnvAt(t, "", domain.FormatOpenAIResponses, "a")
+	e.router.images = &fittingImages{blobs: map[string][]byte{
+		"a.png": make([]byte, filesdomain.MaxFitSourceBytes+1), "small.pdf": []byte("%PDF-1.7 small"),
+	}}
+	e.sender.script["a"] = failing(3, 400, refused)
+	bound, err := e.router.Bind(t.Context(), e.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bound.Release()
+	in := imageHistory()
+	file := schema.MessageInputPart{Type: schema.ChatMessagePartTypeFileURL, File: &schema.MessageInputFile{Name: "small.pdf"}}
+	msg.SetInputBlobKey(&file, "small.pdf")
+	in[0].UserInputMultiContent = append(in[0].UserInputMultiContent, file)
+	_, err = bound.Model.Generate(t.Context(), in)
+	for range 2 {
+		if err == nil || !bound.Failover.ShouldFailover(t.Context(), nil, err) {
+			t.Fatalf("expected bounded retry: %v", err)
+		}
+		next, _, nextErr := bound.Failover.GetFailoverModel(t.Context(), nil)
+		if nextErr != nil {
+			t.Fatal(nextErr)
+		}
+		_, err = next.Generate(t.Context(), in)
+	}
+	var imgErr *ImageUndeliverable
+	if !errors.As(err, &imgErr) || imgErr.Reason != ImageReasonTooLarge || bound.Failover.ShouldFailover(t.Context(), nil, err) {
+		t.Fatalf("expected terminal image failure: %v", err)
+	}
+	if len(e.chats.inputs) != 2 || e.sender.count("a") != 2 || !e.usage.paired() {
+		t.Fatalf("sent=%d usage=%v", len(e.chats.inputs), e.usage.events)
+	}
+	if e.chats.inputs[0][0].UserInputMultiContent[2].File.URL == nil || e.chats.inputs[1][0].UserInputMultiContent[2].File.Base64Data == nil || sentImage(t, e.chats.inputs[1]).URL == nil {
+		t.Fatal("expected image link plus inline file on retry")
 	}
 }
 

@@ -151,7 +151,9 @@ func publicFailure(err error, class domain.FailureClass) error {
 	if ce, ok := errors.AsType[*CallError](err); ok {
 		cp := *ce
 		cp.Status = 0
-		if cp.Kind != runevent.FailureImageUndeliverable {
+		if errors.Is(cp.Err, ErrFileUndeliverable) {
+			cp.Err = ErrFileUndeliverable
+		} else if cp.Kind != runevent.FailureImageUndeliverable {
 			cp.Err = errors.New("deployment channel request failed")
 		}
 		if class != "" {

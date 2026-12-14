@@ -442,7 +442,7 @@ func (c *call) failedSplit(ctx context.Context, cand domain.Candidate, f domain.
 				return publicFailure(err, f.Class)
 			}
 			failedSource, failedUpstream = src, cand.Upstream
-			if !f.Infra && !f.Local && f.Class != domain.FailContextOverflow {
+			if !f.Infra && !f.Local && f.Class != domain.FailContextOverflow && f.Setup != domain.ReasonFileUnsupported {
 				// Inner judgeSource only reaches Stop when every tried source
 				// failed without risking double billing (End already returned
 				// above). Clear Sent so the outer channel chain can fail over.

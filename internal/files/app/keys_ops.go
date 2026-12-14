@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"time"
 
 	"github.com/mochyai/mochy/internal/blob"
 	"github.com/mochyai/mochy/internal/files/domain"
@@ -80,13 +79,6 @@ func (k *Keys) Sign(ctx context.Context, owner kernel.OwnerID, key string) (Sign
 		return Signed{}, forbidden(err)
 	}
 	return s, nil
-}
-
-// SignedURL is Sign's URL, good for KeyURLTTL and reused until 80% of it
-// has passed, so every URL outlives one request.
-func (k *Keys) SignedURL(ctx context.Context, owner kernel.OwnerID, key string, _ time.Duration) (string, error) {
-	s, err := k.Sign(ctx, owner, key)
-	return s.URL, err
 }
 
 // Allowed reports whether owner may name key in a message.
@@ -261,10 +253,11 @@ func (k *Keys) Stat(ctx context.Context, owner kernel.OwnerID, key string) (Obje
 	if err != nil {
 		return ObjectMeta{}, err
 	}
+	m.ModelInlineOnly = !k.public && !k.canGrant(m)
 	if m.ID != "" {
 		return m, nil
 	}
-	m = ObjectMeta{Key: key, MediaType: info.ContentType, Size: info.Size}
+	m.Key, m.MediaType, m.Size = key, info.ContentType, info.Size
 	if m.MediaType == "" {
 		m.MediaType, err = k.sniff(ctx, key)
 	}

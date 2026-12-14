@@ -233,7 +233,7 @@ func (f *fakeImages) ReadForInline(_ context.Context, o kernel.OwnerID, key stri
 	return filesapp.FittedImage{Data: []byte("img:" + key), MIME: mime, Passthrough: true}, nil
 }
 
-func (f *fakeImages) SignedURL(_ context.Context, o kernel.OwnerID, key string, _ time.Duration) (string, error) {
+func (f *fakeImages) ModelURL(_ context.Context, o kernel.OwnerID, key string) (string, error) {
 	if o != owner {
 		return "", ErrNotFound
 	}

@@ -6,7 +6,26 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/files/domain"
+	"github.com/mochyai/mochy/internal/kernel"
 )
+
+func TestModelURLConfig(t *testing.T) {
+	var cfg Config
+	key := kernel.NewSecret("synthetic model attachment key for tests")
+	for _, base := range []string{"", "/relative", "http://chat.example", "https://localhost:8080", "https://a.localhost.",
+		"https://127.0.0.1", "https://127.1", "https://[::1]", "https://10.1.2.3", "https://[::ffff:127.0.0.1]", "https://chat.local",
+		"https://u@chat.example", "https://chat.example?token=anything", "https://chat.example#section"} {
+		if _, err := cfg.WithModelURLs(base, key); err == nil {
+			t.Errorf("accepted base %q", base)
+		}
+	}
+	if _, err := cfg.WithModelURLs("https://chat.example", kernel.NewSecret("short")); err == nil {
+		t.Error("accepted short key")
+	}
+	if _, err := cfg.WithModelURLs("http://localhost", kernel.Secret{}); err != nil {
+		t.Fatalf("disabled configuration: %v", err)
+	}
+}
 
 func TestNewConfigPolicy(t *testing.T) {
 	lim, err := domain.NewLimits(map[domain.Use]int64{domain.UseAttachment: 1, domain.UseEntry: 1}, 10*time.Minute)

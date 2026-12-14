@@ -77,6 +77,8 @@ type config struct {
 	// whose origin the terminal WebSocket accepts besides the request's
 	// own and the site address's.
 	BaseURL string
+	// ModelAttachmentKey is environment-only so it stays out of argv.
+	ModelAttachmentKey kernel.Secret
 	// ModelCatalogURL overrides the remote built-in model catalog JSON URL;
 	// empty uses catalogsync.DefaultURL, "off"/"none" disables remote sync.
 	ModelCatalogURL string
@@ -364,6 +366,9 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 		c.Disabled = append(c.Disabled, expOff)
 	}
 	c.LaunchToken = getenv(LaunchTokenEnv)
+	if key := getenv("MOCHY_MODEL_ATTACHMENT_KEY"); key != "" {
+		c.ModelAttachmentKey = kernel.NewSecret(key)
+	}
 	var identity domain.IdentityKind
 	if c.OIDC != nil {
 		identity = domain.IdentityOIDC

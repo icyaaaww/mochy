@@ -25,6 +25,9 @@ const (
 	ReasonSkipped           FallbackReason = "skipped"
 	ReasonDecryptFailed     FallbackReason = "decrypt_failed"
 	ReasonModelCreateFailed FallbackReason = "model_create_failed"
+	// ReasonFileUnsupported: this candidate cannot encode an attachment.
+	// Another candidate may be able to, and this is not a health failure.
+	ReasonFileUnsupported FallbackReason = "file_unsupported"
 	// ReasonChannelUnavailable: the channel the branch recorded can no
 	// longer serve (deleted, disabled, unbound).
 	ReasonChannelUnavailable FallbackReason = "channel_unavailable"
@@ -104,7 +107,7 @@ type Failure struct {
 // ChannelFault reports a failure attributable to this channel. A user
 // interrupt alone is not a failure, even if the request was in flight.
 func (f Failure) ChannelFault() bool {
-	return !f.Infra && f.Path == "" && !f.Local && !f.SlowTTFT &&
+	return !f.Infra && f.Path == "" && !f.Local && !f.SlowTTFT && f.Setup != ReasonFileUnsupported &&
 		f.Class != FailCanceled && f.Class != FailContextOverflow && (!f.Skipped || f.HardTimeout || f.FaultBeforeSkip)
 }
 

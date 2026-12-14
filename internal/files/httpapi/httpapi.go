@@ -2,7 +2,7 @@
 // files/app's concrete Keys and Space use cases: attachment presign, proxy
 // upload (dual-written to cloud space when configured), download URL signing,
 // cloud-space browse/upload/delete/content/folders/upload-plan, and the
-// unauthenticated granted PUT route.
+// signed upload and model attachment routes.
 package httpapi
 
 import (
@@ -98,17 +98,21 @@ func Register(mux *http.ServeMux, cfg Config) {
 	}
 }
 
-// SignedHandler serves the unauthenticated granted PUT route mounted at
-// /api/signed/ without stripping the /api prefix. It validates the shared
-// HMAC put grant so grants from any upload-plan endpoint work seamlessly.
-// Returns nil when cloud space is disabled so the route is not mounted.
+// SignedHandler mounts independent read and upload grants at /api/signed/.
+// Each route authenticates its own grant without a browser session.
 func SignedHandler(cfg Config) http.Handler {
-	if cfg.Space == nil {
+	modelReads := cfg.Keys != nil && cfg.Keys.StableModelURLs()
+	if cfg.Space == nil && !modelReads {
 		return nil
 	}
 	mux := http.NewServeMux()
 	d := newDeps(cfg)
-	mux.HandleFunc("PUT "+PutPath+"{grant}", d.putGranted)
+	if cfg.Space != nil {
+		mux.HandleFunc("PUT "+PutPath+"{grant}", d.putGranted)
+	}
+	if modelReads {
+		mux.HandleFunc("GET /api/signed/model-attachment", d.modelAttachment)
+	}
 	return mux
 }
 

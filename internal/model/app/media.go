@@ -5,11 +5,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/cloudwego/eino/schema"
 
@@ -20,16 +18,22 @@ import (
 	"github.com/mochyai/mochy/internal/msg"
 )
 
-// signedURLTTL covers one request, including a slow upstream fetch.
-const signedURLTTL = 15 * time.Minute
+// Link refusals affect one channel and one kind of attachment for this call.
+type linkKinds uint8
 
-// mediaState is one call's media memory, shared by every round and
-// failover attempt of a Bound: each blob is read once per call, and a channel
-// that refused a link gets images inline from then on.
+const (
+	imageLinks linkKinds = 1 << iota
+	fileLinks
+	// A generic refusal of both kinds leaves the failed part unknown.
+	mixedRefusal
+)
+
+// mediaState is shared by every round and failover attempt of one Bound.
+// Keep fitted bytes and delivery decisions here, never projected URLs.
 type mediaState struct {
 	mu      sync.Mutex
 	data    map[mediaCacheKey]inlined
-	refused map[domain.ChannelID]bool
+	refused map[domain.ChannelID]linkKinds
 }
 
 type mediaCacheKey struct {
@@ -51,15 +55,19 @@ type inlined struct {
 }
 
 func (s *mediaState) refuse(ch domain.ChannelID) {
+	s.refuseLinks(ch, imageLinks)
+}
+
+func (s *mediaState) refuseLinks(ch domain.ChannelID, links linkKinds) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.refused == nil {
-		s.refused = map[domain.ChannelID]bool{}
+		s.refused = map[domain.ChannelID]linkKinds{}
 	}
-	s.refused[ch] = true
+	s.refused[ch] |= links
 }
 
-func (s *mediaState) refusedBy(ch domain.ChannelID) bool {
+func (s *mediaState) refusedBy(ch domain.ChannelID) linkKinds {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.refused[ch]
@@ -145,7 +153,7 @@ func (c *call) inlineImageBudget() int64 {
 	return filesdomain.MaxInlineFitBytes
 }
 
-// prepare shapes input for cand and resolves its media parts: tool result
+// prepareMedia shapes input for cand and resolves its media parts: tool result
 // images always inline (via ReadForInline); user and assistant images inline
 // when required (no public URL, URL-less format, multipart pure-image, or
 // channel previously refused links) or preferred (cand.InlineImages), and sign
@@ -153,18 +161,37 @@ func (c *call) inlineImageBudget() int64 {
 // fitted in-place. An undeliverable user or assistant image fails immediately
 // with *ImageUndeliverable so incomplete image turns are never sent upstream.
 // Changed messages are copies; input is never mutated.
-func (c *call) prepare(ctx context.Context, cand domain.Candidate, input []*schema.Message) (
-	out []*schema.Message, linked bool, err error) {
+func (c *call) prepareMedia(ctx context.Context, cand domain.Candidate, input []*schema.Message) ([]*schema.Message, linkKinds, error) {
+	refused := c.media.refusedBy(cand.Channel)
+	out, linked, err := c.projectMedia(ctx, cand, input, refused)
+	if refused != imageLinks|mixedRefusal || !filesdomain.IsFitLimitError(err) || ctx.Err() != nil {
+		return out, linked, err
+	}
+	// The mixed request could not be rebuilt with inline images. In the
+	// same attempt try the opposite representation once, without sending
+	// any intermediate request or adding to the channel's retry budget.
+	out, linked, err = c.projectMedia(ctx, cand, input, fileLinks)
+	if err == nil {
+		c.media.mu.Lock()
+		if c.media.refused[cand.Channel] == refused {
+			c.media.refused[cand.Channel] = fileLinks
+		}
+		c.media.mu.Unlock()
+	}
+	return out, linked, err
+}
+
+func (c *call) projectMedia(ctx context.Context, cand domain.Candidate, input []*schema.Message, refused linkKinds) (
+	out []*schema.Message, linked linkKinds, err error) {
+	traits := domain.TraitsOf(cand.Format)
 	canLink := c.r.linksImages(cand)
 	pureImage := c.caps.IsPureImage()
-	multipartPure := pureImage && domain.TraitsOf(cand.Format).PureImageInlineRef
-	mustInline := !canLink || multipartPure || c.media.refusedBy(cand.Channel)
-	inline := mustInline || cand.InlineImages
+	multipartPure := pureImage && traits.PureImageInlineRef
+	mustInline := !canLink || multipartPure || refused&imageLinks != 0
 	maxBytes := c.inlineImageBudget()
-	out = shapeForModel(input)
 	lastUserIdx := -1
-	for i := len(out) - 1; i >= 0; i-- {
-		if out[i].Role == schema.User && !msg.IsInputNotice(out[i]) {
+	for i := len(input) - 1; i >= 0; i-- {
+		if input[i].Role == schema.User && !msg.IsInputNotice(input[i]) {
 			lastUserIdx = i
 			break
 		}
@@ -174,6 +201,17 @@ func (c *call) prepare(ctx context.Context, cand domain.Candidate, input []*sche
 	if !suppressNotes && c.caps.ToolsSupported() {
 		pullHint = c.spec.AttachmentPullHint
 	}
+	u := &userMedia{
+		c: c, mustInline: mustInline, inline: mustInline || cand.InlineImages,
+		fileURL:  c.r.publicURL && traits.FileURL && refused&fileLinks == 0,
+		maxBytes: maxBytes, pureImage: pureImage, suppressNotes: suppressNotes, pullHint: pullHint,
+	}
+	projected, err := u.projectFiles(ctx, input, traits, lastUserIdx)
+	if err != nil {
+		return nil, 0, err
+	}
+	u.tryInlineFiles = refused == imageLinks|mixedRefusal && u.linked&fileLinks != 0 && canLink && !multipartPure
+	out = shapeForModel(projected)
 	copied := false
 	for i, m := range out {
 		notice := msg.IsInputNotice(m)
@@ -196,22 +234,12 @@ func (c *call) prepare(ctx context.Context, cand domain.Candidate, input []*sche
 			out[i] = c.toolShape(ctx, m, maxBytes)
 			continue
 		}
-		u := &userMedia{
-			c:             c,
-			mustInline:    mustInline,
-			inline:        inline,
-			maxBytes:      maxBytes,
-			pureImage:     pureImage,
-			suppressNotes: suppressNotes,
-			pullHint:      pullHint,
-			historical:    i < lastUserIdx,
-		}
+		u.historical = i < lastUserIdx
 		if out[i], err = rewrite(ctx, m, u); err != nil {
-			return nil, false, err
+			return nil, 0, err
 		}
-		linked = linked || u.linked
 	}
-	return out, linked, nil
+	return out, u.linked, nil
 }
 
 // linksImages reports whether cand can send a user's stored image as a
@@ -222,15 +250,32 @@ func (r *Router) linksImages(cand domain.Candidate) bool {
 }
 
 type userMedia struct {
-	c             *call
-	mustInline    bool
-	inline        bool
-	maxBytes      int64
-	pureImage     bool
-	suppressNotes bool
-	pullHint      string
-	historical    bool
-	linked        bool
+	c              *call
+	mustInline     bool
+	inline         bool
+	maxBytes       int64
+	pureImage      bool
+	suppressNotes  bool
+	pullHint       string
+	historical     bool
+	fileURL        bool
+	tryInlineFiles bool
+	linked         linkKinds
+}
+
+// Only the outgoing copy receives the projection. Record its kind so a
+// refusal can switch representations without losing other attachments.
+func (u *userMedia) link(ctx context.Context, p *schema.MessagePartCommon, key string, kind linkKinds) error {
+	url, err := u.c.r.images.ModelURL(ctx, u.c.spec.Owner, key)
+	if err != nil {
+		return err
+	}
+	if url == "" {
+		return errors.New("model: empty attachment URL")
+	}
+	p.URL, p.Base64Data = &url, nil
+	u.linked |= kind
+	return nil
 }
 
 func isDefinitiveLocalImageErr(err error) bool {
@@ -255,15 +300,18 @@ func resizedImageNote(v inlined, pullHint string) string {
 // resolveImage resolves one stored image part (key) into inline fitted bytes or
 // a signed URL. When allowUserNotes is true (non-pure-image user input), it
 // also returns an optional resize note or degrades fit-limit failures into an
-// explanatory omission note when pullHint is set (or for historical over-pixel
-// images) so large images do not interrupt or lock a branch.
+// explanatory omission note when pullHint is set or a historical image
+// exceeds source byte or pixel limits, so it cannot lock a branch.
 func (u *userMedia) resolveImage(ctx context.Context, p *schema.MessagePartCommon, key string, index int, allowUserNotes bool) (note string, omitted bool, err error) {
 	handleFitErr := func(rerr error) (string, bool, error) {
+		if u.tryInlineFiles && !u.historical && filesdomain.IsFitLimitError(rerr) {
+			return "", false, rerr
+		}
 		if allowUserNotes && !u.pureImage && filesdomain.IsFitLimitError(rerr) {
 			if u.pullHint != "" {
 				return fmt.Sprintf("[image omitted: %s; %s]", classifyImage(index, u.maxBytes, rerr).omitted(), u.pullHint), true, nil
 			}
-			if u.historical && errors.Is(rerr, filesdomain.ErrImagePixelsTooLarge) {
+			if u.historical && (errors.Is(rerr, filesdomain.ErrImagePixelsTooLarge) || errors.Is(rerr, filesdomain.ErrTooLarge)) {
 				return fmt.Sprintf("[image omitted: %s]", classifyImage(index, u.maxBytes, rerr).omitted()), true, nil
 			}
 		}
@@ -284,16 +332,12 @@ func (u *userMedia) resolveImage(ctx context.Context, p *schema.MessagePartCommo
 		// Channel merely preferred InlineImages on a link-capable route and
 		// inline delivery hit a size/fit limit or transient read error: fall
 		// back to signing a URL before giving up.
-		url, serr := u.c.r.images.SignedURL(ctx, u.c.spec.Owner, key, signedURLTTL)
-		if serr == nil {
-			p.URL, u.linked = &url, true
+		if serr := u.link(ctx, p, key, imageLinks); serr == nil {
 			return "", false, nil
 		}
 		return handleFitErr(rerr)
 	}
-	url, err := u.c.r.images.SignedURL(ctx, u.c.spec.Owner, key, signedURLTTL)
-	if err == nil {
-		p.URL, u.linked = &url, true
+	if err := u.link(ctx, p, key, imageLinks); err == nil {
 		return "", false, nil
 	}
 	var v inlined
@@ -384,32 +428,97 @@ func (u *userMedia) resolveBareBase64(ctx context.Context, p *schema.MessagePart
 	return "", nil
 }
 
-// resolveFile preserves the existing non-image file attachment contract using
-// Images.Read so non-image files never enter image decoding.
-func (u *userMedia) resolveFile(ctx context.Context, p *schema.MessagePartCommon, key string) {
-	if err := u.placeFile(ctx, p, key); err != nil {
-		slog.WarnContext(ctx, "model: file left unresolved", "key", key, "err", err)
-		p.URL = nil
-	}
-}
+// ErrFileUndeliverable is safe to expose without a storage key or URL.
+var ErrFileUndeliverable = errors.New("文件附件无法发送给模型")
 
-func (u *userMedia) placeFile(ctx context.Context, p *schema.MessagePartCommon, key string) error {
-	var rerr error
-	if u.inline {
-		if rerr = u.inlineFilePart(ctx, p, key); rerr == nil || u.mustInline {
-			return rerr
+// A different candidate can help only when the available representation is
+// incompatible with this one. Missing data and invalid parts stay local.
+var errFileUnsupported = fmt.Errorf("%w，当前渠道不支持此文件的发送方式", ErrFileUndeliverable)
+
+// Resolve files before shaping can flatten or discard their parts. Preserve
+// every deliverable file, including old ones. An unavailable historical file
+// leaves a note in its original position without changing stored history.
+func (u *userMedia) projectFiles(ctx context.Context, input []*schema.Message, traits domain.FormatTraits, lastUser int) ([]*schema.Message, error) {
+	out := input
+	copied := false
+	for i, m := range input {
+		var parts []schema.MessageInputPart
+		for j, p := range m.UserInputMultiContent {
+			if p.Type != schema.ChatMessagePartTypeFileURL && p.File == nil {
+				continue
+			}
+			part, err := u.filePart(ctx, m.Role, p, traits)
+			if err != nil {
+				if i >= lastUser || !errors.Is(err, ErrFileUndeliverable) || ctx.Err() != nil {
+					return nil, err
+				}
+				part = schema.MessageInputPart{Type: schema.ChatMessagePartTypeText, Text: "[historical file omitted: unavailable or unsupported in this request]"}
+			}
+			if parts == nil {
+				parts = slices.Clone(m.UserInputMultiContent)
+			}
+			parts[j] = part
+		}
+		if parts != nil {
+			if !copied {
+				out, copied = slices.Clone(input), true
+			}
+			n := *m
+			n.UserInputMultiContent = parts
+			// Mixed user messages use the parts as their source of truth.
+			// A cached text summary must not hide an omission after all
+			// remaining parts become text.
+			if n.Role == schema.User && !hasNonText(parts) {
+				n.Content = ""
+			}
+			out[i] = &n
 		}
 	}
-	url, err := u.c.r.images.SignedURL(ctx, u.c.spec.Owner, key, signedURLTTL)
-	switch {
-	case err == nil:
-		p.URL, u.linked = &url, true
-		return nil
-	case rerr != nil:
-		return errors.Join(rerr, err)
+	return out, nil
+}
+
+func (u *userMedia) filePart(ctx context.Context, role schema.RoleType, p schema.MessageInputPart, traits domain.FormatTraits) (schema.MessageInputPart, error) {
+	if role != schema.User || p.Type != schema.ChatMessagePartTypeFileURL || p.File == nil || p.Image != nil {
+		return p, ErrFileUndeliverable
 	}
-	if rerr = u.inlineFilePart(ctx, p, key); rerr != nil {
-		return errors.Join(err, rerr)
+	key, stored := msg.InputBlobKey(p)
+	if !stored && (p.File.Base64Data == nil || *p.File.Base64Data == "") && (p.File.URL == nil || *p.File.URL == "") {
+		return p, ErrFileUndeliverable
+	}
+	if !traits.FileData {
+		return p, errFileUnsupported
+	}
+	if stored {
+		msg.ClearInputBlobKey(&p)
+		file := *p.File
+		if err := u.resolveFile(ctx, &file.MessagePartCommon, key); err != nil {
+			return p, err
+		}
+		p.File = &file
+	}
+	return p, nil
+}
+
+// File delivery is independent of image preferences and fitting. Use the
+// original bytes when a file link is unavailable or was refused.
+func (u *userMedia) resolveFile(ctx context.Context, p *schema.MessagePartCommon, key string) error {
+	if u.fileURL {
+		if err := u.link(ctx, p, key, fileLinks); err == nil {
+			return nil
+		}
+	}
+	err := u.inlineFilePart(ctx, p, key)
+	switch {
+	case ctx.Err() != nil:
+		return context.Cause(ctx)
+	case errors.Is(err, filesdomain.ErrTooLarge):
+		cause := ErrFileUndeliverable
+		if !u.fileURL && u.c.r.publicURL {
+			cause = errFileUnsupported
+		}
+		return fmt.Errorf("%w，文件超过 %d MiB 内联上限，且没有可用的文件链接", cause, filesapp.MaxInlineBytes>>20)
+	case err != nil || p.Base64Data == nil || *p.Base64Data == "":
+		return ErrFileUndeliverable
 	}
 	return nil
 }
@@ -550,11 +659,6 @@ func rewrite(ctx context.Context, m *schema.Message, u *userMedia) (*schema.Mess
 						parts = append(parts, schema.MessageInputPart{Type: schema.ChatMessagePartTypeText, Text: note})
 					}
 					continue
-				}
-				if p.File != nil {
-					file := *p.File
-					u.resolveFile(ctx, &file.MessagePartCommon, key)
-					p.File = &file
 				}
 				parts = append(parts, p)
 				continue

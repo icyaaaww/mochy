@@ -126,8 +126,8 @@ func TestFilePorts(t *testing.T) {
 		if _, _, err := x.Read(ctx, "o2", k1); !errors.Is(err, filesdomain.ErrForbiddenKey) {
 			t.Fatalf("another owner's Read = %v, want ErrForbiddenKey", err)
 		}
-		if _, err := x.SignedURL(ctx, "o2", k1, 0); !errors.Is(err, filesdomain.ErrForbiddenKey) {
-			t.Fatalf("another owner's SignedURL = %v, want ErrForbiddenKey", err)
+		if _, err := x.ModelURL(ctx, "o2", k1); !errors.Is(err, filesdomain.ErrForbiddenKey) {
+			t.Fatalf("another owner's ModelURL = %v, want ErrForbiddenKey", err)
 		}
 		if ok, err := x.Allowed(ctx, "o2", k1); err != nil || ok {
 			t.Fatalf("Allowed(o2) = %v, %v", ok, err)

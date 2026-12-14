@@ -29,16 +29,20 @@ type filesStack struct {
 // buildFiles opens the plan's blob provider and builds files over db;
 // reclaim items go to work.
 func buildFiles(db store.DB, plan hostdomain.DeploymentPlan, cat app.ProviderCatalog, work *workapp.Queue,
-	clk kernel.Clock, putKey []byte) (*filesStack, error) {
+	clk kernel.Clock, putKey []byte, opt Options) (*filesStack, error) {
 	open, ok := cat.Blob[plan.Blob]
 	if !ok {
 		return nil, fmt.Errorf("%w: blob %s", app.ErrProviderNotLinked, plan.Blob)
 	}
-	bp, err := open(plan.Cfg)
+	cfg, err := filesapp.DeploymentConfig(plan.Cfg.MaxFileSize, plan.Cfg.PresignExpiry)
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := filesapp.DeploymentConfig(plan.Cfg.MaxFileSize, plan.Cfg.PresignExpiry)
+	cfg, err = cfg.WithModelURLs(opt.BaseURL, opt.ModelAttachmentKey)
+	if err != nil {
+		return nil, err
+	}
+	bp, err := open(plan.Cfg)
 	if err != nil {
 		return nil, err
 	}

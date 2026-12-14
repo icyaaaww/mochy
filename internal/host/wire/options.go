@@ -52,6 +52,8 @@ type Options struct {
 	// The terminal WebSocket accepts its origin and SiteURL's besides the
 	// request's own, as the old server did.
 	BaseURL string
+	// ModelAttachmentKey opts in to stable model reads at BaseURL.
+	ModelAttachmentKey kernel.Secret
 	// Memory is the deployment's memory configuration; memory is off
 	// unless it has Enabled.
 	Memory memorydomain.Config

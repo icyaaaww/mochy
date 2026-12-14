@@ -73,7 +73,7 @@ func (f *fittingImages) ReadForInline(ctx context.Context, o kernel.OwnerID, key
 	return filesapp.FitImage(ctx, b, limits)
 }
 
-func (f *fittingImages) SignedURL(_ context.Context, o kernel.OwnerID, key string, _ time.Duration) (string, error) {
+func (f *fittingImages) ModelURL(_ context.Context, o kernel.OwnerID, key string) (string, error) {
 	if o != owner {
 		return "", filesdomain.ErrForbiddenKey
 	}
@@ -343,7 +343,7 @@ func TestNonImageFileAttachmentUsesReadNotReadForInline(t *testing.T) {
 	}
 	msg.SetInputBlobKey(&p, "doc.pdf")
 	in := []*schema.Message{{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{textPart("read"), p}}}
-	out, _, err := cl.prepare(context.Background(), domain.Candidate{Format: domain.FormatOpenAI}, in)
+	out, _, err := cl.prepare(context.Background(), domain.Candidate{Format: domain.FormatOpenAIResponses}, in)
 	if err != nil {
 		t.Fatalf("prepare PDF file = %v", err)
 	}
@@ -550,6 +550,41 @@ func TestAggregatePrepareTimeExcludedFromFirstFrameBudget(t *testing.T) {
 	}
 	if len(e.sender.sent) != 1 {
 		t.Fatalf("upstream calls = %d, want 1 (zero failover)", len(e.sender.sent))
+	}
+}
+
+func TestHistoricalImageByteLimitAfterLinkRefusal(t *testing.T) {
+	e := newBindEnv(t, "a")
+	e.images.readErr = &filesdomain.ImageTooLargeError{Size: filesdomain.MaxFitSourceBytes + 1, Limit: filesdomain.MaxFitSourceBytes}
+	e.sender.script["a"] = []reply{{status: 400, body: []string{refused}}}
+	bound, err := e.router.Bind(t.Context(), e.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bound.Release()
+	history := append(imageHistory(), schema.AssistantMessage("ok", nil), schema.UserMessage("continue"))
+	var retries int
+	if _, err := agentRunWith(t, bound, false, &retries, history); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.chats.inputs) != 2 || sentImage(t, e.chats.inputs[0]).URL == nil {
+		t.Fatal("expected the original link followed by one retry")
+	}
+	retry := e.chats.inputs[1]
+	parts := retry[0].UserInputMultiContent
+	if len(parts) != 2 || parts[1].Type != schema.ChatMessagePartTypeText || !strings.Contains(parts[1].Text, "[image omitted: exceeds 32.0 MiB") || retry[len(retry)-1].Content != "continue" {
+		t.Fatalf("missing historical omission or current turn: %+v", retry)
+	}
+	if key, ok := msg.InputBlobKey(history[0].UserInputMultiContent[1]); !ok || key != "a.png" {
+		t.Fatal("omission changed stored history")
+	}
+	var imageErr *ImageUndeliverable
+	if _, err := bound.Model.Generate(t.Context(), imageHistory()); !errors.As(err, &imageErr) || imageErr.Reason != ImageReasonTooLarge || len(e.chats.inputs) != 2 {
+		t.Fatalf("current image must still fail locally: %v", err)
+	}
+	pure := &call{r: e.router, spec: e.spec, caps: domain.Capabilities{Modalities: domain.Modalities{Out: []domain.Modality{domain.ModalityImage}}}}
+	if _, _, err := pure.prepare(t.Context(), domain.Candidate{Format: domain.FormatOpenAI}, history); !errors.As(err, &imageErr) || imageErr.Reason != ImageReasonTooLarge {
+		t.Fatalf("pure image input was substituted: %v", err)
 	}
 }
 

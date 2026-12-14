@@ -26,6 +26,8 @@ type ObjectMeta struct {
 	Hash      domain.ContentHash
 	MediaType string
 	Name      string
+	// Stat flags keys for which ModelURL has no public representation.
+	ModelInlineOnly bool `json:"-"`
 }
 
 func metaOf(o domain.Object) ObjectMeta {

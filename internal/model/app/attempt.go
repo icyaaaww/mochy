@@ -66,7 +66,7 @@ type attempt struct {
 	obs    *egress.Observation
 	client einomodel.ToolCallingChatModel
 	input  []*schema.Message
-	linked bool // a signed image link was sent
+	linked linkKinds // attachment links projected into this request
 	// maxOutput is the output budget an OutputTooLong named; zero is the
 	// format's own.
 	maxOutput    int
@@ -166,7 +166,7 @@ func (m *candidateModel) start(ctx context.Context, cand domain.Candidate, input
 		t.Caller = &l
 	}
 	prepareStart := c.r.opts.clock.Now()
-	if a.input, a.linked, err = c.prepare(a.watched, cand, input); err != nil {
+	if a.input, a.linked, err = c.prepareMedia(a.watched, cand, input); err != nil {
 		return nil, a.fail(ctx, a.responseError(ctx, err), false)
 	}
 	// Media reading/fitting is local work before any upstream request is sent;
@@ -327,6 +327,9 @@ func (a *attempt) failWithUsageSplit(ctx context.Context, err error, midStream b
 	if f.Class != domain.FailCanceled {
 		df.SlowTTFT = errors.Is(err, errSlowTTFT)
 		df.HardTimeout = errors.Is(err, errFirstFrameTimeout)
+		if errors.Is(err, errFileUnsupported) {
+			df.Setup = domain.ReasonFileUnsupported
+		}
 		if privateNetwork(err) {
 			f.Class, df.Setup = domain.FailUnavailable, domain.ReasonPrivateNetwork
 		}
@@ -391,6 +394,21 @@ func (a *attempt) failAsSplit(ctx context.Context, err error, f Failure, df doma
 		df.FaultBeforeSkip = (f.Status >= 400 || protocolErr) && f.Class != domain.FailContextOverflow && f.Class != domain.FailCanceled
 		f.Class = domain.FailInterrupted
 	}
+	if !df.Skipped && f.Class != domain.FailCanceled && a.linkRefused(err) {
+		// A mixed request gives no evidence which link failed. Try images
+		// inline first. Once only file links remain, the next attempt must
+		// inline them or fail locally instead of resending the same link.
+		if a.linked&imageLinks != 0 {
+			if a.linked&fileLinks != 0 {
+				a.c.media.refuseLinks(a.cand.Channel, mixedRefusal)
+			}
+			df.LinkRefused = true
+		} else {
+			a.c.media.refuseLinks(a.cand.Channel, fileLinks)
+			err = fmt.Errorf("%w，上游无法读取附件链接", ErrFileUndeliverable)
+			f.Message = err.Error()
+		}
+	}
 	a.c.r.finishUsage(ctx, a.id, u, &f)
 	if f.Class == domain.FailCanceled {
 		return err
@@ -399,7 +417,6 @@ func (a *attempt) failAsSplit(ctx context.Context, err error, f Failure, df doma
 	df.NonIdempotent = a.c.caps.OutputsImage()
 	df.Sent = a.obs.Sent
 	df.Local = df.Local || !isAttemptTimeout(err) && df.Setup == "" && !df.Skipped && !a.obs.Sent && a.obs.Err() == nil && a.obs.Status == 0
-	df.LinkRefused = a.linkRefused(err)
 	return a.c.failedSplit(ctx, a.cand, df, &CallError{Class: f.Class, Kind: failureKind(df, err), Status: f.Status, MidStream: midStream, Err: err}, split)
 }
 

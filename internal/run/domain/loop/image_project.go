@@ -57,9 +57,10 @@ type ImageProjectionInput struct {
 	Mode                  ImageProjectionMode
 	CurrentRun            kernel.RunID
 	AllowHistoricalAnchor bool
-	// LinksImages: the model can take a stored image outside a tool result
-	// as a link, so one over MaxFitSourceBytes still reaches it.
-	LinksImages bool
+	// LinksImages applies to stored images outside tool results, except for
+	// keys the store cannot link, such as private legacy attachments.
+	LinksImages      bool
+	InlineOnlyImages map[string]bool
 	// DisableReadHint suppresses Read("attachment:/...") hints on folded quoted
 	// images (used by compaction summaries where tool calls are forbidden).
 	DisableReadHint bool
@@ -223,7 +224,7 @@ func projectAgentLazyRead(in ImageProjectionInput) ImageProjectionResult {
 				continue
 			}
 			raw := imageRawBytes(img, in.ImageSizes)
-			mustInline := !in.LinksImages || n.Role == wire.RoleTool || img.Key == ""
+			mustInline := in.mustInline(n.Role, img.Key)
 			missing := in.missing(img, i, lastUserIdx, mustInline)
 			act := agentImageAction(n, img, pureInput, isCurrent, mustInline, raw, missing)
 			if act == imgDegradeOversized && (!pullHint || img.Key == "") {
@@ -265,6 +266,10 @@ func agentImageAction(n wire.Node, img wire.Image, pureInput, isCurrent, mustInl
 		}
 	}
 	return imgKeep
+}
+
+func (in ImageProjectionInput) mustInline(role wire.Role, key string) bool {
+	return !in.LinksImages || role == wire.RoleTool || key == "" || in.InlineOnlyImages[key]
 }
 
 // A continue or regeneration has no new user node. Leave delivery of
@@ -312,7 +317,7 @@ func projectVisionChat(in ImageProjectionInput) ImageProjectionResult {
 			if !ok {
 				continue
 			}
-			mustInline := !in.LinksImages || n.Role == wire.RoleTool || img.Key == ""
+			mustInline := in.mustInline(n.Role, img.Key)
 			raw, wireSz := imageByteSizes(img, in.ImageSizes)
 			occs = append(occs, imgOcc{
 				bodyIdx:       bodyIdx,

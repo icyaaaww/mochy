@@ -58,8 +58,8 @@ func (a *attempt) projectionMode() domain.ImageProjectionMode {
 	}
 }
 
-// warmImageSizes reads and caches raw byte sizes (and missing-object flags)
-// for any uncached stored image keys the plan's image projection covers in
+// warmImageSizes caches size, availability and link support for the
+// stored image keys the plan's image projection covers in
 // Vision Chat and Agent Lazy Read modes, outside a.mu.
 func (a *attempt) warmImageSizes(ctx context.Context, plan *domain.CompiledPlan) {
 	if a.d.p.Attachments == nil || plan == nil {
@@ -100,6 +100,7 @@ func (a *attempt) warmImageSizes(ctx context.Context, plan *domain.CompiledPlan)
 	}
 	sizes := make(map[string]int64, len(keys))
 	var missing map[string]bool
+	var inlineOnly []string
 	for _, key := range keys {
 		meta, err := a.d.p.Attachments.Stat(ctx, a.spec.Owner, key)
 		if err != nil {
@@ -114,6 +115,9 @@ func (a *attempt) warmImageSizes(ctx context.Context, plan *domain.CompiledPlan)
 			continue
 		}
 		sizes[key] = meta.Size
+		if meta.ModelInlineOnly {
+			inlineOnly = append(inlineOnly, key)
+		}
 	}
 	if len(sizes) == 0 && len(missing) == 0 {
 		return
@@ -124,6 +128,12 @@ func (a *attempt) warmImageSizes(ctx context.Context, plan *domain.CompiledPlan)
 	}
 	for k, sz := range sizes {
 		a.imageSizes[k] = sz
+	}
+	for _, key := range inlineOnly {
+		if a.inlineOnlyImages == nil {
+			a.inlineOnlyImages = make(map[string]bool, len(inlineOnly))
+		}
+		a.inlineOnlyImages[key] = true
 	}
 	if len(missing) > 0 {
 		if a.missingImages == nil {
