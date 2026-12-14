@@ -5,8 +5,6 @@ import {
   updateAgent as updateAgentApi,
   patchAgentOverrides as patchAgentApi,
   deleteAgent as deleteAgentApi,
-  fetchRegistryTools,
-  fetchRegistrySkills,
 } from '@/features/agent/api/agentApi'
 import type {
   CreateAgentRequest,
@@ -19,18 +17,6 @@ export function useAgentManagement() {
   const { agents, isLoading, registryTools, registrySkills } = storeToRefs(store)
 
   const loadAgents = () => store.loadAgents()
-
-  const loadRegistry = async () => {
-    try {
-      const [toolsRes, skillsRes] = await Promise.all([fetchRegistryTools(), fetchRegistrySkills()])
-      store.registryTools = toolsRes.tools ?? []
-      store.registrySkills = skillsRes.skills ?? []
-      return true
-    } catch (error) {
-      console.error('Failed to load registry:', error)
-      return false
-    }
-  }
 
   const guarded = async <T>(op: () => Promise<T>, apply: (result: T) => void): Promise<T> => {
     const resetSeq = store.resetSeq
@@ -69,7 +55,7 @@ export function useAgentManagement() {
     registryTools,
     registrySkills,
     loadAgents,
-    loadRegistry,
+    loadRegistry: store.loadRegistry,
     addAgent,
     editAgent,
     patchAgent,

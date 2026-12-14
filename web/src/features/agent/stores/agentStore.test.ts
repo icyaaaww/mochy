@@ -6,6 +6,8 @@ import {
   createAgent,
   deleteAgent,
   fetchAgents,
+  fetchRegistrySkills,
+  fetchRegistryTools,
   patchAgentOverrides,
   reorderAgents,
   updateAgent,
@@ -50,6 +52,58 @@ describe('useAgentStore refresh coordinator', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('keeps the newer tools and skills when a previous page finishes loading last', async () => {
+    const chat = useAgentManagement()
+    const settings = useAgentManagement()
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => (release = resolve))
+    vi.mocked(fetchRegistryTools)
+      .mockResolvedValueOnce({ tools: ['old'] })
+      .mockResolvedValueOnce({ tools: ['web'] })
+    vi.mocked(fetchRegistrySkills)
+      .mockReturnValueOnce(pending.then(() => ({ skills: [] })))
+      .mockResolvedValueOnce({ skills: [{ name: 'writing', description: 'Write' }] })
+
+    const older = chat.loadRegistry()
+    expect(await settings.loadRegistry()).toBe(true)
+    release()
+    await older
+    expect(settings.registryTools.value).toEqual(['web'])
+    expect(settings.registrySkills.value).toEqual([{ name: 'writing', description: 'Write' }])
+  })
+
+  it('accepts an earlier success when the newer registry load failed', async () => {
+    const store = useAgentStore()
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => (release = resolve))
+    vi.mocked(fetchRegistryTools)
+      .mockResolvedValueOnce({ tools: ['web'] })
+      .mockResolvedValueOnce({ tools: ['runner'] })
+    vi.mocked(fetchRegistrySkills)
+      .mockReturnValueOnce(pending.then(() => ({ skills: [] })))
+      .mockRejectedValueOnce(new Error('offline'))
+
+    const older = store.loadRegistry()
+    expect(await store.loadRegistry()).toBe(false)
+    release()
+    expect(await older).toBe(true)
+    expect(store.registryTools).toEqual(['web'])
+  })
+
+  it('clears the registry on account reset and ignores replies from the previous account', async () => {
+    const store = useAgentStore()
+    vi.mocked(fetchRegistryTools).mockResolvedValue({ tools: ['web'] })
+    vi.mocked(fetchRegistrySkills).mockResolvedValue({
+      skills: [{ name: 'writing', description: 'Write' }],
+    })
+    await store.loadRegistry()
+    const pending = store.loadRegistry()
+    notifyAccountReset()
+    await pending
+    expect(store.registryTools).toEqual([])
+    expect(store.registrySkills).toEqual([])
   })
 
   it('refreshes silently in background without flipping isLoading to true', async () => {

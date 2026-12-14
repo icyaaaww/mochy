@@ -3,7 +3,12 @@ import { defineStore } from 'pinia'
 import { onRuntimeApiOriginChange } from '@/shared/api/base'
 import { onAccountReset } from '@/shared/lib/accountReset'
 import { debounce } from '@/shared/lib/debounce'
-import { fetchAgents, reorderAgents } from '@/features/agent/api/agentApi'
+import {
+  fetchAgents,
+  fetchRegistrySkills,
+  fetchRegistryTools,
+  reorderAgents,
+} from '@/features/agent/api/agentApi'
 import type { Agent, AgentConfiguration, SkillCatalogEntry } from '@/features/agent/types'
 
 export const useAgentStore = defineStore('agent', () => {
@@ -26,6 +31,25 @@ export const useAgentStore = defineStore('agent', () => {
     branchSelectionHintSeq.value = {
       ...branchSelectionHintSeq.value,
       [branchId]: (branchSelectionHintSeq.value[branchId] ?? 0) + 1,
+    }
+  }
+
+  // Chat and settings share the registry. Only a newer successful load supersedes an older one.
+  let registrySeq = 0
+  let appliedRegistrySeq = 0
+  const loadRegistry = async () => {
+    const seq = ++registrySeq
+    try {
+      const [toolsRes, skillsRes] = await Promise.all([fetchRegistryTools(), fetchRegistrySkills()])
+      if (seq > appliedRegistrySeq) {
+        appliedRegistrySeq = seq
+        registryTools.value = toolsRes.tools ?? []
+        registrySkills.value = skillsRes.skills ?? []
+      }
+      return true
+    } catch (error) {
+      console.error('Failed to load registry:', error)
+      return false
     }
   }
 
@@ -175,6 +199,9 @@ export const useAgentStore = defineStore('agent', () => {
   }
 
   const reset = () => {
+    appliedRegistrySeq = registrySeq
+    registryTools.value = []
+    registrySkills.value = []
     fetchSeq++
     localWriteSeq++
     reorderSeq++
@@ -211,6 +238,7 @@ export const useAgentStore = defineStore('agent', () => {
     branchSelectionWildcardSeq,
     notifyBranchSelectionChanged,
     loadAgents,
+    loadRegistry,
     refreshInBackground,
     upsertAgent,
     removeAgent,

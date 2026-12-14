@@ -131,6 +131,13 @@ Chat 只代表"当前模型 + 当前思考档位"，永远不带任何已保存 
 - 代码：`ComposerResponder.vue` 的 `state` prop 与 `.responder-veil`；`src/components/chat/AgentChatCard.vue` 的 `responderState`
 - 测试：`ComposerResponder.test.ts`「loading: a spinner over the pill, which cannot be opened or slid」「failed: a red veil whose retry icon asks to load again」「reads "--" when there is no model to choose at all」；`e2e/agent-configuration.spec.ts`「slow ${dependency}: input survives Enter, settings stay locked, full defaults arrive」（毛玻璃淡出时按药丸）
 
+### 聊天和设置共用工具与技能列表
+
+点击重试和断线重连只重试已失败的配置加载。离开聊天又回来时，两页的请求可能同时在路上。新请求成功后，旧结果不能再覆盖工具和技能。新请求失败时，仍可接收先发请求的成功结果。切换账号或服务地址时清空列表，丢弃切换前的回包。
+
+- 代码：`AgentChatCard.vue` 的 `retryConfiguration`、`useAgentSession.ts` 的 `load`、`src/features/agent/stores/agentStore.ts` 的 `loadRegistry` 和 `reset`
+- 测试：`AgentChatCard.reconnect.test.ts`、`agentStore.test.ts`
+
 ### 选择器的任何改动记住稀疏覆盖，新会话从它开始
 
 用户对选择器的任何改动（形态、预设、临时 Agent 的模型和能力、各预设在白名单字段上的未保存覆盖：`model`/`thinking`/`tools`/`skills`/`imageModel`）都会写进本地存储，新会话和刷新都从这份选择开始；已保存预设未覆盖的字段以及设置页专属定义（人设提示词、描述、模式等）永远实时沿用服务端最新值，不在本地存整份副本。新建会话、续接已有会话、迟到的默认值、迟到的预设选中都走 `quietly`，不记。存储键沿用 `lastManualChatSelection`，仍能读旧的只记模型的记录，读取旧版 `copies` 或 `temporary.instruction` 时直接丢弃自愈。
