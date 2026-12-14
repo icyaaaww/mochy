@@ -138,19 +138,27 @@ run_root() {
 # segment that cannot be deleted stays, with the newer ones, until the next
 # segment tries again.
 rotate() {
-  at=0 low=0 n=0 f=$rec/out
+  at=0 low=0 f=$rec/out
   bs=$((seg / 8)); [ "$bs" -gt 65536 ] && bs=65536
   while :; do
-    was=$n; c=$(( (seg - n) / bs )); [ "$c" -lt 1 ] && c=1
-    dd bs="$bs" count="$c" >> "$f" 2>/dev/null
-    n=$(size_of "$f") && [ "$n" -gt "$was" ] || return 0
-    [ "$n" -lt "$seg" ] && continue
-    at=$((at + n)); n=0; f=$rec/out.$at
-    while :; do
+    # dd shares the open file position with us. Read it without forking
+    # stat for every short batch while the pipe drains before the seal.
+    n=0
+    while [ "$n" -lt "$seg" ]; do
+      was=$n; c=$(( (seg - n) / bs )); [ "$c" -lt 1 ] && c=1
+      dd bs="$bs" count="$c" >&4 2>/dev/null
+      read -r key n < /proc/self/fdinfo/4 && [ "$key" = pos: ] || n=$(size_of "$f") || return 0
+      [ "$n" -gt "$was" ] || return 0
+    done 4>> "$f" || return 0
+    at=$((at + n)); f=$rec/out.$at
+    # Queue completed segments' end offsets. A short read can make
+    # segments unequal, so use their actual ends for whole-file deletion.
+    set -- "$@" "$at"
+    while [ "$#" -gt 0 ] && [ "$1" -le $((at - keep)) ]; do
       g=$rec/out.$low; [ "$low" = 0 ] && g=$rec/out
-      s=$(size_of "$g") && [ $((low + s)) -le $((at - keep)) ] || break
       rm -f "$g" || break
-      low=$((low + s))
+      low=$1
+      shift
     done
   done
 }
