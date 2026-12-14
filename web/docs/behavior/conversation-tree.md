@@ -80,18 +80,22 @@
 
 ### 地图运行中也能打开，并实时显示运行
 
-地图入口在运行中不禁用。打开后：这棵树的 activity `version` 变了 80ms 后重读整棵树；地图加载期间版本有变化，打开后补读一次。运行中每次读完 1 秒再读，刚结束的保留窗口由本地计时器撤掉；同一时间只发一个请求，期间要求的刷新等它结束补一次。打开后读失败保留已显示的内容、1 秒后重试；第一次打开就失败则等用户点重试。地图关上即停。
+地图入口在运行中也能用。第一次打开才加载地图代码，每次打开读取一份消息树。同树任一分支的活动版本变化时，立即更新运行占位，80 毫秒内合并读取一次消息树。一次只发一个请求。打开或读取期间有新版本，完成后再补一次。
 
-- 为什么：activity 事件可能晚到或丢。
-- 代码：`src/components/chat/AgentChatCard.vue` 的 `syncMap`、`scheduleMapSync`、`mapLive`、`toggleMap`
-- 测试：`src/components/chat/AgentChatCard.mapSync.test.ts`「keeps the map button available while the branch is running」「keeps the shown map when a refresh fails, and retries」
+有分支运行或活动流断开时，每 5 秒只查这棵树的活动。页面隐藏时暂停定时请求，回前台、恢复网络或活动流重连后立即核对。版本没变就沿用已有消息，查不到该树时重读消息兜底。地图关闭时取消请求和定时器。
+
+首次加载失败等用户点重试。打开后同步失败保留画面，1 秒后重试，连续失败时等待时间翻倍，最长 30 秒。恢复成功后重新从 1 秒起算。
+
+- 为什么：活动推送可能晚到或丢失。只读消息无法找回漏掉的运行终态。
+- 代码：`src/components/chat/AgentChatCard.vue` 的 `toggleMap`、`src/features/chat/composables/useConversationMapSync.ts`
+- 测试：`src/components/chat/AgentChatCard.mapSync.test.ts` 覆盖多分支、打开和读取期间的变化、回前台、重连和失败退避。
 
 ### 运行中的分支挂占位节点；终态只保留给"这张地图亲眼看着结束"的运行
 
 占位挂在分支末尾，重试分支还没有消息时挂在 `path_end`；每个运行中的分支各有一个，刷新不重排。已落库的回复出现后占位交给那条真实节点（按 `final_message_id` 找），镜头不动，选中随之移过去。本客户端持有流的分支在占位上写出流式文字，其余只画骨架线。运行结束后占位按 `LIVE_END_HOLD_MS` 保留一会儿再撤，但只给本地图见过它处于 running 的运行，并从结束那一刻起算；切换会话时清空记录。
 
 - 为什么：每个分支都带 `latest_run`，按"本地第一次看到"计时，每次打开地图都会闪一下几天前的旧终态。
-- 代码：`AgentChatCard.vue` 的 `projectMapTree`（`seenRunning`、`runEndedAt`）；`src/features/chat/utils/conversationTree.ts` 的 `addLiveRunPlaceholders`
+- 代码：`useConversationMapSync.ts` 的 `projectMapTree`（`seenRunning`、`runEndedAt`）；`src/features/chat/utils/conversationTree.ts` 的 `addLiveRunPlaceholders`
 - 测试：`e2e/conversation-map-live-state.spec.ts`「打开一个早已失败的会话，不凭空出现终态占位」「重试分支首条回复落库前，占位挂在它分出来的问题下」
 
 ### 地图上点节点：分支末尾打开那个条目，其他节点显示截至它的路径

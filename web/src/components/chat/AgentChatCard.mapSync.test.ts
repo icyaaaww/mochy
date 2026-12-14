@@ -1,4 +1,4 @@
-import { mount, type VueWrapper } from '@vue/test-utils'
+import { enableAutoUnmount, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -6,6 +6,7 @@ import AgentChatCard from './AgentChatCard.vue'
 import type { Conversation, Message } from '@/features/chat/types'
 import type { SessionMessagesResponse, TreeActivity } from '@/features/chat/wire'
 import { useChatStore } from '@/features/chat/stores/chatStore'
+import { fetchActivityTree } from '@/features/chat/api/activityApi'
 import { fetchConversationTree } from '@/features/chat/api/chatApi'
 import { nativeRow } from '@/features/chat/__tests__/nativeRowFixture'
 import { mapSessionMessages } from '@/features/chat/mappers/sessionMappers'
@@ -23,6 +24,7 @@ vi.mock('./ConversationMap.vue', async (importOriginal) => {
 vi.mock('@/features/chat', () => ({
   useModelManagement: () => ({ models: ref([]) }),
 }))
+vi.mock('@/features/chat/api/activityApi', () => ({ fetchActivityTree: vi.fn() }))
 vi.mock('@/features/chat/api/chatApi', () => ({ fetchConversationTree: vi.fn() }))
 vi.mock('@/features/agent/composables/useAgentSession', () => ({
   useAgentSession: () => ({
@@ -53,6 +55,8 @@ vi.mock('@/features/agent/composables/useAgentSession', () => ({
   }),
 }))
 
+enableAutoUnmount(afterEach)
+const checkActivity = vi.mocked(fetchActivityTree)
 const fetchTree = vi.mocked(fetchConversationTree)
 const conversation: Conversation = { id: 'child', title: 'Explore', updatedAt: 1, unreadCount: 0 }
 const persisted = (count: number): SessionMessagesResponse => ({
@@ -258,20 +262,200 @@ describe('AgentChatCard conversation map sync', () => {
     expect(nodeIds(w)).toEqual(['child-1', 'child-2'])
   })
 
-  it('polls each second while a branch runs, and stops once the map closes', async () => {
+  it('checks running activity without rereading an unchanged tree and stops on close', async () => {
     useChatStore().applyActivities({ child: activity(1, true) })
+    checkActivity.mockResolvedValue({ child: activity(1, true) })
     fetchTree.mockResolvedValue(persisted(1))
+    const w = setup({ isRunning: true })
+    await flush(5000)
+    expect(fetchTree).not.toHaveBeenCalled()
+    expect(checkActivity).not.toHaveBeenCalled()
+    await toggle(w).trigger('click')
+    await flush(15000)
+    expect(checkActivity).toHaveBeenCalledTimes(3)
+    expect(fetchTree).toHaveBeenCalledTimes(1)
+    await toggle(w).trigger('click')
+    await flush(10000)
+    expect(checkActivity).toHaveBeenCalledTimes(3)
+    expect(fetchTree).toHaveBeenCalledTimes(1)
+  })
+
+  it('recovers a missed end on a running sibling using the tree id', async () => {
+    const store = useChatStore()
+    const sibling = (version: number, running: boolean) => {
+      const branch = activity(version, running).branches[0]!
+      return {
+        version,
+        branches: [
+          { ...activity(1, false).branches[0]!, tree_id: 'root', latest_run: undefined },
+          {
+            ...branch,
+            tree_id: 'root',
+            session_id: 'other',
+            path_end: 1,
+            active_run: running ? { ...branch.active_run!, session_id: 'other' } : undefined,
+            latest_run: {
+              ...branch.latest_run!,
+              session_id: 'other',
+              final_message_id: running ? 0 : 3,
+            },
+          },
+        ],
+      }
+    }
+    store.applyActivities({ root: sibling(1, true) })
+    checkActivity.mockResolvedValue({ root: sibling(2, false) })
+    fetchTree.mockResolvedValueOnce(persisted(2)).mockResolvedValue({
+      messages: [
+        ...persisted(2).messages,
+        nativeRow({ no: 3, parent_no: 1, role: 'assistant', text: '分叉', branch_id: 'other' }),
+      ],
+    })
+    const w = setup({ conversation: { ...conversation, treeId: 'root' } })
+    await toggle(w).trigger('click')
+    await flush()
+    expect(nodeIds(w)).toContain('live:other:run-1')
+    await flush(5000)
+    expect(checkActivity.mock.calls[0]?.[0]).toBe('root')
+    expect(nodeIds(w)).toContain('child-3')
+    expect(nodeIds(w)).not.toContain('live:other:run-1')
+    await flush(10000)
+    expect(checkActivity).toHaveBeenCalledTimes(1)
+    expect(fetchTree).toHaveBeenCalledTimes(2)
+  })
+
+  it('coalesces a local end and pushes and catches up on changes during a read', async () => {
+    const store = useChatStore()
+    store.applyActivities({ child: activity(1, true) })
+    const pending = deferred()
+    fetchTree
+      .mockResolvedValueOnce(persisted(1))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(persisted(3))
     const w = setup({ isRunning: true })
     await toggle(w).trigger('click')
     await flush()
-    const opened = fetchTree.mock.calls.length
-    await flush(3000)
-    expect(fetchTree.mock.calls.length).toBeGreaterThanOrEqual(opened + 2)
-    w.findComponent(MapStub).vm.$emit('visibility', false)
+    await w.setProps({ isRunning: false })
+    await flush(40)
+    store.applyActivities({ child: activity(2, false) })
+    await flush(100)
+    expect(fetchTree).toHaveBeenCalledTimes(2)
+    expect(checkActivity).not.toHaveBeenCalled()
+    store.applyActivities({ child: activity(3, true) })
+    await flush(10)
+    store.applyActivities({ child: activity(4, false) })
+    await flush(10)
+    expect(fetchTree).toHaveBeenCalledTimes(2)
+    pending.resolve(persisted(2))
+    await flush(100)
+    expect(nodeIds(w)).toContain('child-3')
+    await flush(10000)
+    expect(fetchTree).toHaveBeenCalledTimes(3)
+  })
+
+  it('suspends hidden reads and immediately checks on return, offline fallback and reconnect', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get')
+    try {
+      const store = useChatStore()
+      store.applyActivities({ child: activity(1, true) })
+      checkActivity.mockResolvedValue({ child: activity(3, false) })
+      fetchTree.mockResolvedValueOnce(persisted(1)).mockResolvedValue(persisted(2))
+      const w = setup()
+      await toggle(w).trigger('click')
+      await flush()
+      visibility.mockReturnValue('hidden')
+      document.dispatchEvent(new Event('visibilitychange'))
+      store.applyActivities({ child: activity(2, true) })
+      await flush(30000)
+      expect(checkActivity).not.toHaveBeenCalled()
+      expect(fetchTree).toHaveBeenCalledTimes(1)
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      window.dispatchEvent(new Event('online'))
+      await flush()
+      expect(checkActivity).toHaveBeenCalledTimes(1)
+      expect(fetchTree).toHaveBeenCalledTimes(2)
+      expect(nodeIds(w)).toEqual(['child-1', 'child-2'])
+      await w.setProps({ connected: false })
+      await flush(5000)
+      expect(checkActivity).toHaveBeenCalledTimes(2)
+      await w.setProps({ connected: true })
+      await flush()
+      expect(checkActivity).toHaveBeenCalledTimes(3)
+      await flush(10000)
+      expect(fetchTree).toHaveBeenCalledTimes(2)
+      expect(checkActivity).toHaveBeenCalledTimes(3)
+    } finally {
+      visibility.mockRestore()
+    }
+  })
+
+  it('retries a failed foreground check even with a pending message update', async () => {
+    const store = useChatStore()
+    store.applyActivities({ child: activity(1, true) })
+    fetchTree.mockResolvedValue(persisted(1))
+    checkActivity
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({ child: activity(3, true) })
+    const w = setup()
+    await toggle(w).trigger('click')
     await flush()
-    const closed = fetchTree.mock.calls.length
+    store.applyActivities({ child: activity(2, false) })
+    window.dispatchEvent(new Event('online'))
+    await flush()
+    expect(cardHeaderNotice(w)).not.toBeNull()
+    await flush(1000)
+    expect(checkActivity).toHaveBeenCalledTimes(2)
+    expect(store.treeActivities.child?.version).toBe(3)
+    expect(fetchTree).toHaveBeenCalledTimes(2)
+    expect(cardHeaderNotice(w)).toBeNull()
+  })
+
+  it('backs off failed reads despite pushes, caps the delay and resets it on success', async () => {
+    const store = useChatStore()
+    fetchTree.mockResolvedValueOnce(persisted(1)).mockRejectedValue(new Error('offline'))
+    const w = setup()
+    await toggle(w).trigger('click')
+    await flush()
+    let version = 1
+    store.applyActivities({ child: activity(version, true) })
+    await flush(80)
+    let calls = 2
+    for (const delay of [1000, 2000, 4000, 8000, 16000, 30000, 30000]) {
+      store.applyActivities({ child: activity(++version, true) })
+      await flush(delay - 1)
+      expect(fetchTree).toHaveBeenCalledTimes(calls)
+      await flush(1)
+      expect(fetchTree).toHaveBeenCalledTimes(++calls)
+    }
+    checkActivity.mockResolvedValue({ child: activity(version, true) })
+    fetchTree.mockResolvedValue(persisted(2))
+    window.dispatchEvent(new Event('online'))
+    await flush()
+    expect(nodeIds(w)).toContain('child-2')
+    expect(cardHeaderNotice(w)).toBeNull()
+    fetchTree.mockRejectedValueOnce(new Error('offline'))
+    store.applyActivities({ child: activity(++version, false) })
+    await flush(80)
+    expect(cardHeaderNotice(w)).not.toBeNull()
+    await flush(1000)
+    expect(cardHeaderNotice(w)).toBeNull()
+    expect(fetchTree).toHaveBeenCalledTimes(calls + 3)
+  })
+
+  it('retries a failed activity check and aborts the next one when closing', async () => {
+    useChatStore().applyActivities({ child: activity(1, true) })
+    checkActivity.mockRejectedValueOnce(new Error('offline')).mockReturnValue(new Promise(() => {}))
+    fetchTree.mockResolvedValue(persisted(1))
+    const w = setup()
+    await toggle(w).trigger('click')
     await flush(5000)
-    expect(fetchTree).toHaveBeenCalledTimes(closed)
+    expect(cardHeaderNotice(w)).not.toBeNull()
+    await flush(1000)
+    expect(checkActivity).toHaveBeenCalledTimes(2)
+    await toggle(w).trigger('click')
+    expect(checkActivity.mock.calls[1]?.[1]?.aborted).toBe(true)
+    expect(fetchTree).toHaveBeenCalledTimes(1)
   })
 
   it('lets a finished run go from the map once its hold ends, with no request for it', async () => {

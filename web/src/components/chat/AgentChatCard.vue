@@ -1,19 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, shallowRef, toRef, watch } from 'vue'
 import { MessageSquare, ImagePlus, MapPinned, Loader2 } from '@/shared/icons'
 import { sha256Hex } from '@/shared/lib/sha256'
 import { lazyComponent } from '@/shared/lib/lazyComponent'
 import SubagentParentLink from './SubagentParentLink.vue'
 import ChatCard from './ChatCard.vue'
 import type ConversationMap from './ConversationMap.vue'
-import { fetchConversationTree } from '@/features/chat/api/chatApi'
-import {
-  addLiveRunPlaceholders,
-  liveRun,
-  loadConversationTree,
-  type ConversationTree,
-  type ConversationTreeTarget,
-} from '@/features/chat/utils/conversationTree'
+import { useConversationMapSync } from '@/features/chat/composables/useConversationMapSync'
+import type { ConversationTreeTarget } from '@/features/chat/utils/conversationTree'
 import { conversationMapOwner } from '@/features/chat/utils/collapseConversationTools'
 import {
   isLivePlaceholder,
@@ -120,22 +114,12 @@ const mapView = lazyComponent(() => import('./ConversationMap.vue'))
 const MapView = mapView.component
 const preferences = usePreferenceStore()
 const catalog = useModelCatalogStore()
-const tree = shallowRef<ConversationTree>({ nodes: [], targets: {} })
 const mapOpen = ref(false),
   mapTarget = ref(false),
   composerVisible = ref(true)
-const mapLoading = ref(false),
-  mapError = ref('')
+const mapLoading = ref(false)
 const mapVersion = ref(0)
-let loadVersion = 0
-let mapLoadController: AbortController | undefined
-// The persisted tree as last loaded; the map shows it with the runs projected on.
-let persistedTree: ConversationTree | undefined
-let mapSync: Promise<void> | undefined
-let mapSyncQueued = false
-let mapHoldTimer: ReturnType<typeof setTimeout> | undefined
-let mapSyncTimer: ReturnType<typeof setTimeout> | undefined
-onBeforeUnmount(stopMapSync)
+const { tree, mapError, loadMap } = useConversationMapSync(props, mapOpen)
 let pendingRetry: string | undefined
 // The newest message on screen; while its reply streams (including when merged
 // into a persisted tool bubble) or before its node lands in the map, the branch's
@@ -184,138 +168,13 @@ function mapLiveText(sessionId: string) {
     .filter((message) => !message.sourceMessageId || !saved.has(message.sourceMessageId))
     .at(-1)?.content
 }
-const mapTreeId = computed(
-  () =>
-    props.conversation?.treeId ||
-    chatStore.treeIdOf(props.conversationId) ||
-    props.conversationId ||
-    ''
-)
-const mapBranches = computed(() => chatStore.treeActivities[mapTreeId.value]?.branches ?? [])
-// A finished run keeps its state on the map briefly, but only a run this map saw
-// running: every branch reports its last run, however long ago it ended.
-const LIVE_END_HOLD_MS = 3000
-const seenRunning = new Set<string>()
-const runEndedAt = new Map<string, number>()
-function projectMapTree() {
-  clearTimeout(mapHoldTimer)
-  if (!persistedTree) return
-  const now = Date.now()
-  let held = Infinity
-  const shown = mapBranches.value.filter((branch) => {
-    const run = liveRun(branch)
-    if (!run) return false
-    if (run.status === 'running') {
-      seenRunning.add(run.run_id)
-      return true
-    }
-    if (!seenRunning.has(run.run_id)) return false
-    const ended = runEndedAt.get(run.run_id) ?? now
-    runEndedAt.set(run.run_id, ended)
-    const left = ended + LIVE_END_HOLD_MS - now
-    if (left > 0) held = Math.min(held, left)
-    return left > 0
-  })
-  tree.value = addLiveRunPlaceholders(persistedTree, shown, props.conversationId || '')
-  // A held end state lets go on its own clock, with no request.
-  if (held < Infinity) mapHoldTimer = setTimeout(projectMapTree, held)
-}
-
-// While a run is on the map, poll too: an activity event may be late or lost.
-const mapLive = () =>
-  props.isRunning || props.isStreaming || mapBranches.value.some((branch) => branch.running)
-
-/** One tree request at a time; a refresh asked for meanwhile runs once after it. */
-function syncMap(): Promise<void> {
-  clearTimeout(mapSyncTimer)
-  mapSyncTimer = undefined
-  if (mapSync) {
-    mapSyncQueued = true
-    return mapSync
-  }
-  if (!props.conversationId) return Promise.resolve()
-  const version = ++loadVersion
-  const sync = loadMapTree(props.conversationId, version).then(() => {
-    if (mapSync === sync) mapSync = undefined
-    if (version !== loadVersion) return
-    if (mapSyncQueued) scheduleMapSync(80)
-    else if (mapLive()) scheduleMapSync(1000)
-  })
-  mapSync = sync
-  return sync
-}
-async function loadMapTree(conversationId: string, version: number) {
-  const controller = (mapLoadController = new AbortController())
-  try {
-    const loaded = await loadConversationTree(
-      conversationId,
-      props.conversation?.sessionId || conversationId,
-      (id) => fetchConversationTree(id, controller.signal),
-      { mergeTools: preferences.mergeToolCalls }
-    )
-    if (version !== loadVersion) return
-    persistedTree = loaded
-    projectMapTree()
-    mapError.value = ''
-  } catch (error) {
-    if (version !== loadVersion || (error instanceof DOMException && error.name === 'AbortError'))
-      return
-    // An open map keeps what it shows and retries; a first load waits for a click.
-    if (mapOpen.value) {
-      mapError.value = '地图同步失败，将自动重试'
-      scheduleMapSync(1000)
-    } else {
-      mapError.value = '地图加载失败，点击重试'
-      showTopNotice('地图加载失败，点击重试', 'error')
-    }
-  }
-}
-function scheduleMapSync(delay: number) {
-  if (!mapOpen.value) return
-  mapSyncQueued = false
-  clearTimeout(mapSyncTimer)
-  mapSyncTimer = setTimeout(() => void syncMap(), delay)
-}
-function stopMapSync() {
-  clearTimeout(mapHoldTimer)
-  clearTimeout(mapSyncTimer)
-  mapSyncTimer = undefined
-  mapSyncQueued = false
-  mapSync = undefined
-  loadVersion++
-  mapLoadController?.abort()
-  mapError.value = ''
-}
-
-watch(
-  () => chatStore.treeActivities[mapTreeId.value]?.version,
-  () => {
-    if (!mapOpen.value) return
-    projectMapTree()
-    scheduleMapSync(80)
-  }
-)
-watch(
-  () => props.isRunning || props.isStreaming,
-  () => scheduleMapSync(0)
-)
-watch(mapOpen, (open) => {
-  if (!open) stopMapSync()
-})
-
 watch(
   () => props.conversationId,
   () => {
-    stopMapSync()
     mapVersion.value++
     mapOpen.value = mapTarget.value = mapLoading.value = false
     composerVisible.value = true
-    tree.value = { nodes: [], targets: {} }
-    persistedTree = undefined
-    seenRunning.clear()
-    runEndedAt.clear()
     pendingRetry = undefined
-    mapError.value = ''
   }
 )
 async function toggleMap() {
@@ -325,27 +184,20 @@ async function toggleMap() {
     return
   }
   if (mapLoading.value || !props.conversationId) return
-  const conversationId = props.conversationId
+  const version = mapVersion.value
   mapLoading.value = true
   mapError.value = ''
   clearTopNotice()
-  persistedTree = undefined
-  const seen = chatStore.treeActivities[mapTreeId.value]?.version
-  const [loaded] = await Promise.all([mapView.load().then(Boolean, () => false), syncMap()])
-  if (conversationId !== props.conversationId) return
+  const [loaded, ready] = await Promise.all([mapView.load().then(Boolean, () => false), loadMap()])
+  if (version !== mapVersion.value) return
   mapLoading.value = false
-  if (!loaded && !mapError.value) {
+  if (!loaded || !ready) {
     mapError.value = '地图加载失败，点击重试'
-    showTopNotice('地图加载失败，点击重试', 'error')
+    showTopNotice(mapError.value, 'error')
+    return
   }
-  if (!loaded || !persistedTree) return
   await nextTick()
   if (surface.value) await map.value?.open(surface.value)
-  // While the map loaded the activity watcher could not refresh it.
-  if (chatStore.treeActivities[mapTreeId.value]?.version !== seen) {
-    projectMapTree()
-    scheduleMapSync(80)
-  } else if (mapLive()) scheduleMapSync(1000)
 }
 function prepareMap(id: string, action?: ConversationMapAction) {
   pendingRetry = action?.type === 'retry' ? action.nodeId : undefined

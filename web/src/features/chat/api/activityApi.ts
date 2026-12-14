@@ -209,7 +209,10 @@ export async function fetchActivityPage(
   )
 }
 
-export async function fetchActivityTree(treeId: string): Promise<ActivitySnapshot> {
+export async function fetchActivityTree(
+  treeId: string,
+  signal?: AbortSignal
+): Promise<ActivitySnapshot> {
   return requestWithPolicy(
     async (signal) => {
       const { data } = await chatApiClient.get<NativeTreesJSON>('/api/activity/list', {
@@ -218,7 +221,8 @@ export async function fetchActivityTree(treeId: string): Promise<ActivitySnapsho
       })
       return mapNativeTrees(data?.trees)
     },
-    { retryCount: 1, timeoutMs: 10000 }
+    { retryCount: 1, timeoutMs: 10000 },
+    signal
   )
 }
 
