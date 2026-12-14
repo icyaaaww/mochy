@@ -1,11 +1,12 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteLocationNormalized, NavigationGuardNext } from 'vue-router'
-import { useAuth } from '@/features/auth'
-import { getNavigation } from '@/shared/composables/useNavigation'
-import { getRuntimeApiUrl } from '@/shared/api/base'
+import { redirectToLogin, useAuth } from '@/features/auth'
+import { hasLoginPair, restoreLoginReturn } from '@/shared/lib/loginReturn'
 import { chatRoutes } from './chatRoutes'
 
 const includeDevRoutes = import.meta.env.DEV || import.meta.env.VITE_ENABLE_DEV_ROUTES === 'true'
+
+if (import.meta.env.VITE_ENABLE_AUTH === 'true') restoreLoginReturn()
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -124,11 +125,12 @@ router.beforeEach(
       return
     }
 
-    // 首次导航：有缓存身份时 initAuth 同步进入乐观态（isLoading 立即为 false），
-    // 首帧不等网络；只有本机从未确认过登录时才阻塞等待 /userinfo。
-    if (isLoading.value) {
+    // 配对页挂载即消费链接，须等身份检查结束。登录返回时配对参数已从 URL 移入内存。
+    const pairing =
+      to.name === 'settings' && to.params.section === 'devices' && (to.query.pair || hasLoginPair())
+    if (isLoading.value || pairing) {
       const pending = initAuth()
-      if (isLoading.value) await pending
+      if (isLoading.value || pairing) await pending
     }
 
     // 检查路由是否需要认证
@@ -143,14 +145,7 @@ router.beforeEach(
     }
 
     if (requiresAuth && !isAuthenticated.value) {
-      // 使用完整 URL 确保浏览器执行完整页面导航
-      const navigation = getNavigation()
-      const loginUrl = getRuntimeApiUrl('/api/auth/login')
-
-      // 使用 replace 而不是 href 赋值，确保不会在历史记录中留下记录
-      navigation.replace(loginUrl)
-
-      // 不调用 next()，中止当前导航
+      redirectToLogin(router.resolve(to.fullPath).href)
       return
     }
 

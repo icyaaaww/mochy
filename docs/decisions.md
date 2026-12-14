@@ -78,10 +78,18 @@
 
 ### 2.1a 多用户登录：照旧系统用 OIDC 和 cookie
 
-- **选了什么**：部署文件的 `auth.enabled` 选 `identity/oidc`。服务端跑授权码加 PKCE 的登录，token 存进 HttpOnly、SameSite=Lax 的 cookie；请求用 `id_token` cookie 或 Bearer ID token 认证，本地验 iss、aud、exp。每个用户一个 Owner，经 `identity_accounts` 由 (issuer, sub) 映射。管理员（`OIDC_ADMIN_SUBS`）只多看全站用量汇总，读、停别人的东西一律是 404。
+- **选了什么**：部署文件的 `auth.enabled` 选 `identity/oidc`。服务端通过授权码和 PKCE 登录，在回调时校验 ID token 的签名、iss、aud、exp 和 sub。登录后由 HttpOnly、SameSite=Strict 的 cookie 携带应用会话凭据，后续按 `identity_sessions` 验证会话。每个用户一个 Owner，经 `identity_accounts` 由 (issuer, sub) 映射。管理员（`OIDC_ADMIN_SUBS`）只多看全站用量汇总，读、停别人的东西一律是 404。
 - **没选什么**：只认 Bearer、由客户端做 PKCE；管理员能跟读、停止别人的 run。
 - **为什么**：旧前端和已签发的 cookie 都靠服务端登录，换掉等于所有人重新登录；管理员权限按 docs-1#16 收窄，把名单接到会话读取上会泄露所有人的对话。详见 06-decisions 的 D-mp42-1 到 D-mp42-8。
 - **何时重新考虑**：前端改用 Bearer 和客户端 refresh 时；多实例上线时补跨进程的 refresh 合并（D-mp42-3）。
+
+#### 同一身份实例更换登录域名
+
+`auth.same_instance_alternate_issuer` 默认留空。只有确认两个域名属于同一身份实例、同一客户端下的 `sub` 稳定且唯一，才可临时启用。预先登记主回调 `/api/auth/callback` 和备用回调 `/api/auth/alternate/callback`。两个入口各自校验对应的 issuer、签名、受众和登录请求。备用入口的签名还须通过主域公钥校验。备用入口只允许已绑定到主域的用户登录，绑定冲突一律拒绝，不按邮箱合并。
+
+- **切换主域前**，暂停身份写入并备份。由部署方在同一事务内将 `identity_accounts` 和 `identity_sessions` 中该实例的 issuer 同步改为新主域，保持 `subject` 和账号归属不变。遇到冲突就中止。核对两表一致后，才把所有副本的 `auth.provider` 切到新主域，将旧域填入备用项，恢复服务。服务启动时不会自动迁移。
+- **结束过渡**时，确认用户均可从主域登录，清空备用项，撤销备用回调登记。主域和两表数据保持不变。
+- **回退主域**时，先暂停身份写入，核对过渡期新增的账号和会话，按相同规则在同一事务内反向迁移两表。核对无冲突后，恢复旧主域配置并清空备用项，再恢复服务。仅回退配置会使绑定与会话不一致。
 
 ### 2.2 两处为不泄露凭据而定的严格规则
 

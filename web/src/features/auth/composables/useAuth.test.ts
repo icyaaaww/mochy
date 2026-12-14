@@ -167,10 +167,12 @@ describe('useAuth.initAuth 乐观认证（缓存身份）', () => {
     expect(replaceSpy.mock.calls[0]?.[0]).toContain('/api/auth/login')
   })
 
-  it('跳登录时带上当前页作为 return_to，登录后回到原页面（如设备配对链接）', async () => {
+  it('缓存过期时配对参数只在当前标签页恢复一次，不进入登录请求', async () => {
     const { useAuth, ApiClientError, writeJsonCache } = await loadUseAuth()
+    const { restoreLoginReturn, takeLoginPair } = await import('@/shared/lib/loginReturn')
     writeJsonCache('authUser', cached)
-    window.history.replaceState(null, '', '/chat/settings/devices?pair=abc&x=1')
+    const link = '/chat/settings/devices?pair=fixture&x=1#details'
+    window.history.replaceState(null, '', link)
     fetchUserInfo.mockRejectedValueOnce(
       new ApiClientError({ kind: 'unauthorized', message: 'Unauthorized', status: 401 })
     )
@@ -178,9 +180,21 @@ describe('useAuth.initAuth 乐观认证（缓存身份）', () => {
 
     const url = new URL(String(replaceSpy.mock.calls[0]?.[0]), 'http://x')
     expect(url.pathname).toBe('/api/auth/login')
-    expect(url.searchParams.get('return_to')).toBe(
-      `${window.location.origin}/chat/settings/devices?pair=abc&x=1`
-    )
+    expect(url.searchParams.get('choose')).toBe('1')
+    expect(url.href).not.toContain('fixture')
+    expect(window.location.search).toBe('')
+    const target = new URL(url.searchParams.get('return_to')!)
+    expect(target.origin).toBe(window.location.origin)
+    expect(target.pathname).toBe('/chat/settings/devices')
+    expect(target.search).toBe('')
+    window.history.replaceState(null, '', target.href)
+    restoreLoginReturn()
+    expect(window.location.href).toBe(window.location.origin + '/chat/settings/devices?x=1#details')
+    expect(takeLoginPair()).toBe('fixture')
+    expect(takeLoginPair()).toBe('')
+    window.history.replaceState(null, '', target.href)
+    restoreLoginReturn()
+    expect(window.location.search).toBe('')
     window.history.replaceState(null, '', '/')
   })
 

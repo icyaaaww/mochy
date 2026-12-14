@@ -79,6 +79,13 @@ func (s *sessions) Start(_ context.Context, ext identity.External) (string, time
 	return tok, exp, nil
 }
 
+func (s *sessions) StartTransition(ctx context.Context, ext identity.External, primary, alternate string) (string, time.Time, error) {
+	if ext.Issuer == primary {
+		return s.Start(ctx, ext)
+	}
+	return "", time.Time{}, identity.ErrRejected
+}
+
 func (s *sessions) Verify(ctx context.Context, tok string) (identity.External, error) {
 	s.mu.Lock()
 	down, stall := s.down, s.stall

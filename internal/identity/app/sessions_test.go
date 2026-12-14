@@ -266,3 +266,48 @@ func TestSessionStartFillEdges(t *testing.T) {
 		t.Fatalf("a failed avatar put must still fill the name: %+v", got.Snapshot())
 	}
 }
+
+// Both login routes use one account. A conflicting namespace must be
+// reconciled by the deployment before either login can issue a session.
+func TestTransitionBinding(t *testing.T) {
+	e := newSessionEnv()
+	ctx := t.Context()
+	const alternate = "https://alternate.example"
+	original := login("member", "Original")
+	alias := original
+	alias.Issuer = alternate
+	start := func(ext identity.External) (string, error) {
+		tok, _, err := e.s.StartTransition(ctx, ext, idp, alternate)
+		return tok, err
+	}
+	if _, err := start(alias); !errors.Is(err, identity.ErrRejected) || len(e.accounts.rows) != 0 || len(e.store.rows) != 0 {
+		t.Fatal("alternate created a binding")
+	}
+	old := e.start(t, original)
+	ref := domain.SubjectRef{Issuer: idp, Subject: original.Subject}
+	owner := e.accounts.get(ref).acc.Owner()
+	tok, err := start(alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []string{old, tok} {
+		ext, err := e.s.Verify(ctx, token)
+		if err != nil || ext.Issuer != idp || ext.Subject != original.Subject {
+			t.Fatal("changed session identity")
+		}
+	}
+	if len(e.accounts.rows) != 1 || e.accounts.get(ref).acc.Owner() != owner {
+		t.Fatal("owner changed")
+	}
+	e.start(t, alias)
+	n := len(e.store.rows)
+	for _, ext := range []identity.External{original, alias} {
+		if _, err := start(ext); !errors.Is(err, identity.ErrRejected) || len(e.store.rows) != n {
+			t.Fatal("ambiguous binding accepted")
+		}
+	}
+	e.accounts.fail = errDown
+	if _, err := start(alias); !errors.Is(err, identity.ErrUndetermined) {
+		t.Fatal("lookup failure misclassified")
+	}
+}

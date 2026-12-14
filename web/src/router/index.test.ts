@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises } from '@vue/test-utils'
 
 const fetchUserInfo = vi.fn()
 vi.mock('@/features/auth/api/authApi', () => ({
@@ -65,20 +66,80 @@ describe('router 首次导航的认证守卫', () => {
     resolve({ sub: 'u1' })
     await nav
     expect(router.currentRoute.value.name).toBe('chat')
+    expect(replaceSpy).not.toHaveBeenCalled()
   })
 
-  it('无缓存身份且 401：跳登录，导航中止', async () => {
+  it.each([
+    ['/', '/chat'],
+    ['/chat/c/abc', '/chat/c/abc'],
+    ['/chat/settings/devices?pair=fixture', '/chat/settings/devices'],
+  ])('无缓存且 401，浏览器登录保留目标 %s', async (link, path) => {
     const { router, ApiClientError } = await loadRouter()
     fetchUserInfo.mockRejectedValue(
       new ApiClientError({ kind: 'unauthorized', message: 'Unauthorized', status: 401 })
     )
 
-    // 守卫跳登录后不调用 next：dev 下 vue-router 以 Invalid navigation guard 拒绝该导航。
-    await router.push('/chat').catch(() => {})
-
+    await router.push(link).catch(() => {})
     expect(replaceSpy).toHaveBeenCalledTimes(1)
-    expect(replaceSpy.mock.calls[0]?.[0]).toContain('/api/auth/login')
-    expect(router.currentRoute.value.name).not.toBe('chat')
+    const login = new URL(replaceSpy.mock.calls[0]?.[0], window.location.origin)
+    expect(login.pathname).toBe('/api/auth/login')
+    expect(login.searchParams.get('choose')).toBe('1')
+    expect(login.href).not.toContain('fixture')
+    const target = new URL(login.searchParams.get('return_to')!)
+    expect(target.origin).toBe(window.location.origin)
+    expect(target.pathname).toBe(path)
+    expect(router.currentRoute.value.matched).toHaveLength(0)
+  })
+
+  it('配对链接先等缓存身份确认，401 时只跳一次登录', async () => {
+    let reject!: (e: unknown) => void
+    fetchUserInfo.mockReturnValue(new Promise((_, r) => (reject = r)))
+    const link = '/chat/settings/devices?pair=fixture'
+    window.history.replaceState(null, '', link)
+    const { router, writeJsonCache, ApiClientError } = await loadRouter()
+    writeJsonCache('authUser', { sub: 'u1' })
+    const nav = router.push(link).catch(() => {})
+    await flush()
+    expect(router.currentRoute.value.matched).toHaveLength(0)
+    reject(new ApiClientError({ kind: 'unauthorized', message: 'Unauthorized', status: 401 }))
+    await nav
+    expect(replaceSpy).toHaveBeenCalledTimes(1)
+    expect(replaceSpy.mock.calls[0]?.[0]).not.toContain('fixture')
+    const { restoreLoginReturn, takeLoginPair } = await import('@/shared/lib/loginReturn')
+    const login = new URL(replaceSpy.mock.calls[0]?.[0], window.location.origin)
+    window.history.replaceState(null, '', login.searchParams.get('return_to'))
+    restoreLoginReturn()
+    expect(window.location.href).toBe(window.location.origin + '/chat/settings/devices')
+    expect(takeLoginPair()).toBe('fixture')
+    expect(takeLoginPair()).toBe('')
+  })
+
+  it('登录返回后即使 URL 已无配对参数，也等身份检查结束再放行设备页', async () => {
+    const { browserLoginPath } = await import('@/shared/lib/loginReturn')
+    const path = browserLoginPath('/chat/settings/devices?pair=fixture')
+    const login = new URL(path, window.location.origin)
+    window.history.replaceState(null, '', login.searchParams.get('return_to'))
+    const { router, writeJsonCache } = await loadRouter()
+    const { hasLoginPair, takeLoginPair } = await import('@/shared/lib/loginReturn')
+    expect(window.location.href).toBe(window.location.origin + '/chat/settings/devices')
+    writeJsonCache('authUser', { sub: 'u1' })
+    let resolve!: (v: unknown) => void
+    fetchUserInfo.mockReturnValue(new Promise((r) => (resolve = r)))
+    const nextGuard = vi.fn(() => true)
+    router.beforeEach(nextGuard)
+    const nav = router.push(window.location.pathname)
+    await flushPromises()
+    expect(fetchUserInfo).toHaveBeenCalledTimes(1)
+    expect(nextGuard).not.toHaveBeenCalled()
+    expect(hasLoginPair()).toBe(true)
+
+    resolve({ sub: 'u1' })
+    await nav
+    expect(router.currentRoute.value.params.section).toBe('devices')
+    expect(nextGuard).toHaveBeenCalledTimes(1)
+    expect(takeLoginPair()).toBe('fixture')
+    expect(hasLoginPair()).toBe(false)
+    expect(takeLoginPair()).toBe('')
   })
 
   it('有缓存身份但后台校验 401：先放行，校验返回后跳登录', async () => {

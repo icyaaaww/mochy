@@ -66,7 +66,7 @@ func (p *Provider) verify(ctx context.Context, raw string) (claims, error) {
 	switch {
 	case !verified:
 		return claims{}, rejected("signature")
-	case c.std.Issuer != p.cfg.Issuer:
+	case c.std.Issuer != p.issuer.url:
 		return claims{}, rejected("issuer")
 	case !slices.Contains(c.std.Audience, p.cfg.ClientID):
 		return claims{}, rejected("audience")
@@ -74,6 +74,19 @@ func (p *Provider) verify(ctx context.Context, raw string) (claims, error) {
 		return claims{}, rejected("expired")
 	case c.std.Subject == "":
 		return claims{}, rejected("no subject")
+	}
+	// The alternate host must prove possession of a signing key trusted by
+	// the primary as well. The signed issuer above is still the alternate.
+	if p.primary != nil {
+		trusted, err := p.primary.keys(ctx, h.KeyID)
+		if err != nil {
+			return claims{}, err
+		}
+		if !slices.ContainsFunc(trusted, func(k jose.JSONWebKey) bool {
+			return tok.Claims(k.Key, &jwt.Claims{}) == nil
+		}) {
+			return claims{}, rejected("different signing authority")
+		}
 	}
 	c.Sub = c.std.Subject
 	return c, nil

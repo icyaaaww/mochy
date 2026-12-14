@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createHttpStatusError } from '@/shared/api/errors'
+import { browserLoginPath, restoreLoginReturn, takeLoginPair } from '@/shared/lib/loginReturn'
 import type { UserMachine } from '../types'
 
 const api = vi.hoisted(() => ({
@@ -353,6 +354,21 @@ describe('DevicesView', () => {
     expect(nav.replace).toHaveBeenCalledWith({ query: {} })
     expect(wrapper.find('[role="alert"]').text()).toContain('确认链接已失效')
     expect(wrapper.find('#pair-code').exists()).toBe(true)
+  })
+
+  it('previews a returned pairing once without exposing it in the URL or approving it', async () => {
+    api.fetchMachines.mockResolvedValue([])
+    api.fetchPairPreviewByToken.mockResolvedValue(preview)
+    const login = browserLoginPath('/chat/settings/devices?pair=fixture')
+    const target = new URL(login, window.location.origin).searchParams.get('return_to')
+    window.history.replaceState(null, '', target)
+    restoreLoginReturn()
+    expect(window.location.search).toBe('')
+    await mountView()
+    expect(api.fetchPairPreviewByToken).toHaveBeenCalledExactlyOnceWith('fixture')
+    expect(api.confirmPairByToken).not.toHaveBeenCalled()
+    expect(takeLoginPair()).toBe('')
+    window.history.replaceState(null, '', '/')
   })
 
   it('strips ?pair= immediately and opens pairing only after loadHost confirms pairing is enabled', async () => {

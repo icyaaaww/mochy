@@ -387,6 +387,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Check, Copy, Laptop, Loader2, Pencil, Plus, Trash2, X } from '@/shared/icons'
+import { takeLoginPair } from '@/shared/lib/loginReturn'
 import { getRuntimeApiOrigin } from '@/shared/api/base'
 import Collapse from '@/shared/ui/Collapse.vue'
 import MotionList from '@/shared/ui/MotionList.vue'
@@ -501,7 +502,7 @@ const cancelPairing = () => {
 // mochy opens <devices page>?pair=<token>. Drop the token from the URL
 // at once, so a reload or a shared screenshot does not carry it, and hold it
 // in memory until host capabilities confirm pairing is enabled.
-const pendingPairToken = ref('')
+const pendingPairToken = ref(takeLoginPair())
 const consumePairLink = async (token: string) => {
   startPairing()
   if ((await store.previewPairLink(token)) && step.value !== 'idle' && store.pairing === true) {

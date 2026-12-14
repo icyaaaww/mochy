@@ -4,6 +4,7 @@ import { getUserInfo as fetchUserInfo, logout as logoutApi } from '@/features/au
 import { useAuthStore } from '@/features/auth/stores/authStore'
 import { getRuntimeApiUrl, isApiClientError, setUnauthorizedHandler } from '@/shared/api'
 import type { AuthState, UserInfo } from '@/shared/types'
+import { browserLoginPath } from '@/shared/lib/loginReturn'
 import { getNavigation } from '@/shared/composables/useNavigation'
 import { notifyAccountReset } from '@/shared/lib/accountReset'
 import {
@@ -48,28 +49,12 @@ const endSession = () => {
   removeAppStorage('authUser')
 }
 
-// 防止重复登录重定向的标志
+// The route guard and a late 401 can both request login in the same turn.
 let isRedirecting = false
-const redirectToLogin = (): void => {
-  if (!isAuthEnabled.value) return
-
-  // 防止重复重定向
-  if (isRedirecting) {
-    return
-  }
-
+export const redirectToLogin = (target?: string): void => {
+  if (!isAuthEnabled.value || isRedirecting || typeof window === 'undefined') return
   isRedirecting = true
-
-  // 使用绝对 URL 确保可靠的重定向；return_to 让登录后回到当前页（如设备配对链接），
-  // 后端只接受前端同源地址。
-  const navigation = getNavigation()
-  const returnTo = typeof window === 'undefined' ? '' : window.location.href
-  const loginUrl = getRuntimeApiUrl(
-    returnTo ? `/api/auth/login?return_to=${encodeURIComponent(returnTo)}` : '/api/auth/login'
-  )
-
-  // 使用 replace 避免在历史记录中留下记录
-  navigation.replace(loginUrl)
+  getNavigation().replace(getRuntimeApiUrl(browserLoginPath(target ?? window.location.href)))
 }
 
 setUnauthorizedHandler(() => {

@@ -15,6 +15,9 @@ type Sessions interface {
 	// returns the session's token, which is never stored, and the latest
 	// it can live.
 	Start(ctx context.Context, ext External) (token string, expires time.Time, err error)
+	// StartTransition keeps accounts under primary. The alternate login
+	// can only reach an existing binding after both issuers verified it.
+	StartTransition(ctx context.Context, ext External, primary, alternate string) (string, time.Time, error)
 	// Verify returns the External of a live session token, renewing its
 	// idle expiry at most once a day; ext.SessionID and ext.Expires are set.
 	Verify(ctx context.Context, token string) (External, error)
