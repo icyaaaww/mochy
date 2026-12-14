@@ -1,10 +1,8 @@
 import { expect, test } from './fixtures/cdp'
 import {
   activitySnapshot,
-  activityStreamBody,
-  baseApiResponses,
   branchMessages,
-  isApiRequest,
+  installConversationApi,
   nativeAssistantRow,
   nativeUserRow,
 } from './fixtures/entries'
@@ -28,11 +26,7 @@ test('shows a spinner until uncached conversation history is rendered', async ({
     updated_at: '2026-08-04T00:00:01Z',
   })
 
-  await page.route(isApiRequest, async (route) => {
-    const { pathname } = new URL(route.request().url())
-    // Background tasks of the open conversation: none.
-    if (pathname.endsWith('/tasks')) return route.fulfill({ json: { tasks: [] } })
-
+  await installConversationApi(page, snapshot, async (route, pathname, respond) => {
     if (pathname === '/api/branches/tree-e2e-history/messages') {
       markHistoryRequested()
       await historyReleased
@@ -57,20 +51,7 @@ test('shows a spinner until uncached conversation history is rendered', async ({
       return
     }
 
-    if (pathname === '/api/activity/stream') {
-      await route.fulfill({
-        contentType: 'text/event-stream',
-        body: activityStreamBody(snapshot),
-      })
-      return
-    }
-
-    const responses: Record<string, unknown> = {
-      ...baseApiResponses,
-      '/api/activity/list': snapshot,
-    }
-
-    await route.fulfill({ json: responses[pathname] ?? {} })
+    return respond()
   })
 
   await page.goto('/chat/c/tree-e2e-history')
@@ -115,10 +96,7 @@ test('opens an uncached conversation with a finished run without bubble entrance
     },
   })
   const snapshot = activitySnapshot(session('tree-a'), session('tree-b'))
-  await page.route(isApiRequest, async (route) => {
-    const { pathname } = new URL(route.request().url())
-    // Background tasks of the open conversation: none.
-    if (pathname.endsWith('/tasks')) return route.fulfill({ json: { tasks: [] } })
+  await installConversationApi(page, snapshot, async (route, pathname, respond) => {
     const tree = pathname.match(/^\/api\/branches\/(tree-[ab])\/messages$/)?.[1]
     if (tree) {
       await new Promise((resolve) => setTimeout(resolve, 200))
@@ -137,18 +115,9 @@ test('opens an uncached conversation with a finished run without bubble entrance
       })
       return
     }
-    if (pathname.endsWith('/events'))
+    if (/^\/api\/branches\/tree-[ab]\/events$/.test(pathname))
       return route.fulfill({ status: 404, json: { error: 'run not found' } })
-    if (pathname === '/api/activity/stream')
-      return route.fulfill({
-        contentType: 'text/event-stream',
-        body: activityStreamBody(snapshot),
-      })
-    const responses: Record<string, unknown> = {
-      ...baseApiResponses,
-      '/api/activity/list': snapshot,
-    }
-    await route.fulfill({ json: responses[pathname] ?? {} })
+    return respond()
   })
   await page.addInitScript(() => {
     const entered: string[] = []

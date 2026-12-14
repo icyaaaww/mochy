@@ -1,10 +1,8 @@
 import { expect, test, type Page } from './fixtures/cdp'
 import {
   activitySnapshot,
-  activityStreamBody,
-  baseApiResponses,
   branchMessages,
-  isApiRequest,
+  installConversationApi,
   nativeAssistantRow,
 } from './fixtures/entries'
 
@@ -22,15 +20,10 @@ const installApiMocks = async (page: Page) => {
     created_at: '2026-08-04T00:00:00Z',
     updated_at: '2026-08-04T00:00:00Z',
   })
-  await page.route(isApiRequest, async (route) => {
-    const request = route.request()
-    const { pathname } = new URL(request.url())
-    // Background tasks of the open conversation: none.
-    if (pathname.endsWith('/tasks')) return route.fulfill({ json: { tasks: [] } })
-
+  await installConversationApi(page, snapshot, async (route, pathname, respond) => {
     if (pathname === '/api/cloud-space/files/cloud-preview/content') {
       const bytes = Buffer.from(previewText)
-      const range = request.headers().range
+      const range = route.request().headers().range
       const match = /^bytes=(\d+)-(\d+)$/.exec(range ?? '')
       const start = match ? Number(match[1]) : 0
       const requestedEnd = match ? Number(match[2]) : bytes.length - 1
@@ -52,7 +45,7 @@ const installApiMocks = async (page: Page) => {
     }
 
     if (pathname === '/api/cloud-space/files/cloud-pdf/content') {
-      const range = request.headers().range
+      const range = route.request().headers().range
       const match = /^bytes=(\d+)-(\d+)$/.exec(range ?? '')
       const start = match ? Number(match[1]) : 0
       const requestedEnd = match ? Number(match[2]) : previewPdf.length - 1
@@ -128,20 +121,7 @@ const installApiMocks = async (page: Page) => {
       return
     }
 
-    if (pathname === '/api/activity/stream') {
-      await route.fulfill({
-        contentType: 'text/event-stream',
-        body: activityStreamBody(snapshot),
-      })
-      return
-    }
-
-    const responses: Record<string, unknown> = {
-      ...baseApiResponses,
-      '/api/activity/list': snapshot,
-    }
-
-    await route.fulfill({ json: responses[pathname] ?? {} })
+    return respond()
   })
 }
 

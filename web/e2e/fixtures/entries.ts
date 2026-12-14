@@ -1,3 +1,5 @@
+import { expect, type Page, type Route } from '@playwright/test'
+
 // The conversation list the page loads: one native activity snapshot, keyed by tree,
 // each tree listing its entries (one per leaf branch). Each conversation here is
 // a tree with a single branch whose id is the conversation's id.
@@ -90,13 +92,7 @@ export const activityStreamBody = (snapshot: { trees: Record<string, unknown> })
 // Matches native backend HTTP routes without catching Vite dev module URLs like /src/**/api/*.ts.
 export const isApiRequest = (url: URL) => url.pathname.startsWith('/api/')
 
-export const preferenceResponses: Record<string, unknown> = {
-  '/api/memory/settings': { enabled: false, model: '' },
-  '/api/experience/consent': { enabled: false },
-  '/api/model/settings': { manual_channel_switch: false },
-}
-
-export const baseApiResponses: Record<string, unknown> = {
+const baseApiResponses: Record<string, unknown> = {
   '/api/capabilities': {
     form: 'single',
     identity: 'local',
@@ -105,11 +101,104 @@ export const baseApiResponses: Record<string, unknown> = {
     blob_public_url: false,
     cloud_space: true,
   },
+  '/api/health': { status: 'healthy', timestamp: Math.floor(Date.now() / 1000), version: 'dev' },
   '/api/models': [],
   '/api/channels': [],
   '/api/channels/official': { channels: [] },
   '/api/request-formats': { formats: [] },
-  ...preferenceResponses,
+  '/api/memory/settings': { enabled: false, model: '' },
+  '/api/experience/consent': { enabled: false },
+  '/api/model/settings': { manual_channel_switch: false },
+  '/api/machines': { machines: [] },
+  '/api/host-ui': { available: false },
+}
+
+function isTimeZone(zone: unknown): zone is string {
+  if (typeof zone !== 'string' || /^[+-]/.test(zone)) return false
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: zone })
+    return true
+  } catch {
+    return false
+  }
+}
+
+// A page can catch a failed fetch. Record the failure in Playwright as well.
+export function apiFallback(
+  reads: Record<string, unknown>,
+  snapshot: () => { trees: Record<string, unknown> },
+  unexpected: string[] = []
+) {
+  let timeZone = ''
+  return (route: Route) => {
+    const req = route.request()
+    const { pathname } = new URL(req.url())
+    if (pathname === '/api/activity/stream' && ['GET', 'POST'].includes(req.method()))
+      return route.fulfill({
+        contentType: 'text/event-stream',
+        body: activityStreamBody(snapshot()),
+      })
+    if (req.method() === 'GET') {
+      if (pathname === '/api/user/time-zone')
+        return route.fulfill({ json: { time_zone: timeZone } })
+      if (pathname in reads) return route.fulfill({ json: reads[pathname] })
+      if (pathname in baseApiResponses) return route.fulfill({ json: baseApiResponses[pathname] })
+    }
+    if (req.method() === 'PUT' && pathname === '/api/user/time-zone') {
+      const zone = req.postDataJSON()?.time_zone
+      const valid = isTimeZone(zone)
+      expect.soft(valid, `Invalid browser time zone: ${zone}`).toBe(true)
+      if (!valid) {
+        return route.fulfill({
+          status: 400,
+          json: { error: 'time_zone must be an IANA time zone name, such as Asia/Shanghai' },
+        })
+      }
+      timeZone = zone
+      return route.fulfill({ json: { time_zone: timeZone } })
+    }
+    unexpected.push(`${req.method()} ${pathname.slice('/api'.length)}`)
+    expect.soft(unexpected, 'Unmocked API requests').toEqual([])
+    return route.abort()
+  }
+}
+
+// Only answer reads for trees and branches in this scenario's activity snapshot.
+export function installConversationApi(
+  page: Page,
+  snapshot: { trees: Record<string, { branches: { branch_id: string }[] }> },
+  read: (route: Route, pathname: string, respond: () => Promise<void>) => Promise<void>
+) {
+  const reads: Record<string, unknown> = {
+    '/api/activity/list': snapshot,
+    '/api/agents': { agents: [] },
+    '/api/tools': { tools: [], groups: [] },
+    '/api/skills': { skills: [], problems: [] },
+    '/api/environment/default': { machine_id: '', host_id: '', sandbox: false },
+  }
+  for (const [tree, { branches }] of Object.entries(snapshot.trees)) {
+    reads[`/api/trees/${tree}/tasks`] = { tasks: [] }
+    for (const { branch_id } of branches) {
+      // Before activity identifies the tree, useTreeList queries with the branch ID.
+      reads[`/api/trees/${branch_id}/tasks`] = { tasks: [] }
+      const path = `/api/branches/${branch_id}`
+      reads[`${path}/agent-selection`] = { from: 'legacy', version: 0 }
+      reads[`${path}/environment`] = {
+        branch_id,
+        tree_id: tree,
+        focus: { kind: 'none' },
+        mounts: [],
+      }
+      reads[`${path}/inbox`] = { items: [] }
+      reads[`${path}/questions`] = { questions: [] }
+    }
+  }
+  const respond = apiFallback(reads, () => snapshot)
+  return page.route(isApiRequest, (route) => {
+    const req = route.request()
+    if (req.method() !== 'GET') return respond(route)
+    return read(route, new URL(req.url()).pathname, () => respond(route))
+  })
 }
 
 export const nativeUserRow = (

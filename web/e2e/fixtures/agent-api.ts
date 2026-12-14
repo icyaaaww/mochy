@@ -1,12 +1,11 @@
 import type { Page } from '@playwright/test'
 import {
   activitySnapshot,
-  activityStreamBody,
+  apiFallback,
   branchMessages,
   isApiRequest,
   nativeAssistantRow,
   nativeUserRow,
-  preferenceResponses,
   treeMessages,
   type NativeMessageRow,
 } from './entries'
@@ -101,7 +100,7 @@ export const extractUserText = (msg: any): string => {
   return ''
 }
 
-export async function installAgentApi(page: Page) {
+export async function installAgentApi(page: Page, models?: { id: string }[]) {
   const state = {
     agents: structuredClone(presets),
     defaults: structuredClone(defaults),
@@ -162,6 +161,34 @@ export async function installAgentApi(page: Page) {
       }))
     )
 
+  const catalog =
+    models ??
+    ['a', 'b'].map((s, index) => ({
+      id: `model-${s}`,
+      key: `model-${s}`,
+      name: `Model ${s.toUpperCase()}`,
+      description: '',
+      position: index,
+      version: 1,
+      priority: { enabled: false },
+      get thinking_levels() {
+        return state.thinkingLevels[this.id] ?? []
+      },
+    }))
+  const reads: Record<string, unknown> = {
+    '/api/models': catalog,
+    '/api/machines/host': { pairing: true, host: null },
+    '/api/environment/default': { machine_id: '', host_id: '', sandbox: true },
+  }
+  for (const { id } of catalog) {
+    reads[`/api/models/${id}/route-preview`] = {
+      candidates: [],
+      skipped: [],
+      hops: [],
+      thinking: '',
+    }
+  }
+  const respond = apiFallback(reads, currentSnapshot, state.unexpected)
   await page.route(isApiRequest, async (route) => {
     const req = route.request()
     const url = new URL(req.url())
@@ -266,7 +293,7 @@ export async function installAgentApi(page: Page) {
       state.agents = state.agents.map((a) => (a.id === id ? saved : a))
       return route.fulfill({ json: saved })
     }
-    if (path === '/tools' || path === '/skills') {
+    if (req.method() === 'GET' && (path === '/tools' || path === '/skills')) {
       await state.registryGate?.promise
       if (state.registryFail)
         return route.fulfill({ status: 503, json: { error: 'registry offline' } })
@@ -430,18 +457,47 @@ export async function installAgentApi(page: Page) {
       })
     }
 
-    if (path === '/activity/list') return route.fulfill({ json: currentSnapshot() })
-    if (path === '/activity/stream')
-      return route.fulfill({
-        contentType: 'text/event-stream',
-        body: activityStreamBody(currentSnapshot()),
-      })
-    if (
-      /^\/activity\/trees\/[^/]+\/ack$/.test(path) ||
-      /^\/activity\/branches\/[^/]+\/(read|unread)$/.test(path)
-    )
-      return route.fulfill({ status: 204 })
+    if (/^\/branches\/[^/]+\/agent-selection$/.test(path)) {
+      const saved = selections.get(path)
+      if (req.method() === 'GET')
+        return route.fulfill({
+          json: saved ? { from: 'branch', ...saved } : { from: 'legacy', version: 0 },
+        })
+      if (req.method() === 'PUT') {
+        const { selection, expected_version } = req.postDataJSON()
+        if (expected_version !== (saved?.version ?? 0)) return route.fulfill({ status: 409 })
+        const next = { version: expected_version + 1, selection }
+        selections.set(path, next)
+        return route.fulfill({ json: { from: 'branch', ...next } })
+      }
+    }
 
+    if (req.method() === 'POST') {
+      if (
+        /^\/activity\/trees\/[^/]+\/ack$/.test(path) ||
+        /^\/activity\/branches\/[^/]+\/(read|unread)$/.test(path)
+      )
+        return route.fulfill({ status: 204 })
+
+      if (path === '/runs/stop' || /^\/branches\/[^/]+\/cancel$/.test(path)) {
+        state.runGate?.release()
+        return route.fulfill({ status: 204 })
+      }
+
+      if (path === '/cloud-space/files') return route.fulfill({ json: {} })
+      if (path === '/files/presign-upload')
+        return route.fulfill({ status: 503, json: { error: 'direct upload unavailable' } })
+      if (path === '/files/upload')
+        return route.fulfill({
+          json: {
+            s3_key: 'test/image.png',
+            meta: { name: 'image.png', size: 68, content_type: 'image/png' },
+          },
+        })
+    }
+    if (req.method() !== 'GET') return respond(route)
+
+    if (path === '/activity/list') return route.fulfill({ json: currentSnapshot() })
     if (/^\/branches\/[^/]+\/events$/.test(path)) {
       const runParam = url.searchParams.get('run')
       if (runParam && pendingRuns.has(runParam)) {
@@ -462,23 +518,8 @@ export async function installAgentApi(page: Page) {
     const leafMatch = path.match(/^\/branches\/([^/]+)\/leaf$/)
     if (leafMatch) return route.fulfill({ json: { branch_id: decodeURIComponent(leafMatch[1]!) } })
 
-    if (/^\/branches\/[^/]+\/agent-selection$/.test(path)) {
-      const saved = selections.get(path)
-      if (req.method() === 'GET')
-        return route.fulfill({
-          json: saved ? { from: 'branch', ...saved } : { from: 'legacy', version: 0 },
-        })
-      if (req.method() === 'PUT') {
-        const { selection, expected_version } = req.postDataJSON()
-        if (expected_version !== (saved?.version ?? 0)) return route.fulfill({ status: 409 })
-        const next = { version: expected_version + 1, selection }
-        selections.set(path, next)
-        return route.fulfill({ json: { from: 'branch', ...next } })
-      }
-    }
-
     const branchMsgs = path.match(/^\/branches\/([^/]+)\/messages$/)
-    if (branchMsgs && req.method() === 'GET') {
+    if (branchMsgs) {
       const id = decodeURIComponent(branchMsgs[1]!)
       return route.fulfill({
         json: branchMessages(
@@ -490,7 +531,7 @@ export async function installAgentApi(page: Page) {
       })
     }
     const treeMsgs = path.match(/^\/trees\/([^/]+)\/messages$/)
-    if (treeMsgs && req.method() === 'GET') {
+    if (treeMsgs) {
       const rawId = decodeURIComponent(treeMsgs[1]!)
       const branchId = rawId.replace(/^tree_/, '')
       return route.fulfill({
@@ -498,12 +539,6 @@ export async function installAgentApi(page: Page) {
       })
     }
 
-    if (path === '/runs/stop' || /^\/branches\/[^/]+\/cancel$/.test(path)) {
-      state.runGate?.release()
-      return route.fulfill({ status: 204 })
-    }
-
-    if (path === '/cloud-space/files' && req.method() === 'POST') return route.fulfill({ json: {} })
     if (path === '/cloud-space/files')
       return route.fulfill({
         json: {
@@ -544,15 +579,6 @@ export async function installAgentApi(page: Page) {
           network_mode: 'none',
         },
       })
-    if (path === '/files/presign-upload')
-      return route.fulfill({ status: 503, json: { error: 'direct upload unavailable' } })
-    if (path === '/files/upload')
-      return route.fulfill({
-        json: {
-          s3_key: 'test/image.png',
-          meta: { name: 'image.png', size: 68, content_type: 'image/png' },
-        },
-      })
     if (path === '/environments')
       return route.fulfill({
         json: [
@@ -568,40 +594,12 @@ export async function installAgentApi(page: Page) {
         ],
       })
 
-    const responses: Record<string, unknown> = {
-      '/capabilities': {
-        form: 'single',
-        identity: 'local',
-        sandboxes: ['docker'],
-        web_search: true,
-        blob_public_url: false,
-        cloud_space: true,
-      },
-      '/models': ['a', 'b'].map((s, index) => ({
-        id: `model-${s}`,
-        key: `model-${s}`,
-        name: `Model ${s.toUpperCase()}`,
-        description: '',
-        position: index,
-        version: 1,
-        priority: { enabled: false },
-        thinking_levels: state.thinkingLevels[`model-${s}`] ?? [],
-      })),
-      '/channels': [],
-      // The deployment's official channels: none here. Routing orders them with the user's own.
-      '/channels/official': { channels: [] },
-      '/request-formats': { formats: [] },
-      '/machines': { machines: [] },
-      '/machines/host': { pairing: true, host: null },
-      '/environment/default': { machine_id: '', host_id: '', sandbox: true },
-      '/host-ui': {},
-      '/memory/settings': preferenceResponses['/api/memory/settings'],
-      '/experience/consent': preferenceResponses['/api/experience/consent'],
-      '/model/settings': preferenceResponses['/api/model/settings'],
-    }
-    if (path in responses) return route.fulfill({ json: responses[path] })
-    state.unexpected.push(`${req.method()} ${path}`)
-    return route.fulfill({ json: {} })
+    if (path === '/models/removed-model/route-preview')
+      return route.fulfill({
+        status: 404,
+        json: { code: 'not_found', message: 'model: not found' },
+      })
+    return respond(route)
   })
   await page.routeWebSocket(/\/api\/environments\/terminal-container\/terminal/, (ws) => {
     ws.send(JSON.stringify({ type: 'ready' }))

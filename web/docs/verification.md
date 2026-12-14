@@ -105,7 +105,7 @@ ESLint（`eslint.config.js`）另有一组 `no-restricted-imports`：feature 不
 要点：
 
 - `e2e/fixtures/cdp.ts`：页面出现任何未捕获错误，用例就失败。设了 `E2E_CDP_URL` 时连到一个单独启动的 Chrome，绝不能连自己日常用的浏览器 profile。
-- `e2e/fixtures/agent-api.ts` 用 `page.route('**/api/v1/**')` mock 接口。页面会请求的接口都要 mock 到（如任务、官方渠道、收件箱），漏一个就会触发 pageerror，整批 spec 一起挂。
+- 打桩用例用 `isApiRequest` 匹配 `/api/` 下的请求。Agent 夹具和独立会话用例都由 `e2e/fixtures/entries.ts` 的 `apiFallback` 检查剩余请求。静态响应表只匹配 GET，活动流接受 GET 和 POST，写入要显式打桩。漏桩时中止请求，并把方法和路径记入失败断言，即使页面捕获了请求错误，用例也会失败。
 - 默认配置的 webServer 是 `reuseExistingServer`：5173 被别的 worktree 占着时，测试会静默跑在别人的代码上。并行开发时自己起 `vite --port <别的端口> --strictPort`，并设 `PLAYWRIGHT_BASE_URL`。
 - 默认配置的 webServer 用的是 `npm run dev`，和"只用 Bun"冲突，待改。
 - 没有 WebKit project。和移动端相关的 spec（虚拟化、滚动补偿等）在桌面和 `devices['iPhone 13']` 各跑一次；iPhone 设备下没有 `mouse.wheel`，用写 `scrollTop` 触发滚动。

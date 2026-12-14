@@ -1,10 +1,8 @@
 import { expect, test, type Page } from './fixtures/cdp'
 import {
   activitySnapshot,
-  activityStreamBody,
-  baseApiResponses,
   branchMessages,
-  isApiRequest,
+  installConversationApi,
   nativeUserRow,
 } from './fixtures/entries'
 
@@ -22,40 +20,27 @@ async function holdCatalogSync(page: Page) {
     created_at: '2026-08-04T00:00:00Z',
     updated_at: '2026-08-04T00:00:01Z',
   })
-  await page.route(isApiRequest, async (route) => {
-    const { pathname } = new URL(route.request().url())
+  await installConversationApi(page, snapshot, async (route, pathname, respond) => {
+    if (pathname === '/api/models/presets') return route.fulfill({ json: [] })
     if (pathname === '/api/models') {
       await released
       await route.fulfill({ json: [] })
       return
     }
-    if (pathname.endsWith('/tasks')) return route.fulfill({ json: { tasks: [] } })
     if (pathname === '/api/branches/tree-e2e-sync/events') {
       await route.fulfill({ status: 404, json: { error: 'run not found' } })
       return
     }
-    if (pathname === '/api/activity/stream') {
-      await route.fulfill({
-        contentType: 'text/event-stream',
-        body: activityStreamBody(snapshot),
-      })
-      return
-    }
-    const responses: Record<string, unknown> = {
-      ...baseApiResponses,
-      '/api/activity/list': snapshot,
-      '/api/branches/tree-e2e-sync/messages': branchMessages(
-        'tree-e2e-sync',
-        'tree_tree-e2e-sync',
-        [
+    if (pathname === '/api/branches/tree-e2e-sync/messages')
+      return route.fulfill({
+        json: branchMessages('tree-e2e-sync', 'tree_tree-e2e-sync', [
           nativeUserRow('tree-e2e-sync', 1, 'question', {
             parentNo: 0,
             createdAt: '2026-08-04T00:00:00Z',
           }),
-        ]
-      ),
-    }
-    await route.fulfill({ json: responses[pathname] ?? {} })
+        ]),
+      })
+    return respond()
   })
   return release
 }

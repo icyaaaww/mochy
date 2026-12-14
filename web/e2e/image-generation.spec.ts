@@ -144,7 +144,7 @@ async function installImageFixtures(page: Page, opts: ImageFixtureOptions = {}) 
   if (opts.dropStreamAfterImages || opts.holdRun) {
     await installStreamControlHook(page)
   }
-  const { histories } = await installAgentApi(page)
+  const { histories } = await installAgentApi(page, IMAGE_MODELS)
   const sentBodies: Array<{ path: string; body: Record<string, unknown> }> = []
   const runEvents = new Map<string, { body: string; headers?: Record<string, string> }>()
   const resumeEvents = new Map<string, string>()
@@ -154,7 +154,6 @@ async function installImageFixtures(page: Page, opts: ImageFixtureOptions = {}) 
   let droppedOnce = false
   let heldOnce = false
 
-  await page.route('**/api/models', (r) => r.fulfill({ json: IMAGE_MODELS }))
   await page.route('**/api/tools', (r) =>
     r.fulfill({ json: { tools: [], groups: ['web', 'runner', 'image'] } })
   )

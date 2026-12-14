@@ -1,10 +1,8 @@
 import { expect, test, type Page } from './fixtures/cdp'
 import {
   activitySnapshot,
-  activityStreamBody,
-  baseApiResponses,
   branchMessages,
-  isApiRequest,
+  installConversationApi,
   nativeAssistantRow,
 } from './fixtures/entries'
 
@@ -16,11 +14,7 @@ const installTerminalApiMocks = async (page: Page) => {
     created_at: '2026-08-05T00:00:00Z',
     updated_at: '2026-08-05T00:00:00Z',
   })
-  await page.route(isApiRequest, async (route) => {
-    const request = route.request()
-    const { pathname } = new URL(request.url())
-    // Background tasks of the open conversation: none.
-    if (pathname.endsWith('/tasks')) return route.fulfill({ json: { tasks: [] } })
+  await installConversationApi(page, snapshot, async (route, pathname, respond) => {
     if (pathname === '/api/environments') {
       await route.fulfill({
         json: [
@@ -111,18 +105,7 @@ const installTerminalApiMocks = async (page: Page) => {
       await route.fulfill({ status: 404, json: { error: 'run not found' } })
       return
     }
-    if (pathname === '/api/activity/stream') {
-      await route.fulfill({
-        contentType: 'text/event-stream',
-        body: activityStreamBody(snapshot),
-      })
-      return
-    }
-    const responses: Record<string, unknown> = {
-      ...baseApiResponses,
-      '/api/activity/list': snapshot,
-    }
-    await route.fulfill({ json: responses[pathname] ?? {} })
+    return respond()
   })
 
   await page.routeWebSocket(/\/api\/environments\/terminal-container\/terminal/, (ws) => {

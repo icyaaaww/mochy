@@ -1,8 +1,7 @@
 import { expect, test, type Page } from './fixtures/cdp'
 import {
-  baseApiResponses,
   branchMessages,
-  isApiRequest,
+  installConversationApi,
   nativeAssistantRow,
   nativeUserRow,
   treeMessages,
@@ -85,20 +84,14 @@ async function installScenario(page: Page) {
     includeReply: false,
     retrying: false,
   }
-  await page.route(isApiRequest, async (route) => {
-    const request = route.request()
-    const pathname = new URL(request.url()).pathname
-    if (pathname === '/api/activity/stream') {
-      const payload = {
-        trees: {
-          [treeId]: branch(state.status, state.version, state.includeReply ? 2 : 0, state.retrying),
-        },
+  const snapshot = {
+    get trees() {
+      return {
+        [treeId]: branch(state.status, state.version, state.includeReply ? 2 : 0, state.retrying),
       }
-      return route.fulfill({
-        contentType: 'text/event-stream',
-        body: `event: snapshot\ndata: ${JSON.stringify(payload)}\n\n`,
-      })
-    }
+    },
+  }
+  await installConversationApi(page, snapshot, async (route, pathname, respond) => {
     if (
       pathname === `/api/trees/${treeId}/messages` ||
       pathname === `/api/trees/${sessionId}/messages`
@@ -112,20 +105,13 @@ async function installScenario(page: Page) {
       return route.fulfill({
         json: { trees: { [treeId]: branch(state.status, state.version) } },
       })
-    if (pathname.endsWith('/tasks') || pathname.endsWith('/inbox'))
-      return route.fulfill({ json: pathname.endsWith('/inbox') ? { items: [] } : { tasks: [] } })
-    if (pathname.endsWith('/questions')) return route.fulfill({ json: { questions: [] } })
-    if (pathname.endsWith('/environment')) return route.fulfill({ json: { mounts: [] } })
     if (pathname === '/api/models')
       return route.fulfill({
         json: [{ id: 'e2e-model', key: 'e2e-model', name: 'E2E Model', context_window: 8192 }],
       })
-    if (pathname in baseApiResponses) return route.fulfill({ json: baseApiResponses[pathname] })
     if (pathname === '/api/agents')
       return route.fulfill({ json: { agents: [], default_config: { model: 'e2e-model' } } })
-    if (pathname === '/api/tools') return route.fulfill({ json: { tools: [], groups: [] } })
-    if (pathname === '/api/skills') return route.fulfill({ json: { skills: [] } })
-    return route.fulfill({ json: {} })
+    return respond()
   })
   return state
 }
