@@ -21,7 +21,20 @@ scripts/desktop/build.sh dev dist/desktop darwin/arm64
 open dist/desktop/Mochy-arm64.app
 ```
 
-应用已内嵌网页，无需另起服务。默认数据目录是 `~/Library/Application Support/mochy/desktop`。需要用浏览器时，在菜单栏的 Mochy 图标下选择「Open in Browser」。
+应用已内嵌网页，无需另起服务。需要用浏览器时，在菜单栏的 Mochy 图标下选择「Open in Browser」。
+
+### 卸载与保留数据
+
+**关窗只会隐藏窗口。** 卸载、备份或恢复前，等任务完成，从菜单栏的 Mochy 图标选择「Quit Mochy」，等应用完全退出。
+
+卸载时，只把使用的 `.app` 移到废纸篓。上面构建的应用在 `dist/desktop/`，用安装脚本安装的 `Mochy.app` 默认在 `/Applications` 或 `~/Applications`。本地对话和附件会保留，重装后沿用原数据目录即可。
+
+在访达按 `⇧⌘G`，输入 `~/Library/Application Support/mochy/desktop` 打开默认数据目录。用 `--state-dir` 或 `MOCHY_STATE_DIR` 改过位置的，以实际目录为准。**以下步骤只适用于桌面版独占的数据目录。请勿整体移动或替换共用目录。**
+
+- **备份**时把整个数据目录复制到另一处私密位置。默认根密钥和数据库都在里面，妥善保管副本。若另设了 `MOCHY_ROOT_KEY`，恢复时还需沿用原值。
+- **恢复**时先把现有数据目录移到别处保留，再把备份整份复制回原路径，避免合并或覆盖。启动 Mochy，核对对话和附件。
+
+不要移动或删除默认目录的上一级 `mochy`，那里可能有独立电脑客户端的配对信息。按默认配置，备份不含本机技能（`~/.agents/skills`）、记忆（`~/.agents/memories`）和其他位置的工作文件。请保留这些文件，按需另行备份。
 
 ## 单机版
 
