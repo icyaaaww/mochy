@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -13,6 +14,70 @@ import (
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	"github.com/mochyai/mochy/internal/run/domain"
 )
+
+type afterLastRead struct {
+	runapp.RunStore
+	after func()
+}
+
+func (r afterLastRead) Last(ctx context.Context, b kernel.BranchID) (*domain.Record, error) {
+	last, err := r.RunStore.Last(ctx, b)
+	if err == nil {
+		r.after()
+	}
+	return last, err
+}
+
+func TestContinueKeyRaceAfterBusySlot(t *testing.T) {
+	t.Parallel()
+	for _, change := range []bool{false, true} {
+		t.Run(fmt.Sprintf("switchChannel=%t", change), func(t *testing.T) {
+			rigs(t, func(t *testing.T, r *rig) {
+				b := r.idle(t, "initial").Branch
+				active := r.send(t, b, "active")
+				before := r.runCount(t)
+				in := runapp.ContinueInput{Branch: b, Key: "continue"}
+				var winner runapp.AdmitOutput
+				reads := 0
+				runs := afterLastRead{r.Runs, func() {
+					reads++
+					switch reads {
+					case 1:
+						// The first attempt saw a busy slot. Free it for the retry.
+						lease := r.lease(t, active.Run)
+						if err := r.EndRun(ctx, endPlan(t, r.fx, active.Run, lease, domain.Failed("internal_error"))); err != nil {
+							t.Fatal(err)
+						}
+					case 2:
+						// Another request commits after the retry's reads, before its write.
+						var err error
+						winner, err = r.admission().ContinueWith(ctx, p1, in)
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+				}}
+				a := runapp.NewAdmission(runs, r.Stores.Conversation, r, r.Stores, ownKeys{}, textOnly{})
+				retry := in
+				retry.SwitchChannel = change
+				out, err := a.ContinueWith(ctx, p1, retry)
+				if reads != 2 || winner.Run == "" || winner.Replayed || r.runCount(t) != before+1 {
+					t.Fatalf("reads=%d winner=%+v runs added=%d", reads, winner, r.runCount(t)-before)
+				}
+				if change {
+					if !errors.Is(err, domain.ErrIdempotencyConflict) {
+						t.Fatalf("changed request: got %v, want idempotency conflict", err)
+					}
+					return
+				}
+				winner.Replayed = true
+				if err != nil || out != winner {
+					t.Fatalf("got %+v, %v; want %+v", out, err, winner)
+				}
+			})
+		})
+	}
+}
 
 func TestSendAdmitsOneRunPerBranch(t *testing.T) {
 	t.Parallel()

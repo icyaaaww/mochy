@@ -49,7 +49,6 @@ func TestAdmissionStormPG(t *testing.T) {
 	}
 	const operations = 2000
 	successes := make([]int, 6)
-	lost := 0
 	for batch := range operations / 40 {
 		errs := make([]error, 40)
 		var wg sync.WaitGroup
@@ -66,17 +65,6 @@ func TestAdmissionStormPG(t *testing.T) {
 			switch {
 			case err == nil:
 				successes[pair%6]++
-			case errors.Is(err, runapp.ErrAdmitKeyTaken):
-				// A continue pair loses its one retry in this order (traced with a
-				// probe in admit, 30 runs): the first pass finds the slot held by
-				// another pair's run, a stop of that run frees it, and the second
-				// pass races the twin on another pool for the key. The loser is a
-				// 409 the client retries; the retry replays the winner.
-				lost++
-				out, err := stormOp(r, stops[0], pair)
-				if err != nil || !out.Replayed {
-					t.Fatalf("operation %d: retry after a lost key race: %+v, %v", batch*40+j, out, err)
-				}
 			case !errors.Is(err, rundomain.ErrRunCancelled) && !errors.Is(err, rundomain.ErrSlotBusy) && !errors.Is(err, rundomain.ErrNotContinuable) && !errors.Is(err, rundomain.ErrReceiptDelivered):
 				t.Fatalf("operation %d: %v", batch*40+j, err)
 			}
@@ -128,7 +116,7 @@ func TestAdmissionStormPG(t *testing.T) {
 	if err != nil || pending != 0 || running != 0 || receipts == 0 {
 		t.Fatalf("unfinished receipts=%d work=%d total receipts=%d: %v", pending, running, receipts, err)
 	}
-	t.Logf("2000 operations across four pools: successes %v; lost key races %d; withdrawn receipts %d", successes, lost, receipts)
+	t.Logf("2000 operations across four pools: successes %v; withdrawn receipts %d", successes, receipts)
 }
 
 func checkAdmissionUniqueness(t *testing.T, db store.DB) {

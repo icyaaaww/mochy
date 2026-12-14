@@ -257,6 +257,13 @@ func (a *Admission) admit(ctx context.Context, in admission) (AdmitOutput, error
 	if errors.Is(err, ErrAdmitKeyTaken) || errors.Is(err, domain.ErrSlotBusy) || errors.Is(err, store.ErrVersionConflict) {
 		out, err = a.admitOnce(ctx, in, hash, sentHash)
 	}
+	if errors.Is(err, ErrAdmitKeyTaken) {
+		// The retry can itself lose the key. Read the winner without
+		// attempting another admission.
+		if r, matchErr := a.matchAdmitKey(ctx, in.request(hash, sentHash)); matchErr != nil || r != nil {
+			return replayed(r), matchErr
+		}
+	}
 	return out, err
 }
 
@@ -298,16 +305,24 @@ func (a *Admission) admitOnce(ctx context.Context, in admission, hash, sentHash 
 	return AdmitOutput{Run: r.ID, Exec: r.Exec(), Tree: r.Tree, Branch: r.Branch}, nil
 }
 
+func (in admission) request(hash, sentHash []byte) domain.AdmitRequest {
+	return domain.AdmitRequest{Owner: in.owner, Target: in.target, AdmitKey: in.key, RequestHash: hash, SentHash: sentHash,
+		Kind: in.kind, WokenFor: in.wokenFor}
+}
+
+func (a *Admission) matchAdmitKey(ctx context.Context, req domain.AdmitRequest) (*domain.Record, error) {
+	existing, err := a.runs.ByAdmitKey(ctx, req.Owner, req.AdmitKey)
+	if err != nil {
+		return nil, err
+	}
+	return domain.MatchAdmitKey(existing, req)
+}
+
 // buildAdmissionPlan performs all read-only validation and identity minting
 // outside a write transaction, shared by Admit and AdmitIn.
 func (a *Admission) buildAdmissionPlan(ctx context.Context, in admission, hash, sentHash []byte) (builtAdmission, error) {
-	req := domain.AdmitRequest{Owner: in.owner, Target: in.target, AdmitKey: in.key, RequestHash: hash, SentHash: sentHash,
-		Kind: in.kind, WokenFor: in.wokenFor}
-	existing, err := a.runs.ByAdmitKey(ctx, in.owner, in.key)
-	if err != nil {
-		return builtAdmission{}, err
-	}
-	if r, err := domain.MatchAdmitKey(existing, req); err != nil || r != nil {
+	req := in.request(hash, sentHash)
+	if r, err := a.matchAdmitKey(ctx, req); err != nil || r != nil {
 		return builtAdmission{replay: r}, err
 	}
 	at, active, status, err := a.place(ctx, in.owner, in.target)
