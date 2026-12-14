@@ -19,6 +19,8 @@ func TestClassifyHTTP(t *testing.T) {
 		{"408 timeout", 408, "", `{"error":"request timeout"}`, false, FailUnavailable},
 		{"429", 429, "", "", false, FailRateLimited},
 		{"429 retry-after", 429, "3", "", false, FailRateLimited},
+		{"429 monthly cap exceeded", 429, "", `{"error":{"message":"Your project has exceeded its monthly spending cap.","status":"RESOURCE_EXHAUSTED"}}`, false, FailQuota},
+		{"429 temporary limit before monthly cap", 429, "", `{"error":{"message":"Your project is temporarily rate-limited to prevent exceeding its monthly spending cap.","status":"RESOURCE_EXHAUSTED"}}`, false, FailRateLimited},
 		{"429 per-minute quota stays rate limited", 429, "", `{"error":{"message":"Quota exceeded for quota metric 'requests' and limit 'Requests per minute'"}}`, false, FailRateLimited},
 		{"429 quota_exceeded code stays rate limited", 429, "", `{"error":{"code":"quota_exceeded","message":"too many requests per minute"}}`, false, FailRateLimited},
 		{"500", 500, "", "", false, FailUnavailable},

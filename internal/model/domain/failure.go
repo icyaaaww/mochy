@@ -39,7 +39,7 @@ var bodyRules = []struct {
 	{FailContentFiltered, []string{"content_filter", "content_policy_violation", "data_inspection_failed"}},
 	{FailQuota, []string{"insufficient_quota", "insufficient balance", "insufficient_balance",
 		"insufficient_credits", "insufficient credits", "insufficient_user_quota", "余额不足",
-		"billing_hard_limit_reached", "credit balance is too low"}},
+		"billing_hard_limit_reached", "credit balance is too low", "exceeded its monthly spending cap"}},
 	{FailAuth, []string{"invalid_api_key", "authentication_error", "permission_error", "api_key_invalid",
 		"permission_denied"}},
 	{FailRateLimited, []string{"rate_limit_exceeded", "rate_limit_error", "resource_exhausted",

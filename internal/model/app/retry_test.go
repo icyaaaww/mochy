@@ -160,6 +160,9 @@ func TestCallErrorClasses(t *testing.T) {
 		{"relayed banned", func(e *bindEnv) { e.sender.script["a"] = failing(11, 403, "account banned") }, 3, 0, domain.ReasonRetriesExhausted},
 		{"bad key", func(e *bindEnv) { e.sender.script["a"] = failing(11, 401, "invalid_api_key") }, 3, 0, domain.ReasonRetriesExhausted},
 		{"plain 400", func(e *bindEnv) { e.sender.script["a"] = failing(11, 400, "tools[0].name is invalid") }, 3, 0, domain.ReasonRetriesExhausted},
+		{"monthly spending cap exceeded", func(e *bindEnv) {
+			e.sender.script["a"] = failing(11, 429, `{"error":{"message":"Your project has exceeded its monthly spending cap.","status":"RESOURCE_EXHAUSTED"}}`)
+		}, 3, 0, domain.ReasonRetriesExhausted},
 		{"rate limited", func(e *bindEnv) { e.sender.script["a"] = failing(11, 429, "") }, 11, 10, domain.ReasonRetriesExhausted},
 		{"undecryptable key", func(e *bindEnv) { e.creds.fail["a"] = ErrCredentialUndecryptable }, 0, 0, domain.ReasonDecryptFailed},
 		{"client not built", func(e *bindEnv) {
