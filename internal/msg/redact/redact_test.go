@@ -7,7 +7,24 @@ import (
 	"github.com/mochyai/mochy/internal/msg/redact"
 )
 
+// Credentials are redacted wherever they appear: a provider key as a whole,
+// to its last character, and a value after a credential-looking name. The
+// key fixtures are assembled so the repository holds no key-shaped literal.
 func TestSecretsRedactsCommonCredentials(t *testing.T) {
+	body := "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z"
+	for _, key := range []string{
+		"sk-" + "1234567890abcdefghij",
+		"sk-" + "proj-" + body + "_-x",
+		"AKIA" + "IOSFODNN7EXAMPLE",
+		"ghp_" + "1234567890abcdefghij",
+		"github_" + "pat_" + body[:22] + "_" + body,
+		"xo" + "xb-" + "1234-5678-" + body,
+		"AI" + "za" + body + "a_-", // exactly 35 characters after the prefix
+	} {
+		if got := redact.Secrets("key " + key + " end"); got != "key [REDACTED_SECRET] end" {
+			t.Errorf("%s…: %q", key[:6], got)
+		}
+	}
 	in := strings.Join([]string{
 		"Authorization: Bearer " + "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
 		"key=" + "sk-" + "1234567890abcdefghij",

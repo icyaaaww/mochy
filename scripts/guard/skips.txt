@@ -63,6 +63,8 @@ skip internal/work/data TestRollingDeploy/sqlite always PG only: a rolling deplo
 skip internal/work/data TestItemsContractDegraded/(sqlite|pg)/CandidatesExactOneSnapshot always a degraded index answers inexactly by contract and makes up for it with wakes
 skip internal/activity/data TestConcurrentReceiptMarksAndDeletion/sqlite always receipt races need concurrent PostgreSQL transactions
 skip internal/activity/data TestFeedHearsCommitsMadeWhileItsListenerWasDown/sqlite always PG only: the SQLite bus is in-process and has no listening connection to lose
+skip internal/activity/data TestPagedFollowersOnEveryInstanceConverge/sqlite always PG only: concurrent commits on two instances need a second writer and cross-process NOTIFY
+skip internal/activity/data TestPagedJoinBringsEarlierFollowersUpToDate/sqlite always PG only: the SQLite bus is in-process, so no instance can miss a write
 skip internal/work/data TestClaimAndVoidLockOrder/sqlite always row-lock order requires PostgreSQL
 
 # Child process: the test is the other half of one that starts it.

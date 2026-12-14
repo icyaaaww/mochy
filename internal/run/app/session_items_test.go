@@ -246,3 +246,46 @@ func TestCapItemToFitBoundaryNoPanic(t *testing.T) {
 		})
 	}
 }
+
+// ReadSession never shows the model's reasoning: neither from a settled node
+// nor from the live progress of a running turn.
+func TestReadSessionOmitsReasoning(t *testing.T) {
+	const private = "hidden content"
+	const signature = "hidden signature"
+	node := wire.Node{ID: "settled", Role: wire.RoleAssistant, Parts: wire.Parts{wire.Reasoning{Text: private, Signature: signature}, wire.Text{Text: "final answer"}}}
+	var cs []execdomain.Chunk
+	for _, e := range []runevent.Event{
+		runevent.NewReasoningStart("live"),
+		runevent.NewReasoningMessageStart("thinking"),
+		runevent.NewReasoningMessageContent("thinking", private),
+		runevent.NewReasoningMessageEnd("thinking"),
+		runevent.NewReasoningEnd("live"),
+		{Type: runevent.TextMessageContent, MessageID: "live", Delta: "live answer"},
+	} {
+		b, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cs = append(cs, execdomain.Chunk{Round: 1, Gen: 1, Kind: execdomain.ChunkData, Payload: b})
+	}
+	for _, outputs := range []bool{false, true} {
+		settled := nodeItems(node, outputs, 1000)
+		if len(settled) != 1 || settled[0]["type"] != "assistant_message" || settled[0]["text"] != "final answer" {
+			t.Fatalf("outputs=%v settled items %+v", outputs, settled)
+		}
+		items, err := appendProgress(settled, cs, outputs, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != 2 || items[1]["type"] != "assistant_message" || items[1]["text"] != "live answer" {
+			t.Fatalf("outputs=%v live items %+v", outputs, items)
+		}
+		b, err := json.Marshal(items)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), private) || strings.Contains(string(b), signature) || strings.Contains(string(b), "reasoning") {
+			t.Fatalf("outputs=%v reasoning leaked: %s", outputs, b)
+		}
+	}
+}

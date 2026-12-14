@@ -69,6 +69,15 @@ func newFxWith(t *testing.T, db store.DB, with func(app.Deps) app.Deps, edit ...
 	return f
 }
 
+// peer is a second owner on f's store, service, work queue, clock and cloud
+// spaces: what f and its peer see apart is apart only by owner.
+func (f *fx) peer() *fx {
+	p := *f
+	p.owner = kernel.OwnerID("o-" + uniq())
+	p.cloud = f.clouds.of(p.owner)
+	return &p
+}
+
 // deps are the service's dependencies this fixture provides.
 func (f *fx) deps() app.Deps {
 	return app.Deps{DB: f.db, Bind: memorydata.Binder(f.db), BindRead: memorydata.ReadBinder(f.db), Work: f.queue, Cloud: f.clouds, Clock: f.clock}

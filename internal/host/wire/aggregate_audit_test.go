@@ -100,11 +100,11 @@ func checkAggregateSourceAudit(t *testing.T, db store.DB, publicID string, recov
 	}
 }
 
-func readNativeTerminalType(t *testing.T, p *compatProc, branch, run string) string {
+func readNativeTerminalType(t *testing.T, p *compatProc, branch, run string, client *http.Client) string {
 	t.Helper()
 	q := url.Values{"run": {run}, "profile": {"3"}}
 	req := p.request(http.MethodGet, "/api/branches/"+url.PathEscape(branch)+"/events?"+q.Encode(), nil)
-	resp, err := (&http.Client{}).Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestAggregatePublicBillMatchesSourceAudit(t *testing.T) {
 					"message": map[string]any{"content": "hello"},
 					"agent":   map[string]any{"preset_id": ag.ID},
 				}, http.StatusAccepted, &adm)
-				terminal := readNativeTerminalType(t, p, adm.Branch, adm.Run)
+				terminal := readNativeTerminalType(t, p, adm.Branch, adm.Run, &http.Client{})
 
 				sent := []string{"private-a"}
 				input, output, charge, end, status := 7, 2, 11.0, "RUN_ERROR", "failed"

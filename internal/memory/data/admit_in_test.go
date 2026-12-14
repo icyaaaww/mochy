@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -395,6 +397,25 @@ func isAllowedLockRaceErr(err error) bool {
 	return false
 }
 
+// Maintain reports only the generic failure class to the queue. Capture
+// the original error from its synchronous log on this attempt's context
+// so an unrelated failure cannot be mistaken for a concurrent reset.
+type maintainCauseKey struct{}
+type maintainLog struct{ slog.Handler }
+
+func (h maintainLog) Handle(ctx context.Context, r slog.Record) error {
+	if cause, ok := ctx.Value(maintainCauseKey{}).(*error); ok && r.Message == "memory: work attempt failed" {
+		r.Attrs(func(a slog.Attr) bool {
+			if a.Key == "err" {
+				*cause, _ = a.Value.Any().(error)
+				return false
+			}
+			return true
+		})
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
 // TestLockOrderChainsConcurrent exercises all three lock-order chains
 // concurrently across SQLite and PostgreSQL with a real files.Space backend
 // and real Stores.EndRun to catch ABBA deadlocks:
@@ -463,6 +484,7 @@ func TestLockOrderChainsConcurrent(t *testing.T) {
 				Deleter: filesapp.NewDeleteEntry(db, fbind, d.Clock, fcfg),
 			}
 			d.Cloud = realCloud
+			d.Log = slog.New(maintainLog{slog.Default().Handler()})
 			memBind = d.Bind
 			d.Conv = cs
 			d.Sessions = sessions
@@ -636,6 +658,9 @@ func TestLockOrderChainsConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 4 {
+				// Each dispatch derives its admission key from the clock. Distinct
+				// maintenance passes must not reuse the previous pass's key.
+				f.advance(time.Millisecond)
 				if err := l.db.InTx(ctx, func(_ context.Context, tx store.Tx) error {
 					r := memBind(tx)
 					if err := r.V2.LockScope(f.owner, domain.DefaultScopeID); err != nil {
@@ -652,15 +677,19 @@ func TestLockOrderChainsConcurrent(t *testing.T) {
 					recordErr("marshal", merr)
 					continue
 				}
-				out := f.svc.Maintain(ctx, workapp.AttemptInput{Payload: payload})
+				var cause error
+				attempt := context.WithValue(ctx, maintainCauseKey{}, &cause)
+				out := f.svc.Maintain(attempt, workapp.AttemptInput{Payload: payload})
 				if out.Kind == workdomain.OutcomeFailed {
-					recordErr("maintain", errors.New("maintain failed: "+out.Class))
+					if out.Retryable && out.Class == "error" && cause == app.ErrBusy {
+						continue
+					}
+					recordErr("maintain", fmt.Errorf("class=%s retryable=%t cause=%v", out.Class, out.Retryable, cause))
 				}
 			}
 		}()
-		// Chain 2: Real Stores.EndRun for BOTH foreground runs on br AND
-		// maintenance runs with non-empty assistant replies (exercising
-		// UpsertEpisodeIn's conv_branches -> memory_state lock order concurrently).
+		// Chain 2: End foreground and maintenance runs on the same source
+		// branch while maintenance advances its extraction cursor.
 		go func() {
 			defer wg.Done()
 			for i := range 3 {
@@ -696,8 +725,6 @@ func TestLockOrderChainsConcurrent(t *testing.T) {
 						continue
 					}
 					if rec.Kind == rundomain.KindMemoryMaintenance {
-						// Write a non-empty final reply on the maintenance branch so
-						// onMaintenanceEnded executes UpsertEpisodeIn on br!
 						if aerr := appendWithLease(rec.Branch, in.Lease, []wire.Entry{aNode("Extracted episode summary.")}); aerr != nil {
 							recordErr("maint-append", aerr)
 						}
