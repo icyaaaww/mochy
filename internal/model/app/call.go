@@ -48,7 +48,6 @@ type call struct {
 	domain.RouteCursor
 	lastErr             error
 	lastPath            domain.FallbackReason // the current candidate's last non-skipped path failure reason
-	lastInfra           bool                  // the retry backoff currently under way follows a deployment storage failure
 	logicalID           string
 	sequence            int
 	inner               *domain.RouteCursor
@@ -190,12 +189,11 @@ func (c *call) place(s *domain.RouteState) (domain.Start, error) {
 }
 
 // Entering a new public candidate also clears its last user-facing error and
-// path/infra failure memory.
+// path failure memory.
 func (c *call) enter(now time.Time) {
 	c.RouteCursor.Enter(now, !c.warmLocked(c.Candidates[c.At], now))
 	c.lastErr = nil
 	c.lastPath = ""
-	c.lastInfra = false
 	c.slowNotified = false
 	c.quiet = false
 	c.retryBudget = 0
@@ -211,13 +209,7 @@ func (c *call) nextOuter(ctx context.Context) (domain.Candidate, error) {
 		cand, wait := c.Candidates[c.At], c.Calls > 0
 		c.mu.Unlock()
 		if wait {
-			err := c.before(ctx, cand)
-			if err == nil {
-				c.mu.Lock()
-				c.lastInfra = false
-				c.mu.Unlock()
-			}
-			return cand, err
+			return cand, c.before(ctx, cand)
 		}
 		return cand, nil
 	}
@@ -412,15 +404,19 @@ func (c *call) failedSplit(ctx context.Context, cand domain.Candidate, f domain.
 		c.machineRetry = true
 	}
 	public := c.Candidates[c.At]
-	f.Skipped = f.Skipped || c.skip.take(public.Key)
+	if !f.Skipped && c.skip.take(public.Key) {
+		f.FaultBeforeSkip = f.ChannelFault()
+		f.Skipped = true
+	}
 	logErr := err
 	var failedSource, failedUpstream string
 	canSalvage := c.spec.AllowSalvage && split != nil && split.Keep != nil && len(split.Keep.ToolCalls) > 0 &&
 		!f.Skipped && ctx.Err() == nil && f.Class != domain.FailContentFiltered && f.Class != domain.FailCanceled
 	var skippedLeaf *domain.Candidate
 	if c.inner != nil {
+		sourceFailure := !f.SlowTTFT && !f.HardTimeout && f.Setup != domain.ReasonCreditsExhausted
 		switch {
-		case !f.Skipped && !f.SlowTTFT && !f.HardTimeout && f.Setup != domain.ReasonCreditsExhausted:
+		case !f.Skipped && sourceFailure:
 			src := c.sourceID(public, cand)
 			slog.WarnContext(ctx, "model source failed", "channel", public.Channel, "source", src, "upstream", cand.Upstream, "err", err)
 			d, state := c.judgeSource(cand, f, now)
@@ -453,7 +449,8 @@ func (c *call) failedSplit(ctx context.Context, cand domain.Candidate, f domain.
 				f = domain.Failure{Class: domain.FailUnavailable, NonIdempotent: f.NonIdempotent}
 			}
 		case f.Skipped:
-			if cand.Channel != "" && cand.Channel != public.Channel {
+			if cand.Channel != "" && cand.Channel != public.Channel &&
+				(c.inner.HadFailure || sourceFailure && f.ChannelFault()) {
 				leaf := cand
 				skippedLeaf = &leaf
 			}
@@ -484,13 +481,9 @@ func (c *call) failedSplit(ctx context.Context, cand domain.Candidate, f domain.
 		if f.Path == "" {
 			f.Path = c.lastPath
 		}
-		if !f.Infra {
-			f.Infra = c.lastInfra
-		}
 	default:
 		c.lastErr = err
 		c.lastPath = f.Path
-		c.lastInfra = f.Infra
 		if failedSource != "" {
 			slog.WarnContext(ctx, "model call failed", "channel", cand.Channel, "upstream", cand.Upstream,
 				"source", failedSource, "source_upstream", failedUpstream, "err", logErr)
@@ -669,7 +662,6 @@ func (c *call) servedOrSkipped(ctx context.Context, cand, public domain.Candidat
 	mark, cleared := c.RouteCursor.Served()
 	c.lastErr = nil
 	c.lastPath = ""
-	c.lastInfra = false
 	c.quiet = false
 	c.retryBudget = 0
 	c.skip.take("")

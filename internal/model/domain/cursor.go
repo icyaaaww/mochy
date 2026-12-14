@@ -13,6 +13,9 @@ type RouteCursor struct {
 	Policy         RetryPolicy
 	observed       time.Time
 	Budget         int
+	// HadFailure is local to this candidate, independent of retry count
+	// (which includes path and storage errors) and earlier health marks.
+	HadFailure bool
 	// Probing reports that the current candidate is under fixed silent
 	// suspect probing (marked within SuspectWindow, a healthy unspent
 	// alternative remains, and not explicitly chosen by the user).
@@ -44,6 +47,7 @@ func (c *RouteCursor) Enter(now time.Time, cold bool) {
 	c.Cold = cold && !c.Probing && healthy && !c.Chosen && !c.Manual
 	c.Budget = c.Policy.Budget(c.Probing, c.Cold)
 	c.Calls = 0
+	c.HadFailure = false
 }
 
 // Judge advances the retry count and records a failure only when the
@@ -56,7 +60,8 @@ func (c *RouteCursor) Judge(f Failure, next int, now time.Time) Decision {
 	if f.Infra || (f.Path != "" && next < 0) {
 		budget, quiet = c.Policy.MaxRetries, false
 	}
-	d := Decide(f, Chain{Calls: c.Calls, Budget: budget, Manual: c.Manual, Next: next >= 0, Quiet: quiet})
+	d := Decide(f, Chain{Calls: c.Calls, Budget: budget, Manual: c.Manual, Next: next >= 0, Quiet: quiet, HadFailure: c.HadFailure})
+	c.HadFailure = c.HadFailure || f.ChannelFault()
 	if d.Verdict == Switch || d.Verdict == Stop {
 		key := c.Candidates[c.At].HealthKey()
 		c.Spent[key] = true
@@ -74,6 +79,7 @@ func (c *RouteCursor) Served() (time.Time, bool) {
 		delete(c.Failures, c.Candidates[c.At].HealthKey())
 	}
 	clear(c.Spent)
+	c.HadFailure = false
 	c.observed, c.Calls, c.Budget, c.Probing, c.Cold = time.Time{}, 0, c.Policy.MaxRetries, false, false
 	return mark, changed
 }

@@ -13,7 +13,7 @@ const (
 	// Claude Code 2.1.296's (old internal/biz/model_retry.go).
 	MaxRetries = 10
 	// SuspectRetries is the fixed silent-probe retry count for a suspect
-	// channel (one whose retries were spent or that the user skipped within
+	// channel (one whose retries were spent or cut short after a fault within
 	// SuspectWindow), where trying it in full again would only lose time:
 	// one quick retry (two requests in all).
 	SuspectRetries = 1
@@ -23,8 +23,8 @@ const (
 	// (three requests in all, ~1.5s backoff).
 	FastRetries = 2
 	// SuspectWindow is how long a suspect channel stays under probing for
-	// its owner; each spent probe or manual skip renews it, a served call
-	// ends it.
+	// its owner; giving up on a channel fault renews it, a served
+	// call ends it.
 	SuspectWindow = 30 * time.Minute
 )
 

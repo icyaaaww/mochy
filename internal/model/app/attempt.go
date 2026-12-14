@@ -385,6 +385,10 @@ func (a *attempt) failAsSplit(ctx context.Context, err error, f Failure, df doma
 	ended := a.ended()
 	df.Skipped = df.Skipped || ended
 	if df.Skipped {
+		// Cancellation may cut off the body after an upstream rejection.
+		// An ordinary 2xx response waiting for output is not an error.
+		_, protocolErr := errors.AsType[*ProtocolError](err)
+		df.FaultBeforeSkip = (f.Status >= 400 || protocolErr) && f.Class != domain.FailContextOverflow && f.Class != domain.FailCanceled
 		f.Class = domain.FailInterrupted
 	}
 	a.c.r.finishUsage(ctx, a.id, u, &f)

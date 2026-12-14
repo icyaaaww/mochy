@@ -156,3 +156,31 @@ func TestRouteCursorJudgeNonSwitchableBypassesFastFail(t *testing.T) {
 		})
 	}
 }
+
+func TestSkipRemembersChannelFaultUntilRecovery(t *testing.T) {
+	now := time.Unix(1000, 0)
+	cur := RouteCursor{Candidates: []Candidate{{Channel: "a"}, {Channel: "b"}},
+		Failures: map[string]time.Time{}, Spent: map[string]bool{}, Policy: DefaultRetryPolicy()}
+	cur.Enter(now, false)
+	fault := Failure{Class: FailUnavailable}
+	skip := Failure{Class: FailInterrupted, Skipped: true}
+	for _, f := range []Failure{fault, {Infra: true}, {Path: ReasonMachineUnavailable}} {
+		if d := cur.Judge(f, 1, now); d.Verdict != Retry || d.Blame {
+			t.Fatalf("before skip: %+v", d)
+		}
+	}
+	if d := cur.Judge(skip, 1, now); !d.Blame || d.Verdict != Switch {
+		t.Fatalf("lost the earlier channel error: %+v", d)
+	}
+	cur.At = 1
+	cur.Enter(now, false)
+	if d := cur.Judge(skip, -1, now); d.Blame || d.Stop != StopAllChannels {
+		t.Fatalf("transferred the previous channel's error: %+v", d)
+	}
+	cur.Enter(now, false)
+	cur.Judge(fault, 0, now)
+	cur.Served()
+	if d := cur.Judge(skip, 0, now); d.Blame {
+		t.Fatalf("revived a recovered fault: %+v", d)
+	}
+}

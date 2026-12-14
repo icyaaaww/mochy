@@ -269,8 +269,8 @@ func TestSlowTTFTManualNoticeAndFirstTokenRecovery(t *testing.T) {
 }
 
 // Clicking switch-now after a manual slow-TTFT notice cancels the slow attempt,
-// moves to the next channel with ReasonSkipped, and marks the skipped channel suspect.
-func TestSlowTTFTManualNoticeUserSwitchBlamesChannel(t *testing.T) {
+// moves to the next channel with ReasonSkipped, and leaves health unchanged.
+func TestSlowTTFTManualNoticeUserSwitchPreservesHealth(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newBindEnv(t, "a", "b")
 		e.setPolicy(domain.RoutingPolicy{
@@ -298,8 +298,8 @@ func TestSlowTTFTManualNoticeUserSwitchBlamesChannel(t *testing.T) {
 			fallbacks[0].Reason != domain.ReasonSkipped || fallbacks[0].Err != nil {
 			t.Fatalf("fallbacks = %+v", fallbacks)
 		}
-		if marks := e.states.markLog(); !slices.Equal(marks, []string{"failed a|up-a"}) {
-			t.Fatalf("marks = %v, want [failed a|up-a]", marks)
+		if marks := e.states.markLog(); len(marks) != 0 {
+			t.Fatalf("slow first token alone changed health: %v", marks)
 		}
 	})
 }

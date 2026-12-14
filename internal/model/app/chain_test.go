@@ -870,10 +870,10 @@ func TestStickyAggregatePreClaimAndReloadPreserveServedAt(t *testing.T) {
 }
 
 func TestSilentSuspectProbeSuppressesRetryNotices(t *testing.T) {
-	t.Run("manual skip marks suspect and next run probes silently before switching", func(t *testing.T) {
+	t.Run("manual skip after a failure marks suspect and next run probes silently before switching", func(t *testing.T) {
 		e := newBindEnv(t, "a", "b")
 		e.sender.hung = make(chan string, 1)
-		e.sender.script["a"] = []reply{{hang: true}}
+		e.sender.script["a"] = append(failing(1, 503, overloaded), reply{hang: true})
 		go func() {
 			<-e.sender.hung
 			if err := e.router.SwitchNow(context.Background(), owner, e.spec.Branch, e.spec.Model, "a", ""); err != nil {

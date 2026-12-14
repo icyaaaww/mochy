@@ -80,14 +80,11 @@ func (c *call) next(ctx context.Context, streaming bool) (domain.Candidate, erro
 			err = errSkipped
 		}
 		if err == nil {
-			c.mu.Lock()
-			c.lastInfra = false
-			c.mu.Unlock()
 			return leaf, nil
 		}
 		// A skip between sources or a timeout while waiting (retry backoff or
 		// source transition) interrupts the wait, not an untouched/unsent source.
-		// Only a user skip during retry backoff keeps leaf so it is blamed.
+		// Only a user skip during retry backoff needs the previous leaf.
 		if d.Verdict == domain.Switch || !errors.Is(err, errSkipped) {
 			return domain.Candidate{}, err
 		}
@@ -127,6 +124,8 @@ func (c *call) judgeSource(leaf domain.Candidate, f domain.Failure, now time.Tim
 	in := c.inner
 	next := domain.NextFrom(in.Candidates, in.At, in.Spent)
 	d := in.Judge(f, next, now)
+	// The public channel retains the failure across source changes.
+	c.HadFailure = c.HadFailure || in.HadFailure
 	if d.Inline {
 		c.media.refuse(leaf.Channel)
 	}
@@ -136,11 +135,7 @@ func (c *call) judgeSource(leaf domain.Candidate, f domain.Failure, now time.Tim
 	}
 	c.innerPending = d.Verdict == domain.Retry || d.Verdict == domain.Switch
 	c.innerDecision = d
-	if d.Verdict == domain.Retry {
-		c.lastInfra = f.Infra
-	}
 	if d.Verdict == domain.Switch {
-		c.lastInfra = false
 		in.At = next
 		in.Enter(now, false)
 		state := c.routeState()

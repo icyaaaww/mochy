@@ -266,11 +266,13 @@ var failoverPaths = []struct {
 }{{"stream", true}, {"generate", false}}
 
 // A switch the user asks for while a call hangs ends that call, moves
-// the call on at once, and marks the skipped channel suspect.
+// the call on at once, and leaves an existing failure unchanged.
 func TestSwitchEndsAHungCall(t *testing.T) {
 	for _, path := range failoverPaths {
 		t.Run(path.name, func(t *testing.T) {
 			e := newBindEnv(t, "a", "b")
+			prior := time.Now().Add(-time.Minute)
+			e.states.failures[hk("a")] = prior
 			e.sender.hung = make(chan string, 1)
 			e.sender.script["a"] = []reply{{hang: true}}
 			go func() {
@@ -288,8 +290,8 @@ func TestSwitchEndsAHungCall(t *testing.T) {
 			if len(fallbacks) != 1 || fallbacks[0].Reason != domain.ReasonSkipped || fallbacks[0].Err != nil {
 				t.Fatalf("fallbacks %+v", fallbacks)
 			}
-			if got := e.states.markLog(); !slices.Equal(got, []string{"failed " + hk("a")}) {
-				t.Fatalf("health = %v, want [failed %s]", got, hk("a"))
+			if got := e.states.markLog(); len(got) != 0 || !e.states.failing()[hk("a")].Equal(prior) {
+				t.Fatalf("unexpected writes %v, health = %v", got, e.states.failing())
 			}
 		})
 	}
@@ -606,4 +608,88 @@ func TestSwitchNowDuringInfraBackoffDoesNotBlameChannel(t *testing.T) {
 			t.Fatalf("infra-backoff switch must not blame channel: marks = %v", marks)
 		}
 	})
+}
+
+// A is serving, either as primary or sticky after B failed. Naming B must
+// never loop back to A, even though A remains healthy for the next call.
+func TestManualSwitchExhaustionAndContinue(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		order     []domain.ChannelID
+		continued []string
+	}{
+		{"forward", []domain.ChannelID{"a", "b"}, []string{"a"}},
+		{"backward", []domain.ChannelID{"b", "a"}, []string{"b", "b", "a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newBindEnv(t, tc.order...)
+			now := e.router.opts.clock.Now()
+			e.states.routes["b1"] = domain.RouteState{Model: "m1", Run: "previous", Channel: ref("a"), ServedAt: now}
+			e.states.failures[hk("b")] = now.Add(-time.Minute)
+			e.sender.script["b"] = failing(11, 429, "Your project has exceeded its monthly spending cap.")
+			e.sender.script["a"] = []reply{{hang: true}}
+			e.sender.hung = make(chan string, 1)
+			go func() {
+				<-e.sender.hung
+				if err := e.router.SwitchNow(t.Context(), owner, "b1", "m1", "a", "b"); err != nil {
+					t.Error(err)
+				}
+			}()
+			var log noticeLog
+			_, err := e.run(t, &log, true)
+			var ce *CallError
+			if !errors.As(err, &ce) || ce.Class != domain.FailQuota || ce.Stop == nil || ce.Stop.Kind != domain.StopAllChannels {
+				t.Fatalf("want monthly quota stop, got %v", err)
+			}
+			retries, switches := log.snapshot()
+			if got := e.sender.channels(); !slices.Equal(got, []string{"a", "b", "b", "b"}) || len(retries) != 0 || len(switches) != 1 || switches[0].Reason != domain.ReasonSkipped {
+				t.Fatalf("calls=%v retries=%v switches=%v", got, retries, switches)
+			}
+			if marks := e.states.markLog(); !slices.Equal(marks, []string{"failed " + hk("b")}) {
+				t.Fatalf("marks=%v", marks)
+			}
+			if err := e.router.ContinueIn(t.Context(), nil, owner, "b1", "k2", false, ""); err != nil {
+				t.Fatal(err)
+			}
+			e.spec.Run, e.spec.Admit = "run-2", "k2"
+			e.sender.sent = nil
+			e.sender.script["b"] = failing(11, 503, overloaded)
+			if reply, err := e.run(t, nil, true); err != nil || reply != "ok" || !slices.Equal(e.sender.channels(), tc.continued) {
+				t.Fatalf("continue: %q %v calls=%v", reply, err, e.sender.channels())
+			}
+		})
+	}
+}
+
+func TestSwitchWhileReadingResponseBody(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		marks  []string
+	}{
+		{"waiting for output", 200, nil},
+		{"upstream error already received", 503, []string{"failed " + hk("a")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newBindEnv(t, "a", "b")
+			sender := newCustomSender(e.sender)
+			e.router.sender = sender
+			sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+				return &egress.Response{Status: tc.status, Body: func(yield func([]byte, error) bool) {
+					if err := e.router.SwitchNow(t.Context(), owner, "b1", "m1", "a", ""); err != nil {
+						t.Error(err)
+						return
+					}
+					<-ctx.Done()
+					yield(nil, ctx.Err())
+				}}, nil
+			}
+			if reply, err := e.run(t, nil, true); err != nil || reply != "ok" {
+				t.Fatalf("reply=%q err=%v", reply, err)
+			}
+			if marks := e.states.markLog(); !slices.Equal(marks, tc.marks) {
+				t.Fatalf("marks=%v, want %v", marks, tc.marks)
+			}
+		})
+	}
 }

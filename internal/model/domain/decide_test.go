@@ -159,11 +159,10 @@ func TestDecideStop(t *testing.T) {
 	}
 }
 
-// A manual skip leaves at once with ReasonSkipped and blames the channel so
-// subsequent runs use silent suspect probing instead of retrying it in full.
+// A manual skip spends the channel without inventing a failure.
 func TestDecideSkip(t *testing.T) {
 	d := Decide(Failure{Class: FailUnavailable, Skipped: true}, Chain{Calls: 1, Budget: MaxRetries, Next: true})
-	if d.Verdict != Switch || !d.Blame || d.Reason != ReasonSkipped {
+	if d.Verdict != Switch || d.Blame || d.Reason != ReasonSkipped {
 		t.Fatalf("skip: %+v", d)
 	}
 }
@@ -189,7 +188,7 @@ func TestDecidePathFailure(t *testing.T) {
 		t.Fatalf("skip during path failure keeps path sibling skip with ReasonSkipped: %+v", d)
 	}
 	explicitSkip := Failure{Class: FailInterrupted, Skipped: true}
-	if d := Decide(explicitSkip, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Path || !d.Blame || d.Reason != ReasonSkipped {
+	if d := Decide(explicitSkip, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Path || d.Blame || d.Reason != ReasonSkipped {
 		t.Fatalf("skip without path: %+v", d)
 	}
 }
@@ -222,7 +221,7 @@ func TestDecideSlowTTFT(t *testing.T) {
 		t.Fatalf("path wins over slow_ttft: %+v", d)
 	}
 	skipSlow := Failure{Class: FailInterrupted, SlowTTFT: true, Skipped: true}
-	if d := Decide(skipSlow, Chain{Calls: 1, Budget: MaxRetries, Manual: true, Next: true}); d.Verdict != Switch || !d.Blame || d.Path || d.Reason != ReasonSkipped {
+	if d := Decide(skipSlow, Chain{Calls: 1, Budget: MaxRetries, Manual: true, Next: true}); d.Verdict != Switch || d.Blame || d.Path || d.Reason != ReasonSkipped {
 		t.Fatalf("skip wins over slow_ttft: %+v", d)
 	}
 }

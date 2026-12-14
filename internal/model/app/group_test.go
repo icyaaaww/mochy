@@ -454,9 +454,9 @@ func TestGroupManualSwitchBlamesPublicAndSourceAndProbesSilently(t *testing.T) {
 		WithSystem(s), WithRetryPolicy(outer), noBackoff)
 	e.routes.order = []domain.ChannelID{"managed:public", "own"}
 
-	// Run 1: user skips managed:public while s1 is hanging -> both public and s1 become suspect.
+	// Run 1: user skips managed:public while s1 is retrying -> both public and s1 become suspect.
 	e.sender.hung = make(chan string, 1)
-	e.sender.script[keys[0]] = []reply{{hang: true}}
+	e.sender.script[keys[0]] = append(failing(1, 503, overloaded), reply{hang: true})
 	go func() {
 		<-e.sender.hung
 		if err := e.router.SwitchNow(context.Background(), owner, e.spec.Branch, e.spec.Model, "managed:public", ""); err != nil {
@@ -1053,10 +1053,48 @@ func TestGroupSpecialFailuresLogRealCauseAndMaskPublic(t *testing.T) {
 		if len(fallbacks) != 1 || fallbacks[0].Reason != domain.ReasonSkipped || fallbacks[0].Err != nil {
 			t.Fatalf("fallbacks = %+v", fallbacks)
 		}
+		if marks := e.states.markLog(); len(marks) != 0 {
+			t.Fatalf("unfailed group changed health: %v", marks)
+		}
 		if callLines := logLines(logs.String(), "model call failed"); len(callLines) != 0 {
 			t.Fatalf("unexpected call lines on skip: %v", callLines)
 		}
 	})
+
+	for _, tc := range []struct {
+		name        string
+		response    reply
+		blameSource bool
+	}{
+		{"source error", reply{status: 503}, true},
+		{"public timeout", reply{hang: true}, false},
+	} {
+		t.Run("switch during settlement after "+tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e, keys := newLoggedGroupEnv(t, domain.DefaultRetryPolicy(), domain.DefaultRetryPolicy(), sources, "own")
+				e.setPolicy(domain.RoutingPolicy{FirstFrameTimeout: 25 * time.Second})
+				e.sender.script[keys[0]] = []reply{tc.response}
+				e.router.usage.Finish = finishFunc(func(ctx context.Context, in usageapp.FinishInput) error {
+					if in.Failure != nil {
+						if err := e.router.SwitchNow(t.Context(), owner, e.spec.Branch, e.spec.Model, "managed:public", ""); err != nil {
+							t.Error(err)
+						}
+					}
+					return e.usage.finish(ctx, in)
+				})
+				if reply, err := e.run(t, nil, true); err != nil || reply != "ok" {
+					t.Fatalf("reply=%q err=%v", reply, err)
+				}
+				want := []string{"failed managed:public|m1"}
+				if tc.blameSource {
+					want = append(want, "failed "+keys[0]+"|private-s1")
+				}
+				if marks := e.states.markLog(); !slices.Equal(marks, want) {
+					t.Fatalf("marks=%v, want %v", marks, want)
+				}
+			})
+		})
+	}
 
 	t.Run("skipped aggregate channel after prior pass keeps masked lastErr without extra failure log", func(t *testing.T) {
 		logs := captureWarnLogs(t)

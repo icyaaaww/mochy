@@ -72,6 +72,9 @@ type Failure struct {
 	// Skipped is the user's switch away from the channel, during the wait
 	// before a retry or the call itself.
 	Skipped bool
+	// FaultBeforeSkip: this same attempt had already failed when a switch
+	// interrupted reading the error body or settling usage.
+	FaultBeforeSkip bool
 	// Infra is this deployment's own storage failing before the request
 	// was sent (the usage row or the balance could not be read): the
 	// channel is not at fault, so it is retried but never given up or
@@ -98,6 +101,13 @@ type Failure struct {
 	Sent bool
 }
 
+// ChannelFault reports a failure attributable to this channel. A user
+// interrupt alone is not a failure, even if the request was in flight.
+func (f Failure) ChannelFault() bool {
+	return !f.Infra && f.Path == "" && !f.Local && !f.SlowTTFT &&
+		f.Class != FailCanceled && f.Class != FailContextOverflow && (!f.Skipped || f.HardTimeout || f.FaultBeforeSkip)
+}
+
 // Chain is the call's place on its channels when it failed.
 type Chain struct {
 	// Calls is how many calls the channel failed in a row, this one
@@ -105,6 +115,8 @@ type Chain struct {
 	Calls, Budget int
 	// Manual: the user switches channels by hand.
 	Manual bool
+	// HadFailure records a channel fault since entering this candidate.
+	HadFailure bool
 	// Next: there is a channel to move to (the one a switch names, or the
 	// next from the top not spent).
 	Next bool
@@ -124,10 +136,8 @@ type Decision struct {
 	Quiet bool
 	// Budget: the effective retry budget for this retry decision.
 	Budget int
-	// Blame: the channel should be marked suspect for SuspectWindow (either
-	// its retries were spent on its own failures, or the user manually
-	// skipped it). Failed paths, deployment infra errors, and automatic
-	// slow-TTFT switches are not blamed on the channel.
+	// Blame marks a channel given up on its own failure, including when
+	// the user interrupts retries before the budget runs out.
 	Blame bool
 	// Path: giving the channel up gives up every channel sent from the
 	// same place with it (SentFrom).
@@ -185,10 +195,11 @@ func Decide(f Failure, c Chain) Decision {
 		return Decision{Verdict: End}
 	}
 	path := f.Path != ""
-	d := Decision{Verdict: Switch, Blame: !path && !f.Infra && (f.Skipped || !f.SlowTTFT), Path: path, Reason: ReasonRetriesExhausted}
+	d := Decision{Verdict: Switch, Blame: f.ChannelFault(), Path: path, Reason: ReasonRetriesExhausted}
 	switch {
 	case f.Skipped:
 		d.Reason = ReasonSkipped
+		d.Blame = d.Blame || c.HadFailure
 	case f.Setup != "":
 		d.Reason = f.Setup
 	case path:
