@@ -44,6 +44,7 @@ func (f runRequests) Requests(_ context.Context, _ kernel.OwnerID, _ kernel.RunI
 type failingAttachments struct {
 	base     app.Attachments
 	failPutN atomic.Int32
+	stats    atomic.Int32
 	sizes    map[string]int64
 	statErr  map[string]error
 }
@@ -56,6 +57,7 @@ func (f *failingAttachments) Put(ctx context.Context, owner kernel.OwnerID, idem
 }
 
 func (f *failingAttachments) Stat(ctx context.Context, owner kernel.OwnerID, key string) (filesapp.ObjectMeta, error) {
+	f.stats.Add(1)
 	if err, ok := f.statErr[key]; ok {
 		return filesapp.ObjectMeta{}, err
 	}

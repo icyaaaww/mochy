@@ -1,6 +1,7 @@
 package loop_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -118,6 +119,55 @@ func TestTurn1ImageUndeliverableDoesNotLockTurn2(t *testing.T) {
 				t.Fatalf("turn 2 historical user msg = %+v, want missing image omitted cleanly", histUser)
 			}
 		})
+	}
+}
+
+func TestHistoryImageStatRecoversNextRound(t *testing.T) {
+	t.Parallel()
+	const key = "u/o1/history.png"
+	store := &failingAttachments{
+		statErr: map[string]error{key: errors.New("temporary storage failure")},
+		sizes:   map[string]int64{key: 1024},
+	}
+	h := newMemHarness(t,
+		turn{calls: []schema.ToolCall{call("c1", "probe", "{}")}, stop: "tool_calls", hook: func() {
+			if got := store.stats.Load(); got != 1 {
+				t.Errorf("first round Stat calls = %d, want 1", got)
+			}
+			delete(store.statErr, key)
+		}},
+		turn{text: "done", stop: "stop"},
+	)
+	h.tool("probe", safeRead, reply("ok"))
+	h.ports = func(p *app.Ports) { p.Attachments = store }
+	image := schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{
+		MessagePartCommon: schema.MessagePartCommon{MIMEType: "image/png"},
+	}}
+	msg.SetInputBlobKey(&image, key)
+	h.mem.Seed(
+		msg.Node{ID: "old", Meta: msg.NodeMeta{Kind: wire.RoleUser, Origin: wire.Origin{Run: "previous"}},
+			Msg: &schema.Message{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{image}}},
+		msg.Node{ID: "now", Meta: msg.NodeMeta{Kind: wire.RoleUser, Origin: wire.Origin{Run: "r1"}},
+			Msg: schema.UserMessage("describe the earlier image")},
+	)
+	if res := h.mustDrive(app.Ended); res.Outcome.Kind != domain.OutcomeDone {
+		t.Fatalf("outcome = %+v", res.Outcome)
+	}
+	if got := store.stats.Load(); got != 2 {
+		t.Fatalf("Stat calls = %d, want one in each round", got)
+	}
+	for round := range 2 {
+		found := false
+		for _, m := range h.model.input(round) {
+			for _, part := range m.UserInputMultiContent {
+				if k, ok := msg.InputBlobKey(part); ok && k == key && part.Image != nil {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("round %d lost the historical image", round+1)
+		}
 	}
 }
 

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
@@ -34,6 +35,7 @@ func TestUnresolvedImageErrorsOrFallsBackToLink(t *testing.T) {
 		wantSigns  int
 		wantReason ImageUndeliverableReason
 	}{
+		{"inline only, transient read failure", false, false, false, false, errFake, nil, false, 0, ImageReasonReadFailed},
 		{"inline only, read fails", false, false, false, true, nil, nil, false, 0, ImageReasonNotFound},
 		{"inline asked, missing object, fails fast without signing", true, true, false, true, nil, nil, false, 0, ImageReasonNotFound},
 		{"inline asked, oversized, link kept", true, true, false, false, tooLarge, nil, true, 1, ""},
@@ -81,5 +83,25 @@ func TestUnresolvedImageErrorsOrFallsBackToLink(t *testing.T) {
 				t.Fatal("the rest of the input changed")
 			}
 		})
+	}
+}
+
+func TestHistoryImageReadRecoversAfterLinkFallback(t *testing.T) {
+	img := &fakeImages{readErr: errFake}
+	cl := &call{r: &Router{images: img, publicURL: true}, spec: CallSpec{Owner: owner}}
+	cand := domain.Candidate{Format: domain.FormatOpenAI, InlineImages: true}
+	in := blobMessages()
+	first, linked, err := cl.prepare(t.Context(), cand, in)
+	if err != nil || !linked || sentImage(t, first).URL == nil {
+		t.Fatalf("temporary read failure: linked=%v err=%v, want signed link", linked, err)
+	}
+
+	img.readErr = nil
+	next, linked, err := cl.prepare(t.Context(), cand, in)
+	if err != nil || linked {
+		t.Fatalf("after recovery: linked=%v err=%v, want inline image", linked, err)
+	}
+	if data := sentImage(t, next).Base64Data; data == nil || *data != base64.StdEncoding.EncodeToString([]byte("img:img1")) {
+		t.Fatal("recovered historical image bytes missing")
 	}
 }
