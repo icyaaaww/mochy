@@ -58,6 +58,42 @@ func TestSmokeSearchCapability(t *testing.T) {
 	})
 }
 
+// Enable each service on its own so a swapped or shared switch fails.
+func TestSmokeMemoryAndPairing(t *testing.T) {
+	t.Run("memory", func(t *testing.T) {
+		dir := t.TempDir()
+		conf := writeFile(t, "memories:\n  enabled: true\n")
+		smoke(t, "sqlite:"+filepath.Join(dir, "db"), dir, smokeRun{
+			args:   []string{"-conf", conf},
+			logged: []string{"memory=true", "pairing=false"},
+			step: func(t *testing.T, base, token string) {
+				var sections json.RawMessage
+				call(t, http.MethodGet, base+"/api/memory/sections", token, "", nil, &sections)
+			},
+		})
+	})
+	t.Run("pairing", func(t *testing.T) {
+		dir := t.TempDir()
+		conf := writeFile(t, `server:
+  base_url: http://127.0.0.1
+machines:
+  enabled: true
+  allow_unauthenticated_loopback: true
+`)
+		smoke(t, "sqlite:"+filepath.Join(dir, "db"), dir, smokeRun{
+			args:   []string{"-conf", conf},
+			logged: []string{"memory=false", "pairing=true"},
+			step: func(t *testing.T, base, token string) {
+				var host struct{ Pairing bool }
+				call(t, http.MethodGet, base+"/api/machines/host", token, "", nil, &host)
+				if !host.Pairing {
+					t.Error("host does not allow pairing")
+				}
+			},
+		})
+	})
+}
+
 // smoke boots the server, waits for /readyz 200, sends SIGTERM and expects
 // exit code 0.
 func smoke(t *testing.T, dsn, dir string, sr smokeRun) {
@@ -160,10 +196,17 @@ func smoke(t *testing.T, dsn, dir string, sr smokeRun) {
 	if sr.wantWebSearch {
 		webSearch = "web_search=true"
 	}
+	var summary string
+	for line := range strings.Lines(string(logged)) {
+		if strings.Contains(line, "server: serving") {
+			summary = line
+			break
+		}
+	}
 	for _, want := range append([]string{"server: serving", engine, "identity=local", webSearch,
 		"frontend=" + web, "log_file=" + logPath}, parts...) {
-		if !strings.Contains(string(logged), want) {
-			t.Errorf("log file lacks %q:\n%s", want, logged)
+		if !strings.Contains(summary, want) {
+			t.Errorf("startup summary lacks %q:\n%s", want, logged)
 		}
 	}
 }

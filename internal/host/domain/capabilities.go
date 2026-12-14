@@ -5,10 +5,11 @@ type Optional struct {
 	WebSearch  bool
 	CloudSpace bool
 	Memory     bool
+	Pairing    bool
 }
 
-// Capabilities are the deployment-level facts the frontend reads. They are
-// derived once at boot and carry no account switch and no credential.
+// Capabilities are deployment-level facts derived once at boot. The public
+// HTTP view exposes a subset. No account switch or credential belongs here.
 type Capabilities struct {
 	Form          Form
 	Identity      string // identity Provider.ID()
@@ -17,6 +18,7 @@ type Capabilities struct {
 	BlobPublicURL bool // blob signed URLs reachable from the public internet
 	CloudSpace    bool
 	Memory        bool // the memory service runs, so its sections and readiness are served
+	Pairing       bool // other computers may pair, regardless of which ones are online
 }
 
 // DeriveCapabilities is pure; the sandboxes are the plan's.
@@ -33,5 +35,6 @@ func DeriveCapabilities(plan DeploymentPlan, opt Optional) Capabilities {
 		BlobPublicURL: plan.Blob == BlobS3 && plan.Cfg.PresignEndpoint != "",
 		CloudSpace:    opt.CloudSpace,
 		Memory:        opt.Memory,
+		Pairing:       opt.Pairing,
 	}
 }

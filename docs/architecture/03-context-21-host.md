@@ -373,7 +373,7 @@ kernel.Clock 只用来算 Drain 的截止时刻。
 - **host/signal**：第一个 SIGTERM 或 SIGINT 触发 Drain，之后再来的信号不改变状态。
 - **cmd/server**：
   1. 解析 `--form` 和 env，得到 RawConfig。每项设置按一张表取值（D-mp40-4）：命令行参数，然后 `MOCHY_*` 环境变量，然后旧环境变量名，然后旧配置文件的字段，最后默认值。配置文件就是旧的 `config.yaml`，用 `--deploy-config` 或旧的 `-conf` 指定（也认 `MOCHY_DEPLOY_CONFIG`）；都没给时用旧的默认路径 `configs/config.yaml`，它不存在就用内置目录。文件里的 `env` 段补进程没设的变量。旧加载器忽略的值照旧忽略并打 Warn（未知日志级别回落 info，解析不了的 `LOG_MAX_*`）。旧文件的 `auth`、`storage`、`runner`、`web`、`client_executor`、`machines`、`executions` 段照旧做环境变量覆盖、默认值和校验，旧加载器拒绝的文件照样拒绝（退出 2）；新系统没链接的部分只打 Warn 并关掉，照常启动，和旧系统 Docker 不可达、blob 打不开时一样。
-  2. 日志（D-mp40-5）：级别 debug/info/warn/error，格式 text 或 json，写 stderr；配了日志文件时同时写文件，按大小、份数、天数轮转（host/data/logfile，默认 100MB、3 份、28 天；负的份数、天数不限，负的大小取默认）。stdout 只留给启动公告那一行。启动成功后打一行 `server: serving`，列出形态、引擎、blob、身份、沙箱、web 搜索、渠道数、技能目录、前端目录和日志文件；停止时打 `server: stopped: <原因>`。
+  2. 日志（D-mp40-5）：级别 debug/info/warn/error，格式 text 或 json，写 stderr；配了日志文件时同时写文件，按大小、份数、天数轮转（host/data/logfile，默认 100MB、3 份、28 天；负的份数、天数不限，负的大小取默认）。stdout 只留给启动公告那一行。启动成功后打一行 `server: serving`，列出形态、引擎、blob、身份、沙箱、web 搜索、记忆服务是否运行（`memory`）、是否允许配对其他电脑（`pairing`，与设备在线状态无关）、渠道数、技能目录、前端目录和日志文件；停止时打 `server: stopped: <原因>`。
   2. 在 catalog 里登记 sqlite、pg、localfs、s3、builtin、oidc 和 execenv/docker。
   3. 用 statedir 构造 InstallIDSource 和 RootKeyStore。
   4. 调用 `wire.New(cat, sd, sd)` 和 `NewBoot(cat, …)`，以 `Bin=server` 调用 Boot。

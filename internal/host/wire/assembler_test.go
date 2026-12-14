@@ -241,6 +241,9 @@ func TestAssembleDesktop(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Assemble: %v", err)
 		}
+		if rt.Capabilities().Pairing {
+			t.Error("desktop with only its own host advertises pairing")
+		}
 		if l.opens != 0 {
 			t.Fatal("Assemble opened the local machine link")
 		}
