@@ -687,10 +687,11 @@ export const cancelRunAdmission = async (runId: string, onRetry?: () => void): P
 }
 
 // Branch API - 取消运行（204 No Content）
-export const cancelRun = async (branchId: string): Promise<void> => {
+export const cancelRun = async (branchId: string, activeId?: string): Promise<void> => {
   await requestWithPolicy(
     async (signal) => {
       await chatApiClient.post(`/api/branches/${encodeURIComponent(branchId)}/cancel`, undefined, {
+        ...(activeId ? { params: { active_id: activeId } } : {}),
         signal,
       })
     },

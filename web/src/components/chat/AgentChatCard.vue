@@ -688,9 +688,11 @@ watch([mode, () => draft.value.model], () => {
   thinkingOpen.value = false
   imageParamsOpen.value = false
 })
-const usage = computed(() =>
-  summarizeUsage(props.messages, contextWindow.value, compactionThreshold.value)
-)
+const usage = computed(() => {
+  const id = props.conversationId
+  const prefix = id && !chatStore.showsView(id) ? chatStore.usageBefore[id] : undefined
+  return summarizeUsage(props.messages, contextWindow.value, compactionThreshold.value, prefix)
+})
 // The branch's background tasks and sub-agents; the tool cards below read the same list.
 const resources = useSessionResources({
   conversationId: toRef(props, 'conversationId'),

@@ -61,7 +61,10 @@ func (h *handler) cancelBranch(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
-	if active == nil || active.Status == app.StatusEnded {
+	// A stop from a task panel refers to the execution shown there. A
+	// continuation may have taken the slot since the panel was read.
+	expected := r.URL.Query().Get("active_id")
+	if active == nil || active.Status == app.StatusEnded || expected != "" && expected != string(active.Exec) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

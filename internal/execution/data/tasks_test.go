@@ -24,10 +24,45 @@ func TestTaskViewMatrix(t *testing.T) {
 	t.Parallel()
 	matrix.Run(t, []store.Migrations{executiondata.Migrations()}, func(t *testing.T, db store.DB) {
 		t.Run("HoldsOnlyWhatWentToTheBackground", func(t *testing.T) { testTaskView(t, newRunFx(t, db)) })
+		t.Run("PanelAgents", func(t *testing.T) { testPanelAgents(t, newRunFx(t, db)) })
 		t.Run("Keys", func(t *testing.T) { testTaskViewKeys(t, newRunFx(t, db)) })
 		t.Run("FailureReason", func(t *testing.T) { testTaskFailureReason(t, newRunFx(t, db)) })
 		t.Run("ListsBesideAnOpenWriter", func(t *testing.T) { testTaskListBesideWriter(t, newRunFx(t, db)) })
 	})
+}
+
+func testPanelAgents(t *testing.T, f *runFx) {
+	parent := f.admit(f.row("o", "parent", "k"))
+	child := f.delegate(parent, "child", "spawn")
+	f.setRoot(child.ID, `delivery = 'background'`)
+	check := func(active kernel.ExecID) {
+		t.Helper()
+		list, err := f.svc.TaskPanel(t.Context(), kernel.Principal{Owner: parent.Owner}, parent.Tree, true)
+		if err != nil || len(list.Agents) != 1 || len(list.Tasks) != 1 || list.Tasks[0].ID != child.ID {
+			t.Fatalf("panel = %+v, %v", list, err)
+		}
+		a := list.Agents[0]
+		if a.Parent != parent.Branch || a.ParentRun != parent.ID || a.Session != child.Branch || a.Call != "spawn" || a.Active != active {
+			t.Fatalf("agent = %+v, want active %q", a, active)
+		}
+	}
+	if list, err := f.svc.TaskPanel(t.Context(), kernel.Principal{Owner: parent.Owner}, parent.Tree, false); err != nil || len(list.Agents) != 0 || len(list.Tasks) != 1 {
+		t.Fatalf("tasks without agents = %+v, %v", list, err)
+	}
+	check(child.ID)
+	f.setRoot(child.ID, `state = 'ended', outcome_status = 'completed', ended_at = started_at`)
+	check("")
+	next := f.admit(f.row("o", "child", "resume"))
+	check(next.ID)
+	for _, p := range []kernel.Principal{{Owner: "other"}, {Owner: parent.Owner}} {
+		tree := parent.Tree
+		if p.Owner == parent.Owner {
+			tree = "other"
+		}
+		if list, err := f.svc.TaskPanel(t.Context(), p, tree, true); err != nil || len(list.Agents) != 0 {
+			t.Fatalf("unrelated panel = %+v, %v", list, err)
+		}
+	}
 }
 
 // The listing only reads, a sub-agent's rounds included, so it reads

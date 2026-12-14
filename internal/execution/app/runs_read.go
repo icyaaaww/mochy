@@ -23,7 +23,7 @@ type RunReader interface {
 	// ReadTasks reads the task view of tree for o, as RunRepo.Tasks, in a
 	// snapshot of its own that never waits for the writer, and runs fn on
 	// its rows and that snapshot's streams.
-	ReadTasks(ctx context.Context, o kernel.OwnerID, tree kernel.TreeID, fn func([]Task, StreamReads) error) error
+	ReadTasks(ctx context.Context, o kernel.OwnerID, tree kernel.TreeID, withAgents bool, fn func([]Task, []TaskAgent, StreamReads) error) error
 	// These reads join the caller's snapshot so status, output and history agree.
 	RunningSessionTools(sn store.Snapshot, owner kernel.OwnerID, branch kernel.BranchID, run kernel.RunID, outputs bool, budget int) ([]SessionTool, error)
 	SessionWorkAt(sn store.Snapshot, owner kernel.OwnerID, notices []kernel.BranchID) (map[kernel.BranchID]SessionWork, error)

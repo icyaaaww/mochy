@@ -9,21 +9,10 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 )
 
-type tasksBody struct {
-	Tasks []app.TaskView `json:"tasks"`
-}
-
 func registerTasks(mux *http.ServeMux, u *app.Service) {
 	mux.HandleFunc("GET /trees/{tree}/tasks", func(w http.ResponseWriter, r *http.Request) {
 		serveTree(w, r, func(p kernel.Principal, tree kernel.TreeID) (any, error) {
-			ts, err := u.Tasks(r.Context(), p, tree)
-			if err != nil {
-				return nil, err
-			}
-			if ts == nil {
-				ts = []app.TaskView{}
-			}
-			return tasksBody{Tasks: ts}, nil
+			return u.TaskPanel(r.Context(), p, tree, r.URL.Query().Get("agents") == "1")
 		})
 	})
 	mux.HandleFunc("POST /trees/{tree}/tasks/{task}/cancel", func(w http.ResponseWriter, r *http.Request) {

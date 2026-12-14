@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
+import { summarizeUsage } from '../usage'
 import { useChat } from './useChat'
 import { useChatStore } from '../stores/chatStore'
 import { sessionTimeKey } from '../stores/activityWindow'
@@ -146,6 +147,63 @@ describe('useChat anchored window and pagination', () => {
     expect(fetchActivityTree).toHaveBeenCalledWith('t_old')
     expect(store.conversations.find((c) => c.id === 'b_old')?.title).toBe('Archived Deep Link')
     expect(setConversationRead).toHaveBeenCalledWith('b_old', true, 1)
+    scope.stop()
+  })
+
+  it('counts the inherited prefix exactly once across paging, streaming and tail reload', async () => {
+    const { chat, scope, store } = setup()
+    const id = 'child'
+    store.applySnapshot(makeTree('tree', 1, makeBranch(id, 'tree', '2026-10-12T00:00:00Z')))
+    const rows = Array.from({ length: 101 }, (_, i) =>
+      nativeRow({
+        no: i + 1,
+        id: 'a' + i,
+        branch_id: i < 80 ? 'parent' : id,
+        role: 'assistant',
+        text: 'reply',
+        usage: { input: 10, output: 2, cache_read: 4 },
+      })
+    )
+    const summary = () => summarizeUsage(store.messages[id]!, 100, 80, store.usageBefore[id])
+    const prefix = { before_no: 51, input: 500, output: 100, cache_read: 200, rounds: 50 }
+    vi.mocked(fetchSessionMessages).mockResolvedValueOnce({
+      branch_id: id,
+      more: true,
+      usage_before: prefix,
+      messages: rows.slice(50, 100),
+    })
+    await chat.loadSessionMessages(id, { force: true })
+    expect(fetchSessionMessages).toHaveBeenCalledTimes(1)
+    expect(fetchSessionMessages).toHaveBeenCalledWith(id, { limit: 50 })
+    const full = {
+      rounds: 100,
+      input: 1000,
+      output: 200,
+      cached: 400,
+      cacheRate: 0.4,
+      context: 12,
+      limit: 80,
+      warn: false,
+    }
+    expect(summary()).toMatchObject(full)
+    vi.mocked(fetchSessionMessages).mockResolvedValueOnce({
+      branch_id: id,
+      messages: rows.slice(0, 50),
+    })
+    expect(await chat.loadOlderMessages(id)).toBe(true)
+    expect(store.messages[id]).toHaveLength(100)
+    expect(summary()).toMatchObject(full)
+    store.messages[id]!.push({ ...store.messages[id]![99]!, id: 'a100', dbId: undefined })
+    expect(summary()?.rounds).toBe(101)
+    vi.mocked(fetchSessionMessages).mockResolvedValueOnce({
+      branch_id: id,
+      more: true,
+      messages: rows.slice(51),
+      usage_before: { before_no: 52, input: 510, output: 102, cache_read: 204, rounds: 51 },
+    })
+    await chat.loadSessionMessages(id, { force: true })
+    expect(summary()).toMatchObject({ rounds: 101, input: 1010, output: 202, cached: 404 })
+    expect(store.usageBefore[id]?.before_no).toBe(52)
     scope.stop()
   })
 

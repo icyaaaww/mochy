@@ -23,7 +23,18 @@ export function useSessionResources(input: {
   const treeId = computed(
     () => input.conversation.value?.treeId ?? store.treeIdOf(input.conversationId.value)
   )
-  const background = useBackgroundTasks(input.conversationId, treeId)
+  const background = useBackgroundTasks(input.conversationId, treeId, input.open)
+  // Child activity may change without a version bump on the parent.
+  watch(
+    () =>
+      input.open.value &&
+      background.agents.value
+        .map((a) => activities.value[a.session_id]?.active_run?.run_id ?? '')
+        .join(','),
+    (next, prev) => {
+      if (next !== false && prev !== false && next !== prev) void background.refresh()
+    }
+  )
   const pending = reactive(new Set<string>())
   const failed = reactive(new Set<string>())
   // Only supplement a partial branch. A map view holds the whole path to its chosen node.
@@ -37,6 +48,7 @@ export function useSessionResources(input: {
     sessionResources({
       messages: input.messages.value,
       tasks: background.tasks.value,
+      agents: background.agents.value,
       treeId: treeId.value,
       branchId: olderBranch.value,
       conversations: conversations.value,
@@ -47,26 +59,35 @@ export function useSessionResources(input: {
   )
   // Once it has ended, neither a stop under way nor a failed one applies; a sub-agent
   // continued later runs again under the same key.
-  watch(items, (list) => {
-    for (const item of list) {
-      if (item.running) continue
-      pending.delete(item.key)
-      failed.delete(item.key)
+  watch(items, (list, previous) => {
+    const live = new Set(
+      list.filter((item) => item.running).map((item) => item.activeId ?? item.key)
+    )
+    for (const item of previous) {
+      const key = item.activeId ?? item.key
+      if (live.has(key)) continue
+      pending.delete(key)
+      failed.delete(key)
     }
   })
   const running = computed(() => items.value.filter((item) => item.running))
   const ended = computed(() => items.value.filter((item) => !item.running))
 
   async function stop(item: SessionResource) {
-    pending.add(item.key)
-    failed.delete(item.key)
+    const key = item.activeId ?? item.key
+    pending.add(key)
+    failed.delete(key)
     try {
       // A backgrounded Agent call stops with its task; one still in the run, by its branch.
       if (item.taskId) await background.cancel(item.taskId)
-      else if (item.sessionId) await cancelRun(item.sessionId)
+      else if (item.sessionId) {
+        if (item.activeId) await cancelRun(item.sessionId, item.activeId)
+        else await cancelRun(item.sessionId)
+        await background.refresh()
+      }
     } catch {
-      pending.delete(item.key)
-      failed.add(item.key)
+      pending.delete(key)
+      failed.add(key)
     }
   }
   function open(item: SessionResource) {

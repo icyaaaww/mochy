@@ -329,6 +329,7 @@ export function useChat() {
         response.context_start
       )
       messages.value[conversationId] = merged.messages
+      chatStore.usageBefore[conversationId] = response.usage_before
       if (
         merged.replacedAll ||
         merged.anchorIndex === 0 ||

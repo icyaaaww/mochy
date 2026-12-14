@@ -68,12 +68,43 @@ func (t Task) View() TaskView {
 	return v
 }
 
+// TaskAgent identifies a sub-agent even when its tree is outside the
+// sidebar. Active is the execution occupying its branch, not the client
+// key used in activity events.
+type TaskAgent struct {
+	Parent       kernel.BranchID `json:"parent_session_id"`
+	ParentRun    kernel.ExecID   `json:"parent_run_id"`
+	Session      kernel.BranchID `json:"session_id"`
+	Call         string          `json:"call_id"`
+	StartedAt    time.Time       `json:"started_at"`
+	Active       kernel.ExecID   `json:"active_id,omitempty"`
+	ParentKind   string          `json:"-"`
+	ParentConfig []byte          `json:"-"`
+}
+
+type TaskList struct {
+	Tasks  []TaskView  `json:"tasks"`
+	Agents []TaskAgent `json:"agents,omitempty"`
+}
+
 // Tasks lists the task view of tree for p, oldest first: every execution
 // of its runs that went to the background, ended ones included. It only
 // reads, so it reads in a snapshot and never holds the writer.
-func (s *Service) Tasks(ctx context.Context, p kernel.Principal, tree kernel.TreeID) (out []TaskView, err error) {
-	err = s.d.Runs.ReadTasks(ctx, p.Owner, tree, func(ts []Task, log StreamReads) error {
-		out = out[:0]
+func (s *Service) Tasks(ctx context.Context, p kernel.Principal, tree kernel.TreeID) ([]TaskView, error) {
+	list, err := s.TaskPanel(ctx, p, tree, false)
+	return list.Tasks, err
+}
+
+// TaskPanel reads background tasks and their sibling foreground agents
+// in one snapshot, so an old task cannot stand for a newer run.
+func (s *Service) TaskPanel(ctx context.Context, p kernel.Principal, tree kernel.TreeID, withAgents bool) (out TaskList, err error) {
+	err = s.d.Runs.ReadTasks(ctx, p.Owner, tree, withAgents, func(ts []Task, agents []TaskAgent, log StreamReads) error {
+		out = TaskList{Tasks: make([]TaskView, 0, len(ts))}
+		for _, a := range agents {
+			if !s.isHiddenRun(a.ParentKind, a.ParentConfig) {
+				out.Agents = append(out.Agents, a)
+			}
+		}
 		for _, t := range ts {
 			if s.isHiddenRun(t.ParentKind, t.ParentConfig) {
 				continue
@@ -82,7 +113,7 @@ func (s *Service) Tasks(ctx context.Context, p kernel.Principal, tree kernel.Tre
 			if err != nil {
 				return err
 			}
-			out = append(out, v)
+			out.Tasks = append(out.Tasks, v)
 		}
 		return nil
 	})

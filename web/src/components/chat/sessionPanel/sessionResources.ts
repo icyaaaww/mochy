@@ -4,6 +4,7 @@ import {
   backgroundTaskId,
   backgroundTaskLabels,
   type BackgroundTask,
+  type TaskAgent,
 } from '@/features/chat/composables/backgroundTasks'
 import { liveStatusLabel } from '@/features/chat/utils/conversationMapLayout'
 import {
@@ -26,6 +27,7 @@ export interface SessionResource {
   stopping: boolean
   /** The background task behind it, to stop. */
   taskId?: string
+  activeId?: string
   /** A sub-agent's own conversation, to open (and stop when it runs there). */
   sessionId?: string
 }
@@ -64,26 +66,43 @@ function taskResource(
 function agentResource(
   call: Pick<ToolCallState, 'id' | 'status'>,
   view: Pick<FriendlyAgentView, 'description' | 'continuedSessionId'>,
-  input: Pick<Parameters<typeof sessionResources>[0], 'treeId' | 'conversations' | 'activities'>,
-  task: BackgroundTask | undefined
+  input: ResourceInput,
+  task: BackgroundTask | undefined,
+  message?: Message
 ): Omit<SessionResource, 'stopping'> {
   const sessionId =
+    view.continuedSessionId ||
+    task?.session_id ||
+    input.agents?.find(
+      (a) =>
+        a.call_id === call.id &&
+        (!message?.sessionId || a.parent_session_id === message.sessionId) &&
+        (!message?.replyRun || a.parent_run_id === message.replyRun)
+    )?.session_id ||
     subagentBranchId(
       { id: call.id, treeId: input.treeId, continuedSessionId: view.continuedSessionId },
       input.conversations
-    ) || undefined
-  const child = sessionId ? input.conversations.find((c) => c.id === sessionId) : undefined
+    ) ||
+    undefined
+  const agent = sessionId ? input.agentsById.get(sessionId) : undefined
+  const child = sessionId ? input.children.get(sessionId) : undefined
   const activity = sessionId ? input.activities[sessionId] : undefined
   // Its own run says best; before its branch is listed, the call (or its task) does.
-  const running = activity
-    ? activity.running
-    : task
-      ? task.status === 'running'
-      : call.status === 'running'
+  const running = agent
+    ? !!agent.active_id
+    : activity
+      ? activity.running
+      : task
+        ? task.status === 'running'
+        : call.status === 'running'
   // A foreground continuation stops by branch. A previous background run
   // on this branch may still be in the list, even with a pending cancel.
-  const active = activity?.active_run?.run_id
-  const current = task?.status === 'running' && (!active || active === task.id)
+  const active = agent?.active_id
+  const current = active
+    ? input.tasksById.get(active)
+    : task?.status === 'running' && !activity?.active_run
+      ? task
+      : undefined
   const ending = activity?.latest_run ? liveStatusLabel[activity.latest_run.status] : '已结束'
   return {
     key: sessionId ? `agent:${sessionId}` : `call:${call.id}`,
@@ -91,29 +110,28 @@ function agentResource(
     title: child?.title?.trim() || view.description || '子 Agent',
     detail: running ? '子 Agent · 运行中' : `子 Agent · ${ending}`,
     running,
-    taskId: running && !current ? undefined : task?.id,
+    activeId: active,
+    taskId: running ? current?.id : task?.id,
     sessionId,
   }
 }
 
-type ResourceInput = Parameters<typeof sessionResources>[0]
+type ResourceInput = Parameters<typeof sessionResources>[0] & {
+  tasksById: Map<string, BackgroundTask>
+  agentsById: Map<string, TaskAgent>
+  children: Map<string, Conversation>
+}
 
 // A call is a sub-agent by its view, else a resource only as a background task.
-function callResource(
-  call: ToolCallState,
-  input: ResourceInput,
-  tasks: Map<string, BackgroundTask>
-) {
+function callResource(call: ToolCallState, input: ResourceInput, message?: Message) {
   const taskId = backgroundTaskId(call)
-  const task = taskId ? tasks.get(taskId) : undefined
+  const task = taskId ? input.tasksById.get(taskId) : undefined
   const view = buildFriendlyToolView(call.name, parseToolCallPayload(call, 'args'), undefined)
-  const resource =
-    view?.kind === 'agent'
-      ? agentResource(call, view, input, task)
-      : taskId
-        ? taskResource(call, view, taskId, task)
-        : undefined
-  return resource && { resource, task }
+  return view?.kind === 'agent'
+    ? agentResource(call, view, input, task, message)
+    : taskId
+      ? taskResource(call, view, taskId, task)
+      : undefined
 }
 
 /** What the branch started in history not loaded yet, oldest first: its tasks and its
@@ -125,7 +143,6 @@ function olderResources(input: ResourceInput) {
   const entries: {
     at: number
     resource: Omit<SessionResource, 'stopping'>
-    task?: BackgroundTask
   }[] = []
   // The task list is oldest first. A delegated run belongs to its child's
   // session, including a follow-up that did not spawn a new child.
@@ -137,26 +154,40 @@ function olderResources(input: ResourceInput) {
       entries.push({
         at: Date.parse(task.started_at),
         resource: taskResource({ name: task.tool }, view, task.id, task),
-        task,
       })
+    }
+  }
+  const addChild = (id: string, started: number, description: string) => {
+    const task = agents.get(id)
+    entries.push({
+      at: task ? Date.parse(task.started_at) : started,
+      resource: agentResource(
+        { id: '', status: 'done' },
+        { description, continuedSessionId: id },
+        input,
+        task
+      ),
+    })
+  }
+  for (const agent of input.agentsById.values()) {
+    if (agent.parent_session_id === branch) {
+      addChild(
+        agent.session_id,
+        Date.parse(agent.started_at),
+        input.children.get(agent.session_id)?.origin?.task ?? ''
+      )
     }
   }
   for (const child of input.conversations) {
     const origin = child.origin
-    if (origin?.kind !== 'agent' || origin.parent_session_id !== branch) continue
-    const task = agents.get(child.id)
-    entries.push({
-      at: task ? Date.parse(task.started_at) : child.updatedAt,
-      resource: agentResource(
-        { id: origin.spawned_by_tool_call_id ?? '', status: 'done' },
-        { description: origin.task ?? '', continuedSessionId: child.id },
-        input,
-        task
-      ),
-      task,
-    })
+    if (
+      origin?.kind === 'agent' &&
+      origin.parent_session_id === branch &&
+      !input.agentsById.has(child.id)
+    )
+      addChild(child.id, child.updatedAt, origin.task ?? '')
   }
-  return entries.sort((a, b) => a.at - b.at)
+  return entries.sort((a, b) => a.at - b.at).map((e) => e.resource)
 }
 
 /** What the open branch started and still holds, newest first: its backgrounded
@@ -168,6 +199,7 @@ function olderResources(input: ResourceInput) {
 export function sessionResources(input: {
   messages: readonly Message[]
   tasks: readonly BackgroundTask[]
+  agents?: readonly TaskAgent[]
   treeId?: string
   branchId?: string
   conversations: readonly Conversation[]
@@ -176,23 +208,31 @@ export function sessionResources(input: {
   failed?: ReadonlySet<string>
 }): SessionResource[] {
   const tasks = new Map(input.tasks.map((task) => [task.id, task]))
-  const calls = input.messages.flatMap((message) => message.tool_calls ?? [])
-  const loaded = calls.map((call) => callResource(call, input, tasks))
+  const indexed = {
+    ...input,
+    tasksById: tasks,
+    agentsById: new Map(input.agents?.map((a) => [a.session_id, a])),
+    children: new Map(input.conversations.map((c) => [c.id, c])),
+  }
+  const loaded = input.messages.flatMap(
+    (message) => message.tool_calls?.map((call) => callResource(call, indexed, message)) ?? []
+  )
   const seen = new Set<string>()
   const out: SessionResource[] = []
-  for (const entry of [...olderResources(input), ...loaded].reverse()) {
-    if (!entry) continue
-    const { resource, task } = entry
+  for (const resource of [...olderResources(indexed), ...loaded].reverse()) {
+    if (!resource) continue
+    const target = resource.activeId ?? resource.key
     // A follow-up call to the same sub-agent is the same resource.
     if (seen.has(resource.key)) continue
     seen.add(resource.key)
-    const failed = resource.running && !!input.failed?.has(resource.key)
+    const failed = resource.running && !!input.failed?.has(target)
     out.push({
       ...resource,
       detail: failed ? '停止失败，请重试' : resource.detail,
       stopping:
         resource.running &&
-        ((!!resource.taskId && !!task?.cancel_requested_at) || !!input.pending?.has(resource.key)),
+        ((!!resource.taskId && !!tasks.get(resource.taskId)?.cancel_requested_at) ||
+          !!input.pending?.has(target)),
     })
   }
   return out

@@ -122,9 +122,15 @@
 
 ## 6. 会话面板
 
+### 用量统计覆盖当前路径
+
+输入、输出、缓存和调用次数包含分叉点之前的父路径，排除兄弟分支。尾页的 `usage_before` 只统计首行之前的轮次，前端加上从首行开始的消息和实时用量。上翻不重复计数，重读尾页时更新边界。地图选点只汇总截至选中节点的路径。上下文圆环仍取最近一次读取上下文的模型调用。
+
+- 代码与测试见 `src/features/chat/usage.ts`、`useChat.pagination.test.ts` 和 `AgentChatCard.contextWindow.test.ts`。
+
 ### 在跑的东西从当前分支的工具调用推导；停止按各自的途径
 
-后台任务按 `task_id`、子 Agent 按它跑的分支（`subagentBranchId`）各列一次，最新在前；状态以任务列表或子分支的运行为准，列表到达前调用本身算在跑。已加载消息里的子 Agent 不按 `parent_session_id` 过滤（分叉后共享前缀里的仍可见），找分支只在当前树内匹配 `origin.spawned_by_tool_call_id`（工具调用 id 只在一次回复里唯一）。任务列表由面板和工具卡共用、只拉一次。分页未加载完整时从已有列表补齐当前分支启动的任务与子 Agent，标题头像也用分支应答者补齐；地图选点只看选中的路径。停止：后台任务取消任务，子 Agent 取消它分支的运行；停止中不接受第二次点击，失败显示"停止失败，请重试"。面板默认磁贴（`sessionPanelLayout`），存过抽屉的保留。
+后台任务按 `task_id`、子 Agent 按它跑的分支（`subagentBranchId`）各列一次，最新在前；状态以任务列表或子分支的运行为准，列表到达前调用本身算在跑。已加载消息里的子 Agent 不按 `parent_session_id` 过滤（分叉后共享前缀里的仍可见），找分支只在当前树内匹配 `origin.spawned_by_tool_call_id`（工具调用 id 只在一次回复里唯一）。任务列表由面板和工具卡共用，仅面板打开时随列表返回子 Agent 的来源分支、父运行和当前执行 ID，侧栏外的子 Agent 也能定位。分页未加载完整时从列表补齐当前分支启动的任务与子 Agent，标题头像也用分支应答者补齐。地图选点只看选中路径上的调用。后台执行按当前任务 ID 停止，前台续跑按子分支停止，提供执行 ID 时只停匹配的那次运行。停止中不接受第二次点击，失败显示"停止失败，请重试"。面板默认磁贴（`sessionPanelLayout`），存过抽屉的保留。
 
 - 代码：`src/components/chat/sessionPanel/sessionResources.ts` 的 `sessionResources`；`useSessionResources.ts`
 - 测试：`src/components/chat/sessionPanel/sessionResources.test.ts` 全部用例；`useSessionResources.test.ts`「stops a sub-agent by cancelling its branch's run」

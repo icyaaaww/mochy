@@ -145,13 +145,13 @@ type taskReader struct {
 	f *taskFake
 }
 
-func (r taskReader) ReadTasks(ctx context.Context, o kernel.OwnerID, tree kernel.TreeID, fn func([]app.Task, app.StreamReads) error) error {
+func (r taskReader) ReadTasks(ctx context.Context, o kernel.OwnerID, tree kernel.TreeID, _ bool, fn func([]app.Task, []app.TaskAgent, app.StreamReads) error) error {
 	r.f.readCount++
 	ts, err := taskRuns{f: r.f}.Tasks(ctx, o, tree)
 	if err != nil {
 		return err
 	}
-	return fn(ts, taskStream{f: r.f})
+	return fn(ts, nil, taskStream{f: r.f})
 }
 
 type taskStream struct {

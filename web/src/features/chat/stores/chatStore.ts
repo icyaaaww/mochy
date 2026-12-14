@@ -19,7 +19,7 @@ import type {
   QueuedInput,
 } from '@/features/chat/types'
 
-import type { ContextStart, ConversationActivity, TreeActivity } from '@/features/chat/wire'
+import type { ContextStart, ConversationActivity, TreeActivity, UsageBefore } from '../wire'
 import {
   buildActivityStreamParams,
   hydrateLedgerFromCache,
@@ -54,6 +54,7 @@ export const useChatStore = defineStore('chat', () => {
   const isLoadingMoreActivities = ref(false)
   const activityPageCount = ref(0)
   const hasMoreMessages = ref<Record<string, boolean>>({})
+  const usageBefore = ref<Record<string, UsageBefore | undefined>>({})
   const loadingOlderMessages = ref<Record<string, boolean>>({})
   // Maps branch/conversation id -> tree id learned from history or activity before conv rows exist.
   const branchTreeIds = ref<Record<string, string>>({})
@@ -563,6 +564,7 @@ export const useChatStore = defineStore('chat', () => {
     runs.delete(id)
     delete messages.value[id]
     delete hasMoreMessages.value[id]
+    delete usageBefore.value[id]
     delete loadingOlderMessages.value[id]
     setInstructionsHash(id, undefined)
     delete activities.value[id]
@@ -864,6 +866,7 @@ export const useChatStore = defineStore('chat', () => {
     deletedConversationIds.clear()
     messages.value = {}
     hasMoreMessages.value = {}
+    usageBefore.value = {}
     loadingOlderMessages.value = {}
     instructionsHashes.value = {}
     activeConversationId.value = null
@@ -897,6 +900,7 @@ export const useChatStore = defineStore('chat', () => {
     isLoadingMoreActivities,
     activityPageCount,
     hasMoreMessages,
+    usageBefore,
     loadingOlderMessages,
     branchTreeIds,
     recordBranchTree,

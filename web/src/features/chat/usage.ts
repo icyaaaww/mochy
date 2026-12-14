@@ -1,4 +1,5 @@
 import type { Message } from './types'
+import type { UsageBefore } from './wire'
 
 /** One model round's tokens, as the backend reports them (schema.TokenUsage). */
 export interface TokenUsage {
@@ -73,15 +74,20 @@ const rounds = (messages: readonly Message[]) =>
 export function summarizeUsage(
   messages: readonly Message[],
   window?: number,
-  compactionThreshold?: number
+  compactionThreshold?: number,
+  prefix?: UsageBefore
 ): ConversationUsage | undefined {
   const list = rounds(messages)
-  if (!list.length) return undefined
-  let input = 0
-  let output = 0
-  let cached = 0
-  let generatedImages = 0
-  for (const { usage: u } of list) {
+  if (!list.length && !prefix) return undefined
+  let input = prefix?.input ?? 0
+  let output = prefix?.output ?? 0
+  let cached = prefix?.cache_read ?? 0
+  let generatedImages = prefix?.generated_images ?? 0
+  let calls = prefix?.rounds ?? 0
+  for (const { dbId, usage: u } of list) {
+    // Older pages overlap the prefix. Live rounds have no row number yet.
+    if (prefix && dbId !== undefined && dbId < prefix.before_no) continue
+    calls++
     input += u.prompt
     output += u.completion
     cached += u.cached
@@ -109,7 +115,7 @@ export function summarizeUsage(
     input,
     output,
     cached,
-    rounds: list.length,
+    rounds: calls,
     window: realWindow,
     ...(threshold ? { threshold } : {}),
     ...(limit ? { limit } : {}),

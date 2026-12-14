@@ -375,7 +375,18 @@ export interface NativeTreeMessagesResponse {
   branches: NativeTreeBranchMessages[]
 }
 
+export interface UsageBefore {
+  before_no: number
+  rounds: number
+  input: number
+  output: number
+  cache_read: number
+  generated_images?: number
+}
+
 export interface SessionMessagesResponse {
+  /** Usage before the first row of the tail window, refreshed with that window only. */
+  usage_before?: UsageBefore
   branch_id?: string
   tree_id?: string
   messages: NativeMessageRow[]

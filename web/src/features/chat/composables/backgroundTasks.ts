@@ -3,6 +3,15 @@ import type { BackgroundTaskStatus, ToolCallState } from '../types'
 import { parseBackgroundTaskMeta } from '../mappers/displayMetadata'
 import { useTreeList } from './treeList'
 
+export interface TaskAgent {
+  parent_session_id: string
+  parent_run_id: string
+  session_id: string
+  call_id: string
+  started_at: string
+  active_id?: string
+}
+
 export interface BackgroundTask {
   session_id?: string
   id: string
@@ -71,14 +80,19 @@ export function useBackgroundTask(taskId: () => string | undefined) {
 
 export function useBackgroundTasks(
   conversationId: Ref<string | null | undefined>,
-  treeId?: Ref<string | null | undefined>
+  treeId?: Ref<string | null | undefined>,
+  panelOpen?: Ref<boolean>
 ) {
   const {
     items: tasks,
+    snapshot,
     refresh,
     cancel,
-  } = useTreeList<BackgroundTask, 'tasks'>(conversationId, 'tasks', { treeId })
+  } = useTreeList<BackgroundTask, 'tasks', { agents?: TaskAgent[] }>(conversationId, 'tasks', {
+    treeId,
+    query: () => (panelOpen?.value ? '?agents=1' : ''),
+  })
   const running = computed(() => tasks.value.some((task) => task.status === 'running'))
   provide(backgroundTasksKey, { tasks, cancel, running })
-  return { tasks, refresh, cancel, running }
+  return { tasks, agents: computed(() => snapshot.value?.agents ?? []), refresh, cancel, running }
 }

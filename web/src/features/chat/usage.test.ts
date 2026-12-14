@@ -41,6 +41,26 @@ describe('parseTokenUsage', () => {
 })
 
 describe('summarizeUsage', () => {
+  it('keeps hidden token totals separate from the latest context and image-only usage', () => {
+    const prefix = { before_no: 5, rounds: 1, input: 100, output: 12, cache_read: 40 }
+    expect(summarizeUsage([], 200, undefined, prefix)).toMatchObject({
+      input: 100,
+      rounds: 1,
+      cacheRate: 0.4,
+      share: undefined,
+      warn: false,
+    })
+    expect(
+      summarizeUsage([], 200, undefined, {
+        ...prefix,
+        input: 0,
+        output: 0,
+        cache_read: 0,
+        generated_images: 2,
+      })
+    ).toBeUndefined()
+  })
+
   it('takes context from the latest round, its output included, and sums the rest', () => {
     const s = summarizeUsage([
       msg('user'),

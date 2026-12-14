@@ -419,6 +419,12 @@ func TestCancelSwitchChannelLeafContinueAndRunView(t *testing.T) {
 			t.Fatalf("foreign leaf = %d %v, want 404", leaf.Code, leaf.Body)
 		}
 
+		if c := s.do(t, "POST", "/branches/b1/cancel?active_id=previous", "o1", ""); c.Code != http.StatusNoContent {
+			t.Fatalf("stale cancel = %d %v", c.Code, c.Body)
+		}
+		if current := s.do(t, "GET", "/runs/"+runID, "o1", ""); current.Body["status"] != rv.Body["status"] {
+			t.Fatalf("stale cancel changed the new run: %v", current.Body)
+		}
 		// POST /branches/{id}/cancel cancels active run -> 204; idle owned branch -> 204; foreign/missing -> 404.
 		if c := s.do(t, "POST", "/branches/b1/cancel", "o1", ""); c.Code != http.StatusNoContent {
 			t.Fatalf("cancel active = %d %v", c.Code, c.Body)

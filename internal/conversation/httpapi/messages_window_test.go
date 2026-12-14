@@ -7,11 +7,18 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/store"
 )
 
 type testWindowPage struct {
+	UsageBefore *struct {
+		BeforeNo      int64 `json:"before_no"`
+		Rounds        int
+		Input, Output int64
+		CacheRead     int64 `json:"cache_read"`
+	} `json:"usage_before"`
 	Messages       []testRow           `json:"messages"`
 	More           bool                `json:"more"`
 	ContextNotices []testContextNotice `json:"context_notices"`
@@ -109,6 +116,42 @@ func TestBranchMessagesWindowsContextNotices(t *testing.T) {
 		// The tail page (u3, a3) carries only the notice that follows it.
 		if got := pages[0].ContextNotices; len(got) != 1 || got[0].AfterNo != c[7].No {
 			t.Fatalf("tail page notices = %+v", got)
+		}
+	})
+}
+
+// A fork inherits only the path through the fork point. Gaps in row
+// numbers do not represent missing rounds.
+func TestBranchMessagesUsageBeforeTail(t *testing.T) {
+	runMatrix(t, func(t *testing.T, db store.DB) {
+		f := newConvFixture(t, db, true, 100)
+		f.openTree("o1", "tree", "parent")
+		round := func(id string) wire.Node {
+			return wire.Node{ID: kernel.NodeID(id), Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: id}}, Usage: &wire.TokenUsage{Input: 10, Output: 2, CacheRead: 4}}
+		}
+		var parent, child []wire.Entry
+		for i := range 80 {
+			parent = append(parent, round(fmt.Sprintf("p%d", i)))
+		}
+		f.appendEntries("parent", parent...)
+		f.fork("o1", "parent", "p79", "child", wire.BranchUser)
+		f.appendEntries("parent", round("sibling"))
+		for i := range 20 {
+			child = append(child, round(fmt.Sprintf("c%d", i)))
+		}
+		c := f.appendEntries("child", child...)
+		pages := walkPages(t, f, "child", 20)
+		if len(pages) != 5 || len(pages[0].Messages) != 20 {
+			t.Fatalf("unexpected pages: %+v", pages)
+		}
+		u := pages[0].UsageBefore
+		if u == nil || u.BeforeNo != c[0].No || u.Rounds != 80 || u.Input != 800 || u.Output != 160 || u.CacheRead != 320 {
+			t.Fatalf("usage before tail = %+v", u)
+		}
+		for _, page := range pages[1:] {
+			if page.UsageBefore != nil {
+				t.Fatal("older page replaced the tail prefix")
+			}
 		}
 	})
 }

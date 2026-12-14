@@ -25,14 +25,46 @@ func (r runRepo) Tasks(_ context.Context, o kernel.OwnerID, tree kernel.TreeID) 
 
 // ReadTasks reads the task view and the streams fn counts rounds on in one
 // snapshot on the read side.
-func (r RunReader) ReadTasks(ctx context.Context, o kernel.OwnerID, tree kernel.TreeID, fn func([]app.Task, app.StreamReads) error) error {
+func (r RunReader) ReadTasks(ctx context.Context, o kernel.OwnerID, tree kernel.TreeID, withAgents bool, fn func([]app.Task, []app.TaskAgent, app.StreamReads) error) error {
 	return r.db.Read(ctx, func(_ context.Context, sn store.Snapshot) error {
 		ts, err := tasks(query.Of(sn), o, tree)
 		if err != nil {
 			return err
 		}
-		return fn(ts, streamReads{r.db, sn})
+		var agents []app.TaskAgent
+		if withAgents {
+			agents, err = taskAgents(query.Of(sn), o, tree)
+			if err != nil {
+				return err
+			}
+		}
+		return fn(ts, agents, streamReads{r.db, sn})
 	})
+}
+
+// Anchor membership at the first delegation, but read the writer slot
+// independently: a resumed child need not have the same caller or delivery.
+func taskAgents(q query.Q, o kernel.OwnerID, tree kernel.TreeID) ([]app.TaskAgent, error) {
+	rows, err := q.Query(`SELECT p.branch, p.id, d.branch, d.call_id, d.started_at, COALESCE(a.id, ''), r.run_kind, r.config_body
+ FROM execution_runs r
+ JOIN execution_executions p ON p.id = r.id
+ JOIN execution_executions d ON d.parent = p.id AND d.kind = 'run'
+ LEFT JOIN execution_executions a ON a.branch = d.branch AND a.kind = 'run' AND a.state IN ('live', 'stopping')
+ WHERE r.owner = ? AND r.tree = ? AND d.id = (`+firstDelegation("d.branch")+`)
+ ORDER BY d.started_at, d.id`, string(o), string(tree))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []app.TaskAgent
+	for rows.Next() {
+		var a app.TaskAgent
+		if err := rows.Scan(&a.Parent, &a.ParentRun, &a.Session, &a.Call, &a.StartedAt, &a.Active, &a.ParentKind, &a.ParentConfig); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 func tasks(q query.Q, o kernel.OwnerID, tree kernel.TreeID) ([]app.Task, error) {

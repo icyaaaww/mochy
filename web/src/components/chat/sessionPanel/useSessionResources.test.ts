@@ -59,6 +59,93 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 describe('useSessionResources', () => {
+  it('shows only calls through a selected map node even while the branch has older pages', async () => {
+    const store = useChatStore()
+    store.hasMoreMessages['thread-1'] = true
+    messages.value = [reply([commandCall('c1', 't1', 'old')])]
+    get.mockResolvedValue({
+      data: {
+        tasks: [
+          task({ id: 't1', session_id: 'thread-1' }),
+          task({ id: 'later', session_id: 'thread-1' }),
+        ],
+      },
+    })
+    const w = render()
+    await flushPromises()
+    expect(state.running.value.map((r) => r.key).sort()).toEqual([
+      'agent:s-child',
+      'task:later',
+      'task:t1',
+    ])
+    store.showView({ sourceId: 'thread-1', anchor: 1, path: messages.value, messages: [] })
+    await flushPromises()
+    expect(state.running.value.map((r) => r.key)).toEqual(['task:t1'])
+    expect(state.ended.value).toEqual([])
+    w.unmount()
+  })
+
+  it.each(['background', 'foreground'])(
+    'keeps the off-sidebar %s child stoppable across pages',
+    async (mode) => {
+      const store = useChatStore()
+      store.hasMoreMessages['thread-1'] = true
+      messages.value = []
+      open.value = true
+      const active = mode === 'background' ? 'current' : 'resumed'
+      const old = task({ id: 'old', session_id: 'outside', tool: 'Agent', status: 'completed' })
+      const current = task({ id: 'current', session_id: 'outside', tool: 'Agent', call_id: 'a2' })
+      const agent = {
+        session_id: 'outside',
+        parent_session_id: 'thread-1',
+        call_id: 'spawn',
+        parent_run_id: 'later',
+        started_at: old.started_at,
+        active_id: active,
+      }
+      get.mockResolvedValue({
+        data: {
+          agents: [
+            { ...agent, session_id: 'earlier', parent_run_id: 'first', active_id: 'unrelated' },
+            agent,
+            { ...agent, session_id: 'other', parent_session_id: 'sibling' },
+          ],
+          monitors: [],
+          tasks: mode === 'background' ? [old, current] : [old],
+        },
+      })
+      const post = vi
+        .spyOn(chatApiClient, 'post')
+        .mockResolvedValue({ data: { ...current, status: 'cancelled' } })
+      const w = render()
+      await flushPromises()
+      expect(get).toHaveBeenCalledWith('/api/trees/tree-1/tasks?agents=1')
+      const target = () => state.running.value.find((r) => r.sessionId === 'outside')!
+      expect(target()).toMatchObject({
+        activeId: active,
+        taskId: mode === 'background' ? 'current' : undefined,
+      })
+      expect(state.running.value.some((r) => r.sessionId === 'other')).toBe(false)
+      messages.value = [
+        mode === 'background'
+          ? reply([agentCall('spawn', {}, { taskId: 'old' })])
+          : { ...reply([agentCall('spawn')]), replyRun: 'later' },
+      ]
+      store.hasMoreMessages['thread-1'] = false
+      await flushPromises()
+      expect(state.running.value.map((r) => r.key)).toEqual(['agent:outside'])
+      await state.stop(target())
+      if (mode === 'background') {
+        expect(post).toHaveBeenCalledWith('/api/trees/tree-1/tasks/current/cancel')
+        expect(cancelRun).not.toHaveBeenCalled()
+      } else {
+        expect(cancelRun).toHaveBeenCalledWith('outside', 'resumed')
+        expect(post).not.toHaveBeenCalled()
+      }
+      w.unmount()
+    }
+  )
+
   it("lists the branch's running tasks and sub-agents from the live task list", async () => {
     render()
     await flushPromises()

@@ -113,7 +113,42 @@ type messagesPage struct {
 	before int64
 }
 
+// The part of the visible path preceding the tail page. The boundary
+// stays fixed when older messages are prepended on the client.
+type usageBeforeJSON struct {
+	BeforeNo        int64 `json:"before_no"`
+	Input           int64 `json:"input"`
+	Output          int64 `json:"output"`
+	CacheRead       int64 `json:"cache_read"`
+	GeneratedImages int   `json:"generated_images,omitempty"`
+	Rounds          int   `json:"rounds"`
+}
+
+func usageBefore(rows []domain.Row, start int) *usageBeforeJSON {
+	if start == 0 {
+		return nil
+	}
+	total := usageBeforeJSON{BeforeNo: rows[start].No}
+	for i := range rows[:start] {
+		node := &rows[i].Node
+		u := node.Usage
+		if node.Role != wire.RoleAssistant || u == nil || (u.Input <= 0 && u.Output <= 0 && u.GeneratedImages <= 0) {
+			continue
+		}
+		total.Input += max(0, u.Input)
+		total.Output += max(0, u.Output)
+		total.CacheRead += max(0, u.CacheRead)
+		total.GeneratedImages += max(0, u.GeneratedImages)
+		total.Rounds++
+	}
+	if total.Rounds == 0 {
+		return nil
+	}
+	return &total
+}
+
 type branchMessagesJSON struct {
+	UsageBefore      *usageBeforeJSON         `json:"usage_before,omitempty"`
 	BranchID         kernel.BranchID          `json:"branch_id"`
 	TreeID           kernel.TreeID            `json:"tree_id"`
 	Messages         []rowJSON                `json:"messages"`
@@ -193,7 +228,12 @@ func (h *handler) branchMessages(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	var prefix *usageBeforeJSON
+	if page.before == 0 {
+		prefix = usageBefore(hist.Rows, start)
+	}
 	writeJSON(w, http.StatusOK, branchMessagesJSON{
+		UsageBefore:      prefix,
 		BranchID:         b,
 		TreeID:           treeID,
 		Messages:         rows,
