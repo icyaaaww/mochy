@@ -1,15 +1,21 @@
-Icon assets in Eino
+Icon assets in Mochy
 
 Hugeicons free Stroke Rounded is the default. ConversationIcon.vue adapts MingCute chat-1-line: native 24px coordinates with a 19.5px circular body, stroke width 2 to 1.5, and matching transparent detail cutouts in its filled state; the empty-screen watermark (EmptyWatermark.vue) draws it at stroke width 0.65, filled parts unchanged. SendIcon.vue uses Phosphor paper-plane-tilt Regular.
 BackgroundLayersIcon preserves the three native layers-01 contours at rest. Its one-way animation extends missing upper edges from the same sheet curve and reveals rounded stroke segments as layers move.
 LightbulbAuto (src/shared/icons/index.ts) adapts Hugeicons bulb-charging by adding a drawn A at the bottom-right; the original bulb paths are unchanged.
 Navigation artwork preserves the original proportions. Cloud and server-stack-01 are uniformly scaled by 1.04; conversation is moved up 0.5px and cloud down 0.275px in their 24px viewBox. Settings-01 retains its original geometry. Outline and fill share their contour and optical adjustment; filled states cut out interior details.
+CheckSquare adjusts the horizontal coordinates of the box and check mark in Hugeicons SquareCheckBigIcon and adds a path to close the top-right corner.
+ShieldX combines the shield from Hugeicons SecurityCheckIcon with the cross from ShieldXIcon.
+SquareUnread keeps the frame of Hugeicons NotificationSquareIcon, removes both horizontal lines and replaces the ring with a solid dot.
+ConversationMapPointer.vue uses the unchanged Hugeicons Cursor02Icon path with a tighter viewBox, a fill and an optional rocking animation.
 DeviceOsTag.vue draws the Apple device mark with the Simple Icons apple path, unchanged (CC0 1.0).
+logo_channel_bailian.svg uses all seven paths from LobeHub's bailian-color.svg unchanged, with a custom viewBox and CSS variables for three fill colors.
 
 MingCute: https://github.com/mingcute-design/mingcute-icons
 Hugeicons: https://github.com/hugeicons/hugeicons
 Phosphor: https://github.com/phosphor-icons/vue
 Simple Icons: https://github.com/simple-icons/simple-icons
+LobeHub (Bailian artwork): https://github.com/lobehub/lobe-icons/blob/c71762f85b4eb965f369de91a1063cd5cebbd623/packages/static-svg/icons/bailian-color.svg
 
 
 hugeicons
@@ -41,7 +47,32 @@ phosphor
 
 MIT License
 
-Copyright (c) 2023 Phosphor Icons
+Copyright (c) 2020 Phosphor Icons
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+LobeHub (lobe-icons project)
+
+MIT License
+
+Copyright (c) 2023 LobeHub
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
