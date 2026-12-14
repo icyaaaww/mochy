@@ -408,6 +408,13 @@
   margin: 0 !important;
 }
 
+/* 原生表格会把最小列宽之和撑到消息列表。只让表格横滑，分享图仍按整表排版。 */
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(.md-editor-preview table:not(.chat-share-export-root *)) {
+  display: block;
+  overflow-x: auto;
+}
+
 /* 表格线。每条线只归一个单元格画：合并边框会把相邻单元格共用的那条半透明线叠两遍，交叉处发深，
  * WebKit 上整条内线都深一档。竖线归右边的格，首列补左边。横线归表头和偶数行，画在它们的填色上：
  * 画在普通行的底上，贴着斑马行那一侧只差一层填色，线就并进了斑马行。末行补下边。 */
