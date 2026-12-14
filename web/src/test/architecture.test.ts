@@ -64,7 +64,10 @@ describe('dependency boundaries', () => {
         if (source.startsWith('components/chat/messageBubble/') && /(^|\/)api(\/|$)/.test(target))
           violations.push(`${source} -> ${target}`)
         // Tool call views render; protocol and transport live in features.
-        if (/^components\/chat\/ToolCall/.test(source) && /(^|\/)api(\/|$)/.test(target))
+        if (
+          /^components\/chat\/(ToolCall|toolCall\/)/.test(source) &&
+          /(^|\/)api(\/|$)/.test(target)
+        )
           violations.push(`${source} -> ${target}`)
       }
     }

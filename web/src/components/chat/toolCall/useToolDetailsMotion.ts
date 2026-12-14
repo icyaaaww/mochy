@@ -1,6 +1,6 @@
 import { inject, nextTick, onUnmounted } from 'vue'
-import { toolBubbleMotionKey, toolDetailsTargetWidths } from './useToolBubbleMotion'
-import { captureBottomAnchorKey } from './messageBubble/useStickToBottom'
+import { toolBubbleMotionKey, toolDetailsTargetWidths } from '../useToolBubbleMotion'
+import { captureBottomAnchorKey } from '../messageBubble/useStickToBottom'
 import {
   springDriver,
   writeLengths,

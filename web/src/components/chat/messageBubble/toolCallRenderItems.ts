@@ -1,5 +1,5 @@
 import type { ToolCallState } from '@/features/chat/types'
-import { isEditToolName, isReadToolName, isWriteToolName } from '../toolCallFriendly'
+import { isEditToolName, isReadToolName, isWriteToolName } from '../toolCall/toolCallFriendly'
 
 export type ToolCallGroupKind = 'edit' | 'read' | 'write'
 

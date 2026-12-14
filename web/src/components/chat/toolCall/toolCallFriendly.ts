@@ -14,7 +14,7 @@ import {
   buildImageToolView,
   type FriendlyImageGenView,
   type ImageGenMeta,
-} from './image/imageToolView'
+} from '../image/imageToolView'
 import {
   formatValue,
   getBooleanField,

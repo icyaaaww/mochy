@@ -1,5 +1,5 @@
-import { parseToolCallPayload } from '@/components/chat/toolCallFormat'
-import { getToolCallFailure } from '@/components/chat/toolCallFriendly'
+import { parseToolCallPayload } from '@/components/chat/toolCall/toolCallFormat'
+import { getToolCallFailure } from '@/components/chat/toolCall/toolCallFriendly'
 import {
   toolCallIndicatorStatus,
   toolUnexecutedLabel,

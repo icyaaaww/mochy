@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, provide, reactive, ref, watch } from 'vue'
-import ToolCallBubble from '@/components/chat/ToolCallBubble.vue'
+import ToolCallBubble from '@/components/chat/toolCall/ToolCallBubble.vue'
 import { askUserKey, type AskUserTransport } from '@/features/chat/composables/askUserQuestion'
 import type { AskUserAnswer, ToolCallState } from '@/features/chat/types'
 import type { AskUserAnswerPayload } from '@/features/chat/composables/askUserQuestion'

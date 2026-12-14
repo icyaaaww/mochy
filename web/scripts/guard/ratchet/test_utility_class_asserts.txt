@@ -13,7 +13,7 @@ src/components/chat/ModelAvatar.test.ts 2
 src/components/chat/QueuedTurns.test.ts 5
 src/components/chat/RunTrouble.test.ts 3
 src/components/chat/SidebarNavBar.test.ts 5
-src/components/chat/ToolCallFileDetails.test.ts 2
+src/components/chat/toolCall/ToolCallFileDetails.test.ts 2
 src/components/chat/TroubleAttempts.test.ts 3
 src/components/chat/agent/AgentAvatar.test.ts 2
 src/components/container-terminal/ContainerTerminalPane.test.ts 1

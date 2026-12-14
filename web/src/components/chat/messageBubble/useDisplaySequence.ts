@@ -15,7 +15,7 @@ import type { Message } from '@/features/chat'
 import { displaySources } from '@/features/chat/groupToolCallMessages'
 import { buildDisplayPlan, type DisplayPlan } from '@/features/chat/utils/displaySteps'
 import { ENTER_MS, REASONING_COLLAPSE_MS } from '../useFlowEnterMotion'
-import { TOOL_DETAILS_DURATION } from '../useToolDetailsMotion'
+import { TOOL_DETAILS_DURATION } from '../toolCall/useToolDetailsMotion'
 import { STREAM_REVEAL_DURATION } from './useSmoothStreamPresentation'
 import {
   createDisplaySequencer,

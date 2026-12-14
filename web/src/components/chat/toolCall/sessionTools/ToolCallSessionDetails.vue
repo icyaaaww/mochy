@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
 import { Pin, User } from '@/shared/icons'
-import AgentSymbol from '../AgentSymbol.vue'
+import AgentSymbol from '../../AgentSymbol.vue'
 import ToolCallDetailsTransition from '../ToolCallDetailsTransition.vue'
 import ToolInnerFold from '../toolFold/ToolInnerFold.vue'
 import { useInnerFold } from '../useToolAutoDisclosure'

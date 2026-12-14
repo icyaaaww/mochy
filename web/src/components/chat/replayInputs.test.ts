@@ -12,7 +12,7 @@ import {
   type ShallowRef,
 } from 'vue'
 import QueuedTurns from '@/components/chat/QueuedTurns.vue'
-import ToolCallAskUserView from '@/components/chat/ToolCallAskUserView.vue'
+import ToolCallAskUserView from '@/components/chat/toolCall/ToolCallAskUserView.vue'
 import { buildScenario } from '@/features/experience/lab/scenarios'
 import { provideAskUserQuestion } from '@/features/chat/composables/askUserQuestion'
 import { useAskUserCard } from '@/features/chat/composables/useAskUserCard'

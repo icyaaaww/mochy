@@ -9,7 +9,7 @@ jsdom、vitest、Playwright、iOS 模拟器 / XCUITest，以及探针和本地�
 ### `:empty` 把 Vue 的片段锚点算作子节点
 - 事实：Vue 的 v-if/v-else 链全为假时，渲染出 `""` 文本、`<!--v-if-->` 注释、`""` 文本。按 Selectors 规范这些都不算内容，Chrome 和 Safari 里 `:empty` 为 true；jsdom 27 却判为 false（只有一个注释节点时判为 true）。
 - 后果：用 `:empty` 写的样式，在 jsdom 里用 `matches(':empty')` 测出来的结果和浏览器相反。
-- 我们的处理：`src/components/chat/ToolCallBubble.background.test.ts` 的 `isCssEmpty` 按规范自己判断：只有注释和零长度文本的节点就算空。真实效果用 Playwright `channel: 'chrome'` 去量。
+- 我们的处理：`src/components/chat/toolCall/ToolCallBubble.background.test.ts` 的 `isCssEmpty` 按规范自己判断：只有注释和零长度文本的节点就算空。真实效果用 Playwright `channel: 'chrome'` 去量。
 - 复现与验证：在 Playwright 的 Chromium 148 和 WebKit 26.4 里，一个只含注释和空文本的元素 `matches(':empty')` 为 true。
 - 观察：jsdom 27，2026-10；2026-11 复核。
 

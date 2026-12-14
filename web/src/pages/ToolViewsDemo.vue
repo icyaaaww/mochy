@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, provide, ref, watch } from 'vue'
-import ToolCallBubble from '@/components/chat/ToolCallBubble.vue'
-import type { ToolAutoDetails } from '@/components/chat/useToolAutoDisclosure'
+import ToolCallBubble from '@/components/chat/toolCall/ToolCallBubble.vue'
+import type { ToolAutoDetails } from '@/components/chat/toolCall/useToolAutoDisclosure'
 import {
   backgroundTasksKey,
   type BackgroundTask,

@@ -5,7 +5,7 @@ import type { ToolCallIndicatorStatus } from '@/features/chat/utils/toolCallDisp
 import CollapsibleContent from './CollapsibleContent.vue'
 import ToolCallSection from './ToolCallSection.vue'
 import { cachedFormatValue, isCollapsible } from './toolCallFormat'
-import { provideRetainedScope } from './retainedState'
+import { provideRetainedScope } from '../retainedState'
 
 const props = defineProps<{
   toolCall: ToolCallState

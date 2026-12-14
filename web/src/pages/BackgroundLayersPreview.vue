@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import BackgroundLayersIcon from '@/components/chat/BackgroundLayersIcon.vue'
-import ToolCallHeader from '@/components/chat/ToolCallHeader.vue'
+import BackgroundLayersIcon from '@/components/chat/toolCall/BackgroundLayersIcon.vue'
+import ToolCallHeader from '@/components/chat/toolCall/ToolCallHeader.vue'
 import { Terminal } from '@/shared/icons'
 
 const modes = [

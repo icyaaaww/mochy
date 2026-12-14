@@ -24,23 +24,23 @@
 先看调用自身的 `error`，否则解析 `{error}` 结果。单卡和文件组的表头状态灯遇到 `getToolCallFailure`（或后台任务失败）且当前不在运行/等待中时，统一亮红灯（`失败`）；命令非零退出码不算工具失败，表头仍亮绿灯。所有工具卡（友好单卡、未识别原始单卡，以及友好或降级原始的文件组）都在表头之下、`.tool-details` 之外统一挂一个 `ToolCallFailureBar`（`role="alert"`），收起时为单行截断错误条，展开后原地切换为完整换行错误框（收起动画无重影、DOM 始终最多一个 `role="alert"`）；没有正文详情的纯错误友好卡不挂载空的 `.tool-details`，表头 `aria-controls` 直接指向错误条。带失败信息或转存元数据的卡片总是可展开。超长输出转存提示（`ToolOutputNotice`）放在展开区 `.tool-details` 内（单卡与文件组一致），表头仅在收起态以轻量标签（`已转存` / `转存失败`）交代状态，展开后隐藏以避免重复。命令卡也显示这个错误框，不把它当成 stderr 豁免掉。
 
 - 为什么：生产里流处理和历史映射都把收到结果的调用置为 `done`，只认 `error` 状态的失败展示和红灯永远不会触发；收起时保留一行错误摘要让失败原因一眼可读，点开后看完整错误与详情且不重复渲染。
-- 代码：`src/components/chat/toolCallFriendly.ts` 的 `getToolCallFailure`；`src/features/chat/utils/toolCallDisplayStatus.ts` 的 `toolCallIndicatorStatus`、`toolUnexecutedLabel`；`src/components/chat/toolFailure/ToolCallFailureBar.vue`；`src/components/chat/ToolCallBubble.vue`；`src/components/chat/ToolCallFileGroupBubble.vue`
-- 测试：`src/components/chat/ToolCallGroupBubble.error.test.ts`；`src/components/chat/ToolCallBubble.cloudTree.test.ts`；`src/components/chat/ToolCallBubble.disclosure.test.ts`
+- 代码：`src/components/chat/toolCall/toolCallFriendly.ts` 的 `getToolCallFailure`；`src/features/chat/utils/toolCallDisplayStatus.ts` 的 `toolCallIndicatorStatus`、`toolUnexecutedLabel`；`src/components/chat/toolCall/toolFailure/ToolCallFailureBar.vue`；`src/components/chat/toolCall/ToolCallBubble.vue`；`src/components/chat/toolCall/ToolCallFileGroupBubble.vue`
+- 测试：`src/components/chat/toolCall/ToolCallGroupBubble.error.test.ts`；`src/components/chat/toolCall/ToolCallBubble.cloudTree.test.ts`；`src/components/chat/toolCall/ToolCallBubble.disclosure.test.ts`
 
 ### 判定里用 `settled` 的工具，失败时保留自己的卡片：显示输入，不报空结果
 
 这些工具是 Read、Grep、WebFetch、WebSearch，以及环境、云端文件对象、云端目录、Skill 和 TaskStop。结果是 `{error}` 时，卡片照常显示它的输入（文件、搜索词、网址、目标环境），失败文字只在错误框里出现一次；Grep 不写"找到 0 个文件"之类的空结果摘要。只有结果既不是这个工具自己的格式、也不是 `{error}` 时才走原始视图。挂载审批用文本回答的 `use_environment` 同样保留卡片，审批的结论由审批区显示。Glob、目录列表和云端同步还没有按这条处理。
 
 - 为什么：线上 WebFetch、WebSearch 的抓取和搜索失败、审批超时的环境切换都掉成了原始 JSON 或原始文本。
-- 代码：`src/components/chat/toolCallFriendly.ts` 的 `buildFriendlyToolView`（`settled`、`gated`）；`src/components/chat/ToolCallGrepView.vue` 的 `resultSummary`
-- 测试：`src/components/chat/ToolCallBubble.results.test.ts`「reports a failed Grep once, without an empty result」「keeps a switch whose mount approval timed out as the switch」；`src/components/chat/toolCallFriendly.web.test.ts`「keeps the card of a failed fetch and reports the failure」
+- 代码：`src/components/chat/toolCall/toolCallFriendly.ts` 的 `buildFriendlyToolView`（`settled`、`gated`）；`src/components/chat/toolCall/ToolCallGrepView.vue` 的 `resultSummary`
+- 测试：`src/components/chat/toolCall/ToolCallBubble.results.test.ts`「reports a failed Grep once, without an empty result」「keeps a switch whose mount approval timed out as the switch」；`src/components/chat/toolCall/toolCallFriendly.web.test.ts`「keeps the card of a failed fetch and reports the failure」
 
 ### 参数流完、结果没到时显示运行中；没有结果且整棵树上没有运行在跑时显示"已中止"
 
 `TOOL_CALL_END` 后调用标记 `awaitingResult`，显示状态仍是运行中；结果先于 END 到达也各自独立完成。有待答提问时状态灯显示"等待你回应"，行为（光标、输出放出）仍按显示状态走。"已中止"看的是这棵会话树上有没有活跃运行，另一条分支在跑也算在跑；已经失败的调用不再叠加"已中止"。
 
 - 为什么：停止是用户操作，被打断的调用要中性地说明"做了一半"，规则见 [../design/run-stop.md](../design/run-stop.md)。
-- 代码：`src/features/chat/utils/toolCallDisplayStatus.ts` 的 `toolCallDisplayStatus`；`src/components/chat/useToolAborted.ts` 的 `useToolAborted`
+- 代码：`src/features/chat/utils/toolCallDisplayStatus.ts` 的 `toolCallDisplayStatus`；`src/components/chat/toolCall/useToolAborted.ts` 的 `useToolAborted`
 - 测试：`src/features/chat/composables/agUiStreamHandler.test.ts`「keeps waiting tools running visually and completes each result independently, including result-before-END」；`src/components/chat/ChatCard.continue.test.ts`「另一个分支在跑时仍算运行中，不显示“已中止”」
 
 ## 2. 展开与收起
@@ -50,23 +50,23 @@
 自动展开中的卡片不响应切换；自动收起之后读者可以重开，重开的状态在行被虚拟化卸载再挂载后仍保留。卡片入场动画落定前不自动展开。打开历史时所有行直接出现、全部收起，所以需要在历史里点的操作（如"打开子会话"，`data-open-subagent`）放在卡片头部，不放进详情。
 
 - 为什么：同一表面上入场和展开两个动作叠加会冲突；读者的选择优先于自动编排；收起时详情不可达。
-- 代码：`src/components/chat/useToolAutoDisclosure.ts` 的 `useToolAutoDisclosure`；`ToolCallBubble.vue` 的 `openAgentChild`
+- 代码：`src/components/chat/toolCall/useToolAutoDisclosure.ts` 的 `useToolAutoDisclosure`；`ToolCallBubble.vue` 的 `openAgentChild`
 - 测试：`src/components/chat/ChatCard.autoTools.test.ts`「keeps a reader-reopened tool open through later automatic folds」「shows opened history at once: every row, nothing open」
 
 ### 文件工具的展开面板和悬停浮框是同一套组件；面板开着时不弹浮框
 
 Edit 先按行裁剪首尾相同的上下文行、各保留一行中性上下文再渲染红绿 diff（1–4 行成对改动叠一层行内字符高亮，超过 4 行单按钮折叠，支持多块同步弹簧），Read/Write 显示带行号的行。两处都用 `ToolCallEditDiff.vue` 和 `ToolCallFileLines.vue`，改展示就改这两个组件；悬停浮框里的 Edit 保持不折叠，内联面板超长时默认折叠。面板开着（自动展开或读者重开）时浮框禁用，收起后恢复；历史里悬停照常有浮框。
 
-- 代码：`ToolCallBubble.vue` 的 `fileDetailsOpen`（传给 `:preview-disabled`）；`src/components/chat/editDiff/editDiff.ts`；`src/components/chat/useToolCallFloatingPreview.ts` 的 `disabled` 选项
-- 测试：`src/components/chat/ToolCallFilePreviewGate.test.ts`「shows no preview for a file streaming open, and shows it once the file folds」「shows no preview while the reader has the folded group reopened」；`src/components/chat/editDiff/editDiff.test.ts`、`ToolCallEditDiff.test.ts`
+- 代码：`ToolCallBubble.vue` 的 `fileDetailsOpen`（传给 `:preview-disabled`）；`src/components/chat/toolCall/editDiff/editDiff.ts`；`src/components/chat/toolCall/useToolCallFloatingPreview.ts` 的 `disabled` 选项
+- 测试：`src/components/chat/toolCall/ToolCallFilePreviewGate.test.ts`「shows no preview for a file streaming open, and shows it once the file folds」「shows no preview while the reader has the folded group reopened」；`src/components/chat/toolCall/editDiff/editDiff.test.ts`、`ToolCallEditDiff.test.ts`
 
 ### 内层折叠：外层只会折起内层，永远不会展开它
 
 工具卡详情里的长内容（Read/Write/Edit 文件面板、Grep 结果、WebSearch 结果、write_stdin 输入、无摘要 SendMessage 正文，以及已有的命令、命令输出、未知工具正文、Agent 任务说明/结果、有摘要 SendMessage 正文）默认按“次要长内容”偏好折叠（Agent 任务说明/结果与有摘要 SendMessage 始终默认折叠）。外层随流自动展开或读者重开外层时，不会展开内层；外层下一次重新打开之前，把内层复位回折叠（偏好为“始终展开”时，读者手动折上的块也不会被外层重开再次展开）。行在虚拟列表卸载重挂期间不算重新打开，读者的选择保留（含 Agent 两处折叠）；文件组内每个文件各自保留独立状态。分享导出时，本次新增的内层折叠全部展开并隐藏开关，命令卡等已有折叠保持现状。
 
 - 为什么：外层随流自动展开时若把几十行文件/搜索内容全摊开会瞬间冲走视野；外层收起再重开时复位避免陈旧展开状态残留。
-- 代码：`src/components/chat/useToolAutoDisclosure.ts` 的 `useInnerFold`、`provideToolInnerFoldExpand`、`useToolInnerFoldForceOpen`；`src/components/chat/toolFold/ToolInnerFold.vue`；`src/components/chat/ToolCallFileDetails.vue`
-- 测试：`src/components/chat/ChatCard.autoTools.test.ts`；`src/components/chat/toolFold/ToolInnerFold.test.ts`；`src/components/chat/ToolCallBubble.retained.test.ts`；`src/components/chat/ChatCard.share.test.ts`
+- 代码：`src/components/chat/toolCall/useToolAutoDisclosure.ts` 的 `useInnerFold`、`provideToolInnerFoldExpand`、`useToolInnerFoldForceOpen`；`src/components/chat/toolCall/toolFold/ToolInnerFold.vue`；`src/components/chat/toolCall/ToolCallFileDetails.vue`
+- 测试：`src/components/chat/ChatCard.autoTools.test.ts`；`src/components/chat/toolCall/toolFold/ToolInnerFold.test.ts`；`src/components/chat/toolCall/ToolCallBubble.retained.test.ts`；`src/components/chat/ChatCard.share.test.ts`
 
 ### 工具原文查看器：去掉卡片上的 `</>`，改由消息菜单在工作区打开
 
@@ -90,43 +90,43 @@ Edit 先按行裁剪首尾相同的上下文行、各保留一行中性上下文
 环境 id 以 `m-` 开头的是用户电脑，否则是容器；结果没回来时就靠这个前缀区分。`tool_progress` 只更新还没结果的调用，转到后台后此前的传输进度不再显示。读图片的 Read 在卡片里显示缩略图（收起时也显示），没有悬停行预览。
 
 - 代码：`toolCallFriendly.ts` 的 `normalizeToolName`、`MACHINE_ID_PREFIX`；`agUiStreamHandler.ts`（`tool_progress` 分支）
-- 测试：`src/components/chat/toolCallFriendly.environment.test.ts`「tells a machine target from its id while the switch is pending」；`agUiStreamHandler.test.ts`「ignores progress that arrives after the result」
+- 测试：`src/components/chat/toolCall/toolCallFriendly.environment.test.ts`「tells a machine target from its id while the switch is pending」；`agUiStreamHandler.test.ts`「ignores progress that arrives after the result」
 
 ### 结果整体按 JSON 解析，不是 JSON 就是工具的文本
 
 参数是一段段流进来的，用 partial-json 补全括号；结果和溢出预览都是一次到齐的（预览是首尾拼起来的文本），整段能解析成 JSON 才当 JSON，否则原样当文本。
 
 - 为什么：partial-json 会把以 `[Skip to content](…)` 开头的网页正文读成 `[]`、把以 `42-` 开头的搜索行读成 `42`，这些卡片都掉成了原始视图。
-- 代码：`src/components/chat/toolCallFormat.ts` 的 `parseToolArgs`、`parseToolResult`、`parseToolCallPayload`；`ToolCallBubble.vue` 解析 `toolOutput.preview` 处
-- 测试：`src/components/chat/toolCallFormat.test.ts`「keeps text that starts like JSON as text」；`ToolCallBubble.results.test.ts`「shows a saved page from its preview when that starts with a link」
+- 代码：`src/components/chat/toolCall/toolCallFormat.ts` 的 `parseToolArgs`、`parseToolResult`、`parseToolCallPayload`；`ToolCallBubble.vue` 解析 `toolOutput.preview` 处
+- 测试：`src/components/chat/toolCall/toolCallFormat.test.ts`「keeps text that starts like JSON as text」；`ToolCallBubble.results.test.ts`「shows a saved page from its preview when that starts with a link」
 
 ### Grep 结果按服务端的文本格式逐模式解析，认不出的走原始视图
 
 服务端只回文本，模式取调用参数里的 `output_mode`。files：`No files found`，或 `Found N file(s)`（可带分页说明）加每行一个路径。content：匹配行或 `No matches found.`，后面可有 `[Showing results with pagination = …]`；每行都带位置，`文件:行号:文字` 是匹配、`文件-行号-文字` 是上下文，`--` 分组；只搜一个文件时行里没有文件名（`行号:文字`、`行号-文字`），文件取调用参数里的 `path`；有一行没有位置就不算这个格式。count：`路径:次数` 行或 `No matches found.`，后面一行 `Found T total occurrence(s) across F file(s).`。超出大小上限时结尾多一段截断说明；这次搜索顺带创建了沙箱时，最后再多一行 `Environment auto-created: …`。结果太长存盘后，卡片读的是预览：开头和结尾中间隔一行 `…N bytes omitted…`，结尾的第一行可能从半行开始，这半行不算。分页、截断、创建沙箱和省略的说明都不算匹配。这几句英文是和后端的文本契约，两边要一起改。
 
-- 代码：`src/components/chat/grepTool/grepToolView.ts` 的 `parseGrepResult`、`buildGrepView`
-- 测试：`src/components/chat/grepTool/grepToolView.test.ts`
+- 代码：`src/components/chat/toolCall/grepTool/grepToolView.ts` 的 `parseGrepResult`、`buildGrepView`
+- 测试：`src/components/chat/toolCall/grepTool/grepToolView.test.ts`
 
 ### WebSearch 的回答里没有 `Links:` 行就是没有结果；超过 4 条可展开看全部
 
 现在的回答没有结果时写 `No links found.`；更早的回答只是不写 `Links:` 行。两种都显示"没有找到结果"。客户端拿到超过 4 条结果时，默认折到 4 条加第 5 条上半截（静止折叠时只挂前 5 条，避免提前请求其余站点图标），摘要照旧显示 `· +M`；点列表下方“展开 / 收起”查看全部结果，展开后 `· +M` 随未完整显示条数归零消失。
 
-- 代码：`src/components/chat/toolCallFriendly.ts` 的 `resultHasNoWebSearchResults`；`src/components/chat/ToolCallWebSearchView.vue`
-- 测试：`src/components/chat/toolCallFriendly.web.test.ts`「reads an answer without a Links line as no results」；`src/components/chat/toolFold/ToolInnerFold.test.ts`
+- 代码：`src/components/chat/toolCall/toolCallFriendly.ts` 的 `resultHasNoWebSearchResults`；`src/components/chat/toolCall/ToolCallWebSearchView.vue`
+- 测试：`src/components/chat/toolCall/toolCallFriendly.web.test.ts`「reads an answer without a Links line as no results」；`src/components/chat/toolCall/toolFold/ToolInnerFold.test.ts`
 
 ### 会话工具用紧凑列表、角色图标和消息摘要展示详情
 
 `ListSessions` 的会话名左对齐，置顶图钉静态显示在行右侧。`ReadSession` 的助手和用户摘录分别用 Agent、用户图标加冒号标记。`SendMessage` 的目标前加 `@`；没有摘要（含纯空白）时隐藏摘要行、直接显示正文（超过 3 行或 300 字时走内层折叠，可手动展开），有摘要时正文默认折叠，可手动展开。摘要和正文原文不截断。
 
-- 代码：`src/components/chat/sessionTools/ToolCallSessionDetails.vue`、`sessionToolView.ts`
-- 测试：`src/components/chat/sessionTools/ToolCallSessionDetails.test.ts`、`ToolCallSessionView.test.ts`
+- 代码：`src/components/chat/toolCall/sessionTools/ToolCallSessionDetails.vue`、`sessionToolView.ts`
+- 测试：`src/components/chat/toolCall/sessionTools/ToolCallSessionDetails.test.ts`、`ToolCallSessionView.test.ts`
 
 ### Monitor 工具卡：头部写说明和节拍，详情写任务、命令和时间；停止沿用 TaskStop 卡
 
 `Monitor` 卡头写"创建 Monitor"、说明和节拍（"每 10 分钟"，只触发一次时加"· 一次"；定时型写"定时 12月5日 09:00"；日期用汉字写，因为界面字体里空格太窄，"12-05 09:00"两串数字会粘在一起），详情写任务、检查命令（长的走内层折叠）、首次检查（定时型写"定时"）和到期时间。`MonitorList` 卡头写"查看 Monitor"和个数，详情每个 Monitor 一行：说明、状态（运行中或结束原因）、已触发次数、最后一次错误。调用失败或结果是 `{error}` 时保留卡片，卡头不写节拍（没有建成）；结果没有 `task_id` 或 `monitors` 时走原始视图。展开收起和其他工具卡一样（第 2 节）：流式时跟随"自动展开工具"偏好。`TaskStop` 停 Monitor 时结果是 `{id, tool: "Monitor", status}`，和停后台任务是同一张卡：`cancelled` 写"Monitor · 已取消"，别的状态说明它早已结束，写"Monitor · 已结束（失败）"这样，免得结束原因读成停止失败。
 
-- 代码：`src/components/chat/monitorTools/monitorToolView.ts`、`ToolCallMonitorDetails.vue`
-- 测试：`src/components/chat/monitorTools/monitorToolView.test.ts`、`ToolCallMonitorView.test.ts`；`src/components/chat/toolCallFriendly.taskStop.test.ts`「shows a stopped monitor on the same card」
+- 代码：`src/components/chat/toolCall/monitorTools/monitorToolView.ts`、`ToolCallMonitorDetails.vue`
+- 测试：`src/components/chat/toolCall/monitorTools/monitorToolView.test.ts`、`ToolCallMonitorView.test.ts`；`src/components/chat/toolCall/toolCallFriendly.taskStop.test.ts`「shows a stopped monitor on the same card」
 
 ### 命令结果按固定头部逐字解析，不符合格式的整段当输出显示
 
@@ -143,7 +143,7 @@ Edit 先按行裁剪首尾相同的上下文行、各保留一行中性上下文
 
 - 为什么：模型给的调用 id 只在一次回复内唯一；从子枝反查，转到后台时子枝还没建好的调用之后也能找到它。
 - 代码：`src/components/chat/conversationListDisplay.ts` 的 `subagentBranchId`；`ToolCallBubble.vue` 的 `agentChild`、`headerAgentRound`
-- 测试：`src/components/chat/conversationListDisplay.test.ts`「matches the call only within the conversation it was made in」；`src/components/chat/ToolCallBubble.background.test.ts`「counts a backgrounded sub-agent's steps from its task as the list refreshes」
+- 测试：`src/components/chat/conversationListDisplay.test.ts`「matches the call only within the conversation it was made in」；`src/components/chat/toolCall/ToolCallBubble.background.test.ts`「counts a backgrounded sub-agent's steps from its task as the list refreshes」
 
 ### 后台任务卡读任务的真实状态，不看完成通知有没有送达
 

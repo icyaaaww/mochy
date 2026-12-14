@@ -7,12 +7,12 @@ import {
 import { computed, ref, shallowRef, watch, useId } from 'vue'
 import { useRouter } from 'vue-router'
 import ToolCallDetailsTransition from './ToolCallDetailsTransition.vue'
-import { useBubbleResizeMotion } from './useBubbleResizeMotion'
+import { useBubbleResizeMotion } from '../useBubbleResizeMotion'
 import { useToolGateReveal } from './useToolGateReveal'
 import { useAskUserCard } from '@/features/chat/composables/useAskUserCard'
 import { storeToRefs } from 'pinia'
 import ToolCallHeader from './ToolCallHeader.vue'
-import AgentSymbol from './AgentSymbol.vue'
+import AgentSymbol from '../AgentSymbol.vue'
 import {
   ArrowUpRight,
   BookOpenText,
@@ -45,7 +45,7 @@ import {
 import type { ToolCallState } from '@/features/chat/types'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { useChatStore } from '@/features/chat/stores/chatStore'
-import { subagentBranchId } from './conversationListDisplay'
+import { subagentBranchId } from '../conversationListDisplay'
 import { useMachineStore } from '@/features/machines/stores/machineStore'
 import {
   cachedFormatValue,
@@ -56,8 +56,8 @@ import {
   parseToolCallPayload,
   parseToolResult,
 } from './toolCallFormat'
-import { useStreamingText } from './messageBubble/useStreamingText'
-import { useDisplaySequence } from './messageBubble/useDisplaySequence'
+import { useStreamingText } from '../messageBubble/useStreamingText'
+import { useDisplaySequence } from '../messageBubble/useDisplaySequence'
 import ToolCallTodoView from './ToolCallTodoView.vue'
 import ToolCallCommandView from './ToolCallCommandView.vue'
 import ToolCallStdinView from './ToolCallStdinView.vue'
@@ -82,16 +82,16 @@ import ToolCallRawView from './ToolCallRawView.vue'
 import ToolCallFileDetails from './ToolCallFileDetails.vue'
 import ToolCallSessionDetails from './sessionTools/ToolCallSessionDetails.vue'
 import ToolCallMonitorDetails from './monitorTools/ToolCallMonitorDetails.vue'
-import ChatImages from './image/ChatImages.vue'
-import ToolCallImageGenView from './image/ToolCallImageGenView.vue'
-import { injectToolImageRepeats, shownToolImages } from './image/turnToolImageDedup'
+import ChatImages from '../image/ChatImages.vue'
+import ToolCallImageGenView from '../image/ToolCallImageGenView.vue'
+import { injectToolImageRepeats, shownToolImages } from '../image/turnToolImageDedup'
 import { resolveImageItems } from '@/features/chat/mappers/displayMetadata'
 import {
   provideToolInnerFoldExpand,
   useToolAutoDisclosure,
   type ToolAutoDetails,
 } from './useToolAutoDisclosure'
-import { provideRetainedScope } from './retainedState'
+import { provideRetainedScope } from '../retainedState'
 import ToolOutputNotice from './ToolOutputNotice.vue'
 import BackgroundToolStatus from './BackgroundToolStatus.vue'
 import {

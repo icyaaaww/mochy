@@ -6,7 +6,7 @@ import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import ToolCallEditDiff from '../ToolCallEditDiff.vue'
 import ToolCallEditView from '../ToolCallEditView.vue'
 import type { FriendlyEditItem, FriendlyEditView } from '../toolCallFriendly'
-import { provideRetainedRow, provideRetainedStateStore } from '../retainedState'
+import { provideRetainedRow, provideRetainedStateStore } from '../../retainedState'
 import {
   provideToolInnerFoldExpand,
   useToolAutoDisclosure,

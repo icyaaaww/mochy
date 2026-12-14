@@ -4,7 +4,7 @@ import { createWireStreamHandler } from '@/features/chat/composables/wireStreamH
 import type { WireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
 import { groupFriendlyToolCallMessages } from '@/features/chat/groupToolCallMessages'
 import MessageBubble from '@/components/chat/MessageBubble.vue'
-import { webFetchIconCacheBustKey } from '@/components/chat/webFetchIconCache'
+import { webFetchIconCacheBustKey } from '@/components/chat/toolCall/webFetchIconCache'
 import type { Message } from '@/features/chat/types'
 import type { WireEvent } from '@/shared/types'
 

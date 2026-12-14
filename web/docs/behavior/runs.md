@@ -101,15 +101,15 @@
 
 - 为什么：前端到点提交会和服务端双重提交；关页后靠租约过期计时，run 不会永久挂起。
 - 代码：`src/features/chat/composables/useAskUserPresence.ts`；`src/features/chat/composables/useAskUserCountdown.ts`
-- 测试：`src/components/chat/ToolCallAskUserView.test.ts`「never answers at zero and waits for the server」「treats a visible but untouched page as away after the idle window」
+- 测试：`src/components/chat/toolCall/ToolCallAskUserView.test.ts`「never answers at zero and waits for the server」「treats a visible but untouched page as away after the idle window」
 
 ### 待答的卡强制展开；超时不替用户选
 
 提问在等时卡片强制展开、隐藏折叠按钮（监听必须 `immediate`，否则挂载即待答的卡结算后会塌缩）。模型提问超时后什么都不选、不显示"默认"标记；服务端发起的授权提示超时后显示它落定的选项。被新消息取代的提问显示为已关闭；打开会话时向服务端要待答列表恢复卡片。
 
 - 为什么：在等用户的卡折起来就看不见；超时由模型自己判断，不替用户做决定。
-- 代码：`src/components/chat/ToolCallBubble.vue` 的 `askUserPending`；`src/features/chat/composables/useAskUserCard.ts` 的 `settledAnswers`
-- 测试：`src/components/chat/ToolCallAskUserView.test.ts`「forces the card open while pending and hides the toggle」「shows a timed-out question with nothing picked, even over a local draft」
+- 代码：`src/components/chat/toolCall/ToolCallBubble.vue` 的 `askUserPending`；`src/features/chat/composables/useAskUserCard.ts` 的 `settledAnswers`
+- 测试：`src/components/chat/toolCall/ToolCallAskUserView.test.ts`「forces the card open while pending and hides the toggle」「shows a timed-out question with nothing picked, even over a local draft」
 
 ### 离线作答的恢复记录由数据层按服务端结果清
 

@@ -10,7 +10,7 @@ import {
 } from 'vue'
 import { getActivePinia } from 'pinia'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
-import { useRetainedRef } from './retainedState'
+import { useRetainedRef } from '../retainedState'
 
 export type ToolAutoDetails = 'expanded' | 'collapsed' | undefined
 

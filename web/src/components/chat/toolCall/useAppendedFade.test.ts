@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, ref } from 'vue'
 import { useAppendedFade } from './useAppendedFade'
-import { STREAM_REVEAL_DURATION } from './messageBubble/useSmoothStreamPresentation'
+import { STREAM_REVEAL_DURATION } from '../messageBubble/useSmoothStreamPresentation'
 
 // Requirements: text a tool card already shows when it mounts stays as it is; what is
 // appended while it is on screen fades in on its own and then joins the rest; text that

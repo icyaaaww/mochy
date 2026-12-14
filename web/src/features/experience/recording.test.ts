@@ -836,7 +836,7 @@ describe('a turn: an entry call until it settles', () => {
     const { mount, flushPromises } = await import('@vue/test-utils')
     const { computed, defineComponent, h, ref } = await import('vue')
     const { default: ToolCallAskUserView } =
-      await import('@/components/chat/ToolCallAskUserView.vue')
+      await import('@/components/chat/toolCall/ToolCallAskUserView.vue')
     const { recordChatActions } = await import('@/features/experience/actions')
     const { provideChatActions } = await import('@/features/chat/composables/chatActions')
     const { provideAskUserQuestion } = await import('@/features/chat/composables/askUserQuestion')

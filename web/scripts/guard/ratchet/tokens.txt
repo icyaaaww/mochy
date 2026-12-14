@@ -24,8 +24,8 @@ src/components/chat/sessionPanel/SessionTile.vue 2
 src/components/chat/SubagentParentLink.vue 1
 src/components/chat/SwipeConversationRow.vue 1
 src/components/chat/SystemNoticePill.vue 2
-src/components/chat/ToolCallAskUserView.vue 4
-src/components/chat/ToolCallGateView.vue 4
+src/components/chat/toolCall/ToolCallAskUserView.vue 4
+src/components/chat/toolCall/ToolCallGateView.vue 4
 src/components/chat/UsageDetails.vue 2
 src/components/container-terminal/ContainerTerminalView.vue 4
 src/components/settings/channels/EndpointEditor.vue 1

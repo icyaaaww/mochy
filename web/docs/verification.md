@@ -66,7 +66,7 @@
 
 | 文件 | 查什么 |
 |---|---|
-| `src/test/architecture.test.ts` | 依赖方向：`shared/` 只能 import `shared/`；`features/` 只能 import `features/` 和 `shared/`；`components/chat/messageBubble/` 和 `components/chat/ToolCall*` 不能 import 任何 `api` 目录（静态资源除外）。 |
+| `src/test/architecture.test.ts` | 依赖方向：`shared/` 只能 import `shared/`；`features/` 只能 import `features/` 和 `shared/`；`components/chat/messageBubble/`、`components/chat/toolCall/` 和 `components/chat/ToolCall*` 不能 import 任何 `api` 目录（静态资源除外）。 |
 | 同上 | feature 间依赖：登记成只减不增的名单，名单外的新边失败（见下）。 |
 | 同上 | 每条 CSS 规则里 `-webkit-backdrop-filter` 写在 `backdrop-filter` 前面（生产压缩只保留一对里的最后一条，顺序反了 Chrome 就读不到）。 |
 | `src/shared/theme/palette.test.ts` | 提交进仓库的 `palette-default.css` 逐字节等于生成器输出。改调色板 token 后跑 `bun scripts/gen-palette.ts`。 |
@@ -221,7 +221,7 @@ UI 类脚本只用内置演示会话，不发消息、不保存配置，结束�
 |---|---|---|
 | 流式 Markdown 的 fence 高亮缓存 | 不带缓存的同一渲染器，每个流式前缀都比；fence 被上方文本挤到别的行、高亮库中途加载完时也比 | `src/shared/lib/fenceCachePlugin.test.ts` |
 | 按顶层 block 分块的流式净化 | 整篇 `sanitizeMarkdownHtml`，逐个 chunk 比 | `src/shared/lib/markdownSanitizer.test.ts` |
-| 工具参数的增量 JSON 解析缓存 | 每个前缀上全新调用 `parsePartialJson` | `src/components/chat/toolCallPayloadCache.test.ts` |
+| 工具参数的增量 JSON 解析缓存 | 每个前缀上全新调用 `parsePartialJson` | `src/components/chat/toolCall/toolCallPayloadCache.test.ts` |
 | 输入框的增量测高 | 全量测量，覆盖输入、换行、删除、替换 | `src/components/chat/ChatInput.test.ts` |
 | 最近会话缓存的写入 | `writeJsonCache` 的输出 | `src/features/chat/lastConversationCache.test.ts` |
 | 断线续接 | 不断线的同一次运行；在每个事件之后断线，续接结果都必须与不断线完全一致，已显示的消息不被清空或重建 | `src/features/chat/composables/useChat.reconnect.test.ts` |

@@ -5,8 +5,8 @@ import type {
   FriendlyGlobView,
   FriendlyListView,
   FriendlyWebSearchView,
-} from '@/components/chat/toolCallFriendly'
-import type { FriendlyGrepView } from '@/components/chat/grepTool/grepToolView'
+} from '@/components/chat/toolCall/toolCallFriendly'
+import type { FriendlyGrepView } from '@/components/chat/toolCall/grepTool/grepToolView'
 
 export function makeEditView(newLineCount: number, oldLineCount: number): FriendlyEditView {
   return {

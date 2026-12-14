@@ -1,7 +1,7 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import ToolCallBubble from '../ToolCallBubble.vue'
+import ToolCallBubble from '../toolCall/ToolCallBubble.vue'
 import ToolCallImageGenView from './ToolCallImageGenView.vue'
 import type { ToolCallState } from '@/features/chat/types'
 

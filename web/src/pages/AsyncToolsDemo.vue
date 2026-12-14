@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import ChatCard from '@/components/chat/ChatCard.vue'
-import BackgroundToolStatus from '@/components/chat/BackgroundToolStatus.vue'
+import BackgroundToolStatus from '@/components/chat/toolCall/BackgroundToolStatus.vue'
 import { useBackgroundTasks } from '@/features/chat/composables/backgroundTasks'
 import { useChat } from '@/features/chat/composables/useChat'
 import { useDraftStore } from '@/features/chat/stores/draftStore'

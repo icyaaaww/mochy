@@ -44,7 +44,7 @@ import { provideAskUserQuestion } from '@/features/chat/composables/askUserQuest
 import { provideDisplaySequence } from './messageBubble/useDisplaySequence'
 import { displaySources } from '@/features/chat/groupToolCallMessages'
 import { canContinueBranch, supersededInterrupted } from '@/features/chat/utils/runContinuation'
-import { provideRunActive } from './useToolAborted'
+import { provideRunActive } from './toolCall/useToolAborted'
 import { BUBBLE_ENTRANCE_MS } from './useFlowEnterMotion'
 import { followLayout, holdFollow } from '@/shared/motion/followLayout'
 import { layoutSpring } from '@/shared/motion/tokens'

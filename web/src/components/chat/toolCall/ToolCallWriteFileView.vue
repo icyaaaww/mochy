@@ -4,7 +4,7 @@ import ToolCallFileLines from './ToolCallFileLines.vue'
 import { computed } from 'vue'
 import { FileText } from '@/shared/icons'
 import type { FriendlyWriteView } from './toolCallFriendly'
-import ToolCallFlipCount from './ToolCallFlipCount.vue'
+import ToolCallFlipCount from '../ToolCallFlipCount.vue'
 import { useToolCallFloatingPreview } from './useToolCallFloatingPreview'
 import { displayFilePath } from './toolFilePath'
 

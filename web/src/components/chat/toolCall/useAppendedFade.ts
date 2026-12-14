@@ -1,5 +1,5 @@
 import { onScopeDispose, shallowRef, watch } from 'vue'
-import { STREAM_REVEAL_DURATION } from './messageBubble/useSmoothStreamPresentation'
+import { STREAM_REVEAL_DURATION } from '../messageBubble/useSmoothStreamPresentation'
 
 /** Text shown as it was, and each later append as its own run fading in. */
 export interface AppendedText {

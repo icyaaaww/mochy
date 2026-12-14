@@ -11,8 +11,8 @@ import {
   buildFriendlyToolView,
   type FriendlyAgentView,
   type FriendlyToolView,
-} from '../toolCallFriendly'
-import { parseToolCallPayload } from '../toolCallFormat'
+} from '../toolCall/toolCallFriendly'
+import { parseToolCallPayload } from '../toolCall/toolCallFormat'
 import { subagentBranchId } from '../conversationListDisplay'
 
 /** Something the conversation started that runs on its own: a backgrounded tool

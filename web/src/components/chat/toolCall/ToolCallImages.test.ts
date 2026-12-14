@@ -1,7 +1,7 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import ToolCallImages from './ToolCallImages.vue'
-import { IMAGE_LIGHTBOX_KEY, type ImageLightboxHost } from './image/imageLightboxContext'
+import { IMAGE_LIGHTBOX_KEY, type ImageLightboxHost } from '../image/imageLightboxContext'
 import { sizeImage } from '@/test/imageSize'
 
 let wrapper: VueWrapper | undefined

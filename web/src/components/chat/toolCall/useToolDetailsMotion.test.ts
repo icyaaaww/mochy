@@ -2,7 +2,7 @@ import { mount } from '@vue/test-utils'
 import { defineComponent, nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useToolDetailsMotion } from './useToolDetailsMotion'
-import { captureBottomAnchorKey } from './messageBubble/useStickToBottom'
+import { captureBottomAnchorKey } from '../messageBubble/useStickToBottom'
 
 // The disclosure runs on a springDriver (rAF-based); tests step frames by hand.
 let now = 0

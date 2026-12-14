@@ -5,8 +5,8 @@ import { computed, reactive } from 'vue'
 import { Image } from '@/shared/icons'
 import { resolveImageItems } from '@/features/chat/mappers/displayMetadata'
 import type { MessageImageItem } from '@/shared/models/imageCapabilities'
-import { injectImageLightbox } from './image/imageLightboxContext'
-import { scaledUp } from './image/imageShape'
+import { injectImageLightbox } from '../image/imageLightboxContext'
+import { scaledUp } from '../image/imageShape'
 
 const props = defineProps<{
   images: string[]
@@ -89,4 +89,4 @@ function openPreview(index: number) {
   </div>
 </template>
 
-<style scoped src="./messageBubble/styles/image-frame.css"></style>
+<style scoped src="../messageBubble/styles/image-frame.css"></style>

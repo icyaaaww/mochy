@@ -405,7 +405,7 @@ TaskStop    { task_id }      // 已有工具，签名不变；描述加一句“
   - 每一行显示说明、节拍（如“每 10 分钟 · 下次 14:32”）、有没有检查命令、已触发次数、最后一次错误、取消按钮。
   - 已结束的收在“已结束 N”下面，带结束原因。
 - 聊天里的通知：`SystemReminder` 加 `monitor` 类型，标签为“Monitor 已触发：<说明>”或“Monitor 已停止（<结束原因>）：<说明>”，可以展开看原文。
-- 工具卡：`TaskStop` 停 Monitor 时结果和现有卡片同形（4.1），不用新视图，只加一条用例。`Monitor` 和 `MonitorList` 的友好视图放在 `components/chat/monitorTools/`。`toolCallFriendly.ts` 已经顶到硬上限（1770 行），先把其中一段完整的视图逻辑抽到子目录，腾出空间后再在兜底链上加一行。
+- 工具卡：`TaskStop` 停 Monitor 时结果和现有卡片同形（4.1），不用新视图，只加一条用例。`Monitor` 和 `MonitorList` 的友好视图放在 `components/chat/toolCall/monitorTools/`。`toolCallFriendly.ts` 已经顶到硬上限（1770 行），先把其中一段完整的视图逻辑抽到子目录，腾出空间后再在兜底链上加一行。
 
 ### 4.9 前置修复：ClaimLoop 的等待上限
 

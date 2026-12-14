@@ -1,7 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import { defineComponent, h, nextTick, provide, ref, type Ref } from 'vue'
-import { provideRetainedRow, provideRetainedStateStore } from './retainedState'
+import { provideRetainedRow, provideRetainedStateStore } from '../retainedState'
 import {
   toolBubbleEnteringKey,
   useToolAutoDisclosure,

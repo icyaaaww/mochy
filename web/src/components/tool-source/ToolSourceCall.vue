@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue'
 import { AlertCircle, Check, Copy } from '@/shared/icons'
-import ToolCallImages from '@/components/chat/ToolCallImages.vue'
-import ToolOutputNotice from '@/components/chat/ToolOutputNotice.vue'
-import ToolCallFailureBar from '@/components/chat/toolFailure/ToolCallFailureBar.vue'
+import ToolCallImages from '@/components/chat/toolCall/ToolCallImages.vue'
+import ToolOutputNotice from '@/components/chat/toolCall/ToolOutputNotice.vue'
+import ToolCallFailureBar from '@/components/chat/toolCall/toolFailure/ToolCallFailureBar.vue'
 import type { ToolCallState } from '@/features/chat/types'
 import ToolSourceText from './ToolSourceText.vue'
 import { layoutSource, type SourceLayout } from './sourceLayout'
