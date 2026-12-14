@@ -21,6 +21,7 @@ type modelRoutes struct {
 }
 
 func (h modelRoutes) register(mux *http.ServeMux) {
+	mux.Handle("POST /models/match", handle(userScope, h.log, h.match))
 	mux.Handle("GET /models", handle(userScope, h.log, h.list))
 	mux.Handle("GET /models/presets", handle(userScope, h.log, h.presets))
 	mux.Handle("GET /models/{id}/route-preview", handle(userScope, h.log, h.preview))
@@ -101,6 +102,20 @@ func (h modelRoutes) list(r *http.Request, c caller) (int, any, error) {
 		return 0, nil, err
 	}
 	return http.StatusOK, out, nil
+}
+
+func (h modelRoutes) match(r *http.Request, c caller) (int, any, error) {
+	var in struct {
+		Upstream string `json:"upstream"`
+	}
+	if err := decode(r, &in); err != nil {
+		return 0, nil, err
+	}
+	matches, err := h.catalog.MatchUpstreams(r.Context(), c.owner, h.official, []string{in.Upstream})
+	if err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, map[string]string{"match": matches[0]}, nil
 }
 
 type modelPresetJSON struct {

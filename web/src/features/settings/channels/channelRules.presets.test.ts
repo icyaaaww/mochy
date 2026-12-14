@@ -170,7 +170,12 @@ const catalog = [
 
 describe('autoSelect: the models a new channel starts with checked', () => {
   it('checks each of the user’s models the list names by its own ID', () => {
-    expect(autoSelect(catalog, ['deepseek-flash', 'deepseek-v4-pro'])).toEqual([
+    expect(
+      autoSelect(catalog, [
+        { id: 'deepseek-flash', match: 'deepseek-flash' },
+        { id: 'deepseek-v4-pro', match: 'deepseek-v4-pro' },
+      ])
+    ).toEqual([
       { apiId: 'deepseek-flash', modelId: 'deepseek-flash' },
       { apiId: 'deepseek-v4-pro', modelId: 'deepseek-v4-pro' },
     ])
@@ -178,7 +183,11 @@ describe('autoSelect: the models a new channel starts with checked', () => {
 
   it('checks a model named under a vendor prefix or another spelling of the same words', () => {
     expect(
-      autoSelect(catalog, ['anthropic/claude-opus-5.5', 'google/gemini-4-argon', 'z-ai/glm-5'])
+      autoSelect(catalog, [
+        { id: 'anthropic/claude-opus-5.5', match: 'claude-opus-5-5' },
+        { id: 'google/gemini-4-argon', match: 'gemini-4-argon' },
+        { id: 'z-ai/glm-5', match: '' },
+      ])
     ).toEqual([
       { apiId: 'anthropic/claude-opus-5.5', modelId: 'claude-opus-5-5' },
       { apiId: 'google/gemini-4-argon', modelId: 'gemini-4-argon' },
@@ -186,38 +195,66 @@ describe('autoSelect: the models a new channel starts with checked', () => {
   })
 
   it('prefers the model’s own ID, then the one under a vendor prefix, to other spellings', () => {
-    expect(autoSelect(catalog, ['claude-opus-5.5', 'claude-opus-5-5'])).toEqual([
-      { apiId: 'claude-opus-5-5', modelId: 'claude-opus-5-5' },
-    ])
-    expect(autoSelect(catalog, ['claude-opus-5.5', 'anthropic/claude-opus-5-5'])).toEqual([
-      { apiId: 'anthropic/claude-opus-5-5', modelId: 'claude-opus-5-5' },
-    ])
+    expect(
+      autoSelect(catalog, [
+        { id: 'claude-opus-5.5', match: 'claude-opus-5-5' },
+        { id: 'claude-opus-5-5', match: 'claude-opus-5-5' },
+      ])
+    ).toEqual([{ apiId: 'claude-opus-5-5', modelId: 'claude-opus-5-5' }])
+    expect(
+      autoSelect(catalog, [
+        { id: 'claude-opus-5.5', match: 'claude-opus-5-5' },
+        { id: 'anthropic/claude-opus-5-5', match: 'claude-opus-5-5' },
+      ])
+    ).toEqual([{ apiId: 'anthropic/claude-opus-5-5', modelId: 'claude-opus-5-5' }])
   })
 
   it('leaves a tie to the user', () => {
-    expect(autoSelect(catalog, ['anthropic/claude-opus-5.5', 'claude-opus-5.5'])).toEqual([])
-    expect(autoSelect(catalog, ['anthropic/claude-opus-5-5', 'bedrock/claude-opus-5-5'])).toEqual(
-      []
-    )
+    expect(
+      autoSelect(catalog, [
+        { id: 'anthropic/claude-opus-5.5', match: 'claude-opus-5-5' },
+        { id: 'claude-opus-5.5', match: 'claude-opus-5-5' },
+      ])
+    ).toEqual([])
+    expect(
+      autoSelect(catalog, [
+        { id: 'anthropic/claude-opus-5-5', match: 'claude-opus-5-5' },
+        { id: 'bedrock/claude-opus-5-5', match: 'claude-opus-5-5' },
+      ])
+    ).toEqual([])
   })
 
   it('never checks a model with another word in its ID, nor one not in the user’s list', () => {
     expect(
       autoSelect(catalog, [
-        'claude-opus-5.5:batch',
-        'deepseek-v4-pro-0813',
-        'deepseek/deepseek-v4-pro-mini',
-        'glm-5',
+        { id: 'claude-opus-5.5:batch', match: '' },
+        { id: 'deepseek-v4-pro-0813', match: '' },
+        { id: 'deepseek/deepseek-v4-pro-mini', match: '' },
+        { id: 'glm-5', match: '' },
       ])
     ).toEqual([])
   })
 
+  it('respects a server tie and never preselects an unadopted preset', () => {
+    expect(
+      autoSelect(catalog, [
+        { id: 'deepseek-flash', match: '' },
+        { id: 'alias', match: 'gemini-4-argon' },
+        { id: 'other', match: 'preset-only' },
+        { id: 'deepseek-v4-pro' },
+      ])
+    ).toEqual([{ apiId: 'alias', modelId: 'gemini-4-argon' }])
+  })
+
   it('checks nothing when nothing is listed, and keeps the user’s order', () => {
     expect(autoSelect(catalog, [])).toEqual([])
-    expect(autoSelect([], ['deepseek-flash'])).toEqual([])
-    expect(autoSelect(catalog, ['gemini-4-argon', 'deepseek-flash']).map((a) => a.modelId)).toEqual(
-      ['deepseek-flash', 'gemini-4-argon']
-    )
+    expect(autoSelect([], [{ id: 'deepseek-flash', match: 'deepseek-flash' }])).toEqual([])
+    expect(
+      autoSelect(catalog, [
+        { id: 'gemini-4-argon', match: 'gemini-4-argon' },
+        { id: 'deepseek-flash', match: 'deepseek-flash' },
+      ]).map((a) => a.modelId)
+    ).toEqual(['deepseek-flash', 'gemini-4-argon'])
   })
 })
 

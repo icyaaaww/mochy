@@ -368,6 +368,7 @@ func TestCatalogChannelsBindingsAndOfficialFlow(t *testing.T) {
 			t.Fatalf("expected non-empty model presets")
 		}
 
+		reader.probeRes.Models = []domain.ChannelModel{{ID: "vendor/Custom1-latest"}}
 		// Probe saved channel, override key, draft probe, browser draft 422, and balance.
 		w = do(t, h, alice, "POST", "/channels/probe", fmt.Sprintf(`{"channel":%q,"api_key":"sk-override"}`, ch.ID))
 		if w.Code != http.StatusOK {
@@ -376,6 +377,15 @@ func TestCatalogChannelsBindingsAndOfficialFlow(t *testing.T) {
 		pr := jsonOf[probeResultJSON](t, w)
 		if pr.Auth != domain.ProbeAuthResult("ok") || len(pr.Models) != 1 || pr.Balance == nil || reader.lastTarget.Key.Reveal() != "sk-override" {
 			t.Fatalf("probe result = %+v, key=%q", pr, reader.lastTarget.Key.Reveal())
+		}
+		if pr.Models[0].Match == nil || *pr.Models[0].Match != "custom-1" {
+			t.Fatalf("probe did not suggest the user key: %+v", pr.Models)
+		}
+		for id, want := range map[string]string{"Vendor/CUSTOM1:free": "custom-1", "custom-1-mini": "", "official-only-model": ""} {
+			w = do(t, h, alice, "POST", "/models/match", fmt.Sprintf(`{"upstream":%q}`, id))
+			if w.Code != http.StatusOK || jsonOf[map[string]string](t, w)["match"] != want {
+				t.Fatalf("match %q = %d %s", id, w.Code, w.Body)
+			}
 		}
 		w = do(t, h, alice, "POST", "/channels/probe", `{"base_url":"https://api.openai.com/v1","formats":["openai","openairesponses"],"api_key":"sk-draft","location":{"kind":"server"}}`)
 		if w.Code != http.StatusOK {
@@ -399,9 +409,27 @@ func TestCatalogChannelsBindingsAndOfficialFlow(t *testing.T) {
 			t.Fatalf("GET balance 502 = %d %s", w.Code, w.Body)
 		}
 
+		edit := fmt.Sprintf(`{"from":{"model":%q,"version":%d,"upstream":"custom-up"},"to":{"model":%q,"version":%d,"upstream":"vendor/mod"},"formats":["openai"]}`, m.ID, m.Version, m.ID, m.Version)
+		path := "/channels/" + string(ch.ID) + "/binding"
+		if w = do(t, h, admin, "PUT", path, edit); w.Code != http.StatusNotFound {
+			t.Fatalf("foreign channel: %d %s", w.Code, w.Body)
+		}
+		w = do(t, h, alice, "PUT", path, edit)
+		versions := jsonOf[map[string]int](t, w)
+		if w.Code != http.StatusOK || versions["from_version"] != m.Version+1 || versions["to_version"] != m.Version+1 {
+			t.Fatalf("edit: %d %s", w.Code, w.Body)
+		}
+		if w = do(t, h, alice, "PUT", path, edit); w.Code != http.StatusConflict {
+			t.Fatalf("stale edit: %d %s", w.Code, w.Body)
+		}
+		w = do(t, h, alice, "GET", "/models/custom-1/route-preview", "")
+		hops := jsonOf[previewJSON](t, w).Hops
+		if len(hops) != 1 || hops[0].Upstream != "vendor/mod" {
+			t.Fatalf("renamed route: %d %s", w.Code, w.Body)
+		}
 		// Unbind upstream, reorder catalog, reset catalog & reset channels.
 		w = do(t, h, alice, "POST", "/catalog/"+string(m.ID)+"/unbind",
-			fmt.Sprintf(`{"version":%d,"channel":%q,"upstream":"custom-up"}`, m.Version, ch.ID))
+			fmt.Sprintf(`{"version":%d,"channel":%q,"upstream":"vendor/mod"}`, versions["to_version"], ch.ID))
 		if w.Code != http.StatusOK || len(jsonOf[modelJSON](t, w).Bindings) != 0 {
 			t.Fatalf("unbind upstream = %d %s", w.Code, w.Body)
 		}

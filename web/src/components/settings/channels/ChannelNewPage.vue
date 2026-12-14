@@ -336,11 +336,7 @@ watch(probe.remoteModels, (models) => {
   if (touched.value) return
   bindings.value = []
   if (keyRejected.value) return
-  for (const a of autoSelect(
-    catalog.models,
-    models.map((m) => m.id)
-  ))
-    addDraftBinding(a)
+  for (const a of autoSelect(catalog.models, models)) addDraftBinding(a)
 })
 
 // --- What step 1 says of the check, and of step 2 ---

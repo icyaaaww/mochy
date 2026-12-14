@@ -168,3 +168,18 @@ func (m *CatalogModel) MarkSaved() {
 	m.version++
 	m.events = nil
 }
+
+// RenameBinding keeps the old slot even if a previously removed binding
+// left a stale reference to the destination ahead of it.
+func (p *Priority) RenameBinding(from BindingRef, upstream string) {
+	to := BindingRef{Channel: from.Channel, Upstream: upstream}
+	if from == to {
+		return
+	}
+	p.Order = slices.DeleteFunc(p.Order, func(ref BindingRef) bool { return ref == to })
+	for i, ref := range p.Order {
+		if ref == from {
+			p.Order[i] = to
+		}
+	}
+}

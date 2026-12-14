@@ -215,6 +215,8 @@ export interface ProbeError {
 
 /** One model a channel lists, with what it says of it. Prices are per million tokens. */
 export interface ChannelModel {
+  /** Empty means no unique candidate. Older servers omit the field. */
+  match?: string
   id: string
   name?: string
   contextWindow?: number

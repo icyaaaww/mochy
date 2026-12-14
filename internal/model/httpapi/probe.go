@@ -14,6 +14,8 @@ import (
 )
 
 type probeRoutes struct {
+	catalog  *app.Catalog
+	official map[string]bool
 	remote   *app.Probe
 	channels *app.Channels
 	settings *app.Settings
@@ -115,7 +117,21 @@ func (h probeRoutes) probe(r *http.Request, c caller) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return http.StatusOK, probeResultOut(res), nil
+	out := probeResultOut(res)
+	if h.catalog != nil {
+		ids := make([]string, len(out.Models))
+		for i, m := range out.Models {
+			ids[i] = m.ID
+		}
+		matches, err := h.catalog.MatchUpstreams(r.Context(), c.owner, h.official, ids)
+		if err != nil {
+			return 0, nil, err
+		}
+		for i := range matches {
+			out.Models[i].Match = &matches[i]
+		}
+	}
+	return http.StatusOK, out, nil
 }
 
 func (h probeRoutes) channelIDByKey(r *http.Request, c caller, key string) (domain.ChannelID, error) {

@@ -143,6 +143,7 @@ describe('probeChannel', () => {
       models: [
         {
           id: 'm',
+          match: 'model',
           name: 'M',
           context_window: 200000,
           max_output: 8192,
@@ -165,6 +166,7 @@ describe('probeChannel', () => {
     const r = await probeChannel({ providerId: 'p1' })
     expect(r.models[0]).toEqual({
       id: 'm',
+      match: 'model',
       name: 'M',
       contextWindow: 200000,
       maxOutput: 8192,

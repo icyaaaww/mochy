@@ -74,6 +74,7 @@ func (h channelRoutes) register(mux *http.ServeMux, base string) {
 	if h.user {
 		mux.HandleFunc("GET "+base+"/presets", h.presets)
 		if h.settings != nil {
+			mux.Handle("PUT "+base+"/{id}/binding", handle(h.scope, h.log, h.replaceBinding))
 			mux.Handle("GET "+base+"/official", handle(h.scope, h.log, h.official))
 			mux.Handle("POST "+base+"/reorder", handle(h.scope, h.log, h.reorder))
 			mux.Handle("POST "+base+"/reset", handle(h.scope, h.log, h.reset))

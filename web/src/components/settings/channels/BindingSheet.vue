@@ -109,7 +109,6 @@ import { confirmAction } from '../ui/confirm'
 import { errorText } from '../errorText'
 import ModelChoice, { NEW } from './ModelChoice.vue'
 import { formatLabel } from '@/features/settings/channels/channelRules'
-import { renamedInPriority } from '@/features/settings/models/modelRules'
 
 const props = defineProps<{ provider: Provider; binding: ProviderModelBinding | null }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
@@ -191,8 +190,6 @@ const idProblem = computed(() =>
   props.binding ? channelIdProblem(props.provider, id.value, props.binding) : ''
 )
 
-// A new ID or model replaces the binding (the server keys it by both); a new format
-// alone updates it in place.
 const save = async () => {
   const b = props.binding!
   error.value = ''
@@ -205,25 +202,12 @@ const save = async () => {
       format: format.value || undefined,
       replaces: oldKey,
     })
-    // The server replaced the binding: the model's own channel order follows its new ID.
-    if (modelId && modelId === b.modelId && oldKey !== id.value) await followRename(modelId, oldKey)
     emit('close')
   } catch (err) {
     error.value = errorText('未能保存', err)
   } finally {
     busy.value = false
   }
-}
-
-// The sheet closes on the new ID: a failed write here leaves the order as the server has
-// it (the old ID then sorts after the named ones), read back by the store.
-const followRename = async (modelId: string, from: string) => {
-  const m = catalog.getModelById(modelId)
-  const priority = renamedInPriority(m?.providerPriority, props.provider.id, from, id.value)
-  if (!m || !priority) return
-  await catalog
-    .setChannelOrder(modelId, priority, m.providerPriorityEnabled)
-    .catch((err) => console.warn('Failed to follow a renamed ID in the model order:', err))
 }
 
 const remove = async () => {

@@ -25,6 +25,8 @@ import {
   reorderProviders,
   resetProviders,
   addBinding,
+  matchUpstream,
+  replaceBinding,
   updateBinding,
   deleteBinding,
   fetchRequestFormats,
@@ -476,6 +478,20 @@ describe('providerApi', () => {
       })
       expect(res).toEqual({ version: 5 })
     })
+  })
+
+  it('sends literal IDs in the body and applies both committed versions', async () => {
+    const edit = {
+      from: { model: 'mdl_1', upstream: 'old', version: 4 },
+      to: { model: '', upstream: 'vendor/new', version: 7 },
+      formats: ['openai'],
+    }
+    mockPut.mockResolvedValueOnce({ data: { from_version: 5, to_version: 8 } })
+    expect(await replaceBinding('ch/1', edit)).toEqual({ from_version: 5, to_version: 8 })
+    expect(mockPut).toHaveBeenCalledWith('/api/channels/ch%2F1/binding', edit)
+    mockPost.mockResolvedValueOnce({ data: { match: '' } })
+    expect(await matchUpstream('vendor/new')).toBe('')
+    expect(mockPost).toHaveBeenCalledWith('/api/models/match', { upstream: 'vendor/new' })
   })
 
   describe('updateBinding', () => {

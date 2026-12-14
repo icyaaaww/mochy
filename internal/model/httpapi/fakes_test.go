@@ -310,6 +310,9 @@ func newMemSettings() *memSettings {
 	}
 }
 
+func (m *memSettings) ReplaceBinding(_ context.Context, owner kernel.OwnerID, edit app.BindingEdit) error {
+	return m.saw(call{method: "ReplaceBinding", owner: owner, arg: edit})
+}
 func (m *memSettings) ChannelByKey(context.Context, domain.Scope, string) (*domain.Channel, error) {
 	return nil, app.ErrNotFound
 }

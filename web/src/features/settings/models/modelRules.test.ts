@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { renamedInPriority } from '@/features/provider/bindings'
 import type { CatalogModel, ChannelEntry, OfficialChannel, Provider } from '@/features/provider'
 import type { UserMachine } from '@/features/machines'
 import {
@@ -11,7 +12,6 @@ import {
   modelIdProblem,
   parseWindow,
   priorityOf,
-  renamedInPriority,
   routesFor,
   sendProblem,
   sendableRoutes,

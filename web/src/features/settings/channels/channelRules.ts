@@ -24,7 +24,7 @@ import type { BindingRef } from '@/features/provider/bindings'
 import type { UserMachine } from '@/features/machines/types'
 import { modelRequestState } from '@/features/machines/utils/modelRequests'
 import { tokensLabel } from '@/features/settings/models/modelRules'
-import { sureMatch, type Named } from './modelMatch'
+import type { Named } from './modelMatch'
 
 /** Every format the server speaks today, as GET /request-formats lists them. */
 export const KNOWN_FORMATS = [
@@ -90,17 +90,6 @@ export const unreadReason = (baseUrl: string, fetchError: string | null, listsNo
   if (fetchError) return { title: '未能读取此渠道的模型列表', detail: fetchError, retry: true }
   return null
 }
-
-/**
- * The model a channel's model ID surely stands for, if any: one of the user's, else one
- * of the server's built-in models not in their list yet (linking to it adds it there).
- */
-export const matchCatalogModel = (apiId: string, catalog: Named[], presets: Named[] = []) =>
-  sureMatch(apiId, catalog) ??
-  sureMatch(
-    apiId,
-    presets.filter((p) => !catalog.some((m) => m.id === p.id))
-  )
 
 // --- Request addresses ---------------------------------------------------------
 // The path each format's SDK appends to a Base URL (Gemini names the model and the method).
@@ -372,11 +361,10 @@ export const keyHint = (
  * own wins, then the one that is it under a vendor/ prefix; any other tie is left to the
  * user. An ID no model of theirs stands for is never checked.
  */
-export const autoSelect = (catalog: Named[], listed: readonly string[]): Attachment[] => {
+export const autoSelect = (catalog: Named[], listed: readonly ChannelModel[]): Attachment[] => {
   const hits = new Map<string, string[]>()
-  for (const apiId of listed) {
-    const m = sureMatch(apiId, catalog)
-    if (m) hits.set(m.id, [...(hits.get(m.id) ?? []), apiId])
+  for (const { id, match } of listed) {
+    if (match) hits.set(match, [...(hits.get(match) ?? []), id])
   }
   const bare = (id: string) => id.slice(id.lastIndexOf('/') + 1)
   return catalog.flatMap((m) => {

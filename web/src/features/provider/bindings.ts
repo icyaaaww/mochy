@@ -1,6 +1,6 @@
 // Who a channel's binding is (its model and the ID it is called with), which binding holds
 // an ID, and the format a model's binding starts on.
-import type { ProviderModelBinding } from '@/features/provider/types'
+import type { ProviderModelBinding, ProviderPriorityEntry } from '@/features/provider/types'
 import { getModelVendorKey, type ModelVendor } from '@/shared/utils/modelIcons'
 
 /** A binding as far as who it is: its model ('' none) and the ID it is called with. */
@@ -50,4 +50,24 @@ export const nativeFormat = (modelId: string) => {
 export const formatFor = (formats: string[], modelId: string): string => {
   const native = nativeFormat(modelId)
   return formats.includes(native) ? native : (formats[0] ?? native)
+}
+
+// Mirror the committed order, dropping a stale reference to the destination.
+export const renamedInPriority = (
+  priority: ProviderPriorityEntry[] | undefined,
+  providerId: string,
+  from: string,
+  to: string
+): ProviderPriorityEntry[] | undefined => {
+  if (
+    !priority?.some(
+      (p) => p.providerId === providerId && (p.apiModelId === from || p.apiModelId === to)
+    )
+  )
+    return
+  return priority
+    .filter((p) => p.providerId !== providerId || p.apiModelId !== to)
+    .map((p) =>
+      p.providerId === providerId && p.apiModelId === from ? { providerId, apiModelId: to } : p
+    )
 }

@@ -20,6 +20,7 @@ const mockDeleteProvider = vi.fn()
 const mockReorderProviders = vi.fn()
 const mockResetProviders = vi.fn()
 const mockAddBinding = vi.fn()
+const mockReplaceBinding = vi.fn()
 const mockUpdateBinding = vi.fn()
 const mockDeleteBinding = vi.fn()
 const mockFetchOfficialChannels = vi.fn()
@@ -34,6 +35,7 @@ vi.mock('@/features/provider/api/providerApi', () => ({
   reorderProviders: (ids: unknown) => mockReorderProviders(ids),
   resetProviders: () => mockResetProviders(),
   addBinding: (pid: unknown, req: unknown, target?: unknown) => mockAddBinding(pid, req, target),
+  replaceBinding: (...args: unknown[]) => mockReplaceBinding(...args),
   updateBinding: (
     pid: unknown,
     mid: unknown,
@@ -109,6 +111,7 @@ describe('useProviderStore', () => {
     mockResetProviders.mockResolvedValue([])
     mockAddBinding.mockResolvedValue(undefined)
     mockUpdateBinding.mockResolvedValue(undefined)
+    mockReplaceBinding.mockResolvedValue({ from_version: 2, to_version: 2 })
     mockDeleteBinding.mockResolvedValue(undefined)
     mockFetchOfficialChannels.mockResolvedValue([])
     mockFetchModels.mockResolvedValue([])
@@ -428,7 +431,14 @@ describe('useProviderStore', () => {
         { modelId: 'gpt-5.5', supportedFormats: ['openai'] },
       ])
       await store.attach(p.id, 'x-claude', 'claude-opus-5-5')
-      expect(mockDeleteBinding).toHaveBeenCalledWith(p.id, '', 'x-claude', expect.any(Object))
+      expect(mockDeleteBinding).not.toHaveBeenCalled()
+      expect(mockReplaceBinding).toHaveBeenCalledWith(p.id, {
+        from: { model: '', upstream: 'x-claude', version: 1 },
+        to: { model: 'claude-opus-5-5', upstream: 'x-claude', version: 1 },
+        formats: ['anthropic'],
+      })
+      expect(p.version).toBe(2)
+      expect(useModelCatalogStore().getModelById('claude-opus-5-5')?.version).toBe(2)
       expect(p.bindings[0]).toEqual({
         modelId: 'claude-opus-5-5',
         overrideApiId: 'x-claude',
@@ -545,21 +555,16 @@ describe('useProviderStore', () => {
       expect(p.bindings[0]!.supportedFormats).toEqual(['anthropic'])
     })
 
-    it('puts the old binding back when the new one fails', async () => {
+    it('leaves the old binding intact without a compensating write on failure', async () => {
       const { store, p } = channel([
         { modelId: '', overrideApiId: 'x', supportedFormats: ['openai'] },
       ])
-      mockAddBinding.mockRejectedValueOnce(new Error('500'))
+      mockReplaceBinding.mockRejectedValueOnce(new Error('500'))
       await expect(store.attach(p.id, 'x', 'gpt-5.5')).rejects.toThrow('500')
-      expect(mockAddBinding).toHaveBeenLastCalledWith(
-        p.id,
-        {
-          model_id: '',
-          override_api_id: 'x',
-          supported_formats: ['openai'],
-        },
-        expect.any(Object)
-      )
+      expect(mockReplaceBinding).toHaveBeenCalledOnce()
+      expect(mockDeleteBinding).not.toHaveBeenCalled()
+      expect(mockAddBinding).not.toHaveBeenCalled()
+      expect(p.version).toBeUndefined()
       expect(p.bindings[0]).toEqual({
         modelId: '',
         overrideApiId: 'x',
@@ -677,22 +682,26 @@ describe('useProviderStore', () => {
       await store.updateProvider('relay-key', 'Renamed', ['openai'])
       expect(mockFetchModels).toHaveBeenCalledOnce()
 
-      // Renaming a binding on the same model chains the bumped version from delete -> add.
-      mockDeleteBinding.mockResolvedValueOnce({ version: 7 })
-      mockAddBinding.mockResolvedValueOnce({ version: 8 })
+      const model = catalog.getModelById('claude')!
+      model.providerPriority = [
+        { providerId: 'relay-key', apiModelId: 'claude-v2' },
+        { providerId: 'other', apiModelId: 'claude' },
+        { providerId: 'relay-key', apiModelId: 'claude' },
+      ]
+      mockReplaceBinding.mockResolvedValueOnce({ from_version: 7, to_version: 7 })
       await store.attach('relay-key', 'claude-v2', 'claude', { replaces: 'claude' })
-      expect(mockDeleteBinding).toHaveBeenLastCalledWith(
-        'relay-key',
-        'claude',
-        undefined,
-        expect.objectContaining({ channelId: 'ch_9', catalogId: 'mdl_7', modelVersion: 6 })
-      )
-      expect(mockAddBinding).toHaveBeenLastCalledWith(
-        'relay-key',
-        expect.objectContaining({ model_id: 'claude', override_api_id: 'claude-v2' }),
-        expect.objectContaining({ channelId: 'ch_9', catalogId: 'mdl_7', modelVersion: 7 })
-      )
-      expect(catalog.getModelById('claude')?.version).toBe(8)
+      expect(mockDeleteBinding).not.toHaveBeenCalled()
+      expect(mockAddBinding).not.toHaveBeenCalled()
+      expect(mockReplaceBinding).toHaveBeenCalledExactlyOnceWith('ch_9', {
+        from: { model: 'mdl_7', upstream: 'claude', version: 6 },
+        to: { model: 'mdl_7', upstream: 'claude-v2', version: 6 },
+        formats: ['openai'],
+      })
+      expect(model.version).toBe(7)
+      expect(model.providerPriority).toEqual([
+        { providerId: 'other', apiModelId: 'claude' },
+        { providerId: 'relay-key', apiModelId: 'claude-v2' },
+      ])
 
       await store.removeProvider('relay-key')
       expect(mockDeleteProvider).toHaveBeenLastCalledWith('ch_9', 4)

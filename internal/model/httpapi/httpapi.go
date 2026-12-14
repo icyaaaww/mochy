@@ -117,6 +117,8 @@ func Register(mux *http.ServeMux, s Services) {
 	models.register(mux)
 	if s.Remote != nil {
 		probe := probeRoutes{
+			catalog:  s.Catalog,
+			official: official,
 			remote:   s.Remote,
 			channels: s.Channels,
 			settings: s.Settings,

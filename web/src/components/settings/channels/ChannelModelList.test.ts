@@ -91,7 +91,7 @@ describe('a channel whose list can be read', () => {
       read([
         { id: 'claude-opus-5-5', contextWindow: 200_000, priceIn: 3, priceOut: 15 },
         { id: 'glm-5', contextWindow: 128_000, priceIn: 0, priceOut: 0 },
-        { id: 'grok-5' },
+        { id: 'grok-5', match: 'grok-5' },
       ])
     )
     const subs = w
@@ -102,6 +102,25 @@ describe('a channel whose list can be read', () => {
     // Nothing said of it: only the line naming its model.
     expect(subs[2]).toHaveLength(1)
     expect(subs[2]![0]).toContain('Grok 5')
+  })
+
+  it('uses the returned model key, including an explicit no-match, without rematching', async () => {
+    const w = await open(
+      'https://example.com/v1',
+      [],
+      read([
+        { id: 'alias', match: 'grok-5' },
+        { id: 'gemini-3-pro', match: '' },
+      ])
+    )
+    for (const row of w.findAll('[aria-label="模型"] [role="checkbox"]')) {
+      await row.trigger('click')
+      await flushPromises()
+    }
+    expect(add.mock.calls.map((c) => c[0])).toEqual([
+      { apiId: 'alias', modelId: 'grok-5' },
+      { apiId: 'gemini-3-pro', modelId: '' },
+    ])
   })
 
   it('asks the page to read the list again from its refresh button', async () => {

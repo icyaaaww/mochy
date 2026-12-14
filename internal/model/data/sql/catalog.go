@@ -82,22 +82,25 @@ func checkBindingFormats(tx store.Tx, engine store.Engine, scope domain.Scope, c
 	slices.SortFunc(sorted, func(a, b domain.BindingFormatsChecked) int {
 		return cmp.Compare(a.Channel, b.Channel)
 	})
-	stmt := `SELECT formats FROM model_channels WHERE id = ? AND owner = ?`
-	if engine == store.EnginePG {
-		stmt += ` FOR SHARE`
-	}
 	for _, chk := range sorted {
-		var raw string
-		if err := query.Of(tx).QueryRow(stmt, string(chk.Channel), ownerCol(scope)).Scan(&raw); err != nil {
-			return notFound(err, "channel", chk.Channel)
-		}
-		var chFormats []domain.Format
-		if err := json.Unmarshal([]byte(raw), &chFormats); err != nil {
+		if err := checkChannelFormats(query.Of(tx), scope, chk.Channel, chk.Formats, query.Pick(engine, " FOR SHARE", "")); err != nil {
 			return err
 		}
-		if !chk.Formats.SubsetOf(chFormats) {
-			return domain.ErrBindingFormatsNotSubset
-		}
+	}
+	return nil
+}
+
+func checkChannelFormats(q query.Q, scope domain.Scope, ch domain.ChannelID, fs domain.FormatSet, lock string) error {
+	var raw string
+	if err := q.QueryRow(`SELECT formats FROM model_channels WHERE id = ? AND owner = ?`+lock, string(ch), ownerCol(scope)).Scan(&raw); err != nil {
+		return notFound(err, "channel", ch)
+	}
+	var formats []domain.Format
+	if err := json.Unmarshal([]byte(raw), &formats); err != nil {
+		return err
+	}
+	if !fs.SubsetOf(formats) {
+		return domain.ErrBindingFormatsNotSubset
 	}
 	return nil
 }

@@ -12,6 +12,7 @@ import {
   reorderProviders,
   resetProviders,
   addBinding as apiAddBinding,
+  replaceBinding as apiReplaceBinding,
   updateBinding as apiUpdateBinding,
   deleteBinding as apiDeleteBinding,
   fetchRequestFormats,
@@ -22,7 +23,13 @@ import {
 } from '@/features/provider/api/providerApi'
 import { useOfficialChannelStore } from '@/features/provider/stores/officialChannelStore'
 import { useModelCatalogStore } from '@/features/provider/stores/modelCatalogStore'
-import { bindingKey, bindingRef, channelIdProblem, formatFor } from '@/features/provider/bindings'
+import {
+  bindingKey,
+  bindingRef,
+  channelIdProblem,
+  formatFor,
+  renamedInPriority,
+} from '@/features/provider/bindings'
 import { hasRoutingOverrides, routingOverrideToApi } from '@/features/provider/routingPolicy'
 import {
   DEFAULT_ROUTING_POLICY,
@@ -336,51 +343,40 @@ export const useProviderStore = defineStore('provider', () => {
     provider.bindings.push(b)
   }
 
-  // The server keys a binding by its model and ID: a new one of either replaces it.
-  // A failed add puts the old one back.
   const replaceBinding = async (
     provider: Provider,
     old: ProviderModelBinding,
     next: ProviderModelBinding
   ) => {
-    const oldCtx = bindingContext(provider, old.modelId)
-    const delRes = await apiDeleteBinding(
-      provider.id,
-      old.modelId,
-      old.overrideApiId,
-      oldCtx.target
-    )
-    applyBindingVersion(provider, old.modelId, oldCtx.model, delRes)
-    try {
-      const nextCtx = bindingContext(provider, next.modelId)
-      const addRes = await apiAddBinding(
-        provider.id,
-        {
-          model_id: next.modelId,
-          override_api_id: next.overrideApiId,
-          supported_formats: next.supportedFormats,
-        },
-        nextCtx.target
-      )
-      applyBindingVersion(provider, next.modelId, nextCtx.model, addRes)
-    } catch (err) {
-      const rollbackCtx = bindingContext(provider, old.modelId)
-      await apiAddBinding(
-        provider.id,
-        {
-          model_id: old.modelId,
-          override_api_id: old.overrideApiId,
-          supported_formats: old.supportedFormats,
-        },
-        rollbackCtx.target
-      )
-        .then((rbRes) => applyBindingVersion(provider, old.modelId, rollbackCtx.model, rbRes))
-        .catch(() => {
-          /* best-effort rollback */
-        })
-      throw err
+    const side = (b: ProviderModelBinding) => {
+      const { model, target } = bindingContext(provider, b.modelId)
+      const ref = {
+        model: target.catalogId,
+        upstream: bindingKey(b),
+        version: b.modelId ? target.modelVersion : target.channelVersion,
+      }
+      return { model, ref }
     }
-    provider.bindings[provider.bindings.indexOf(old)] = next
+    const from = side(old)
+    const to = side(next)
+    const res = await apiReplaceBinding(provider.channelId ?? provider.id, {
+      from: from.ref,
+      to: to.ref,
+      formats: next.supportedFormats,
+    })
+    applyBindingVersion(provider, old.modelId, from.model, { version: res.from_version })
+    applyBindingVersion(provider, next.modelId, to.model, { version: res.to_version })
+    if (from.model && old.modelId === next.modelId) {
+      const order = renamedInPriority(
+        from.model.providerPriority,
+        provider.id,
+        from.ref.upstream,
+        to.ref.upstream
+      )
+      if (order) from.model.providerPriority = order
+    }
+    const index = provider.bindings.indexOf(old)
+    if (index >= 0) provider.bindings[index] = next
   }
 
   /**
@@ -409,6 +405,7 @@ export const useProviderStore = defineStore('provider', () => {
     const old = provider.bindings.find((b) =>
       replaces === undefined ? !b.modelId && bindingKey(b) === apiId : bindingKey(b) === replaces
     )
+    if (replaces !== undefined && !old) throw new Error('绑定不存在')
     const problem = channelIdProblem(provider, apiId, old)
     if (problem) throw new Error(problem)
     if (modelId) await useModelCatalogStore().adoptModel(modelId, probed)

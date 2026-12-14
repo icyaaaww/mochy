@@ -84,10 +84,12 @@
 
 ### 只有高置信才自动关联；对不上的 ID 以"未关联"加入渠道，不自动新建模型
 
-渠道内 ID 和模型比的是"词"：转小写、去掉最后一个 `/` 之前的厂商前缀、去掉 `:free`、去掉尾部的 `latest` 和日期，再在非字母数字处、字母与数字交界处切开。优先级是 ID 原样相同 > 唯一一个 ID 同词 > 唯一一个名称同词；平局不关联，多或少一个词（mini、preview、`:thinking`）也不关联，只用于排序。先比用户自己的模型，再比内置目录里用户还没有的。对不上的 ID 只加进渠道、不建模型；只有用户在关联面板里主动选"新建模型"才进模型列表（ID 是内置模型时按它的名称建）。删除模型后前端重读渠道列表（ID 已转为未关联），渠道行显示"N 个未关联"。
+渠道列表由后端随探测结果返回匹配建议，手输 ID 也向后端查询。已有绑定按保存的字面值显示。渠道内 ID 和模型比的是"词"：转小写、去掉最后一个 `/` 之前的厂商前缀、去掉 `:free`、去掉尾部的 `latest` 和日期，再在非字母数字处、字母与数字交界处切开。优先级是 ID 原样相同 > 唯一一个 ID 同词 > 唯一一个名称同词；平局不关联，多或少一个词（mini、preview、`:thinking`）也不关联，只用于排序。先比用户自己的模型，再比内置目录里用户还没有的。对不上的 ID 只加进渠道、不建模型；只有用户在关联面板里主动选"新建模型"才进模型列表（ID 是内置模型时按它的名称建）。删除模型后前端重读渠道列表（ID 已转为未关联），渠道行显示"N 个未关联"。
 
 - 为什么：渠道和模型分开，就是为了让聊天的模型选择框不被各渠道的 ID 撑满；低置信关联会挂错模型，宁可让用户自己选。
-- 代码：`src/features/settings/channels/modelMatch.ts` 的 `sureMatch`；`providerStore.ts` 的 `attach`
+改渠道内 ID 或换关联时，`PUT /api/channels/{id}/binding` 一次保存绑定和接口格式。改名保留原有的默认顺序和模型单独排序，失败时原绑定不动。
+
+- 代码：后端 `internal/model/app/model_match.go`、`internal/model/data/sql/binding_edit.go`，前端 `providerStore.ts` 的 `attach`
 - 测试：`src/features/settings/channels/modelMatch.test.ts` 全部用例；`providerStore.test.ts`「creates no model for one already in the list, nor for an unlinked ID」
 
 ### 请求地址预览照后端的规则

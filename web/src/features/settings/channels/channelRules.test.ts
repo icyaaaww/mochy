@@ -14,7 +14,6 @@ import {
   hostName,
   keptEndpoints,
   keptRoutingPolicy,
-  matchCatalogModel,
   requestUrls,
   unreadReason,
   urlHost,
@@ -40,36 +39,6 @@ describe('formats', () => {
     expect(formatLabel('openai')).toBe('OpenAI 兼容')
     expect(formatLabel('google')).toBe('Gemini')
     expect(formatLabel('future-api')).toBe('future-api')
-  })
-})
-
-describe('matching an ID to a model', () => {
-  it('matches an ID against the user’s own model list first, then the built-in one', () => {
-    const catalog = [{ id: 'grok-5', name: 'Grok 5' }]
-    const presets = [
-      { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5' },
-      { id: 'grok-5', name: 'Grok 5 (built-in)' },
-    ]
-    expect(matchCatalogModel('x-ai/grok-5', catalog, presets)).toBe(catalog[0])
-    expect(matchCatalogModel('claude-haiku-5-5-20261001', catalog, presets)?.id).toBe(
-      'claude-haiku-5-5'
-    )
-    // Without the built-in catalog (an older server) only the user's list is matched.
-    expect(matchCatalogModel('claude-haiku-5-5', catalog)).toBeUndefined()
-    // One more word may be another model: not linked from either list.
-    expect(matchCatalogModel('claude-haiku-5-5-mini', catalog, presets)).toBeUndefined()
-  })
-
-  it('offers a built-in model only while the user’s list does not hold it', () => {
-    // Two of the user's tie on the same words; the built-in copy of one of them is no way out.
-    const catalog = [
-      { id: 'gpt-5.5', name: 'A' },
-      { id: 'gpt-5-5', name: 'B' },
-    ]
-    expect(matchCatalogModel('openai/gpt_5_5', catalog, [{ id: 'gpt-5.5', name: 'P' }])).toBe(
-      undefined
-    )
-    expect(matchCatalogModel('gpt-5.5', catalog, [{ id: 'gpt-5.5', name: 'P' }])).toBe(catalog[0])
   })
 })
 

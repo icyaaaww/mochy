@@ -136,12 +136,12 @@ import {
   useModelCatalogStore,
   type BindingRef,
 } from '@/features/provider'
+import { matchUpstream } from '@/features/provider/api/providerApi'
 import { errorText } from '../errorText'
 import LinkedModel from './LinkedModel.vue'
 import OwnModelsSheet from './OwnModelsSheet.vue'
 import {
   hostName,
-  matchCatalogModel,
   modelMeta,
   unreadReason,
   type Attachment,
@@ -166,9 +166,6 @@ const catalog = useModelCatalogStore()
 const loading = computed(() => props.list.loading)
 const load = () => emit('reload')
 onMounted(() => void catalog.loadPresets())
-// An ID is linked to one of the user's models, else to a built-in one: checking it adds
-// that model to the list (the page that saves the binding does so).
-const match = (apiId: string) => matchCatalogModel(apiId, catalog.models, catalog.presets)?.id ?? ''
 // Why the channel's list cannot be read; null when it can.
 const unread = computed(() =>
   unreadReason(props.baseUrl, loading.value ? null : props.list.error, props.listsNone)
@@ -185,14 +182,15 @@ const modelName = catalog.modelName
 const rows = computed<Row[]>(() => {
   const bound = new Map(props.channel.bindings.map((b) => [bindingKey(b), b]))
   const listed = unread.value ? [] : props.list.models
-  const meta = new Map(listed.map((m) => [m.id, modelMeta(m)]))
+  const byId = new Map(listed.map((m) => [m.id, m]))
   const ids = listed.map((m) => m.id)
   // Models already on the channel stay listed even when the channel stops naming them.
   const all = [...new Set([...ids, ...bound.keys()])]
   return all.map((apiId) => {
     const b = bound.get(apiId)
-    const modelId = b ? b.modelId : match(apiId)
-    return { apiId, modelId, name: modelName(modelId), bound: !!b, meta: meta.get(apiId) ?? '' }
+    const m = byId.get(apiId)
+    const modelId = b?.modelId ?? m?.match ?? ''
+    return { apiId, modelId, name: modelName(modelId), bound: !!b, meta: m ? modelMeta(m) : '' }
   })
 })
 const query = ref('')
@@ -248,6 +246,6 @@ const addManual = () => {
   manualProblem.value = channelIdProblem(props.channel, apiId)
   if (manualProblem.value) return
   manual.value = ''
-  return run(apiId, '添加', () => props.add({ apiId, modelId: match(apiId) }))
+  return run(apiId, '添加', async () => props.add({ apiId, modelId: await matchUpstream(apiId) }))
 }
 </script>

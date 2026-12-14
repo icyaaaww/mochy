@@ -114,22 +114,6 @@ export const viaLabel = (routes: Route[]) => {
 export const priorityOf = (routes: Route[]): ProviderPriorityEntry[] =>
   routes.map((r) => ({ providerId: r.channelId, apiModelId: r.apiModelId }))
 
-/**
- * A channel's ID renamed (the server replaces the binding): the model's own order keeps
- * the place it gave the old ID. Undefined when nothing names it.
- */
-export const renamedInPriority = (
-  priority: ProviderPriorityEntry[] | undefined,
-  providerId: string,
-  from: string,
-  to: string
-): ProviderPriorityEntry[] | undefined => {
-  if (!priority?.some((p) => p.providerId === providerId && p.apiModelId === from)) return
-  return priority.map((p) =>
-    p.providerId === providerId && p.apiModelId === from ? { providerId, apiModelId: to } : p
-  )
-}
-
 // --- A model's IDs on its channels -------------------------------------------------
 
 /** The channel's IDs no model holds yet: those it lists, and those it holds unlinked. */

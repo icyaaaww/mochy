@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/model/domain"
 )
 
@@ -62,6 +63,7 @@ func (h channelRoutes) delete(r *http.Request, c caller) (int, any, error) {
 
 // remoteModelJSON is one upstream model; prices are per million tokens.
 type remoteModelJSON struct {
+	Match         *string  `json:"match,omitempty"`
 	ID            string   `json:"id"`
 	Name          string   `json:"name,omitempty"`
 	ContextWindow int      `json:"context_window,omitempty"`
@@ -85,6 +87,32 @@ func (h channelRoutes) remoteModels(r *http.Request, c caller) (int, any, error)
 			PriceIn: m.PriceIn, PriceOut: m.PriceOut, PriceCurrency: m.PriceCurrency, Free: m.Free}
 	}
 	return http.StatusOK, out, nil
+}
+
+type bindingSideJSON struct {
+	Model    domain.ModelID `json:"model"`
+	Upstream string         `json:"upstream"`
+	Version  int            `json:"version"`
+}
+
+func (h channelRoutes) replaceBinding(r *http.Request, c caller) (int, any, error) {
+	var in struct {
+		From    bindingSideJSON `json:"from"`
+		To      bindingSideJSON `json:"to"`
+		Formats []domain.Format `json:"formats"`
+	}
+	if err := decode(r, &in); err != nil {
+		return 0, nil, err
+	}
+	formats, err := domain.NewFormatSet(in.Formats)
+	if err != nil {
+		return 0, nil, err
+	}
+	edit := app.BindingEdit{Channel: channelID(r), From: app.BindingSide(in.From), To: app.BindingSide(in.To), Formats: formats}
+	if err := h.settings.ReplaceBinding(r.Context(), c.owner, edit); err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, map[string]int{"from_version": in.From.Version + 1, "to_version": in.To.Version + 1}, nil
 }
 
 type unlinkedMutationJSON struct {

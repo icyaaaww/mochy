@@ -27,6 +27,7 @@ import (
 // order of placed.
 // SetManualSwitch publishes a pref hint when the value changes.
 type SettingsRepo interface {
+	ReplaceBinding(ctx context.Context, owner kernel.OwnerID, edit BindingEdit) error
 	ChannelByKey(ctx context.Context, scope domain.Scope, key string) (*domain.Channel, error)
 	ModelByKey(ctx context.Context, scope domain.Scope, key string) (*domain.CatalogModel, error)
 	ChannelOrder(ctx context.Context, owner kernel.OwnerID, system []string) ([]string, error)
@@ -282,4 +283,28 @@ func (s *Settings) UpdateRoutingPolicy(ctx context.Context, owner kernel.OwnerID
 		return domain.RoutingPolicy{}, err
 	}
 	return domain.ApplyRoutingOverrides(domain.DefaultRoutingPolicy(), next), nil
+}
+
+// BindingSide addresses a linked model at its version, or the channel
+// at its version when Model is empty.
+type BindingSide struct {
+	Model    domain.ModelID
+	Upstream string
+	Version  int
+}
+
+type BindingEdit struct {
+	Channel  domain.ChannelID
+	From, To BindingSide
+	Formats  domain.FormatSet
+}
+
+func (s *Settings) ReplaceBinding(ctx context.Context, owner kernel.OwnerID, edit BindingEdit) error {
+	if edit.From.Upstream == "" || edit.To.Upstream == "" {
+		return domain.ErrInvalidUpstream
+	}
+	if edit.From.Model == edit.To.Model && edit.From.Version != edit.To.Version {
+		return ErrConflict
+	}
+	return s.repo.ReplaceBinding(ctx, owner, edit)
 }

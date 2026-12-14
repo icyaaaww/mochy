@@ -268,6 +268,23 @@ export const addBinding = async (
   return { version: data?.version }
 }
 
+interface BindingSide {
+  model: string
+  upstream: string
+  version: number
+}
+
+export const replaceBinding = async (
+  channel: string,
+  edit: { from: BindingSide; to: BindingSide; formats: string[] }
+) => {
+  const { data } = await chatApiClient.put<{ from_version: number; to_version: number }>(
+    `/api/channels/${encodeURIComponent(channel)}/binding`,
+    edit
+  )
+  return data
+}
+
 export const updateBinding = async (
   providerId: string,
   modelId: string,
@@ -404,6 +421,7 @@ interface ApiProbe {
   error?: ProbeResult['error']
   models?: {
     id: string
+    match?: string
     name?: string
     context_window?: number
     max_output?: number
@@ -441,6 +459,7 @@ export const probeChannel = async (t: ProbeTarget, signal?: AbortSignal): Promis
     error: data.error,
     models: (data.models ?? []).map((m) => ({
       id: m.id,
+      match: m.match,
       name: m.name,
       contextWindow: m.context_window,
       maxOutput: m.max_output,
@@ -452,6 +471,11 @@ export const probeChannel = async (t: ProbeTarget, signal?: AbortSignal): Promis
     modelsError: data.models_error,
     balance: data.balance ? balanceFromApi(data.balance) : undefined,
   }
+}
+
+export const matchUpstream = async (upstream: string) => {
+  const { data } = await chatApiClient.post<{ match: string }>('/api/models/match', { upstream })
+  return data.match
 }
 
 export const fetchBalance = async (id: string): Promise<ChannelBalance> => {
