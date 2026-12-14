@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { domToCanvas } from 'modern-screenshot'
+import { domToCanvas, loadMedia } from 'modern-screenshot'
 import {
   copyConversationImage,
   createConversationImageFilename,
@@ -13,6 +13,7 @@ vi.mock('@/shared/api/hostUiApi', () => hostApi)
 
 vi.mock('modern-screenshot', () => ({
   domToCanvas: vi.fn(),
+  loadMedia: vi.fn(),
 }))
 
 const mockedDomToCanvas = vi.mocked(domToCanvas)
@@ -173,6 +174,26 @@ describe('exportConversationImage', () => {
     expect(result).toEqual({ ok: false, error: 'render-failed' })
     expect(node.style.zoom || '').toBe('')
     expect(node.style.width).toBe('50%')
+  })
+
+  it('measures the offscreen copy after its lazy pictures have loaded', async () => {
+    const node = document.createElement('div')
+    const picture = document.createElement('img')
+    picture.setAttribute('loading', 'lazy')
+    node.append(picture)
+    let height = 48
+    vi.spyOn(node, 'getBoundingClientRect').mockImplementation(() => makeRect(0, 0, 200, height))
+    vi.mocked(loadMedia).mockImplementationOnce(async () => {
+      await Promise.resolve()
+      height = 192
+      return picture
+    })
+
+    await renderConversationImage(node)
+
+    expect(picture.loading).toBe('eager')
+    expect(loadMedia).toHaveBeenCalledWith(picture, expect.anything())
+    expect(mockedDomToCanvas).toHaveBeenCalledWith(node, expect.objectContaining({ height: 192 }))
   })
 
   it('rejects an empty export node before rendering', async () => {

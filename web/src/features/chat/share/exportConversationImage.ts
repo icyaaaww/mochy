@@ -293,7 +293,16 @@ export async function renderConversationImage(
     // past ~16M pixels blank, and an engine not checked keeps the CSS-size image, scaled
     // up, that it always had.
     const zoom = navigator.userAgent.includes('Chrome') ? scale : 1
-    const { domToCanvas } = await import('modern-screenshot')
+    const { domToCanvas, loadMedia } = await import('modern-screenshot')
+    // The export copy lives outside the viewport. Load its pictures before fixing
+    // the canvas size, or a lazy picture can still have its placeholder height.
+    const pictures = node.querySelectorAll<HTMLImageElement>('img[loading="lazy"]')
+    await Promise.all(
+      Array.from(pictures, (picture) => {
+        picture.loading = 'eager'
+        return loadMedia(picture, { timeout: 30_000 })
+      })
+    )
     const fontCss = await embeddedFontCss(node)
     const { width } = node.getBoundingClientRect()
     const previousWidth = node.style.width

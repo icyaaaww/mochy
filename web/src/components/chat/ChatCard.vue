@@ -2236,6 +2236,16 @@ const chooseMenuAction = (action: MessageMenuAction) => {
   display: none;
 }
 
+/* The offscreen copy is photographed once. Never freeze a picture mid-fade
+   or at the inline height held by its arrival spring. */
+.chat-share-export-root :deep(.chat-image-img) {
+  transition: none;
+}
+
+.chat-share-export-root :deep(.chat-image-shell) {
+  height: auto !important;
+}
+
 .chat-share-export-root.is-share-exporting .chat-share-message-row {
   display: block;
   margin: -0.375rem -0.75rem;
