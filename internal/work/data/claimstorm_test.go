@@ -179,13 +179,14 @@ func stormProgress(t *testing.T, what string, target int, count func() int) {
 	}
 }
 
-// enqueueStorm enqueues n items through st, a hundred to a Tx.
+// Enqueue one item of each kind per transaction to stay within the
+// short transaction deadline derived from stormTTL.
 func enqueueStorm(t *testing.T, db store.DB, st *workdata.Store, n int) {
 	t.Helper()
 	q := app.NewQueue(st, wallclock.Clock{})
-	for from := 0; from < n; from += 100 {
+	for from := 0; from < n; from += stormKinds {
 		err := db.InTx(t.Context(), func(ctx context.Context, tx store.Tx) error {
-			for i := from; i < min(from+100, n); i++ {
+			for i := from; i < min(from+stormKinds, n); i++ {
 				kind, payload := stormItem(i)
 				if _, _, err := q.EnqueueTx(ctx, tx, app.EnqueueReq{Kind: kind, Payload: []byte(payload)}); err != nil {
 					return err
