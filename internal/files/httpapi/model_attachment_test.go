@@ -126,6 +126,16 @@ func TestModelAttachmentReplay(t *testing.T) {
 		if w := modelRequest(f.blobH, http.MethodGet, signed, ""); w.Code != http.StatusOK || w.Body.String() != raw {
 			t.Fatalf("default download = %d, %d bytes", w.Code, w.Body.Len())
 		}
+
+		// The grant and committed metadata remain valid after the blob is lost.
+		if err := f.blobs.Delete(ctx, key); err != nil {
+			t.Fatal(err)
+		}
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			if w := modelRequest(h, method, link, ""); w.Code != http.StatusNotFound {
+				t.Errorf("%s after blob deletion = %d, want 404", method, w.Code)
+			}
+		}
 	})
 }
 
