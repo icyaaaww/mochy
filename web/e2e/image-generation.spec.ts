@@ -690,10 +690,18 @@ test('Pure T2I-only model disables upload and requires prompt text', async ({ pa
   await expect(page.getByRole('button', { name: '发送消息' })).toBeDisabled()
 })
 
-test('Agent mode auto-switches from non-tool model, picks image model, and renders tool images', async ({
+test('Agent mode auto-switches from non-tool model, sets the global image default, and renders tool images', async ({
   page,
 }) => {
   const { sentBodies } = await installImageFixtures(page)
+  let defaultImageModel = 'imagen-t2i'
+  await page.route('**/api/model/settings', (route) => {
+    const request = route.request()
+    if (request.method() === 'PUT') defaultImageModel = request.postDataJSON().default_image_model
+    return route.fulfill({
+      json: { manual_channel_switch: false, default_image_model: defaultImageModel },
+    })
+  })
   await page.goto('/chat/c/tree-a')
   await expect(page.getByTestId('responder')).toBeEnabled()
 
@@ -708,8 +716,16 @@ test('Agent mode auto-switches from non-tool model, picks image model, and rende
   await page.getByRole('button', { name: /^会话面板/ }).click()
   await page.getByRole('button', { name: /能力/ }).click()
   await page.locator('[data-cap="image"]').click()
-  await page.getByTestId('session-image-model-trigger').click()
+  const trigger = page.getByTestId('session-image-model-trigger')
+  await expect(trigger).toHaveText('全局默认 · Imagen T2I')
+  await trigger.click()
+  const saved = page.waitForResponse(
+    (r) => r.url().endsWith('/api/model/settings') && r.request().method() === 'PUT'
+  )
   await page.locator('[data-image-model="gpt-image"]').click()
+  const response = await saved
+  expect(response.ok()).toBe(true)
+  expect(response.request().postDataJSON()).toEqual({ default_image_model: 'gpt-image' })
   await page.keyboard.press('Escape')
 
   // Ask Agent to generate an image and look at it.
@@ -726,7 +742,17 @@ test('Agent mode auto-switches from non-tool model, picks image model, and rende
   ).toBeVisible()
 
   const sentAgent = sentBodies[0]?.body.agent as Record<string, unknown>
-  expect(sentAgent.image_model).toBe('gpt-image')
+  expect(sentAgent).toMatchObject({
+    model: 'model-a',
+    inline: { tools: ['web', 'runner', 'image'], skills: [], instructions: '' },
+  })
+  expect(sentAgent).not.toHaveProperty('image_model')
+  expect(sentAgent).not.toHaveProperty('image_params')
+  await page.reload()
+  await expect(page.getByTestId('responder')).toBeEnabled()
+  await page.getByRole('button', { name: /^会话面板/ }).click()
+  await page.getByRole('button', { name: /能力/ }).click()
+  await expect(trigger).toHaveText('全局默认 · GPT Image')
 })
 
 test('a file sent ahead of images is attachment 0: the first photo is quoted as /1', async ({

@@ -415,7 +415,9 @@ test('a draft becomes its conversation at the first send without dropping edits;
   expect(api.saves).toHaveLength(0)
 })
 
-test('temporary edits carry to the next conversation, marked until reset', async ({ page }) => {
+test('temporary edits stay marked until reset, independently on a branch and in drafts', async ({
+  page,
+}) => {
   const api = await start(page)
   const dot = page.locator('.modified-dot')
   await newConversation(page)
@@ -425,25 +427,47 @@ test('temporary edits carry to the next conversation, marked until reset', async
   await selectConversation(page, 'Conversation B')
   await expect(await skillsTile(page)).toHaveText('1 个已开')
   await expect(dot).toBeVisible()
+  await expect(page).toHaveURL(/\/chat\/c\/tree-b$/)
   await page.reload()
   await ready(page)
   await expect(await skillsTile(page)).toHaveText('1 个已开')
   await responder(page).click()
+  const saved = page.waitForResponse(
+    (r) => r.url().endsWith('/branches/tree-b/agent-selection') && r.request().method() === 'PUT'
+  )
+  await page.getByTestId('reset-agent-menu').click()
+  const response = await saved
+  expect(response.ok()).toBe(true)
+  expect(response.request().postDataJSON().selection.inline.skills).toEqual([])
+  await expect(dot).toHaveCount(0)
+  await expect(await skillsTile(page)).toHaveText('未开启')
+  await newConversation(page)
+  await expect(page).toHaveURL(/\/chat\/draft\//)
+  await expect(await skillsTile(page)).toHaveText('1 个已开')
+  await expect(dot).toBeVisible()
+  await responder(page).click()
   await page.getByTestId('reset-agent-menu').click()
   await expect(dot).toHaveCount(0)
+  await selectConversation(page, 'Conversation B')
+  await expect(await skillsTile(page)).toHaveText('未开启')
   await newConversation(page)
+  await expect(page).toHaveURL(/\/chat\/draft\//)
   await expect(await skillsTile(page)).toHaveText('未开启')
   await expect(dot).toHaveCount(0)
   expect(api.saves).toHaveLength(0)
 })
 
-test('a new conversation starts with the last chosen mode, preset and its edits', async ({
+test('a new conversation inherits the last draft mode, preset and edits across a branch visit', async ({
   page,
 }) => {
   const api = await start(page)
+  await newConversation(page)
   await choosePreset(page, 'preset-b')
   await toggleSkill(page, 'writing')
   await switchTo(page, 'Chat')
+  await selectConversation(page, 'Conversation A')
+  await expectMode(page, 'Agent')
+  await expect(page.getByTestId('responder-label')).toHaveText('Model A')
   await newConversation(page)
   await expectMode(page, 'Chat')
   await switchTo(page, 'Agent')
@@ -838,16 +862,32 @@ test('switching conversations before delayed defaults arrive initializes the new
   expect(api.requests[0]!.body.agent.inline.tools).toEqual(defaults.tool_groups)
 })
 
-test('new conversations open the last chosen preset across refresh; the temporary Agent keeps its own model', async ({
+test('a branch restores its own preset on reload without overwriting the draft preset or temporary model', async ({
   page,
 }) => {
-  await start(page)
+  const api = await start(page)
+  await newConversation(page)
   await chooseModel(page, 'model-b')
   await choosePreset(page, 'preset-a')
+  await selectConversation(page, 'Conversation A')
+  // Without a stored selection, reloading still resumes the last reply.
+  await expect(page).toHaveURL(/\/chat\/c\/tree-a$/)
   await page.reload()
   await ready(page)
-  // A conversation with history continues with what its last reply used.
   await expect(page.getByTestId('responder-label')).toHaveText('Model A')
+  const saved = page.waitForResponse(
+    (r) => r.url().endsWith('/branches/tree-a/agent-selection') && r.request().method() === 'PUT'
+  )
+  await choosePreset(page, 'preset-b')
+  const response = await saved
+  expect(response.ok()).toBe(true)
+  expect(response.request().postDataJSON()).toEqual({
+    expected_version: 0,
+    selection: { preset_id: 'preset-b', model: 'model-b', thinking: 'high' },
+  })
+  await page.reload()
+  await ready(page)
+  await expect(page.getByTestId('responder-label')).toHaveText('Coder')
   await newConversation(page)
   await expectMode(page, 'Agent')
   await expect(page.getByTestId('responder-label')).toHaveText('Writer')
@@ -855,6 +895,7 @@ test('new conversations open the last chosen preset across refresh; the temporar
   await expect(page.getByTestId('responder-label')).toHaveText('Model B')
   await expect(await capsTile(page)).toHaveText('2 项已开')
   await expectThinking(page, 'high')
+  expect(api.saves).toHaveLength(0)
 })
 
 test('reopening a conversation continues with the preset and model of its last reply', async ({

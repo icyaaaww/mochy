@@ -56,8 +56,22 @@ test.describe('on a desktop', () => {
   test('the keyboard reaches it: Tab to a bubble, the menu key, arrows, Escape', async ({
     page,
   }) => {
+    // Linux headless Chromium can report no pointer even in a desktop context.
+    // Supply only the missing input capability. The app still owns tab order and focus.
+    await page.addInitScript(() => {
+      const media = window.matchMedia.bind(window)
+      if (media('(pointer: none)').matches) {
+        window.matchMedia = (query) => media(query === '(pointer: fine)' ? 'all' : query)
+      }
+    })
     await open(page)
-    await bubble(page, 'user').focus()
+    const user = bubble(page, 'user')
+    await expect(user).toHaveAttribute('tabindex', '0')
+    await user.focus()
+    await page.keyboard.press('Shift+Tab')
+    await expect(user).not.toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(user).toBeFocused()
     await page.keyboard.press('Shift+F10')
     await expect(menu(page)).toBeVisible()
     await expect(menu(page).getByRole('menuitem', { name: '复制' })).toBeFocused()
@@ -85,6 +99,7 @@ test.describe('on a phone', () => {
   }) => {
     await open(page)
     const target = bubble(page, 'user')
+    await expect(target).not.toHaveAttribute('tabindex')
     const box = (await target.boundingBox())!
     const pressed = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
     await longPress(page, pressed.x, pressed.y)

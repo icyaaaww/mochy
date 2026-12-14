@@ -138,21 +138,22 @@ Chat 只代表"当前模型 + 当前思考档位"，永远不带任何已保存 
 - 代码：`AgentChatCard.vue` 的 `retryConfiguration`、`useAgentSession.ts` 的 `load`、`src/features/agent/stores/agentStore.ts` 的 `loadRegistry` 和 `reset`
 - 测试：`AgentChatCard.reconnect.test.ts`、`agentStore.test.ts`
 
-### 选择器的任何改动记住稀疏覆盖，新会话从它开始
+### 新会话沿用上次在草稿里选的配置
 
-用户对选择器的任何改动（形态、预设、临时 Agent 的模型和能力、各预设在白名单字段上的未保存覆盖：`model`/`thinking`/`tools`/`skills`/`imageModel`）都会写进本地存储，新会话和刷新都从这份选择开始；已保存预设未覆盖的字段以及设置页专属定义（人设提示词、描述、模式等）永远实时沿用服务端最新值，不在本地存整份副本。新建会话、续接已有会话、迟到的默认值、迟到的预设选中都走 `quietly`，不记。存储键沿用 `lastManualChatSelection`，仍能读旧的只记模型的记录，读取旧版 `copies` 或 `temporary.instruction` 时直接丢弃自愈。
+还没发出第一条消息时，切换模式、预设、临时 Agent 模型或修改工具、技能、思考档位，会把选择记在本机的 `lastManualChatSelection`。下次新建沿用这份选择。预设只记改动过的字段，其余跟随服务端。已有分支上的改动只保存到该分支，不改新会话的默认选择。旧版只记模型的记录仍可读，旧的画图模型覆盖在读取时清除。
 
-- 为什么：产品决定“任何对选择器的改动都会继承到新会话”，同时只按字段值对值覆盖、其余实时沿用服务端最新预设，防止本地快照盖掉设置页更新的人设。
-- 代码：`src/features/agent/overrideSchema.ts`；`src/features/agent/rememberedSelection.ts` 的 `readRememberedSelection` / `writeRememberedSelection`；`src/features/agent/composables/useAgentSession.ts` 的 `remember`、`quietly`
-- 测试：`src/features/agent/composables/useAgentSession.test.ts`「starts the next conversation with the last chosen mode, preset and edits」「does not remember what continuing a conversation's last reply set up」「reads the earlier model-only record, by ID or by name」
+- 代码：`src/features/agent/rememberedSelection.ts`、`src/features/agent/composables/useAgentSession.ts` 的 `persistCurrentSelection` 和 `newSession`
+- 测试：`useAgentSession.test.ts`、`e2e/agent-configuration.spec.ts` 的草稿继承和分支刷新用例
 
-### 重开已有会话沿用它最后一轮的形态、预设和模型
+### 重开已有会话优先恢复分支选择
 
-打开有历史的会话时，按最后一条带 `mode` 的 assistant 消息恢复选择器（若最后一轮为 `chat`，忽略历史上的预设 ID，仅将模型写进临时槽），每个会话只决定一次；用户在这之前已经动过选择器就不覆盖。"动没动过"由 `resume()` 判断，卡片只管时机（`flush: 'post'`，因为切会话时缓存消息可能和会话同一个 tick 到达）。新会话草稿、编辑或重试的视图、从演示会话发出的那一轮在 202 时变成新分支，是同一个会话接着走，不算打开别的会话：选择器、"动没动过"和开着的保存 Agent 对话框都原样留着，新分支随后到的回复也不再按它的形态改选择器；真换到别的会话才重新开始（对话框关掉，按那个会话最后一轮恢复）。
+打开分支时，`GET /api/branches/{id}/agent-selection` 优先返回分支保存的选择，其次返回上次运行的选择。旧会话缺少选择记录或读取失败时，再按最后一条带模式的可见助手消息恢复。用户已经动过选择器，迟到的初始配置就不能覆盖它。
+
+新会话草稿、编辑或重试的视图、从演示会话发出的那一轮在 202 时变成新分支，是同一个会话接着走，不算打开别的会话：选择器、"动没动过"和开着的保存 Agent 对话框都原样留着，新分支随后到的回复也不再按它的形态改选择器；切换到别的会话才关闭对话框，按上述顺序恢复选择。
 
 - 为什么：标题里的历史和输入框要一致；但不能盖掉用户刚做的选择。
-- 代码：`src/components/chat/AgentChatCard.vue` 的 `restorePending`、`lastRun` watch，`startSession` 和决定它的 watch（202 的交接按 `src/features/chat/shownKey.ts` 的 `goesOnAs` 判断）；`useAgentSession.ts` 的 `resume`、`newSession`
-- 测试：`src/components/chat/AgentChatCard.session.test.ts` 全部用例（202 的交接留着会话，真换会话重新开始）
+- 代码：`src/components/chat/agent/useCardAgentLifecycle.ts`、`src/features/agent/composables/useBranchSelectionSync.ts`、`useAgentSession.ts` 的 `applyServerWire` 和 `resume`
+- 测试：`useBranchSelectionSync.test.ts`、`ChatCard.selection.test.ts`、`e2e/agent-configuration.spec.ts`
 
 ### 思考档位控件只画当前模型自己的档
 
