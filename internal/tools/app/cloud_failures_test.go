@@ -64,9 +64,8 @@ func TestPushUploadPanicFailsTheCall(t *testing.T) {
 	}
 }
 
-// A hard link's copy is read back from the space on its own goroutine.
-func TestStreamPushLinkReadPanicFailsTheCall(t *testing.T) {
-	logs := testkit.CaptureLogs(t)
+func hardLinkWorld(t *testing.T) memWorld {
+	t.Helper()
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	writeEntry(tw, "proj/a.txt", []byte("shared"))
@@ -78,10 +77,64 @@ func TestStreamPushLinkReadPanicFailsTheCall(t *testing.T) {
 	}
 	f := newMemFS(true, map[string]string{"/root/proj/a.txt": "shared"})
 	f.rawArchive = buf.Bytes()
+	return memWorld{f}
+}
+
+// A hard link's copy is read back from the space on its own goroutine.
+func TestStreamPushLinkReadPanicFailsTheCall(t *testing.T) {
+	logs := testkit.CaptureLogs(t)
 	space := newMemSpace()
 	space.read = func(context.Context) error { panic("boom in link read") }
-	o := runCloud(t, cloudCatalog(t, space, 1<<20, false), domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, memWorld{f}, nil)
+	o := runCloud(t, cloudCatalog(t, space, 1<<20, false), domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, hardLinkWorld(t), nil)
 	wantPanicResult(t, o, logs)
+}
+
+func TestStreamPushRejectsShortLinkTarget(t *testing.T) {
+	space := newStreamCloudSpace()
+	space.seedStream("proj/a.txt", 6, func() io.Reader { return strings.NewReader("sha") })
+	o := runCloud(t, cloudCatalog(t, space, 0, false), domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, hardLinkWorld(t), nil)
+	if !o.IsError || !strings.Contains(text(o), io.ErrUnexpectedEOF.Error()) {
+		t.Fatalf("short link target result = %q", text(o))
+	}
+	if _, ok := space.data["proj/b.txt"]; ok {
+		t.Fatal("uploaded a partial link copy")
+	}
+}
+
+// Walk lists the old versions. Only Read knows the size of the version it opens.
+func TestPullChecksBufferedReadsAgainstOpenedVersion(t *testing.T) {
+	for name, trees := range paths {
+		t.Run(name, func(t *testing.T) {
+			space := newStreamCloudSpace()
+			for _, p := range []string{"short", "long", "empty", "changed", "over"} {
+				space.seed(p, "old")
+			}
+			space.seedStream("short", 4, func() io.Reader { return strings.NewReader("abc") })
+			space.seedStream("long", 0, func() io.Reader { return strings.NewReader("x") })
+			space.seedStream("empty", 0, func() io.Reader { return strings.NewReader("") })
+			space.seedStream("changed", 4, func() io.Reader { return strings.NewReader("full") })
+			over := space.seedStream("over", 6, func() io.Reader { return strings.NewReader("abcdef") })
+			f := newMemFS(trees, map[string]string{"/cloud/short": "keep"})
+			o := runCloud(t, cloudCatalog(t, space, 4, false), domain.ToolCloudPull, `{}`, memWorld{f}, nil)
+			out := decodeOut[app.PullOutput](t, o)
+			if !o.Failed || out.Errors != 3 || out.New != 2 || out.Updated != 0 {
+				t.Fatalf("out = %+v failed %v", out, o.Failed)
+			}
+			for p, want := range map[string]string{"short": "keep", "changed": "full", "empty": ""} {
+				if got, ok := f.file("/cloud/" + p); !ok || got != want {
+					t.Errorf("%s = %q, present %v, want %q", p, got, ok, want)
+				}
+			}
+			for _, p := range []string{"long", "over"} {
+				if _, ok := f.file("/cloud/" + p); ok {
+					t.Errorf("unexpected file %s", p)
+				}
+			}
+			if over.bytes.Load() > 5 || over.close.Load() != 1 {
+				t.Fatalf("over limit stream read %d bytes, closed %d times", over.bytes.Load(), over.close.Load())
+			}
+		})
+	}
 }
 
 // Each batch runs on its own goroutine, the world's batch read included.

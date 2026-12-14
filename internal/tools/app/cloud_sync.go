@@ -181,18 +181,29 @@ func (x *transfer) tooLarge(size int64) bool { return x.d.MaxFileSize > 0 && siz
 // readRemote reads a whole cloud file, refusing more than the limit. The
 // caller names the file.
 func (x *transfer) readRemote(ctx context.Context, p filesdomain.Path) ([]byte, error) {
-	_, rc, err := x.d.Space.Read(ctx, x.sc.Owner, p, 0, -1)
+	entry, rc, err := x.d.Space.Read(ctx, x.sc.Owner, p, 0, -1)
 	if err != nil {
 		return nil, err
 	}
 	defer rc.Close()
-	limit := x.d.MaxFileSize
-	if limit <= 0 {
-		return io.ReadAll(rc)
+	var r io.Reader = rc
+	if limit := x.d.MaxFileSize; limit > 0 && limit < math.MaxInt64 {
+		r = io.LimitReader(rc, limit+1)
 	}
-	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
-	if err == nil && int64(len(data)) > limit {
-		err = fmt.Errorf("%w: more than %d bytes", filesdomain.ErrTooLarge, limit)
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
 	}
-	return data, err
+	size := int64(len(data))
+	if x.tooLarge(size) {
+		return nil, fmt.Errorf("%w: more than %d bytes", filesdomain.ErrTooLarge, x.d.MaxFileSize)
+	}
+	// Walk may have listed an older version. Read identifies the opened object.
+	if size < entry.Size {
+		return nil, io.ErrUnexpectedEOF
+	}
+	if size > entry.Size {
+		return nil, fmt.Errorf("cloud file size mismatch: got %d, expected %d", size, entry.Size)
+	}
+	return data, nil
 }

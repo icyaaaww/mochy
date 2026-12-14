@@ -649,8 +649,8 @@ type fixedClock struct{}
 func (fixedClock) Now() time.Time                        { return fixedNow }
 func (fixedClock) NewTimer(d time.Duration) kernel.Timer { return wallTimer{time.NewTimer(d)} }
 
-// cloudCatalog registers the cloud tools on space with a 1 MiB file limit.
-func cloudCatalog(t *testing.T, space *memSpace, maxFile int64, del bool) *app.Catalog {
+// cloudCatalog registers the cloud tools on space with the given file limit.
+func cloudCatalog(t *testing.T, space app.Space, maxFile int64, del bool) *app.Catalog {
 	t.Helper()
 	cat, err := app.RegisterTools(t.Context(), app.Deps{Clock: wallClock{}},
 		app.CloudTools(app.CloudDeps{Space: space, Clock: wallClock{}, MaxFileSize: maxFile, Delete: del}))
