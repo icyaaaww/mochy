@@ -1,6 +1,6 @@
 import { expect, test, type Page } from './fixtures/cdp'
 import { installAgentApi } from './fixtures/agent-api'
-import { branchMessages, nativeAssistantRow, nativeUserRow, treeMessages } from './fixtures/entries'
+import { nativeAssistantRow, nativeUserRow } from './fixtures/entries'
 
 const fence = '```'
 const diagram = (body: string) => `${fence}mermaid\n${body}\n${fence}`
@@ -34,15 +34,8 @@ const history = Object.entries(replies).flatMap(([id, text], i) => [
 ])
 
 async function openDiagrams(page: Page) {
-  await installAgentApi(page)
-  await page.route('**/api/branches/diagrams/messages', (route) =>
-    route.request().method() === 'GET'
-      ? route.fulfill({ json: branchMessages('diagrams', 'tree_diagrams', history) })
-      : route.fallback()
-  )
-  await page.route(/\/api\/trees\/(?:tree_)?diagrams\/messages$/, (route) =>
-    route.fulfill({ json: treeMessages('tree_diagrams', 'diagrams', history) })
-  )
+  const api = await installAgentApi(page)
+  api.histories.set('diagrams', history)
   await page.goto('/chat/c/diagrams')
 }
 

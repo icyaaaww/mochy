@@ -1,6 +1,6 @@
 import { expect, test } from './fixtures/cdp'
 import { installAgentApi } from './fixtures/agent-api'
-import { branchMessages, nativeAssistantRow, nativeUserRow, treeMessages } from './fixtures/entries'
+import { nativeAssistantRow, nativeUserRow } from './fixtures/entries'
 
 const usage = {
   input: 40_000,
@@ -22,15 +22,8 @@ const history = [
 ]
 
 test('the usage line sits beside the timer and leaves with it for the map', async ({ page }) => {
-  await installAgentApi(page)
-  await page.route('**/api/branches/tree-a/messages', (route) =>
-    route.request().method() === 'GET'
-      ? route.fulfill({ json: branchMessages('tree-a', 'tree_tree-a', history) })
-      : route.fallback()
-  )
-  await page.route(/\/api\/trees\/(?:tree_)?tree-a\/messages$/, (route) =>
-    route.fulfill({ json: treeMessages('tree_tree-a', 'tree-a', history) })
-  )
+  const api = await installAgentApi(page)
+  api.histories.set('tree-a', history)
   await page.goto('/chat/c/tree-a')
 
   const line = page.getByTestId('context-footnote')

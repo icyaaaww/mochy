@@ -125,6 +125,7 @@ export async function installAgentApi(page: Page) {
     unexpected: [] as string[],
   }
   let nextId = 10
+  const selections = new Map<string, { version: number; selection: unknown }>()
   const pendingRuns = new Map<string, string>()
   const histories = new Map<string, NativeMessageRow[]>(
     ['tree-a', 'tree-b'].map((id) => {
@@ -460,6 +461,21 @@ export async function installAgentApi(page: Page) {
 
     const leafMatch = path.match(/^\/branches\/([^/]+)\/leaf$/)
     if (leafMatch) return route.fulfill({ json: { branch_id: decodeURIComponent(leafMatch[1]!) } })
+
+    if (/^\/branches\/[^/]+\/agent-selection$/.test(path)) {
+      const saved = selections.get(path)
+      if (req.method() === 'GET')
+        return route.fulfill({
+          json: saved ? { from: 'branch', ...saved } : { from: 'legacy', version: 0 },
+        })
+      if (req.method() === 'PUT') {
+        const { selection, expected_version } = req.postDataJSON()
+        if (expected_version !== (saved?.version ?? 0)) return route.fulfill({ status: 409 })
+        const next = { version: expected_version + 1, selection }
+        selections.set(path, next)
+        return route.fulfill({ json: { from: 'branch', ...next } })
+      }
+    }
 
     const branchMsgs = path.match(/^\/branches\/([^/]+)\/messages$/)
     if (branchMsgs && req.method() === 'GET') {

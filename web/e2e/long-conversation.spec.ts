@@ -176,7 +176,7 @@ test('follows a streaming reply at the bottom of a long conversation', async ({ 
   )
   const reply = Array.from({ length: 120 }, (_, i) => `Line ${i} of a long streamed reply.\n\n`)
   // Registered after the fixture, so these two routes win.
-  await page.route('**/api/branches/tree-a/messages', (route) => {
+  await page.route(/\/api\/branches\/tree-a\/messages(?:\?|$)/, (route) => {
     if (route.request().method() === 'POST') {
       // The finished run reloads history; it must hold the new turn and reply.
       history.push(
@@ -270,7 +270,7 @@ const remountStreamedReply = async (page: Page, leaveBottom: () => Promise<void>
   const firstReply = `First reply ${'word '.repeat(300)}end.`
   let turn = 0
   const runEvents = new Map<string, string>()
-  await page.route('**/api/branches/tree-a/messages', (route) => {
+  await page.route(/\/api\/branches\/tree-a\/messages(?:\?|$)/, (route) => {
     if (route.request().method() === 'POST') {
       turn++
       const replyId = `reply-${turn}`
@@ -324,12 +324,14 @@ const remountStreamedReply = async (page: Page, leaveBottom: () => Promise<void>
   await expect(page.getByText('question 198', { exact: true })).toBeVisible()
   const input = page.getByRole('textbox', { name: '消息', exact: true })
   const send = page.getByRole('button', { name: '发送消息', exact: true })
+  // The sidebar preview can contain the same text as the latest reply.
+  const chat = page.locator('[data-keyboard-content]')
   await input.fill('turn 1')
   await send.click()
-  await expect(page.getByText(/end\.$/)).toBeVisible({ timeout: 10_000 })
+  await expect(chat.getByText(/end\.$/)).toBeVisible({ timeout: 10_000 })
   await input.fill('turn 2')
   await send.click()
-  await expect(page.getByText('Second reply.', { exact: true })).toBeVisible({ timeout: 10_000 })
+  await expect(chat.getByText('Second reply.', { exact: true })).toBeVisible({ timeout: 10_000 })
   await page.waitForTimeout(1000)
 
   const firstRow = page.locator('[data-message-id="reply-1"]')

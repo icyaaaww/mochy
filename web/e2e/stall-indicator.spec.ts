@@ -94,7 +94,7 @@ async function open(page: Page) {
   await installAgentApi(page)
   let over = false
   await page.exposeFunction('__runOver', () => (over = true))
-  await page.route('**/api/branches/tree-a/messages', (route) => {
+  await page.route(/\/api\/branches\/tree-a\/messages(?:\?|$)/, (route) => {
     if (route.request().method() === 'POST') {
       return route.fulfill({
         status: 202,
@@ -113,13 +113,11 @@ async function open(page: Page) {
     localStorage.setItem('eino_flow_ui:v1:stall_indicator', 'true')
     // Per frame: is the pill on screen, has the tool's row appeared, and the
     // geometry of the pill and of each next reply's bubble once it mounts.
-    type Box = { x: number; y: number; w: number; h: number }
     const log: { at: number; shown: boolean }[] = []
     const w = window as unknown as {
       __pill: typeof log
       __toolShownAt?: number
-      __lastPill?: Box
-      __opened: Record<string, { pill: Box; frames: Box[] }>
+      __opened: Record<string, Handoff>
     }
     w.__pill = log
     w.__opened = {}
@@ -127,11 +125,45 @@ async function open(page: Page) {
       const r = el.getBoundingClientRect()
       return { x: r.left, y: r.top, w: r.width, h: r.height }
     }
+    const toolHeight = (name: string) =>
+      document
+        .querySelector(`[data-tool-ids="${name === 'tool' ? 'c1' : 'c2'}"]`)!
+        .getBoundingClientRect().height
     const bubbleOf = (selector: string) =>
       document.querySelector(selector)?.closest('.ai-bubble') ?? null
     const watched: Record<string, string> = {
       tool: '[data-tool-ids="c2"]',
       text: '[data-message-id="m3"]',
+    }
+    const reply = (name: string) =>
+      name === 'text'
+        ? document.querySelector(watched.text!)?.querySelector('.ai-bubble')
+        : bubbleOf(watched.tool!)
+    // The tool above folds between paints. Read the absolute positions on
+    // either side of the same DOM update, whichever row Vue patches first.
+    let replacing = false
+    const handoff = () => {
+      if (replacing) return
+      const dots = bubbleOf('[data-stall-indicator] [data-waiting-indicator]')
+      if (!dots) return
+      replacing = true
+      const name = w.__toolShownAt === undefined ? 'tool' : 'text'
+      const pill = box(dots)
+      queueMicrotask(() => {
+        const openingY = box(reply(name)!).y
+        w.__opened[name] = { pill, openingY, height: toolHeight(name), fold: 0, frames: [] }
+        replacing = false
+      })
+    }
+    const { insertBefore, removeChild } = Node.prototype
+    Node.prototype.insertBefore = function <T extends Node>(child: T, ref: Node | null): T {
+      if (this.isConnected && child instanceof Element && child.hasAttribute('data-message-id'))
+        handoff()
+      return insertBefore.call(this, child, ref) as T
+    }
+    Node.prototype.removeChild = function <T extends Node>(child: T): T {
+      if (child instanceof Element && child.hasAttribute('data-stall-indicator')) handoff()
+      return removeChild.call(this, child) as T
     }
     const sample = () => {
       const now = performance.now()
@@ -140,18 +172,12 @@ async function open(page: Page) {
       if (log.at(-1)?.shown !== shown) log.push({ at: now, shown })
       if (w.__toolShownAt === undefined && document.querySelector(watched.tool!))
         w.__toolShownAt = now
-      for (const [name, selector] of Object.entries(watched)) {
-        const bubble =
-          name === 'text'
-            ? document.querySelector(selector)?.querySelector('.ai-bubble')
-            : bubbleOf(selector)
-        if (!bubble) continue
-        w.__opened[name] ??= { pill: w.__lastPill!, frames: [] }
-        if (w.__opened[name]!.frames.length < 40) w.__opened[name]!.frames.push(box(bubble))
+      for (const [name, step] of Object.entries(w.__opened)) {
+        const bubble = reply(name)
+        if (!bubble || step.frames.length >= 40) continue
+        if (!step.frames.length) step.fold = Math.max(0, step.height - toolHeight(name))
+        step.frames.push(box(bubble))
       }
-      // The dots' own bubble, not the full-width row that opens and closes their space.
-      const dots = bubbleOf('[data-stall-indicator] [data-waiting-indicator]')
-      if (dots) w.__lastPill = box(dots)
     }
     // Read each frame after it painted (rAF runs before layout and ResizeObserver
     // corrections; a task queued from it runs after the frame).
@@ -198,6 +224,7 @@ async function open(page: Page) {
 }
 
 type Box = { x: number; y: number; w: number; h: number }
+type Handoff = { pill: Box; openingY: number; height: number; fold: number; frames: Box[] }
 const pillLog = (page: Page) =>
   page.evaluate(() => {
     const w = window as unknown as {
@@ -205,7 +232,7 @@ const pillLog = (page: Page) =>
       __pauseOver: number
       __round2: number
       __toolShownAt: number
-      __opened: Record<string, { pill: Box; frames: Box[] }>
+      __opened: Record<string, Handoff>
     }
     return {
       log: w.__pill,
@@ -244,7 +271,9 @@ test('dots fill the silent gaps of a connected run and nothing else', async ({ p
   await expect(
     page.locator('[data-keyboard-content]').getByText('Done.', { exact: true })
   ).toBeVisible({ timeout: 6000 })
-  await page.waitForTimeout(1500)
+  const stop = page.getByRole('button', { name: '停止生成', exact: true })
+  await expect(stop).toBeVisible()
+  await expect(stop).toBeHidden()
   await expect(pill).toHaveCount(0)
 
   const { log, pauseOver, round2, toolShownAt, opened } = await pillLog(page)
@@ -261,11 +290,13 @@ test('dots fill the silent gaps of a connected run and nothing else', async ({ p
   // Each next reply opens from the dots: its first frame is the pill, then it grows
   // to its own size over several frames instead of appearing at it.
   for (const name of ['tool', 'text']) {
-    const { pill, frames } = opened[name]!
+    const { pill, openingY, fold, frames } = opened[name]!
     const first = frames[0]!
     const widest = Math.max(...frames.map((f) => f.w))
     expect(Math.abs(first.x - pill.x), `${name} x`).toBeLessThanOrEqual(1)
-    expect(Math.abs(first.y - pill.y), `${name} y`).toBeLessThanOrEqual(1)
+    expect(Math.abs(openingY - pill.y), `${name} y`).toBeLessThanOrEqual(1)
+    // Before the first paint only the measured collapse above may move the row.
+    expect(Math.abs(first.y - (pill.y - fold)), `${name} painted y`).toBeLessThanOrEqual(1)
     expect(Math.abs(first.w - pill.w), `${name} w`).toBeLessThanOrEqual(1)
     expect(Math.abs(first.h - pill.h), `${name} h`).toBeLessThanOrEqual(1)
     expect(widest, `${name} grows`).toBeGreaterThan(pill.w + 20)

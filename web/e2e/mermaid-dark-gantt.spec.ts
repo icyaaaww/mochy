@@ -1,6 +1,6 @@
 import { expect, test } from './fixtures/cdp'
 import { installAgentApi } from './fixtures/agent-api'
-import { branchMessages, nativeAssistantRow, nativeUserRow, treeMessages } from './fixtures/entries'
+import { nativeAssistantRow, nativeUserRow } from './fixtures/entries'
 
 // A done or active task's label sits on its bar when it fits and beside it when it does not. Under
 // the dark theme the bar is light and the chart behind it dark, so the two need opposite inks.
@@ -26,17 +26,10 @@ const history = [
 ]
 
 test('dark gantt labels: dark on a done or active bar, light beside it', async ({ page }) => {
-  await installAgentApi(page)
+  const api = await installAgentApi(page)
+  api.histories.set('gantt-a', history)
   // highlight.js and KaTeX come from unpkg; this test needs neither.
   await page.route('https://unpkg.com/**', (route) => route.fulfill({ body: '' }))
-  await page.route('**/api/branches/gantt-a/messages', (route) =>
-    route.request().method() === 'GET'
-      ? route.fulfill({ json: branchMessages('gantt-a', 'tree_gantt-a', history) })
-      : route.fallback()
-  )
-  await page.route(/\/api\/trees\/(?:tree_)?gantt-a\/messages$/, (route) =>
-    route.fulfill({ json: treeMessages('tree_gantt-a', 'gantt-a', history) })
-  )
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.goto('/chat/c/gantt-a')
 

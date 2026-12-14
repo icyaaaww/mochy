@@ -1,6 +1,6 @@
 import { expect, test, type Page } from './fixtures/cdp'
 import { installAgentApi } from './fixtures/agent-api'
-import { branchMessages, nativeAssistantRow, nativeUserRow, treeMessages } from './fixtures/entries'
+import { nativeAssistantRow, nativeUserRow } from './fixtures/entries'
 
 // highlight.js and KaTeX come from unpkg; serve stand-ins so the test runs offline.
 // The stand-in hljs marks keywords, and its stand-in sheet colours them. A preview
@@ -45,16 +45,9 @@ const history = [
 ]
 
 async function openCode(page: Page) {
-  await installAgentApi(page)
+  const api = await installAgentApi(page)
+  api.histories.set('code-a', history)
   await stubCdn(page)
-  await page.route('**/api/branches/code-a/messages', (route) =>
-    route.request().method() === 'GET'
-      ? route.fulfill({ json: branchMessages('code-a', 'tree_code-a', history) })
-      : route.fallback()
-  )
-  await page.route(/\/api\/trees\/(?:tree_)?code-a\/messages$/, (route) =>
-    route.fulfill({ json: treeMessages('tree_code-a', 'code-a', history) })
-  )
   await page.goto('/chat/c/code-a')
   return page.locator('.md-editor-preview .hljs-keyword').first()
 }

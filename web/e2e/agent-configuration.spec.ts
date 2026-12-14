@@ -183,6 +183,11 @@ for (const dependency of ['agents', 'registry'] as const) {
     await composer(page).press('Enter')
     await expect(composer(page)).toHaveValue('recover me')
     expect(api.requests).toHaveLength(0)
+    // The snapshot stream ends after each response. Hold the next connection so
+    // reconnect cannot retry the failed load ahead of the button.
+    const reconnect = gate()
+    await page.route('**/api/activity/stream', () => reconnect.release())
+    await reconnect.promise
     api.agentsFail = false
     api.registryFail = false
     await page.getByRole('button', { name: '重试加载配置' }).click()
@@ -233,7 +238,10 @@ test('A → B → temporary → A restores independent unsaved edits', async ({ 
   await toggleCap(page, 'runner')
   await choosePreset(page, 'temporary')
   await expect(await capsTile(page)).toHaveText('1 项已开')
-  await expect(page.locator('[data-cap="web"]')).toHaveAttribute('aria-checked', 'false')
+  await expect(page.locator('[data-cap="web"]').getByRole('switch')).toHaveAttribute(
+    'aria-checked',
+    'false'
+  )
   await choosePreset(page, 'preset-a')
   await expect(await capsTile(page)).toHaveText('2 项已开')
   await send(page)
@@ -509,12 +517,24 @@ test('leaving for settings and returning continues the conversation; preset edit
 }) => {
   await start(page)
   await choosePreset(page, 'preset-b')
+  const saved = page.waitForResponse(
+    (r) =>
+      r.url().endsWith('/branches/tree-a/agent-selection') &&
+      r.request().method() === 'PUT' &&
+      r.request().postDataJSON().selection.skills?.includes('writing')
+  )
   await toggleSkill(page, 'writing')
+  expect((await saved).ok()).toBe(true)
   await openList(page)
-  await page.getByRole('button', { name: '设置', exact: true }).click()
+  const settings = page.getByRole('button', { name: '设置', exact: true })
+  await settings.click()
+  await expect(settings).toHaveAttribute('aria-current', 'page')
   await page.getByRole('button', { name: '消息', exact: true }).click()
   if (isMobile) await page.getByText('Conversation A', { exact: true }).first().click()
   await ready(page)
+  await expect(page.getByTestId('responder-label')).toHaveText('Coder')
+  await expect(await skillsTile(page)).toHaveText('1 个已开')
+  await choosePreset(page, 'temporary')
   await expect(await skillsTile(page)).toHaveText('未开启')
   await expect(await capsTile(page)).toHaveText('2 项已开')
   await choosePreset(page, 'preset-b')
@@ -1063,6 +1083,8 @@ test('the thinking card stands centred over its button, unless the screen edge i
   await start(page)
   for (const width of [1280, 768, 390, 320]) {
     await page.setViewportSize({ width, height: 800 })
+    // The responder releases its inline width once the toolbar spring settles.
+    await expect.poll(() => responder(page).evaluate((el) => el.style.width)).toBe('')
     await thinkingButton(page).click()
     const card = page.getByTestId('thinking-section')
     await expect(card).toBeVisible()
