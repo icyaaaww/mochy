@@ -19,7 +19,7 @@ import { useAskUserCard } from '@/features/chat/composables/useAskUserCard'
 import { provideChatActions } from '@/features/chat/composables/chatActions'
 import { useSessionInbox } from '@/features/chat/composables/sessionInbox'
 import { useChatStore } from '@/features/chat/stores/chatStore'
-import type { AskUserMeta } from '@/features/chat/types'
+import type { AskUserMeta, ChatSend } from '@/features/chat/types'
 import { chatApiClient } from '@/shared/api/base'
 import { nativeTransport, setTransport } from '@/shared/api/transport'
 import {
@@ -106,10 +106,10 @@ const THREAD = 'tree_motion_lab'
 function queueingShell(): ShellActions {
   const inbox = useSessionInbox()
   let sends = 0
-  const send = ({ text }: { text: string }) =>
+  const send = ({ text, selection }: ChatSend) =>
     ++sends === 1
       ? void chatApiClient.post(`/api/branches/${THREAD}/messages`)
-      : inbox.queue(THREAD, THREAD, text, [], [{ type: 'text', text }])
+      : inbox.queue(THREAD, THREAD, text, [], [{ type: 'text', text }], { agent: selection })
   return {
     sendMessage: send,
     regenerateMessage: vi.fn(),

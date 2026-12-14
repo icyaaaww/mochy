@@ -138,7 +138,7 @@ UI 类脚本只用内置演示会话，不发消息、不保存配置，结束�
 | `verify-mobile-list-sheet.cjs` | 窄屏下列表面板的边距、宽度、圆角，背后卡片 inert，返回不重播动画，reduced-motion 下时长为 0 | 选择器还在，断言数值待核实 |
 | `verify-settings-back.cjs` | 逐帧采样设置页离场：过程中不变成聊天页、标题不变、路径不变；reduced-motion 下立即落定 | 选择器还在，能否跑通待核实 |
 | `verify-async-tools.cjs` | 后台任务：回执、继续对话、断网恢复、完成后自动续写、自动转后台、刷新后可取消 | 需要真实后端；路由还在，能否跑通待核实 |
-| `verify-experience-lab.mjs` | 所有构造场景都在生产 ChatLayout 的 frame 里播完、终态断言成立、没有真实 API 请求逃逸、录制缺一条时报"回放与录制不一致"并停住 | 可用；`verify-motion-lab.mjs` 是它的别名 |
+| `verify-experience-lab.mjs` | 所有构造场景都在生产 ChatLayout 的 frame 里播完、终态断言成立、没有真实 API 请求逃逸、导入录制缺少读取时提示并继续、构造场景遇到未录制的写请求时报"回放与录制不一致"并停住 | 可用；`verify-motion-lab.mjs` 是它的别名 |
 | `verify-experience-roundtrip.mjs` | fixture 事件导入成录制再回放，能还原最终回复；暂停时逻辑时钟不走；长间隔能逐帧跳过而不真实等待 | 可用 |
 | `verify-experience-entries.mjs` | 入口级差分：同一份录制分别驱动 Lab 入口和生产入口，store、渲染行、路由必须 `deepEqual` | 可用 |
 

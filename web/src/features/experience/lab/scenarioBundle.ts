@@ -63,7 +63,13 @@ interface ScriptedToolRow {
   content?: string
 }
 
-type ScriptedMessage = Message & { display?: Record<string, unknown> }
+type ScriptedMessage = Pick<
+  Message,
+  'id' | 'role' | 'content' | 'inboxId' | 'notice' | 'continuesRun'
+> & {
+  createdAt: string
+  display?: Record<string, unknown>
+}
 
 interface ScriptedQueueRow {
   item: string
@@ -149,6 +155,11 @@ export function createScenarioWriter() {
   // Server state the scripted conversation implies.
   const branchPath = (id = TREE) => '/api/branches/' + id
   const treePath = (id = TREE) => '/api/trees/' + id
+  const branchReads = (id: string) => ({
+    [branchPath(id) + '/agent-selection']: { from: 'legacy', version: 0 },
+    [branchPath(id) + '/environment']: { mounts: [] },
+    [branchPath(id) + '/questions']: { questions: [] },
+  })
   // A recording opens with the client snapshot: what the client holds at the
   // start, first-screen reads included (client_snapshot.meta.api).
   const firstScreen: Record<string, unknown> = {
@@ -162,6 +173,7 @@ export function createScenarioWriter() {
     },
     '/api/activity/list': { trees: {} },
     '/api/models': [{ id: MODEL, key: MODEL, name: MODEL, position: 0, version: 1 }],
+    [`/api/models/${MODEL}/route-preview`]: { candidates: [], skipped: [], hops: [], thinking: '' },
     '/api/channels': [],
     '/api/channels/official': { channels: [] },
     '/api/request-formats': { formats: ['openai', 'openairesponses'] },
@@ -184,8 +196,7 @@ export function createScenarioWriter() {
     '/api/memory/settings': { enabled: false, model: '' },
     '/api/experience/consent': { enabled: false },
     '/api/model/settings': { manual_channel_switch: false },
-    [branchPath() + '/environment']: { mounts: [] },
-    [branchPath() + '/questions']: { questions: [] },
+    ...branchReads(TREE),
   }
   const api: SnapshotExchange[] = Object.entries(firstScreen).map(([url, body]) => ({
     key: requestKey('GET', url),
@@ -222,10 +233,10 @@ export function createScenarioWriter() {
   let pendingChat: string | undefined
   let activityInitialized = false
   // The account activity feed: one long-lived stream, as in production.
-  const activity = stream('GET', '/api/activity/stream', true)
+  const activity = stream('POST', '/api/activity/stream', true)
   // Resuming a run reads the branch's event stream; with no run the server says 404.
-  const idle = () => {
-    const id = stream('GET', branchPath() + '/events', true, 404)
+  const idle = (branch = TREE) => {
+    const id = stream('GET', branchPath(branch) + '/events', true, 404)
     chunk(id, JSON.stringify({ error: 'no active run' }))
     end(id)
   }
@@ -238,25 +249,27 @@ export function createScenarioWriter() {
           final_message_id: messages.length,
         }
       : undefined
+  const siblings = [
+    { no: 1, branch_id: 'mock-branch-a' },
+    { no: 2, branch_id: 'mock-branch-b' },
+  ]
+  let forked: ScriptedMessage | undefined
   const historyOf = (branch: string): NativeMessageRow[] => {
     const messageRows: NativeMessageRow[] = messages.map((m, i) => {
       const deliveryUid =
         m.role === 'user' && (m.inboxId !== undefined || m.notice) ? m.id : undefined
       return {
-        no: m.dbId ?? i + 1,
+        no: i + 1,
         parent_no: i,
         branch_id: branch,
-        created_at: new Date(m.timestamp).toISOString(),
+        created_at: m.createdAt,
         starts_branch: false,
-        ...(m.branch
+        ...(m === forked
           ? {
               siblings: {
-                current: branch.endsWith('mock-branch-b') ? 2 : 1,
-                total: m.branch.total,
-                options: m.branch.options.map((o) => ({
-                  no: o.messageId,
-                  branch_id: o.sessionId,
-                })),
+                current: branch === 'mock-branch-b' ? 2 : 1,
+                total: siblings.length,
+                options: siblings,
               },
             }
           : {}),
@@ -280,7 +293,7 @@ export function createScenarioWriter() {
                 id: m.id,
                 role: 'assistant',
                 parts: m.content ? [{ t: 'text', text: m.content }] : [],
-                origin: { mode: 'agent', model: m.model ?? MODEL },
+                origin: { mode: 'agent', model: MODEL },
                 view: { uid: m.id },
               },
       }
@@ -333,23 +346,21 @@ export function createScenarioWriter() {
   }
   // Every read the client may make reflects the state at this moment.
   const sync = () => {
-    standing(branchPath() + '/messages', {
-      branch_id: TREE,
-      tree_id: TREE,
-      messages: historyOf(TREE),
-      context_start: null,
-    })
-    if (messages.some((m) => m.branch))
-      for (const branch of ['mock-branch-a', 'mock-branch-b'])
-        standing(branchPath(branch) + '/messages', {
-          branch_id: branch,
-          tree_id: TREE,
-          messages: historyOf(branch),
-          context_start: null,
-        })
+    const main = historyOf(TREE)
+    const writeHistory = (id: string, messages: NativeMessageRow[]) =>
+      standing(branchPath(id) + '/messages', {
+        branch_id: id,
+        tree_id: TREE,
+        messages,
+        context_start: null,
+      })
+    writeHistory(TREE, main)
+    if (forked) {
+      for (const { branch_id } of siblings) writeHistory(branch_id, historyOf(branch_id))
+    }
     standing(treePath() + '/messages', {
       tree_id: TREE,
-      branches: [{ branch_id: TREE, messages: historyOf(TREE) }],
+      branches: [{ branch_id: TREE, messages: main }],
     })
     standing(treePath() + '/tasks', { tasks })
     standing(branchPath() + '/inbox', {
@@ -450,12 +461,9 @@ export function createScenarioWriter() {
             : { system_reminder: true }
         messages.push({
           id: deliveryUid,
-          conversationId: TREE,
           role: 'user',
           content: String(entry.message?.content ?? ''),
-          timestamp: EPOCH + time,
-          status: 'sent',
-          hidden: true,
+          createdAt: iso(),
           notice: true,
           continuesRun: extra?.['_continues_run'] === true || undefined,
           inboxId: seq,
@@ -467,12 +475,9 @@ export function createScenarioWriter() {
     if (event.type === 'TEXT_MESSAGE_START')
       messages.push({
         id: String(event.messageId),
-        conversationId: TREE,
         role: 'assistant',
         content: '',
-        model: MODEL,
-        timestamp: EPOCH + time,
-        status: 'sent',
+        createdAt: iso(),
       })
     if (event.type === 'TEXT_MESSAGE_CONTENT') {
       const message = messages.find((x) => x.id === event.messageId)
@@ -512,11 +517,9 @@ export function createScenarioWriter() {
     pendingChat = stream('GET', branchPath() + '/events?run=' + encodeURIComponent(nextRun))
     messages.push({
       id: uid('user'),
-      conversationId: TREE,
       role: 'user',
       content,
-      timestamp: EPOCH + time,
-      status: 'sent',
+      createdAt: iso(),
     })
   }
   const start = () => {
@@ -591,6 +594,11 @@ export function createScenarioWriter() {
           queue: true,
           deliver: 'next_call',
           message: { content },
+          agent: {
+            model: MODEL,
+            thinking: 'off',
+            inline: { instructions: '', tools: [], skills: [] },
+          },
         },
         latency: 180,
       }
@@ -628,11 +636,9 @@ export function createScenarioWriter() {
     // Delivered input is persisted into the conversation, as the backend does.
     messages.push({
       id: row.message_id,
-      conversationId: TREE,
       role: 'user',
       content: row.content,
-      timestamp: EPOCH + time,
-      status: 'sent',
+      createdAt: iso(),
       inboxId: row.seq,
     })
     emit({ type: 'CUSTOM', name: 'inbox_delivered', value: entry })
@@ -681,37 +687,24 @@ export function createScenarioWriter() {
       messages.length,
       ...Array.from({ length: count }, (_, i) => ({
         id: uid('history'),
-        conversationId: TREE,
         role: (i % 2 ? 'assistant' : 'user') as Message['role'],
         content: '历史消息 ' + (i + 1) + '\n\n检查滚动和历史恢复。',
-        timestamp: EPOCH + time,
-        status: 'sent' as const,
+        createdAt: iso(),
       }))
     )
     refresh()
   }
-  // A reconnect snapshot carries the persisted identities of the same messages.
-  const persist = () => {
-    for (const [index, message] of messages.entries()) {
-      message.dbId = index + 1
-      message.sessionId = TREE
-    }
-    refresh()
-  }
   const branch = () => {
-    const last = messages.at(-1)
-    if (last)
-      last.branch = {
-        current: 1,
-        total: 2,
-        options: [
-          { messageId: 1, sessionId: 'mock-branch-a' },
-          { messageId: 2, sessionId: 'mock-branch-b' },
-        ],
-      }
+    forked = messages.at(-1)
     refresh()
   }
-  const switchBranch = (id: string) => action('switchMessageBranch', [TREE, id])
+  const switchBranch = (id: string) => {
+    standing(branchPath(id) + '/leaf', { branch_id: id })
+    for (const [url, body] of Object.entries(branchReads(id))) standing(url, body)
+    standing(branchPath(id) + '/inbox', { items: [] })
+    idle(id)
+    action('switchMessageBranch', [TREE, id])
+  }
   // AskUserQuestion, as the backend registry answers it: the away clock runs only
   // while nobody watches, the countdown is published only before the user
   // engages, and an unwatched question settles with no answer.
@@ -823,7 +816,7 @@ export function createScenarioWriter() {
     background,
     settleTask,
     history,
-    persist,
+    persist: refresh,
     branch,
     switchBranch,
     ask,

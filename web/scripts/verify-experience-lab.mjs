@@ -13,7 +13,10 @@ const requests = []
 socket.onmessage = (e) => {
   const v = JSON.parse(e.data)
   if (v.method === 'Runtime.exceptionThrown') errors.push(v.params.exceptionDetails)
-  if (v.method === 'Network.requestWillBeSent' && /\/api\/v1\//.test(v.params.request.url))
+  if (
+    v.method === 'Network.requestWillBeSent' &&
+    new URL(v.params.request.url).pathname.startsWith('/api/')
+  )
     requests.push(v.params.request.url)
   if (v.id) {
     const p = pending.get(v.id)
@@ -72,7 +75,7 @@ try {
   const scenarios = await evaluate(
     `[...document.querySelector('#scenario').options].map(o=>o.value)`
   )
-  assert.equal(scenarios.length, 25, 'all original Motion Lab scenarios are retained')
+  assert.equal(scenarios.length, 26, 'all original Motion Lab scenarios are retained')
   const results = []
   for (const scenario of scenarios) {
     if (process.env.SCENARIO && scenario !== process.env.SCENARIO) continue
@@ -94,6 +97,8 @@ try {
       await wait(50)
     }
     assert(ready, 'iframe failed to initialize: ' + scenario)
+    const failure = await evaluate(`document.querySelector('[role=alert]')?.textContent`)
+    assert(!failure, scenario + ': ' + failure)
     await evaluate(
       `(()=>{const s=document.querySelector('[aria-label="播放速度"]');s.value='16';s.dispatchEvent(new Event('change',{bubbles:true}))})()`
     )
@@ -116,6 +121,8 @@ try {
     const result = await evaluate(
       `({error:document.querySelector('[role=alert]')?.textContent||'',text:document.querySelector('iframe').contentDocument.body.innerText,bubbleText:[...document.querySelector('iframe').contentDocument.querySelectorAll('.chat-share-message-row')].map(e=>e.innerText).join('\\n'),task:document.querySelector('iframe').contentDocument.querySelector('[data-testid=background-tool]')?.innerText,ask:document.querySelector('iframe').contentDocument.querySelector('[data-testid=ask-user-status]')?.innerText,picked:document.querySelector('iframe').contentDocument.querySelectorAll('[data-testid=ask-user] .ask-user-option.is-selected').length,countdown:!!document.querySelector('iframe').contentDocument.querySelector('.ask-user-countdown'),bubbles:document.querySelector('iframe').contentDocument.querySelectorAll('.chat-share-message-row').length,position:document.querySelector('output').textContent})`
     )
+    const gap = await evaluate(`document.querySelector('.lab-gap')?.textContent`)
+    assert(!gap, scenario + ': ' + gap)
     assert(result.bubbles > 0, scenario + ' must render production message rows')
     assert(!result.text.includes('配置加载失败'), scenario + ' configuration failed')
     const taskStates = {
@@ -128,7 +135,18 @@ try {
     }
     if (taskStates[scenario])
       assert.match(result.task ?? '', taskStates[scenario], scenario + ' background terminal state')
-    if (scenario === 'error') assert.match(result.bubbleText, /模拟服务暂时不可用/)
+    if (scenario === 'error') {
+      assert.match(result.bubbleText, /请求失败，本轮已停止/)
+      assert(
+        result.bubbleText
+          .replace(/\s+/g, ' ')
+          .includes(
+            'failed to create response: POST "https://api.example.com/v1/responses": 502 Bad Gateway ' +
+              '{"error":{"message":"The upstream server closed the connection before sending a complete response.","type":"upstream_error","code":"upstream_connection_closed"},"request_id":"demo-request-001"}'
+          ),
+        'the complete upstream error must remain visible'
+      )
+    }
     if (scenario === 'queue')
       assert.match(result.bubbleText, /完成后给我一个总结/, 'delivered queue message persisted')
     if (scenario === 'branch')
@@ -290,7 +308,7 @@ try {
     mobile: false,
   })
   await evaluate(
-    `window.previousLabFrame=document.querySelector('iframe');const s=document.querySelector('#scenario');s.value='text';s.dispatchEvent(new Event('change',{bubbles:true}))`
+    `window.askLabState={};window.previousLabFrame=document.querySelector('iframe');const s=document.querySelector('#scenario');s.value='text';s.dispatchEvent(new Event('change',{bubbles:true}))`
   )
   for (let i = 0; i < 200; i++) {
     if (
@@ -302,12 +320,14 @@ try {
     await wait(50)
   }
   await evaluate(
-    `const s=document.querySelector('[aria-label="播放速度"]');s.value='0.1';s.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('iframe').contentWindow.postMessage({type:'experience:control',step:1100,paused:true},location.origin)`
+    `const s=document.querySelector('[aria-label="播放速度"]');s.value='0.1';s.dispatchEvent(new Event('change',{bubbles:true}))`
   )
-  await wait(300)
+  await stageTo('用户发送')
+  // Backwards-filled animations leave getAnimations() on completion.
+  // Retain the original to check its finished state and detect a restart.
   const bubbleState = () =>
     evaluate(
-      `(()=>{const w=document.querySelector('iframe').contentWindow;const e=w.document.querySelector('.message-surface-enter');if(!e)return null;const a=e.getAnimations()[0];return {opacity:Number(w.getComputedStyle(e).opacity),state:a?.playState,time:a?.currentTime}})()`
+      `(()=>{const w=document.querySelector('iframe').contentWindow;const e=w.document.querySelector('.message-surface-enter');if(!e)return null;const a=window.entrance ??= e.getAnimations()[0];return {active:e.getAnimations().length,opacity:Number(w.getComputedStyle(e).opacity),state:a?.playState,time:a?.currentTime}})()`
     )
   assert(await bubbleState(), 'production user bubble was not mounted')
   await button('播放')
@@ -317,7 +337,7 @@ try {
     middle.opacity > 0 && middle.opacity < 1,
     'slow playback must expose an intermediate entrance frame: ' + JSON.stringify(middle)
   )
-  await wait(5000)
+  await evaluate('await window.entrance.finished.then(() => true)')
   const finished = await bubbleState()
   assert.equal(finished.opacity, 1, 'completed entrance remains visible')
   assert.equal(finished.state, 'finished', 'completed entrance stays finished')
@@ -340,9 +360,8 @@ try {
   await button('逐帧')
   await wait(100)
   assert.deepEqual(await bubbleState(), finished, 'stepping rewound a completed entrance')
-  // A scenario is an ordinary client recording: imported as one (no scenario id),
-  // it replays the same; with one recorded read removed, playback reports the
-  // difference and stops there instead of inventing a response.
+  // Imported recordings tolerate missing reads. Only a constructed scenario
+  // treats an unrecorded write as a difference that stops playback.
   // Not in REPL mode: it does not await a top-level async IIFE's promise.
   const evaluatePromise = async (expression) => {
     const r = await call('Runtime.evaluate', {
@@ -364,7 +383,7 @@ try {
       const frame = document.createElement('iframe')
       frame.style.cssText = 'position:fixed;left:0;top:0;width:1200px;height:800px;opacity:0'
       frame.src = document.querySelector('iframe').src
-      const state = { errors: [], elapsed: 0 }
+      const state = { errors: [], unrecorded: [], elapsed: 0 }
       const end = bundle.events.at(-1).offset_ms
       window.addEventListener('message', (e) => {
         if (e.source !== frame.contentWindow) return
@@ -372,6 +391,7 @@ try {
           frame.contentWindow.postMessage({ type: 'experience:init', bundle }, location.origin)
         if (e.data.type === 'experience:ready')
           frame.contentWindow.postMessage({ type: 'experience:control', speed: 16, paused: false }, location.origin)
+        if (e.data.type === 'experience:unrecorded') state.unrecorded.push(e.data.key)
         // As the Lab does: an error pauses the controls.
         if (e.data.type === 'experience:error') {
           state.errors.push(e.data.message)
@@ -383,24 +403,52 @@ try {
       const started = Date.now()
       while (Date.now() - started < 20000 && state.elapsed < end && !state.errors.length)
         await new Promise((r) => setTimeout(r, 100))
-      await new Promise((r) => setTimeout(r, 500))
-      const before = state.elapsed
-      await new Promise((r) => setTimeout(r, 500))
       const text = frame.contentDocument.body.innerText
       frame.remove()
-      return { errors: state.errors, elapsed: state.elapsed, stopped: state.elapsed === before, end, text }
+      return { ...state, end, text }
     })()`)
   const recorded = await replayAsRecording('text')
   assert.deepEqual(recorded.errors, [], 'scenario bundle replays as a client recording')
   assert(recorded.elapsed >= recorded.end, 'client recording reached its end')
   assert(recorded.text.includes('这里是第二轮回复'), 'client recording rendered the second round')
-  const missing = await replayAsRecording('text', 'GET /api/v1/models')
-  assert.equal(missing.errors.length, 1, 'one difference reported: ' + missing.errors)
-  assert.match(missing.errors[0], /回放与录制不一致：GET \/api\/v1\/models（录制里没有这个请求）/)
+  const missingRead = await replayAsRecording('text', 'GET /api/models')
+  assert(missingRead.unrecorded.includes('GET /api/models'), 'missing read was reported')
+  assert.deepEqual(missingRead.errors, [])
+  assert(missingRead.elapsed >= missingRead.end, 'missing read did not stop the recording')
   assert(
-    missing.stopped && missing.elapsed < missing.end,
-    'playback stops at the difference: ' + JSON.stringify({ ...missing, text: undefined })
+    missingRead.text.includes('这里是第二轮回复'),
+    'missing read did not prevent the second round'
   )
+
+  // The Lab's text scenario is paused midway. Send through that frame's own
+  // transport, then try stepping past the difference on its logical clock.
+  const missing = await evaluatePromise(`(async()=>{
+    const frame = document.querySelector('iframe').contentWindow
+    const { transportFetch } = await frame.eval("import('/src/shared/api/transport.ts')")
+    const errors = []
+    const position = () => new Promise(resolve => {
+      function receive(e) {
+        if (e.source !== frame || e.data.type !== 'experience:position') return
+        window.removeEventListener('message', receive)
+        resolve(e.data.elapsed)
+      }
+      window.addEventListener('message', receive)
+    })
+    window.addEventListener('message', e => {
+      if (e.source === frame && e.data.type === 'experience:error') errors.push(e.data.message)
+    })
+    const before = await position()
+    const rejected = await transportFetch('/api/not-recorded', {method: 'POST'}).then(() => false, () => true)
+    frame.postMessage({ type: 'experience:control', step: 1000 }, location.origin)
+    await position()
+    return { errors, rejected, before, after: await position(), end: Number(document.querySelector('input[type=range]').max) }
+  })()`)
+  assert(missing.rejected, 'unrecorded write rejected')
+  assert.deepEqual(missing.errors, [
+    '回放与录制不一致：POST /api/not-recorded（录制里没有这个请求）',
+  ])
+  assert(missing.before > 0 && missing.before < missing.end, 'difference occurred during playback')
+  assert.equal(missing.after, missing.before, 'playback stays stopped at the difference')
   console.log('PASS scenario bundle as client recording; unrecorded request fails and stops')
   assert.equal(errors.length, 0, JSON.stringify(errors))
   assert.equal(requests.length, 0, 'real API escaped: ' + requests.join(','))

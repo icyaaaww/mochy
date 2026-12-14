@@ -129,6 +129,7 @@ describe('constructed scenarios are client recordings', () => {
     const keys = (bundle.events[0]!.meta!.api as Array<{ key: string }>).map((item) => item.key)
     for (const key of [
       'GET /api/activity/list',
+      'GET /api/branches/tree_motion_lab/agent-selection',
       'GET /api/models',
       'GET /api/channels',
       'GET /api/agents',
@@ -251,6 +252,13 @@ describe('replaying a constructed scenario', () => {
     const { bundle } = scenarios.buildScenario('text')
     start(bundle)
     const client = await chat()
+    const activity = await seam.transportFetch('/api/activity/stream', {
+      method: 'POST',
+      body: JSON.stringify({ limit: 50 }),
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    const snapshot = await activity.body?.getReader().read()
+    expect(new TextDecoder().decode(snapshot?.value)).toContain('event: snapshot')
     const models = await settled(client.get('/api/models'))
     expect('value' in models && models.value.data).toEqual([
       expect.objectContaining({ id: 'deepseek-v4.1-flash' }),

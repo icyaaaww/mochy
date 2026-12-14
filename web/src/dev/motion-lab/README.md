@@ -8,7 +8,7 @@ bun run dev --host 127.0.0.1 --port 5411 --strictPort
 
 访问 http://127.0.0.1:5411/chat-motion-lab.html 。管理员入口需要配置后端，权限与现有用量管理一致。
 
-- 构造场景：25 组，包括 AskUserQuestion 离开、作答和超时。`scenarioBundle.ts` 按脚本写出客户端录制包（`client_snapshot`、`api_*`、`stream_*`、`ui_action`），`buildScenario` 返回 `{ bundle, stages }`，stages 只是时间轴标签。回放与客户端录制走同一入口：`createReplayTransport` + `transport.inputs`，运行时没有任何场景专用逻辑。发送、停止、切换分支、排队操作（立即发送、改投递时机、撤回、重试、刷新状态）和作答都是 `actions.ts` 统一清单里录制的 `ui_action`：聊天外壳构造一份 ChatActions 并 provide，组件与回放调用同一实例。作答在卡片提交入口记为 `answerQuestion`（参数为会话 id、tool call id、答案），回放按（会话 id, tool call id）找到已挂载的真实问答卡片填选并提交，由卡片自己发出的 answer 请求匹配场景脚本；构造场景用 `dom_click` 点击真实卡片，用 `page_focus` 表示离开/回到页面。
+- 构造场景：26 组，包括 AskUserQuestion 离开、作答和超时。`scenarioBundle.ts` 按脚本写出客户端录制包（`client_snapshot`、`api_*`、`stream_*`、`ui_action`），`buildScenario` 返回 `{ bundle, stages }`，stages 只是时间轴标签。回放与客户端录制走同一入口：`createReplayTransport` + `transport.inputs`，运行时没有任何场景专用逻辑。发送、停止、切换分支、排队操作（立即发送、改投递时机、撤回、重试、刷新状态）和作答都是 `actions.ts` 统一清单里录制的 `ui_action`：聊天外壳构造一份 ChatActions 并 provide，组件与回放调用同一实例。作答在卡片提交入口记为 `answerQuestion`（参数为会话 id、tool call id、答案），回放按（会话 id, tool call id）找到已挂载的真实问答卡片填选并提交，由卡片自己发出的 answer 请求匹配场景脚本；构造场景用 `dom_click` 点击真实卡片，用 `page_focus` 表示离开/回到页面。
 - 回放只返回录制内容：严格条目按顺序各用一次，不早于录制的响应时间；`repeat` 条目和快照里的首屏读取是随时间变化的服务端状态，取不晚于当前时刻的最新值。构造场景按严格规则播放：未录制的写请求直接失败，Lab 显示差异（`回放与录制不一致：…`）并停在此处。
 - 提问场景保留 `feat/motion-lab-ask-user` 工作区的完整规则：有人查看时不计时，失焦后倒计时展开，返回后收起；开始作答后不再显示倒计时，无人作答超时不勾选任何选项。演示离开窗口为 15 秒，生产为 30 秒。
 - 客户端录制：一轮一份，从发送/重新生成/继续/编辑的调用开始，到它的 promise 结束为止，封口后整轮一次上传。只录这些：开头的 `client_snapshot`（当前路径、偏好、本会话的 chat 状态，`api` 里只有本会话最近一次 `GET /api/branches/{id}/messages` 或 `/history` 的响应，即开始时的会话历史，外加 viewport 和版本）；入口和轮内本会话的 `ui_action`（如 `answerQuestion`、`stopStreaming`，回放靠它们推进）；原生发起请求（`POST /api/trees`、`/api/trees/{id}/fork`、`/api/branches/{id}/{messages,send-now,continue,regenerate}`，不含 `queue: true` 入队）的 `api_*`；这一轮 run 的 `GET /api/branches/{id}/events` 聊天流 `stream_*` 和 `stream_identity`，保留收到的字节、分片边界、顺序、客户端墙钟和单调时间；轮内本会话的 `GET /api/branches/{id}/{messages,history}`（流结束后的收尾读取）。全局读取（`/models`、`/channels`、`/agents`、`/memory/settings`、`/experience/consent`、`/model/settings`）、本会话的其他接口（inbox、tasks、questions、作答提交）、activity 流、health、页面跳转都不录。会话历史在没有录制时也只按引用保留原始响应文本，开轮时才脱敏（`[已脱敏]`）编码；发起请求体同样先脱敏，base64 附件保留。
@@ -24,7 +24,7 @@ node scripts/verify-experience-lab.mjs
 node scripts/verify-experience-roundtrip.mjs
 ```
 
-`MOTION_LAB_URL` 可指定实验室地址；`SCENARIO` 可单独验证场景。前者检查全部 25 组构造场景、真实 ChatLayout、API 隔离、场景包按普通客户端录制回放、缺少录制请求时报差异并停止，以及桌面和 390px 下的提问状态、实际提交、倒计时展开/收起中间帧；后者检查录制导入回放、暂停及一小时跨度的定位。
+`MOTION_LAB_URL` 可指定实验室地址；`SCENARIO` 可单独验证场景。前者检查全部 26 组构造场景、真实 ChatLayout、API 隔离、场景包按普通客户端录制回放、导入时缺少读取提示后继续、构造场景遇到未录制的写请求时报差异并停止，以及桌面和 390px 下的提问状态、实际提交、倒计时展开/收起中间帧；后者检查录制导入回放、暂停及一小时跨度的定位。
 
 ```sh
 VITE_ENABLE_AUTH=false VITE_API_BASE_URL='' bunx vite build --config vite.motion-lab.config.ts
