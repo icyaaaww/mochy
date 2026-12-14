@@ -1,0 +1,15 @@
+# 已有 PostgreSQL、S3 和 OIDC 时，从源码启动一个 cloud 实例。见 quickstart.md。
+services:
+  mochy:
+    build: ..
+    env_file: ../configs/cloud.env
+    environment:
+      MOCHY_FRONTEND_DIR: /app/web
+    ports:
+      - "127.0.0.1:52538:52538"
+    volumes:
+      - ../configs/config.yaml:/app/configs/config.yaml:ro
+      - ../web/dist:/app/web:ro
+      - data:/app/data
+volumes:
+  data:
