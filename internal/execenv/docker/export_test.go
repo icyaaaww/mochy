@@ -47,10 +47,11 @@ func Exec(ctx context.Context, p *Provider, ref execenv.Ref, argv ...string) (st
 	return string(r.stdout) + string(r.stderr), r.code, err
 }
 
-// RunnerScript and RootScript are the scripts a Start runs in the container.
+// Process scripts for exercising exact interleavings in a real container.
 const (
-	RunnerScript = runnerScript
-	RootScript   = rootScript
+	RunnerScript  = runnerScript
+	RootScript    = rootScript
+	ReleaseScript = releaseScript
 )
 
 // RecordOf is key's record directory in the container.

@@ -139,6 +139,31 @@ func TestProcessKillRightAfterStartEndsTree(t *testing.T) {
 	}
 }
 
+// Give a racing reader the earliest possible chance to seal the record
+// lost when Release kills the runner. The command must still be killed.
+func TestReleaseRacedByLostSeal(t *testing.T) {
+	b := newBox(t)
+	const tag = "mochy-release-probe"
+	key := b.start(t, `exec sh -c 'echo ready; sleep 60; wait' `+tag)
+	b.waitFor(t, key, "ready")
+
+	const reader = `
+rec=$1
+read -r shim _ < "$rec/shim" || exit 1
+kill() {
+  command kill "$@" || return 1
+  if [ "$1" = -KILL ] && [ "$2" = "$shim" ]; then seal "$rec" "l 0 0"; fi
+}
+`
+	out, code, err := docker.Exec(ctxT(t, 30*time.Second), b.p, b.ref, "sh", "-c", reader+docker.ReleaseScript, "sh", docker.RecordOf(key))
+	if err != nil || code != 0 {
+		t.Fatalf("release: %v (exit %d): %s", err, code, out)
+	}
+	if b.tagAlive(t, tag) {
+		t.Fatal("command survived release")
+	}
+}
+
 // Kill returns only once the runner's exec has ended, as dockerd reports
 // it: an ended output stream is not an ended command. The command is the
 // backlog's `sleep 1000 & wait`.

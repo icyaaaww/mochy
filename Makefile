@@ -138,7 +138,7 @@ verify-e2e:
 
 # Repetition is a check, not a retry: the first failure fails the command.
 FLAKE_PKGS := ./internal/tools/app ./internal/execenv/fake ./internal/execenv/docker \
-	./internal/run/app ./internal/run/app/loop ./internal/host/wire \
+	./internal/run/app ./internal/run/app/loop ./internal/run/sse ./internal/host/wire \
 	./internal/work/app ./internal/machine/app ./internal/machine/execenv \
 	./internal/execution/data ./internal/activity/data ./internal/conversation/data \
 	./internal/capture/app ./internal/identity/app ./internal/memory/data \

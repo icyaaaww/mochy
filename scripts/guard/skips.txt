@@ -79,6 +79,7 @@ skip internal/blob/blobtest/s3server TestStart no-docker no Docker, so no MinIO-
 skip internal/blob/s3 Test(Contract|PrefixOnMinIO|PresignEndpointOnMinIO) no-docker no Docker, so no MinIO-compatible object store; the fake-S3 cases still run
 skip internal/execenv/docker TestContract no-docker requires a real Docker daemon
 skip internal/execenv/docker TestProcessKillRightAfterStartEndsTree no-docker requires a real Docker daemon
+skip internal/execenv/docker TestReleaseRacedByLostSeal no-docker requires a real Docker daemon
 skip internal/execenv/docker TestProcessKillConfirmsExecEnded no-docker requires a real Docker daemon
 skip internal/execenv/docker TestProcessInterruptReachesWholeTree no-docker requires a real Docker daemon
 skip internal/execenv/docker TestProcessPipeSetsNonInteractiveEnv no-docker requires a real Docker daemon

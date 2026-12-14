@@ -267,10 +267,15 @@ func (f *fixture) emit(t *testing.T, se startedExec, ev runevent.Event) {
 	}
 }
 
+// cut runs the cut in a CutTx, as the run loop does: the batcher runs, and
+// a cut that finds the stream's chunks in its flush reruns once it lands.
 func (f *fixture) cut(t *testing.T, se startedExec) {
 	t.Helper()
-	err := f.db.InTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
-		return f.exec.CutRoundIn(ctx, f.exec.Unit(tx), se.attempt)
+	ctx := context.Background()
+	err := f.exec.CutTx(ctx, se.lease, func() error {
+		return f.db.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+			return f.exec.CutRoundIn(ctx, f.exec.Unit(tx), se.attempt)
+		})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -279,10 +284,7 @@ func (f *fixture) cut(t *testing.T, se startedExec) {
 
 func (f *fixture) endExec(t *testing.T, se startedExec, o execdomain.Outcome) {
 	t.Helper()
-	err := f.db.InTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
-		return f.exec.EndIn(ctx, f.exec.Unit(tx), se.attempt, o, execdomain.ResultRef{})
-	})
-	if err != nil {
+	if err := f.exec.End(context.Background(), se.attempt, o, execdomain.ResultRef{}); err != nil {
 		t.Fatal(err)
 	}
 }

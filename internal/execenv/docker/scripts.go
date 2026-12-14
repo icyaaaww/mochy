@@ -276,10 +276,13 @@ done
 // which stops a tree top-down, so nothing forks away while it is walked,
 // and lists it. An empty or zero marker, or a birth that no longer
 // matches, leaves nothing to signal ("none").
-const treePrelude = prelude + `rec=$1
+// Release has already checked the seal before killing the runner. A reader
+// can now seal it lost, which says nothing about the live command tree.
+const treePrelude = prelude + `rec=$1 mode=$4
+sealed() { [ "$mode" != release ] && [ -e "$rec/exit" ]; }
 i=0
-while [ ! -s "$rec/root" ] && [ ! -e "$rec/exit" ] && [ "$i" -lt "$2" ]; do nap 0.1; i=$((i+1)); done
-[ -e "$rec/exit" ] && { echo done; exit 0; }
+while [ ! -s "$rec/root" ] && ! sealed && [ "$i" -lt "$2" ]; do nap 0.1; i=$((i+1)); done
+sealed && { echo done; exit 0; }
 read -r root birth < "$rec/root" 2>/dev/null || { echo none; exit 0; }
 case "$root" in (*[!0-9]*|''|0) echo none; exit 0;; esac
 case "$birth" in (*[!0-9]*|''|0) echo none; exit 0;; esac
@@ -341,7 +344,7 @@ const releaseScript = prelude + `[ -d "$1" ] || { echo gone; exit 0; }
 if ! mkdir "$1/go" 2>/dev/null && [ ! -e "$1/exit" ]; then
   # The runner goes first, so it seals nothing after the record is gone.
   read -r sp sb < "$1/shim" 2>/dev/null && [ "$(birth_of "$sp")" = "$sb" ] && kill -KILL "$sp" 2>/dev/null
-  (set -- "$1" 10
+  (set -- "$1" 10 0 release
 ` + treePrelude + `
   for pid in $(freeze "$root"); do kill -KILL "$pid" 2>/dev/null; done)
 fi
