@@ -8,7 +8,7 @@ import {
   type ImageParams,
   type MessageImageItem,
 } from '@/shared/models/imageCapabilities'
-import { injectSessionImageRefresh } from '@/features/chat/composables/imageRefreshContext'
+import { useImageSources } from './useImageSources'
 import {
   injectImageReference,
   quotableAttachmentRef,
@@ -50,13 +50,14 @@ const props = withDefaults(
 
 const lightbox = injectImageLightbox()
 const imageRefHost = injectImageReference()
-const sessionRefresh = injectSessionImageRefresh()
+const { items, onLoad, onError, unavailable, retry, refreshing, revision } = useImageSources(
+  () => props.conversationId,
+  () => props.items
+)
 const turn = injectMessageTurn()
 const detachFromBottom = inject(detachFromBottomKey, () => {})
 
-const failedSrcs = reactive(new Set<string>())
 const loadedSrcs = reactive(new Set<string>())
-const refreshing = ref(false)
 // Natural sizes, known once each image loads: only they tell an extreme ratio apart.
 const naturalSizes = reactive(new Map<string, { width: number; height: number }>())
 // Keep height following active only while history images are still decoding/settling
@@ -73,12 +74,9 @@ const cancelSettle = () => {
 onBeforeUnmount(cancelSettle)
 
 watch(
-  () => props.items.map((item) => item.src),
+  () => items.value.map((item) => item.src),
   (srcs) => {
     const active = new Set(srcs)
-    for (const key of failedSrcs) {
-      if (!active.has(key)) failedSrcs.delete(key)
-    }
     for (const key of loadedSrcs) {
       if (!active.has(key)) loadedSrcs.delete(key)
     }
@@ -118,7 +116,7 @@ function admit(src: string) {
   if (!keepsPlaceholders.value) setTimeout(() => decoded.add(src), LIVE_WAIT_MS)
 }
 watch(
-  () => [props.items.map((item) => item.src), props.isStreaming] as const,
+  () => [items.value.map((item) => item.src), props.isStreaming] as const,
   ([srcs, streaming], previous) => {
     if (!streaming && !previous?.[1]) return
     for (const src of srcs) if (src && !arrived.has(src)) admit(src)
@@ -126,12 +124,12 @@ watch(
   { immediate: true, flush: 'pre' }
 )
 const waiting = (item: MessageImageItem) =>
-  !!item.src && arrived.has(item.src) && !decoded.has(item.src) && !failedSrcs.has(item.src)
+  !!item.src && arrived.has(item.src) && !decoded.has(item.src) && !unavailable(item)
 const shownCount = computed(() => {
-  const first = props.items.findIndex(waiting)
-  return first < 0 ? props.items.length : first
+  const first = items.value.findIndex(waiting)
+  return first < 0 ? items.value.length : first
 })
-const shownItems = computed(() => props.items.slice(0, shownCount.value))
+const shownItems = computed(() => items.value.slice(0, shownCount.value))
 const heldCount = computed(() => props.items.length - shownCount.value)
 
 // Every image the call made, shown here or not: what the counts and placeholders go by.
@@ -195,7 +193,7 @@ const { moving } = useImageFoldMotion({
 const live = () => props.isStreaming || arrived.size > 0
 const hasPendingLoad = computed(() =>
   shownItems.value.some(
-    (it) => it.src && !decoded.has(it.src) && !loadedSrcs.has(it.src) && !failedSrcs.has(it.src)
+    (it) => it.src && !decoded.has(it.src) && !loadedSrcs.has(it.src) && !unavailable(it)
   )
 )
 watch(
@@ -305,26 +303,13 @@ function imageClass(src: string) {
   return [decoded.has(src) && naturalSizes.has(src) ? 'is-sized' : '', loading]
 }
 
-function onImageLoad(src: string, event: Event) {
+function onImageLoad(item: MessageImageItem, event: Event) {
+  onLoad(item)
+  const { src } = item
   const img = event.target as HTMLImageElement
   if (src) loadedSrcs.add(src)
   if (src && img.naturalWidth > 0 && img.naturalHeight > 0) {
     naturalSizes.set(src, { width: img.naturalWidth, height: img.naturalHeight })
-  }
-}
-
-function onImageError(src: string) {
-  if (src) failedSrcs.add(src)
-}
-
-async function refreshExpired(src: string) {
-  if (refreshing.value) return
-  refreshing.value = true
-  try {
-    await sessionRefresh?.refreshSessionImages(props.conversationId)
-    if (src) failedSrcs.delete(src)
-  } finally {
-    refreshing.value = false
   }
 }
 
@@ -335,7 +320,7 @@ const quotable = (item: MessageImageItem) => !!imageRefHost && !!quotableAttachm
 function openLightbox(index: number) {
   if (!props.items.length) return
   lightbox?.open({
-    items: () => props.items,
+    items: () => items.value,
     index,
     source: props.source,
     conversationId: props.conversationId,
@@ -389,23 +374,19 @@ function openLightbox(index: number) {
           :style="foldable ? { zIndex: items.length - index } : undefined"
           :inert="folded || undefined"
         >
-          <div
-            v-if="!item.src || failedSrcs.has(item.src)"
-            class="chat-image-expired"
-            role="status"
-          >
+          <div v-if="unavailable(item)" class="chat-image-expired" role="status">
             <Image :size="20" class="text-ink-3" />
-            <span class="text-xs text-ink-2">图片链接已过期</span>
+            <span class="text-xs text-ink-2">图片加载失败</span>
             <button
               type="button"
               data-testid="chat-image-refresh"
               data-share-ui="true"
               class="chat-image-refresh-btn"
-              :disabled="refreshing"
-              @click.stop="refreshExpired(item.src)"
+              :disabled="refreshing(item)"
+              @click.stop="retry(item)"
             >
-              <RefreshCw :size="12" :class="refreshing ? 'motion-safe:animate-spin' : ''" />
-              <span>{{ refreshing ? '刷新中…' : '刷新' }}</span>
+              <RefreshCw :size="12" :class="refreshing(item) ? 'motion-safe:animate-spin' : ''" />
+              <span>{{ refreshing(item) ? '刷新中…' : '刷新' }}</span>
             </button>
           </div>
 
@@ -418,6 +399,7 @@ function openLightbox(index: number) {
               @click.stop="openLightbox(index)"
             >
               <img
+                :key="revision(item)"
                 :src="item.src"
                 :alt="item.alt || (label ? `${label} 预览` : `图片 ${index + 1}`)"
                 loading="lazy"
@@ -425,8 +407,8 @@ function openLightbox(index: number) {
                 class="chat-image-img"
                 :class="imageClass(item.src)"
                 :style="cutStyle(item.src)"
-                @load="onImageLoad(item.src, $event)"
-                @error="onImageError(item.src)"
+                @load="onImageLoad(item, $event)"
+                @error="onError(item)"
               />
             </button>
             <span

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // The images a tool result shows the model (a Read of an image, or of an attachment's scaled copy),
 // clickable to open the unified lightbox with clear scaled-preview metadata.
-import { computed, reactive } from 'vue'
+import { reactive } from 'vue'
+import { useImageSources } from '../image/useImageSources'
 import { Image } from '@/shared/icons'
 import { resolveImageItems } from '@/features/chat/mappers/displayMetadata'
 import type { MessageImageItem } from '@/shared/models/imageCapabilities'
@@ -19,15 +20,16 @@ const props = defineProps<{
 }>()
 
 const lightbox = injectImageLightbox()
-const items = computed(() => resolveImageItems(props.images, props.imageItems))
-// Links that failed to load, as an expired signed URL does; a re-signed link is a new
-// src and shows again.
-const failedSrcs = reactive(new Set<string>())
+const { items, unavailable, onLoad, onError, revision } = useImageSources(
+  () => props.conversationId,
+  () => resolveImageItems(props.images, props.imageItems)
+)
 // Pictures the frame would scale up to fill it: shown at their own size instead.
 const smallSrcs = reactive(new Set<string>())
 
-function onImageLoad(src: string, event: Event) {
-  if (scaledUp(event.target as HTMLImageElement)) smallSrcs.add(src)
+function onImageLoad(item: MessageImageItem, event: Event) {
+  onLoad(item)
+  if (scaledUp(event.target as HTMLImageElement)) smallSrcs.add(item.src)
 }
 
 function openPreview(index: number) {
@@ -60,22 +62,23 @@ function openPreview(index: number) {
       @click.stop="openPreview(index)"
     >
       <img
-        v-if="item.src && !failedSrcs.has(item.src)"
+        v-if="!unavailable(item)"
+        :key="revision(item)"
         :src="item.src"
         :alt="`${label || '图片'} 预览`"
         loading="lazy"
         decoding="async"
         class="generated-image"
         :class="{ 'is-small': smallSrcs.has(item.src) }"
-        @load="onImageLoad(item.src, $event)"
-        @error="failedSrcs.add(item.src)"
+        @load="onImageLoad(item, $event)"
+        @error="onError(item)"
       />
       <span
         v-else
         class="flex h-20 w-20 flex-col items-center justify-center gap-1 bg-fill-1 px-2 text-meta text-ink-3"
       >
         <Image :size="16" aria-hidden="true" />
-        <span>已过期</span>
+        <span>加载失败</span>
       </span>
     </button>
     <span

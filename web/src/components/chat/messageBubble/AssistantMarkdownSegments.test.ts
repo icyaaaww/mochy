@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import MarkdownIt from 'markdown-it'
 import { createPinia, setActivePinia } from 'pinia'
 import { describe, expect, it, vi } from 'vitest'
@@ -8,6 +8,7 @@ import type { Message } from '@/features/chat'
 import type { MessageImageItem } from '@/shared/models/imageCapabilities'
 import type { ResolvedAttachment } from '@/features/chat/wire'
 import {
+  createSessionImageRefresh,
   SESSION_IMAGE_REFRESH_KEY,
   type SessionImageRefreshHost,
 } from '@/features/chat/composables/imageRefreshContext'
@@ -185,6 +186,110 @@ describe('a reply split at its pictures', () => {
     expect(quoted[0]!.attributes('data-attachment-ref')).toBe('attachment:/n2/0')
   })
 
+  it('renews both text and pile pictures over historical resolvedAttachments while streaming', async () => {
+    const ref = 'attachment:/n3/0'
+    const picture = { key: 'k3', mime: 'image/png', url: 'https://cdn.test/stale', origin_key: 'o' }
+    const fresh = 'https://cdn.test/fresh'
+    const resolve = vi
+      .fn()
+      .mockResolvedValueOnce({})
+      .mockResolvedValue({ [ref]: { ...picture, url: fresh } })
+    const reload = vi.fn()
+    const wrapper = mountReply(
+      {
+        content: `> ![a](${ref})\n\n![](${ref})\n\n> ![b](${ref})`,
+        resolvedAttachments: { [ref]: picture },
+        status: 'streaming',
+        streamConnected: true,
+      },
+      createSessionImageRefresh(() => 'branch-map', resolve, reload)
+    )
+    const quoted = wrapper.findAll('[data-message-text] img')
+    expect(quoted).toHaveLength(2)
+    if (!quoted[1]) throw new Error('Missing second inline image')
+    await quoted[1].trigger('error')
+    await vi.waitFor(() => expect(resolve.mock.calls).toEqual([['branch-map', [ref]]]))
+    await wrapper.get('[data-testid="retry-markdown-images"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-message-text] img').map((img) => img.attributes('src'))).toEqual([
+      fresh,
+      fresh,
+    ])
+    expect(wrapper.get(`${PILE} img`).attributes('src')).toBe(fresh)
+    expect(reload).not.toHaveBeenCalled()
+    expect(picture.url).toBe('https://cdn.test/stale')
+    wrapper.unmount()
+  })
+
+  it('remounts the same inline bytes on retry without contacting the server', async () => {
+    const resolve = vi.fn()
+    const reload = vi.fn()
+    const wrapper = mountReply(
+      {
+        content: '> ![preview](attachment:/inline/0)',
+        resolvedAttachments: {
+          'attachment:/inline/0': { key: 'k', mime: 'image/png', data: 'YQ==', origin_key: 'o' },
+        },
+      },
+      createSessionImageRefresh(() => 'branch', resolve, reload)
+    )
+    const selector = '[data-message-text] img'
+    const first = wrapper.get(selector)
+    await first.trigger('error')
+    const placeholder = wrapper.get(selector)
+    expect(placeholder.attributes('src')).toBeUndefined()
+    await wrapper.get('[data-testid="retry-markdown-images"]').trigger('click')
+    await flushPromises()
+    const retried = wrapper.get(selector)
+    expect(retried.element).not.toBe(placeholder.element)
+    expect(retried.element).not.toBe(first.element)
+    expect(retried.attributes('src')).toBe('data:image/png;base64,YQ==')
+    expect(resolve).not.toHaveBeenCalled()
+    expect(reload).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('shares first lookups in a path and ignores its late response after changing branches', async () => {
+    vi.useFakeTimers()
+    const path = ref('a')
+    const image = 'attachment:/n9/0'
+    const answer = (url: string) => ({
+      [image]: { key: 'k', mime: 'image/png', url, origin_key: 'o' },
+    })
+    let release!: (data: ReturnType<typeof answer>) => void
+    const resolve = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((done) => {
+            release = done
+          })
+      )
+      .mockResolvedValue(answer('https://cdn.test/b.png'))
+    const host = createSessionImageRefresh(() => path.value, resolve, vi.fn())
+    const pile = mountReply({ content: `![](${image})` }, host)
+    const text = mountReply({ content: `> ![](${image})` }, host)
+    try {
+      await vi.advanceTimersByTimeAsync(RESOLVE_DEBOUNCE_MS)
+      expect(resolve.mock.calls).toEqual([['a', [image]]])
+      path.value = 'b'
+      await nextTick()
+      await vi.advanceTimersByTimeAsync(RESOLVE_DEBOUNCE_MS)
+      expect(resolve.mock.calls).toEqual([
+        ['a', [image]],
+        ['b', [image]],
+      ])
+      release(answer('https://cdn.test/a.png'))
+      await vi.advanceTimersByTimeAsync(RESOLVE_DEBOUNCE_MS)
+      expect(pile.get(`${PILE} img`).attributes('src')).toBe('https://cdn.test/b.png')
+      expect(text.get('[data-message-text] img').attributes('src')).toBe('https://cdn.test/b.png')
+    } finally {
+      pile.unmount()
+      text.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('labels a pile picture that is a scaled copy by the original it came from', () => {
     const wrapper = mountReply({
       content: 'x\n\n![](attachment:/n3/0)',
@@ -212,7 +317,7 @@ describe('a reply split at its pictures', () => {
     const content = '看这张\n\n![](attachment:/n9/0)'
     const wrapper = mountReply(
       { content, status: 'streaming', streamConnected: true },
-      { refreshSessionImages: vi.fn(), refreshes: ref(0), resolveAttachments }
+      createSessionImageRefresh((id) => id ?? undefined, resolveAttachments, vi.fn())
     )
     await vi.advanceTimersByTimeAsync(RESOLVE_DEBOUNCE_MS)
     expect(resolveAttachments).toHaveBeenCalledTimes(1)

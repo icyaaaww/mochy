@@ -7,10 +7,10 @@ import { sizeImage } from '@/test/imageSize'
 let wrapper: VueWrapper | undefined
 afterEach(() => wrapper?.unmount())
 
-const expiredTiles = (w: VueWrapper) => w.findAll('button').filter((b) => b.text() === '已过期')
+const expiredTiles = (w: VueWrapper) => w.findAll('button').filter((b) => b.text() === '加载失败')
 
 describe('ToolCallImages', () => {
-  it('shows the 已过期 tile when a link fails to load, still opening the lightbox, and the image again once re-signed', async () => {
+  it('shows the 加载失败 tile when a link fails to load, still opening the lightbox, and the image again once re-signed', async () => {
     const open = vi.fn()
     const host = { open } as unknown as ImageLightboxHost
     wrapper = mount(ToolCallImages, {
@@ -32,7 +32,7 @@ describe('ToolCallImages', () => {
     expect(expiredTiles(wrapper)).toHaveLength(0)
   })
 
-  it('shows the 已过期 tile when the server sent no link', () => {
+  it('shows the 加载失败 tile when the server sent no link', () => {
     wrapper = mount(ToolCallImages, {
       props: { images: [''], imageItems: [{ src: '' }], label: 'sketch.png' },
     })

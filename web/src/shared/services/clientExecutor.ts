@@ -546,16 +546,25 @@ export const stopClientExecutor = (): void => {
   currentSocket?.close()
 }
 
+// A build without the executor has no local lease. Other tabs may still be
+// running the previous build, so they must keep receiving logout broadcasts.
+function broadcastLogout() {
+  initLogoutChannel()
+  logoutChannel?.postMessage({ type: 'logout' })
+}
+
 export const revokeClientExecutor = async (
   options: { broadcast?: boolean } = {}
 ): Promise<void> => {
+  const broadcast = options.broadcast !== false
+  if (import.meta.env.VITE_ENABLE_CLIENT_EXECUTOR !== 'true') {
+    if (broadcast) broadcastLogout()
+    return
+  }
   const executorId = clientExecutorId
   const origin = executorOrigin
   stopClientExecutor()
-  if (options.broadcast !== false) {
-    initLogoutChannel()
-    logoutChannel?.postMessage({ type: 'logout' })
-  }
+  if (broadcast) broadcastLogout()
   if (!executorId) return
 
   try {

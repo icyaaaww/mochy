@@ -353,6 +353,9 @@ const {
   imagesOf,
   sanitize: attachmentSanitize,
   textVersion: attachmentTextVersion,
+  onTextImageEvent,
+  failedTextImages,
+  retryTextImages,
   live: picturesLive,
 } = useMarkdownAttachments({
   // Only a reply shows its pictures: a turn or hidden context keeps its text as written.
@@ -1166,6 +1169,8 @@ watch(
             ref="leadStreamRef"
             class="smooth-stream-text"
             data-message-text
+            @load.capture="onTextImageEvent"
+            @error.capture="onTextImageEvent"
           >
             <MdPreview
               :key="attachmentTextVersion"
@@ -1202,6 +1207,8 @@ watch(
                 :ref="last ? setTailStream : undefined"
                 class="smooth-stream-text"
                 data-message-text
+                @load.capture="onTextImageEvent"
+                @error.capture="onTextImageEvent"
               >
                 <MdPreview
                   :key="attachmentTextVersion"
@@ -1264,6 +1271,17 @@ watch(
           </div>
         </div>
       </Transition>
+
+      <button
+        v-if="failedTextImages.length"
+        type="button"
+        class="text-xs text-ink-2"
+        data-testid="retry-markdown-images"
+        data-share-ui="true"
+        @click.stop="retryTextImages"
+      >
+        图片加载失败，点击重试
+      </button>
 
       <!-- Stalled: the same waiting pill, trailing what is already shown. A placeholder
            still waiting for its first token shows its own. A row opening from it takes

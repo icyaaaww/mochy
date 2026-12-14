@@ -16,7 +16,7 @@ import {
 import type { MessageImageItem } from '@/shared/models/imageCapabilities'
 import {
   SESSION_IMAGE_REFRESH_KEY,
-  type SessionImageRefreshHost,
+  createSessionImageRefresh,
 } from '@/features/chat/composables/imageRefreshContext'
 
 let wrapper: VueWrapper | undefined
@@ -144,13 +144,24 @@ describe('ChatImages', () => {
     expect(wrapper.findAll('[data-testid="chat-image-skeleton"]')).toHaveLength(1)
   })
 
-  it('renders expired placeholder immediately for failed-sign items with empty src and durable s3Key', async () => {
+  it('recovers an unsigned history image on manual retry when automatic renewal returned nothing', async () => {
     const refreshSessionImages = vi.fn().mockResolvedValue(undefined)
-    const refreshHost: SessionImageRefreshHost = {
-      refreshes: ref(0),
-      refreshSessionImages,
-      resolveAttachments: vi.fn().mockResolvedValue({}),
-    }
+    const resolve = vi
+      .fn()
+      .mockResolvedValueOnce({})
+      .mockResolvedValue({
+        'attachment:/node-1/0': {
+          url: 'https://cdn.test/fresh.png',
+          mime: 'image/png',
+          key: 'images/unsigned.png',
+          origin_key: 'o',
+        },
+      })
+    const refreshHost = createSessionImageRefresh(
+      (id) => id ?? undefined,
+      resolve,
+      refreshSessionImages
+    )
 
     wrapper = mount(ChatImages, {
       props: {
@@ -163,17 +174,22 @@ describe('ChatImages', () => {
     })
 
     expect(wrapper.find('img').exists()).toBe(false)
+    await vi.waitFor(() =>
+      expect(resolve).toHaveBeenCalledWith('branch-77', ['attachment:/node-1/0'])
+    )
     await wrapper.get('[data-testid="chat-image-refresh"]').trigger('click')
-    expect(refreshSessionImages).toHaveBeenCalledWith('branch-77')
+    await flushPromises()
+    expect(wrapper.get('img').attributes('src')).toBe('https://cdn.test/fresh.png')
+    expect(refreshSessionImages).not.toHaveBeenCalled()
   })
 
-  it('replaces broken/expired signed URLs with a neutral placeholder and refreshes session images', async () => {
+  it('keeps explicit history refresh for a legacy link without a reference', async () => {
     const refreshSessionImages = vi.fn().mockResolvedValue(undefined)
-    const refreshHost: SessionImageRefreshHost = {
-      refreshes: ref(0),
-      refreshSessionImages,
-      resolveAttachments: vi.fn().mockResolvedValue({}),
-    }
+    const refreshHost = createSessionImageRefresh(
+      (id) => id ?? undefined,
+      vi.fn(),
+      refreshSessionImages
+    )
 
     wrapper = mount(ChatImages, {
       props: {
@@ -187,7 +203,7 @@ describe('ChatImages', () => {
 
     await wrapper.get('img').trigger('error')
     const refreshBtn = wrapper.get('[data-testid="chat-image-refresh"]')
-    expect(wrapper.text()).toContain('图片链接已过期')
+    expect(wrapper.text()).toContain('图片加载失败')
 
     await refreshBtn.trigger('click')
     expect(refreshSessionImages).toHaveBeenCalledWith('branch-42')
@@ -624,7 +640,7 @@ describe('ChatImages: pictures arriving while the reply is made', () => {
     expect(shownSrcs()).toEqual([A])
 
     await wrapper.get('img').trigger('error')
-    expect(wrapper.text()).toContain('图片链接已过期')
+    expect(wrapper.text()).toContain('图片加载失败')
   })
 
   it('shows a picture decoded before at once when its row remounts mid-run', async () => {

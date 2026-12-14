@@ -1,0 +1,74 @@
+import { computed, reactive, watch } from 'vue'
+import { injectSessionImageRefresh } from '@/features/chat/composables/imageRefreshContext'
+import { canonicalAttachmentRef } from '@/features/chat/utils/imageQuote'
+import type { MessageImageItem } from '@/shared/models/imageCapabilities'
+
+const local = (src: string) => /^(?:blob|data):/i.test(src)
+// A Read preview has its own ref. Its sourceRef is for quoting the original.
+const reference = (item: MessageImageItem) => !local(item.src) && canonicalAttachmentRef(item.ref)
+
+export function useImageSources(
+  conversationId: () => string | null | undefined,
+  originals: () => MessageImageItem[]
+) {
+  const host = injectSessionImageRefresh()
+  const branch = computed(() => host?.branchOf(conversationId()))
+  const state = (item: MessageImageItem) => {
+    const ref = reference(item)
+    return ref ? host?.preview(conversationId(), ref) : undefined
+  }
+  const attempt = (item: MessageImageItem) => state(item)?.sources.get(item.src)
+  const display = (item: MessageImageItem) => {
+    const image = item.src ? attempt(item)?.replacement : state(item)?.item
+    return image ? { ...image, ...item, src: image.src } : item
+  }
+  const items = computed(() => originals().map(display))
+  // Each rendering can fail independently, but a fresh signature or an explicit
+  // retry also recovers other copies which failed at the same address.
+  const failed = reactive(new Map<string, string>())
+  const key = (item: MessageImageItem) => `${item.ref ?? ''}\n${item.src}`
+  const revision = (item: MessageImageItem) => attempt(item)?.revision ?? 0
+  // A sibling loading the original can recover a failed thumbnail without
+  // replacing the already loaded image (or restarting its lightbox prefetch).
+  const failureVersion = (item: MessageImageItem) =>
+    `${revision(item)}:${attempt(item)?.retryAfter ?? Infinity}`
+  const unavailable = (item: MessageImageItem) =>
+    !item.src || failed.get(key(item)) === failureVersion(item)
+  const refreshing = (item: MessageImageItem) => !!state(item)?.pending
+
+  function onLoad(item: MessageImageItem) {
+    const source = attempt(item)
+    // Don't let a sibling that fails in the same burst cause a loop.
+    if (source?.retryAfter === Infinity) source.retryAfter = Date.now() + 10_000
+  }
+
+  function onError(item: MessageImageItem) {
+    const ref = reference(item)
+    if (ref) void host?.renew(conversationId(), ref, item.src)
+    failed.set(key(item), failureVersion(item))
+  }
+
+  async function retry(item: MessageImageItem) {
+    if (refreshing(item)) return
+    const ref = reference(item)
+    if (ref && branch.value) return host?.renew(conversationId(), ref, item.src, true)
+    // Legacy links can still reload history. Local bytes only need a new img.
+    failed.delete(key(item))
+    if (!local(item.src))
+      await host
+        ?.refreshSessionImages(conversationId())
+        .catch((error) => console.warn('[chat] refreshing legacy image failed', error))
+  }
+
+  watch(branch, () => failed.clear())
+  watch(
+    items,
+    (next) => {
+      for (const item of next) if (!item.src && !state(item)) onError(item)
+      for (const id of failed.keys()) if (!next.some((item) => key(item) === id)) failed.delete(id)
+    },
+    { immediate: true }
+  )
+
+  return { items, display, unavailable, refreshing, onLoad, onError, retry, revision }
+}

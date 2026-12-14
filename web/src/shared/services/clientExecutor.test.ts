@@ -176,6 +176,17 @@ describe('clientExecutor', () => {
     expect(FakeWebSocket.instances).toHaveLength(0)
   })
 
+  it('still signs out older tabs when this build has no executor or lease', async () => {
+    vi.stubEnv('VITE_ENABLE_CLIENT_EXECUTOR', 'false')
+    const executor = await import('./clientExecutor')
+    await executor.revokeClientExecutor()
+    await executor.revokeClientExecutor({ broadcast: false })
+    expect(FakeBroadcastChannel.instances[0]?.posted).toEqual([{ type: 'logout' }])
+    expect(FakeWebSocket.instances).toHaveLength(0)
+    expect(sessionStorage.getItem('eino_client_executor_instance_id')).toBeNull()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('starts without authentication when the loopback debug flag is explicit', async () => {
     baseMock.authEnabled = false
     baseMock.origin = 'http://127.0.0.1:5175'

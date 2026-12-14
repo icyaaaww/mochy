@@ -5,6 +5,7 @@ import type { Message } from '@/features/chat/types'
 import type { ResolvedAttachment } from '@/features/chat/wire'
 import type { MessageImageItem } from '@/shared/models/imageCapabilities'
 import {
+  createSessionImageRefresh,
   SESSION_IMAGE_REFRESH_KEY,
   type SessionImageRefreshHost,
 } from '@/features/chat/composables/imageRefreshContext'
@@ -34,12 +35,13 @@ function setup(options: {
     timestamp: 0,
     ...(options.own ? { resolvedAttachments: options.own } : {}),
   })
-  const resolveAttachments = vi.fn(async () => ({}) as Record<string, ResolvedAttachment>)
-  const refreshes = ref(0)
+  const resolveAttachments =
+    options.host?.resolveAttachments ??
+    vi.fn(async () => ({}) as Record<string, ResolvedAttachment>)
   const host =
     options.host === null
       ? undefined
-      : { refreshSessionImages: vi.fn(), refreshes, resolveAttachments, ...options.host }
+      : createSessionImageRefresh((id) => id ?? undefined, resolveAttachments, vi.fn())
   let api!: ReturnType<typeof useMarkdownAttachments>
   const wrapper = mount(
     defineComponent({
@@ -69,8 +71,8 @@ function setup(options: {
     message,
     wrapper,
     pile,
-    resolveAttachments: host?.resolveAttachments,
-    refreshes,
+    resolveAttachments,
+    host,
   }
 }
 
@@ -173,14 +175,15 @@ describe('useMarkdownAttachments', () => {
       .fn()
       .mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValue({ 'attachment:/n1/0': resolved('https://srv.test/a.png') })
-    const { pile, refreshes } = setup({
+    const { pile, host } = setup({
       markdown: '![](attachment:/n1/0)',
       host: { resolveAttachments },
     })
     await settle()
     expect(pile()).toEqual([{ src: '', ref: 'attachment:/n1/0' }])
 
-    refreshes.value++
+    if (!host) throw new Error('Missing attachment host')
+    await host.renew('c-1', 'attachment:/n1/0', '', true)
     await settle()
     expect(resolveAttachments).toHaveBeenCalledTimes(2)
     expect(pile()).toMatchObject([{ src: 'https://srv.test/a.png', ref: 'attachment:/n1/0' }])
@@ -191,13 +194,14 @@ describe('useMarkdownAttachments', () => {
     const resolveAttachments = vi.fn(async (_id: unknown, _refs: readonly string[]) => ({
       'attachment:/n2/0': resolved('https://srv.test/b.png'),
     }))
-    const { refreshes } = setup({
+    const { host } = setup({
       markdown: '![](attachment:/n1/0)\n\n![](attachment:/n2/0)',
       own: { 'attachment:/n1/0': resolved('https://own.test/a.png') },
       host: { resolveAttachments },
     })
     await settle()
-    refreshes.value++
+    if (!host) throw new Error('Missing attachment host')
+    await host.renew('c-1', 'attachment:/n2/0', 'https://srv.test/b.png', true)
     await settle()
     expect(resolveAttachments.mock.calls.map((call) => call[1])).toEqual([
       ['attachment:/n2/0'],

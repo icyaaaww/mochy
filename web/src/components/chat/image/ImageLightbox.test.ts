@@ -10,7 +10,7 @@ import {
 } from '@/features/chat/composables/useImageReference'
 import {
   SESSION_IMAGE_REFRESH_KEY,
-  type SessionImageRefreshHost,
+  createSessionImageRefresh,
 } from '@/features/chat/composables/imageRefreshContext'
 
 const saveImageMock = vi.fn()
@@ -208,19 +208,18 @@ describe('ImageLightbox', () => {
     const liveItems = ref<MessageImageItem[]>([
       { src: '', s3Key: 'images/a.png', ref: 'attachment:/node-1/0' },
     ])
-    const refreshHost: SessionImageRefreshHost = {
-      refreshes: ref(0),
-      resolveAttachments: async () => ({}),
-      refreshSessionImages: async () => {
-        liveItems.value = [
-          {
-            src: 'https://signed.example.test/fresh.png',
-            s3Key: 'images/a.png',
-            ref: 'attachment:/node-1/0',
-          },
-        ]
-      },
-    }
+    const resolve = vi
+      .fn()
+      .mockResolvedValueOnce({})
+      .mockResolvedValue({
+        'attachment:/node-1/0': {
+          url: 'https://signed.example.test/fresh.png',
+          key: 'images/a.png',
+          mime: 'image/png',
+          origin_key: 'o',
+        },
+      })
+    const refreshHost = createSessionImageRefresh((id) => id ?? undefined, resolve, vi.fn())
 
     const Host = defineComponent({
       setup() {
@@ -244,7 +243,7 @@ describe('ImageLightbox', () => {
     })
 
     await vi.dynamicImportSettled()
-    await flushPromises()
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalledOnce())
     expect(wrapper.find('[data-testid="lightbox-img"]').exists()).toBe(false)
     await wrapper.get('[data-testid="lightbox-refresh"]').trigger('click')
     await flushPromises()
@@ -291,11 +290,11 @@ describe('ImageLightbox', () => {
   it('restores focus to opener on close, handles missing s3Key, refresh, and keyboard navigation', async () => {
     prefetchImageBlobMock.mockResolvedValue(null)
     const refreshSessionImages = vi.fn().mockResolvedValue(undefined)
-    const refreshHost: SessionImageRefreshHost = {
-      refreshes: ref(0),
-      refreshSessionImages,
-      resolveAttachments: vi.fn().mockResolvedValue({}),
-    }
+    const refreshHost = createSessionImageRefresh(
+      (id) => id ?? undefined,
+      vi.fn(),
+      refreshSessionImages
+    )
     const refHost: ImageReferenceHost = { insertReference: vi.fn() }
 
     const opener = document.createElement('button')

@@ -22,13 +22,18 @@ const root = ref<HTMLElement>()
 const button = ref<HTMLButtonElement>()
 const card = ref<HTMLElement>()
 
-const aspectRatios = computed(() => props.capabilities.aspect_ratios ?? [])
-const resolutions = computed(() => props.capabilities.resolutions ?? [])
-const qualities = computed(() => props.capabilities.qualities ?? [])
-const backgrounds = computed(() => props.capabilities.backgrounds ?? [])
-const countOptions = computed(() => {
-  const maxN = maxImageOutputs(props.capabilities)
-  return maxN > 1 ? Array.from({ length: maxN }, (_, i) => i + 1) : []
+const groups = computed(() => {
+  const caps = props.capabilities
+  const max = maxImageOutputs(caps)
+  const counts = max > 1 ? Array.from({ length: max }, (_, i) => i + 1) : []
+  const options = [
+    { key: 'aspect_ratio', label: '比例', title: '画面比例', values: caps.aspect_ratios },
+    { key: 'resolution', label: '分辨率', values: caps.resolutions },
+    { key: 'n', label: '数量', title: '生成数量', values: counts },
+    { key: 'quality', label: '画质', values: caps.qualities },
+    { key: 'background', label: '背景', values: caps.backgrounds },
+  ] as const
+  return options.filter((group) => group.values?.length)
 })
 
 const activeCount = computed(() => countActiveImageParams(params.value))
@@ -160,132 +165,39 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="image-params-body">
-          <section v-if="aspectRatios.length" class="image-params-group" aria-label="画面比例">
-            <span class="image-params-group-label">比例</span>
-            <div class="image-params-options" role="radiogroup" aria-label="比例">
+          <section
+            v-for="group in groups"
+            :key="group.key"
+            class="image-params-group"
+            :aria-label="'title' in group ? group.title : group.label"
+          >
+            <span class="image-params-group-label">{{ group.label }}</span>
+            <div class="image-params-options" role="radiogroup" :aria-label="group.label">
               <button
                 type="button"
                 role="radio"
                 class="image-params-option"
-                :aria-checked="!params.aspect_ratio"
-                @click="updateParam('aspect_ratio', undefined)"
+                :aria-checked="group.key === 'n' ? params.n === undefined : !params[group.key]"
+                @click="updateParam(group.key, undefined)"
               >
                 自动
               </button>
               <button
-                v-for="ratio in aspectRatios"
-                :key="ratio"
+                v-for="value in group.values"
+                :key="value"
                 type="button"
                 role="radio"
                 class="image-params-option"
-                :aria-checked="params.aspect_ratio === ratio"
-                @click="updateParam('aspect_ratio', ratio)"
+                :aria-checked="params[group.key] === value"
+                @click="updateParam(group.key, value)"
               >
-                {{ ratio }}
-              </button>
-            </div>
-          </section>
-
-          <section v-if="resolutions.length" class="image-params-group" aria-label="分辨率">
-            <span class="image-params-group-label">分辨率</span>
-            <div class="image-params-options" role="radiogroup" aria-label="分辨率">
-              <button
-                type="button"
-                role="radio"
-                class="image-params-option"
-                :aria-checked="!params.resolution"
-                @click="updateParam('resolution', undefined)"
-              >
-                自动
-              </button>
-              <button
-                v-for="res in resolutions"
-                :key="res"
-                type="button"
-                role="radio"
-                class="image-params-option"
-                :aria-checked="params.resolution === res"
-                @click="updateParam('resolution', res)"
-              >
-                {{ res }}
-              </button>
-            </div>
-          </section>
-
-          <section v-if="countOptions.length" class="image-params-group" aria-label="生成数量">
-            <span class="image-params-group-label">数量</span>
-            <div class="image-params-options" role="radiogroup" aria-label="数量">
-              <button
-                type="button"
-                role="radio"
-                class="image-params-option"
-                :aria-checked="params.n === undefined"
-                @click="updateParam('n', undefined)"
-              >
-                自动
-              </button>
-              <button
-                v-for="n in countOptions"
-                :key="n"
-                type="button"
-                role="radio"
-                class="image-params-option"
-                :aria-checked="params.n === n"
-                @click="updateParam('n', n)"
-              >
-                {{ n }} 张
-              </button>
-            </div>
-          </section>
-
-          <section v-if="qualities.length" class="image-params-group" aria-label="画质">
-            <span class="image-params-group-label">画质</span>
-            <div class="image-params-options" role="radiogroup" aria-label="画质">
-              <button
-                type="button"
-                role="radio"
-                class="image-params-option"
-                :aria-checked="!params.quality"
-                @click="updateParam('quality', undefined)"
-              >
-                自动
-              </button>
-              <button
-                v-for="q in qualities"
-                :key="q"
-                type="button"
-                role="radio"
-                class="image-params-option"
-                :aria-checked="params.quality === q"
-                @click="updateParam('quality', q)"
-              >
-                {{ q }}
-              </button>
-            </div>
-          </section>
-
-          <section v-if="backgrounds.length" class="image-params-group" aria-label="背景">
-            <span class="image-params-group-label">背景</span>
-            <div class="image-params-options" role="radiogroup" aria-label="背景">
-              <button
-                type="button"
-                role="radio"
-                class="image-params-option"
-                :aria-checked="!params.background"
-                @click="updateParam('background', undefined)"
-              >
-                自动
-              </button>
-              <button
-                v-for="bg in backgrounds"
-                :key="bg"
-                type="button"
-                role="radio"
-                class="image-params-option"
-                :aria-checked="params.background === bg"
-                @click="updateParam('background', bg)"
-              >
-                {{ imageBackgroundLabel(bg) }}
+                {{
+                  group.key === 'background'
+                    ? imageBackgroundLabel(String(value))
+                    : group.key === 'n'
+                      ? `${value} 张`
+                      : value
+                }}
               </button>
             </div>
           </section>

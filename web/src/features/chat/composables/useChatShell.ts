@@ -2,7 +2,7 @@ import { recordChatActions } from '@/features/experience/actions'
 import { provideChatActions } from './chatActions'
 import { useConversationSync } from './useConversationSync'
 import { useConversationActivity } from './useConversationActivity'
-import { provideSessionImageRefresh } from './imageRefreshContext'
+import { createSessionImageRefresh, provideSessionImageRefresh } from './imageRefreshContext'
 import { provideChatPagination } from './chatPaginationContext'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useNavButton } from '@/shared/composables/useNavButton'
@@ -53,20 +53,17 @@ export function useChatShell() {
     const target = id ?? activeConversationId.value
     return target && !isEphemeralConversationId(target) ? target : undefined
   }
-  const refreshes = ref(0)
-  const refreshSessionImages = async (id?: string | null) => {
-    refreshes.value++
+  // A map node's path can belong to another branch of the same tree.
+  const branchOf = (id?: string | null) => {
     const target = onServer(id)
-    if (target) await chat.loadSessionMessages(target, { force: true })
+    return target && (chatStore.viewOf(target)?.session ?? target)
   }
-  // On the branch the entry shows: a map node's view shows a path on another branch of
-  // its tree, whose replies may name only what that branch holds, never a sibling's.
-  const resolveAttachments = async (id: string | null | undefined, refs: readonly string[]) => {
-    const target = onServer(id)
-    const branch = target && (chatStore.viewOf(target)?.session ?? target)
-    return branch && refs.length > 0 ? resolveBranchAttachments(branch, refs) : {}
-  }
-  provideSessionImageRefresh({ refreshSessionImages, refreshes, resolveAttachments })
+  provideSessionImageRefresh(
+    createSessionImageRefresh(branchOf, resolveBranchAttachments, async (id) => {
+      const target = onServer(id)
+      if (target) await chat.loadSessionMessages(target, { force: true })
+    })
+  )
   provideChatPagination({ loadMoreSessions, loadOlderMessages })
 
   const { isExpanded, handleMouseEnter, handleMouseLeave } = useNavButton()

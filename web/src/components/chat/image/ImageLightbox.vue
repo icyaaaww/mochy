@@ -16,7 +16,7 @@ import {
   injectImageReference,
   quotableAttachmentRef,
 } from '@/features/chat/composables/useImageReference'
-import { injectSessionImageRefresh } from '@/features/chat/composables/imageRefreshContext'
+import { useImageSources } from './useImageSources'
 import type { ImageLightboxSource } from './imageLightboxContext'
 
 const props = defineProps<{
@@ -35,17 +35,31 @@ const emit = defineEmits<{
 }>()
 
 const imageRefHost = injectImageReference()
-const sessionRefresh = injectSessionImageRefresh()
-
 const dialogRef = ref<HTMLElement | null>(null)
 const currentIndex = computed(() =>
   props.items.length ? Math.max(0, Math.min(props.index, props.items.length - 1)) : 0
 )
-const current = computed(() => props.items[currentIndex.value])
+const {
+  items: selected,
+  onLoad,
+  onError,
+  unavailable,
+  retry,
+  refreshing,
+  revision,
+} = useImageSources(
+  () => props.conversationId,
+  () => (props.open ? props.items.slice(currentIndex.value, currentIndex.value + 1) : [])
+)
+const current = computed(() => selected.value[0])
+const stageImage = ref<HTMLImageElement>()
+function onImageEvent(event: Event) {
+  if (event.target !== stageImage.value || !current.value) return
+  if (event.type === 'load') onLoad(current.value)
+  else onError(current.value)
+}
 const hasMultiple = computed(() => props.items.length > 1)
-
-const loadError = ref(false)
-const refreshing = ref(false)
+const busy = computed(() => !!current.value && refreshing(current.value))
 // Where focus returns when the dialog closes.
 let opener: HTMLElement | null = null
 const saving = ref(false)
@@ -56,7 +70,7 @@ let feedbackTimer: ReturnType<typeof setTimeout> | undefined
 const prefetched = ref<PrefetchedImageBlob | null>(null)
 let prefetchController: AbortController | undefined
 
-const isExpired = computed(() => !current.value?.src || loadError.value)
+const isExpired = computed(() => !current.value || unavailable(current.value))
 const savePreparing = computed(
   () =>
     prefersNativeShare() &&
@@ -83,12 +97,11 @@ function abortPrefetch() {
 // Pre-fetch the current image Blob as soon as the lightbox opens or advances so
 // clicking "保存" can invoke navigator.share synchronously inside the user gesture.
 watch(
-  () => [props.open, current.value?.src] as const,
-  ([isOpen, src]) => {
+  [() => current.value?.src, () => current.value && revision(current.value), isExpired],
+  ([src, , failed]) => {
     abortPrefetch()
-    loadError.value = false
     feedback.value = ''
-    if (!isOpen || !src) return
+    if (!src || failed) return
     const controller = new AbortController()
     prefetchController = controller
     prefetching.value = true
@@ -176,17 +189,6 @@ function handleUseAsReference() {
     emit('close')
   } else if (res?.notice) {
     showFeedback(res.notice)
-  }
-}
-
-async function handleRefresh() {
-  if (refreshing.value) return
-  refreshing.value = true
-  try {
-    await sessionRefresh?.refreshSessionImages(props.conversationId)
-    if (current.value?.src) loadError.value = false
-  } finally {
-    refreshing.value = false
   }
 }
 
@@ -305,27 +307,30 @@ onBeforeUnmount(() => {
 
           <div v-if="isExpired" class="lightbox-expired rounded-lg" role="status">
             <Image :size="28" class="text-ink-3" />
-            <p class="text-sm text-ink-2">图片链接已过期或加载失败</p>
+            <p class="text-sm text-ink-2">图片加载失败</p>
             <button
               type="button"
               data-testid="lightbox-refresh"
               class="lightbox-action-btn rounded-full"
-              :disabled="refreshing"
-              @click="handleRefresh"
+              :disabled="busy"
+              @click="retry(current)"
             >
-              <RefreshCw :size="14" :class="refreshing ? 'motion-safe:animate-spin' : ''" />
-              <span>{{ refreshing ? '刷新中…' : '刷新图片链接' }}</span>
+              <RefreshCw :size="14" :class="busy ? 'motion-safe:animate-spin' : ''" />
+              <span>{{ busy ? '刷新中…' : '刷新图片' }}</span>
             </button>
           </div>
 
           <img
             v-else
+            :key="`${current.ref}:${revision(current)}:${current.src}`"
+            ref="stageImage"
             data-testid="lightbox-img"
             :src="current.src"
             :alt="current.alt || label || '预览图片'"
             class="lightbox-image rounded-md"
             decoding="async"
-            @error="loadError = true"
+            @load="onImageEvent"
+            @error="onImageEvent"
           />
 
           <button

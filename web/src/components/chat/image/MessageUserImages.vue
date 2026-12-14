@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, reactive, watch } from 'vue'
+import { computed } from 'vue'
+import { useImageSources } from './useImageSources'
 import { Image, Quote } from '@/shared/icons'
 import type { MessageImageItem } from '@/shared/models/imageCapabilities'
 import type { ImageAttachment } from '@/features/chat/types'
@@ -19,7 +20,7 @@ const lightbox = injectImageLightbox()
 
 // A quote stands for the stored image it quotes: until the message is read back with its
 // own reference (just sent, or delivered from the queue), it is named by that one.
-const items = computed<MessageImageItem[]>(() =>
+const originals = computed<MessageImageItem[]>(() =>
   props.attachments.map((attachment, index) => ({
     src: attachmentSrc(attachment),
     s3Key: attachment.s3Key,
@@ -34,17 +35,11 @@ const layout = computed(() => {
   if (quoted.value.every(Boolean)) return 'quotes'
   return quoted.value.some(Boolean) ? 'band' : 'uploads'
 })
-const numbered = computed(() => items.value.length >= 2)
-
-// A link that failed to load (expired) shows a placeholder; the lightbox can refresh it.
-const failed = reactive(new Set<string>())
-watch(
-  () => items.value.map((item) => item.src),
-  (srcs) => {
-    for (const src of failed) if (!srcs.includes(src)) failed.delete(src)
-  }
+const numbered = computed(() => originals.value.length >= 2)
+const { items, unavailable, onLoad, onError, revision } = useImageSources(
+  () => props.conversationId,
+  () => (layout.value === 'uploads' ? [] : originals.value)
 )
-const shows = (item: MessageImageItem) => !!item.src && !failed.has(item.src)
 
 function open(index: number) {
   lightbox?.open({
@@ -59,7 +54,7 @@ function open(index: number) {
 <template>
   <ChatImages
     v-if="layout === 'uploads'"
-    :items="items"
+    :items="originals"
     source="user"
     numbered
     :conversation-id="conversationId"
@@ -82,11 +77,13 @@ function open(index: number) {
       @click.stop="open(index)"
     >
       <img
-        v-if="shows(item)"
+        v-if="!unavailable(item)"
+        :key="revision(item)"
         :src="item.src"
         :alt="item.alt"
         class="sent-cell-img"
-        @error="failed.add(item.src)"
+        @load="onLoad(item)"
+        @error="onError(item)"
       />
       <Image v-else :size="14" class="text-ink-3" aria-hidden="true" />
       <span v-if="numbered" class="sent-order media-theme-dark tabular-nums" aria-hidden="true">
@@ -114,11 +111,13 @@ function open(index: number) {
         @click.stop="open(index)"
       >
         <img
-          v-if="shows(item)"
+          v-if="!unavailable(item)"
+          :key="revision(item)"
           :src="item.src"
           :alt="item.alt"
           class="sent-cell-img"
-          @error="failed.add(item.src)"
+          @load="onLoad(item)"
+          @error="onError(item)"
         />
         <Image v-else :size="20" class="text-ink-3" aria-hidden="true" />
         <span class="sent-order media-theme-dark tabular-nums" aria-hidden="true">

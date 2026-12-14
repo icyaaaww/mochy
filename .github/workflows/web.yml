@@ -210,9 +210,9 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           platforms: linux/amd64
+          # Keep the Dockerfile default off while cmd/server lacks the browser executor WebSocket.
           build-args: |
             VITE_COMMIT_HASH=${{ github.sha }}
-            VITE_ENABLE_CLIENT_EXECUTOR=true
 
   promote:
     name: Promote Image

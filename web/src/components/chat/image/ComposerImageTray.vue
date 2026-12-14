@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ChevronLeft, ChevronRight, Image, Quote, RefreshCw, X } from '@/shared/icons'
-import type { MessageImageItem } from '@/shared/models/imageCapabilities'
+import { useImageSources } from './useImageSources'
 import type { ComposerImageAttachment } from '@/features/chat/types'
 import { injectImageLightbox } from './imageLightboxContext'
 import { formatImageSize, uploadLabel } from './useComposerAttachments'
@@ -37,16 +37,27 @@ const titleOf = (image: ComposerImageAttachment) =>
 const retryable = (image: ComposerImageAttachment) =>
   !!image.uploadError && !!(image.file || (image.url && !image.url.startsWith('blob:')))
 
+const { items, unavailable, onLoad, onError, revision } = useImageSources(
+  () => undefined,
+  () =>
+    props.images.map((image) => ({
+      src: srcOf(image),
+      ref: image.quotedRef,
+      mimeType: image.mimeType,
+      alt: nameOf(image),
+    }))
+)
+function imageEvent(image: ComposerImageAttachment, event: Event) {
+  const item = items.value[props.images.indexOf(image)]
+  if (!item) return
+  if (event.type === 'load') onLoad(item)
+  else onError(item)
+}
 function preview(index: number) {
-  const shown = props.images.map((image, i) => ({ image, i })).filter(({ image }) => srcOf(image))
-  const at = shown.findIndex(({ i }) => i === index)
-  if (at < 0) return
-  const items: MessageImageItem[] = shown.map(({ image }) => ({
-    src: srcOf(image),
-    mimeType: image.mimeType,
-    alt: nameOf(image),
-  }))
-  lightbox?.open({ items, index: at, source: 'composer' })
+  const item = items.value[index]
+  if (!item?.src && !item?.ref) return
+  const shown = items.value.filter((pic) => pic.src || pic.ref)
+  lightbox?.open({ items: shown, index: shown.indexOf(item), source: 'composer' })
 }
 </script>
 
@@ -68,12 +79,15 @@ function preview(index: number) {
           @click="preview(index)"
         >
           <img
-            v-if="srcOf(image)"
+            v-if="items[index] && !unavailable(items[index])"
+            :key="revision(items[index])"
             data-testid="composer-image-preview"
-            :src="srcOf(image)"
+            :src="items[index].src"
             :alt="nameOf(image)"
             class="composer-tile-img"
             :class="{ 'is-uploading': image.uploading }"
+            @load="imageEvent(image, $event)"
+            @error="imageEvent(image, $event)"
           />
           <Image v-else :size="20" class="text-ink-3" aria-label="图片暂时无法预览" />
         </button>
