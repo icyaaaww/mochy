@@ -7,6 +7,7 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
+	"github.com/mochyai/mochy/internal/blob"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
@@ -62,14 +63,16 @@ func TestTurn1ImageUndeliverableDoesNotLockTurn2(t *testing.T) {
 	// on a route that could send it as a link (signing a missing object
 	// fails, or yields a link the upstream cannot fetch) and in Agent mode.
 	for _, c := range []struct {
-		name  string
-		links bool
-		agent bool
+		name    string
+		links   bool
+		agent   bool
+		statErr error
 	}{
-		{"chat, must inline", false, false},
-		{"chat, takes links", true, false},
-		{"agent, must inline", false, true},
-		{"agent, takes links", true, true},
+		{"chat, must inline", false, false, filesdomain.ErrNotFound},
+		{"chat, takes links", true, false, filesdomain.ErrNotFound},
+		{"agent, must inline", false, true, filesdomain.ErrNotFound},
+		{"agent, takes links", true, true, filesdomain.ErrNotFound},
+		{"committed attachment lost its blob", true, false, blob.ErrNotFound},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -99,7 +102,7 @@ func TestTurn1ImageUndeliverableDoesNotLockTurn2(t *testing.T) {
 					In: []modeldomain.Modality{modeldomain.ModalityText, modeldomain.ModalityImage}, Out: []modeldomain.Modality{modeldomain.ModalityText}}}
 			}
 			h2.ports = func(p *app.Ports) {
-				p.Attachments = &failingAttachments{base: h2.mem, statErr: map[string]error{"u/o1/deleted.png": filesdomain.ErrNotFound}}
+				p.Attachments = &failingAttachments{base: h2.mem, statErr: map[string]error{"u/o1/deleted.png": c.statErr}}
 			}
 			res2 := h2.mustDrive(app.Ended)
 			if res2.Outcome.Kind != domain.OutcomeDone {
