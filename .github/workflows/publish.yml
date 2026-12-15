@@ -1,0 +1,57 @@
+name: publish
+
+on:
+  workflow_call:
+    inputs:
+      backend:
+        type: string
+        default: skip
+      web:
+        type: string
+        default: skip
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  promote:
+    if: github.ref == 'refs/heads/main'
+    concurrency:
+      group: publish-main
+      queue: max
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A slow older run may reach this job after a newer one. Compare only
+      # the paths for each image so unrelated merges do not drop a release.
+      - id: newer
+        run: |
+          git fetch --no-tags origin refs/heads/main
+          python3 scripts/ci/scope.py --newer >> "$GITHUB_OUTPUT"
+
+      - name: Promote tested images
+        env:
+          BACKEND: ${{ inputs.backend }}
+          WEB: ${{ inputs.web }}
+          NEW_BACKEND: ${{ steps.newer.outputs.backend }}
+          NEW_WEB: ${{ steps.newer.outputs.web }}
+        run: |
+          : "${BACKEND:?missing backend digest}" "${WEB:?missing web digest}"
+          image="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          if [ "$BACKEND" != skip ] && [ "$NEW_BACKEND" = false ]; then
+            docker buildx imagetools create -t "$image:latest" "$image@$BACKEND"
+          fi
+          if [ "$WEB" != skip ] && [ "$NEW_WEB" = false ]; then
+            docker buildx imagetools create -t "$image-web:main" -t "$image-web:latest" "$image-web@$WEB"
+          fi

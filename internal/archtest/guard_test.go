@@ -19,6 +19,8 @@ func TestGuard(t *testing.T) {
 		cmd.Dir = root
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Errorf("%s: %v\n%s", script, err, out)
+		} else if script == "shape.sh" {
+			t.Logf("%s", out)
 		}
 	}
 }

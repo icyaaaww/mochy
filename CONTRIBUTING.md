@@ -15,8 +15,10 @@ git config core.hooksPath .githooks
 
 ## 验证改动
 
-- 后端在仓库根目录运行 `make verify`。未设置 `TEST_DATABASE_DSN` 时会跳过 PostgreSQL 测试。分项命令和环境要求见[后端验证指南](docs/verification.md)第 8 节。
-- 前端在 `web/` 下运行 `bun install --frozen-lockfile`，再用 `bun run test` 跑单元测试。推送前的检查见[前端开发指南](web/AGENTS.md)第 4 节，测试范围见[前端验证指南](web/docs/verification.md)。
+按[验证指南第 8 节](docs/verification.md)核对本次改动需要的检查，推送前对最终候选一次跑齐可等价执行的部分。
+
+- 后端主模块用 `make verify`。未设置 `TEST_DATABASE_DSN` 时会跳过 PostgreSQL 测试。
+- 前端在 `web/` 下运行 `bun install --frozen-lockfile`，按[前端验证指南第 2 节](web/docs/verification.md)检查。Vitest 在验证机或 CI 跑，开发机不跑。
 
 ## 提交 Pull Request
 

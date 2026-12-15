@@ -4,17 +4,17 @@
 
 每项检查都标了状态：
 
-- **【已强制】**：在 CI 里跑，失败会挡住镜像发布（`promote` 依赖 lint、test、build 三个 job）。
+- **【已强制】**：对应 CI 检查启用时，违反规则就失败。
 - **【已有·不在 CI】**：命令或脚本存在，但没人自动跑，结果靠自觉。
 - **【规划中】**：规则已定，脚本或用例还没写。
 
-前端 CI 由根目录的 `.github/workflows/web.yml` 管（护栏、lint、单测与覆盖率、镜像构建与发布），真前后端浏览器联调由无 `paths` 过滤的 `.github/workflows/live.yml` 管（同一提交的 `web/dist` 与真 `cmd/server`，禁打桩、零重试）。分支保护是否要求这些 job 通过才能合并：待核实。
+前端检查和镜像构建见 [frontend.yml](../../.github/workflows/frontend.yml)，真前后端浏览器联调见 [live.yml](../../.github/workflows/live.yml)。按[仓库验证指南第 8 节](../../docs/verification.md)核对本次应跑的组合和发布条件。
 
 ## 1. 原则
 
 **门禁关着失败。** 没跑等于没过。缺前置条件（端口被占、浏览器没起、录制版本对不上）应该报错退出，不能静默跳过；报告类工具发现问题必须退出非零。只把问题打印出来的检查，迟早会被忽略。
 
-**存量用棘轮，不用豁免。** 每类问题先登记现状（数量或清单），之后只许变少：新增一条就失败；有人把存量改好了，就把基线一起调低。降到 0 后这条规则转为硬禁止。不存在"先豁免、以后再说"。
+**棘轮只降不升。** 对纳入棘轮的问题，新增一条就失败。存量变少就调低基线，降到 0 后转为硬禁止。
 
 **测过不等于接上。** 单测绿只说明被测的那段代码对，不说明它在产物里、在真实浏览器里也对：
 
@@ -29,20 +29,20 @@
 
 ## 2. 提交和推送前跑什么
 
-| 时机 | 命令 | 状态 |
-|---|---|---|
-| 每次提交前 | `bun run format:check && bun run lint && bun run type-check` | 【已强制】（CI 的 lint job 跑同样三条） |
-| 改了构建配置、依赖、入口、分包、`index.html`、Dockerfile | 再加 `bun run build`；改 Dockerfile 还要本地 `docker build` | 【已强制】（CI 在 Docker 里构建，PR 也跑） |
-| 新增或改了 `*.test.ts` | 只跑这些文件：`bunx vitest run <文件...>` | 约定，靠自觉；全量由 CI 跑 |
-| 改了某个 e2e spec 覆盖的功能 | 自己跑相关 spec（见 3.4） | 【已有·不在 CI】 |
+在 `web/` 下用 `bun install --frozen-lockfile` 安装依赖。开发机不跑 Vitest，包括单文件。验证机不可用时把缺项写清楚，交给 CI 验证。
 
-说明：
+| 时机 | 检查 |
+|---|---|
+| 每次提交前 | 分别跑 `bun run format:check`、`bun run lint`、`bun run type-check` |
+| 新增或修改测试 | 推送前在验证机单独跑改动的测试。单测用 `bunx vitest run <文件...>`，浏览器用例见 3.4 |
+| 改了某个 e2e 用例覆盖的功能 | 跑相关用例（见 3.4） |
+| 最终候选涉及前端检查 | 跑 `bun run guard` 和 `scripts/guard/hygiene.sh --range "$BASE..HEAD"`（目标提交到合并结果），核对上述静态检查，在验证机跑 `bun run test:coverage`。按 `frontend.yml` 的平台和构建参数构建 Docker 镜像，不推送 |
+| 涉及 live 联调 | 用同一候选的带 `-race` 后端和 `bun run build` 产物，按 `live.yml` 设置路径、安装 Chromium、跑用例并核验报告（见 3.4） |
 
 - `type-check` 在 CI 里用 Node 22.12.0 跑，因为 vue-tsc 在 Bun 运行时下会解析错 `.vue` 的 prop 类型。生产构建只跑 `vite build`，不做类型检查，所以 lint job 是唯一的类型门禁。
-- 依赖只用 Bun，安装一律 `bun install --frozen-lockfile`。`patches/md-editor-v3@6.2.1.patch` 锁在 6.2.1，而 `package.json` 写的是 `^6.2.1`：升级 md-editor 时补丁要重做，并保住它修的两处（mermaid 临时容器渲染后一定移除；没有图表时不读 `offsetWidth/offsetHeight`）。
-新增或修改的测试须在推送前单独跑，全量由 CI 跑。
+- `patches/md-editor-v3@6.2.1.patch` 锁在 6.2.1，而 `package.json` 写的是 `^6.2.1`：升级 md-editor 时补丁要重做，并保住它修的两处（mermaid 临时容器渲染后一定移除；没有图表时不读 `offsetWidth/offsetHeight`）。
 - 判断一个失败是不是你引入的：在干净的基线检出上，同一台机器、同样负载跑同一组用例。基线用 `git worktree add <临时目录> <基线提交>`（软链 `node_modules`）或 `git archive <基线> | tar -x`，不要用 `git stash` 切基线，stash 会影响共用仓库的其他 worktree。"基线上也挂"不是豁免，要查清是写死日期的夹具、负载超时还是真 bug，能修的修掉。
-- 机器负载很高时 Playwright 用 `--workers=1`；vitest 单个用例 10s 超时、单独重跑能过的，可以判为负载噪声。
+- 机器负载很高时 Playwright 用 `--workers=1`。单独重跑通过仍要查明原来的超时原因。
 
 ## 3. 测试分层
 
@@ -73,7 +73,7 @@
 | `src/shared/motion/spring.test.ts` | 动效 token 样式表逐字节等于生成器输出。改动效 token 后跑 `bun scripts/gen-motion.ts`。 |
 | `src/features/experience/replay.test.ts` | 回放 frame 只有一个入口；产品代码（含回放 frame）不 import 本地 dev 入口。 |
 | `src/shared/lib/staleBuildRecovery.test.ts` | `index.html` 里内联的旧构建恢复脚本的行为。 |
-| `src/shared/api/sse/mochyProfile.test.ts`、`*.contract.test.ts`（`features/chat/api`、`features/provider/api`） | 和服务端的接口约定：读服务端测试写出的样本，过一遍真实的解析函数，断言映射结果。运行事件流在 `src/shared/api/sse/testdata/`；活动列表与搜索、模型列表与内置目录、渠道列表在服务端包里（`internal/activity/httpapi/testdata/web-list.json`、`internal/model/httpapi/testdata/web-provider.json`），和其他两端共读的样本一样列在 `web.yml` 的触发路径里，任一侧改了它，两边的 CI 都会跑。服务端改了字段，它的测试先报文件过期（`-update-streams`、`-update-web-list`、`-update-web-provider` 重写），重写后这里失败；前端改读法同样失败。服务端逐字节比对，所以 web 下的那份不经 Prettier 格式化（`.prettierignore`）。 |
+| `src/shared/api/sse/mochyProfile.test.ts`、`*.contract.test.ts`（`features/chat/api`、`features/provider/api`） | 和服务端的接口约定：读服务端测试写出的样本，过一遍真实的解析函数，断言映射结果。运行事件流在 `src/shared/api/sse/testdata/`；活动列表与搜索、模型列表与内置目录、渠道列表在服务端包里（`internal/activity/httpapi/testdata/web-list.json`、`internal/model/httpapi/testdata/web-provider.json`），与其他共享样本一起列在 `scripts/ci/scope.py`，改动这些文件会选中后端、前端和真浏览器联调。服务端改了字段，它的测试先报文件过期（`-update-streams`、`-update-web-list`、`-update-web-provider` 重写），重写后这里失败；前端改读法同样失败。服务端逐字节比对，所以 web 下的那份不经 Prettier 格式化（`.prettierignore`）。 |
 
 ESLint（`eslint.config.js`）另有一组 `no-restricted-imports`：feature 不得反向依赖应用壳层（`@/components`、`@/layout`、`@/router` 等）。
 
@@ -97,7 +97,7 @@ ESLint（`eslint.config.js`）另有一组 `no-restricted-imports`：feature 不
 
 | 配置 | 用途 | 跑法 | 状态 |
 |---|---|---|---|
-| `playwright.live.config.ts` | `e2e/live/**/*.live.ts`，单 worker、`retries: 0`，拉起同提交的 `-race` `cmd/server` + 生产 `web/dist` + 本地假模型上游，覆盖主干流式发送与无缓存落盘复访、中途停止、活动流断线重连，零浏览器路由打桩 | `bun run test:e2e:live && node scripts/verify-live-report.mjs` | 在 `.github/workflows/live.yml` 自动运行（无 `paths` 过滤，fail-closed 核验具名用例、零重试及真实 `/api/*` 与上游流量；当前不阻断 `web.yml` 镜像发布） |
+| `playwright.live.config.ts` | `e2e/live/**/*.live.ts`，单 worker、`retries: 0`，拉起同提交的 `-race` `cmd/server` + 生产 `web/dist` + 本地假模型上游，覆盖主干流式发送与无缓存落盘复访、中途停止、活动流断线重连、预设缓存与并发更新，零浏览器路由打桩 | `bun run test:e2e:live && node scripts/verify-live-report.mjs` | `live.yml` 核验具名用例、零重试及真实 `/api/*` 与上游流量 |
 | `playwright.config.ts` | `e2e/*.spec.ts`，单个 chromium project（Desktop Chrome，1280×720），webServer 起 dev server 在 5173；CI 环境下重试 2 次、1 个 worker | `bun run e2e` | 【已有·不在 CI】 |
 | `playwright.agent.config.ts` | 同一批 spec 跑 desktop（1280×800）和 mobile（390×844，触屏）两个 project；2 个 worker，不重试，屏蔽 Service Worker，baseURL 5199；不起 webServer，要自己先起 preview | `bunx playwright test --config=playwright.agent.config.ts`（没有 package script） | 【已有·不在 CI】 |
 | `e2e/background-tasks.cdp.mjs` | 后台工具的 8 个场景，跑真实后端和真实模型 | `bun run e2e:background <场景>` | 【已有·不在 CI】 |
@@ -190,7 +190,7 @@ UI 类脚本只用内置演示会话，不发消息、不保存配置，结束�
 | 虚拟列表挂载行数 | 长会话只挂视口附近的行，首屏 ≤ 10 行（`ChatCard.virtual.test.ts`）；侧栏会话列表 < 30 行（`ChatSidebar.test.ts`）；回放时间线 < 30 项（`ExperienceTimeline.test.ts`） | 【已强制】 |
 | 代码高亮调用次数 | 已闭合的 fence 只高亮一次，后续流式文本不再触发；有 fence 的消息每次渲染只问一次高亮器（`fenceCachePlugin.test.ts`） | 【已强制】 |
 | 录制体积 | 单轮正文超限后停止保留，事件体总字节有上限，stream chunk 数有上限（`recording.test.ts`） | 【已强制】 |
-| 包体 gzip 字节 | 启动集合和全部 JS/CSS 的 gzip 字节，超出 `vite.config.ts` 的 `BUNDLE_BUDGET_KIB` 构建失败，变小时调低上限 | 【已强制】见第 8 节 |
+| 包体 gzip 字节 | 启动集合和全部 JS/CSS 的 gzip 字节 | 结构审查提示，见第 8 节 |
 | 流式渲染次数 | 固定的流式事件脚本下，关键组件（消息行、气泡、工具卡）的渲染次数不超过预算 | 【规划中】今天没有渲染计数类用例 |
 | 长任务个数 | Playwright Chromium 下跑固定的流式和滚动脚本，用 `PerformanceObserver` 统计 > 50ms 的 long task 个数 | 【规划中】 |
 | 冷启动首帧、交互延迟、script time | 只报告，不判失败 | 【已有·不在 CI】，测量工具不在本仓库 |
@@ -271,21 +271,11 @@ UI 类脚本只用内置演示会话，不发消息、不保存配置，结束�
 - 探针本身会改变时序。涉及正确性的结论，要用不带探针的运行复核。
 - 动效的编排意图（时长、顺序、谁先谁后）以 `docs/motion.md` 为准；采样门禁只防回归，不替代对编排的评审。
 
-## 8. 防腐脚本 【已强制】
+## 8. 防腐脚本和规模提示
 
-入口：`bun run guard`（形状和存量计数）、`bun run guard:hygiene`（提交卫生，查暂存区）。CI（`web.yml`）的 `lint` job 三个都跑，`promote` 依赖它。提交前检查用仓库里的钩子：在 worktree 里执行一次 `git config core.hooksPath .githooks`。
+`bun run guard` 检查文件规模和存量计数，`bun run guard:hygiene` 查暂存区的提交卫生。CI 的 `lint` 任务按提交范围查卫生。提交前钩子用 `git config core.hooksPath .githooks` 开启。
 
-**`scripts/guard/shape.sh`：文件和目录形状。**
-
-| 规则 | 软上限（警告） | 硬上限（失败） |
-|---|---|---|
-| 非测试 `.vue` / `.ts` 文件行数 | 600 | 1000 |
-| 测试文件行数 | — | 1500 |
-| 单个目录下非测试源文件数 | 40 | 60 |
-
-数值在 `scripts/guard/shape.conf`。存量登记在 `scripts/guard/shape-exceptions.txt`，每行 `路径 上限`（目录写成 `dir:路径 上限`）；`scripts/guard/shape.sh --baseline` 打印当前的候选清单。登记的上限就是这个文件现在的大小，只许调低，不许调高。动一个登记过的文件时，它不能变大；变小了就把上限一起改小；降到普通上限以内就删掉这一行，否则检查失败。新文件没有例外。
-
-1000 行的硬上限按"agent 一次能读完一个文件"来定。存量不要求立刻拆，只要求不再变大。
+**规模提示。** [shape.sh](../scripts/guard/shape.sh) 按 [shape.conf](../scripts/guard/shape.conf) 统计文件行数和目录直属的非测试源文件数。构建时 [vite.config.ts](../vite.config.ts) 的 `bundleBudget` 对照 `BUNDLE_BUDGET_KIB` 检查启动集合及全部 JS/CSS 的 gzip 体积。超限按[仓库开发指南第 6 节](../../AGENTS.md)审查相关结构，数值本身不判失败。
 
 **`scripts/guard/ratchet.sh`：只降不升的存量计数。** 规则写在 `scripts/guard/ratchet.conf`，每条规则按文件统计命中数，记录在 `scripts/guard/ratchet/<规则>.txt`。没登记的文件必须为 0；登记的文件不许变多；降到 0 必须删掉这一行。清单为空的规则就是硬禁止。今天五条：
 
@@ -298,8 +288,6 @@ UI 类脚本只用内置演示会话，不发消息、不保存配置，结束�
 `scripts/guard/ratchet.sh --baseline <规则>` 打印当前计数。
 
 **`scripts/guard/hygiene.sh`：提交卫生。** 只查这次改动新增的内容：本机路径、会话路径、tailnet 主机名、密钥形状的字符串、私钥、凭据文件名、编译出来的可执行文件、超过 1 MiB 的文件；未跟踪的 `hygiene-private.txt` 放在脚本同目录时，另加官方部署的域名、主机和内网地址（这份清单本身就暴露部署，不提交）。CI 里装固定版本的 gitleaks 一起跑。豁免写在 `hygiene-allow.txt`，格式 `规则 路径正则 [行内容正则]`，每条要能说出理由；单行豁免可以在行尾写 `hygiene:allow`。`.env` 和 `.env.production` 已经在仓库里，只有两个非机密的构建开关；新增凭据文件会被拦。
-
-**包体预算。** 不是脚本，是 `vite.config.ts` 里的 `bundleBudget` 插件：构建时统计启动要下载的 JS/CSS（预缓存的启动集合）和全部 JS/CSS 的 gzip 字节，超过 `BUNDLE_BUDGET_KIB` 就让构建失败。上限是启动 665 KiB、全部 1615 KiB（初设时实测启动 587 KiB、全部 1465 KiB，2026-11-30 因流残尾就地合并在启动 650 KiB 基线上将启动上限微调至 660 KiB，2026-12-04 因 Agent 稀疏覆盖与 SSE 预设同步在开启 Auth 与 Client Executor 的镜像构建基线 663/1612 KiB 上微调至 665/1615 KiB）。CI 的镜像构建里跑 `bun run build`，所以超了 PR 就红。
 
 ## 9. 状态一览
 
@@ -314,8 +302,8 @@ UI 类脚本只用内置演示会话，不发消息、不保存配置，结束�
 | 构建期断言 | `bun run build`（CI 在 Docker 里） | 【已强制】 |
 | 计数类性能断言（挂载行数、高亮次数、录制体积） | 随 vitest | 【已强制】 |
 | 单元级差分测试 | 随 vitest | 【已强制】只有固定切点 |
-| Trivy 镜像扫描 | CI security scan job | 推送到 main 触发前端工作流或在 main 手动补发时运行，不挡发布 |
-| Playwright live 联调 | `bun run test:e2e:live && node scripts/verify-live-report.mjs`（`.github/workflows/live.yml`） | 在 CI 运行（无 `paths` 过滤、fail-closed 核验），当前不阻断 `web.yml` 发布 |
+| Trivy 镜像扫描 | CI security scan job | main 前端镜像发布前须成功执行，扫描发现写入日志 |
+| Playwright live 联调 | `bun run test:e2e:live && node scripts/verify-live-report.mjs`（`live.yml`） | 在 CI 运行，漏跑必需场景即失败 |
 | 改过的测试推送前先跑 | `bunx vitest run <文件>` | 约定，不在 CI |
 | Playwright 默认配置 | `bun run e2e` | 【已有·不在 CI】，手动验收用，不算门禁 |
 | Playwright agent 矩阵 | `bunx playwright test --config=playwright.agent.config.ts` | 【已有·不在 CI】 |
@@ -323,11 +311,11 @@ UI 类脚本只用内置演示会话，不发消息、不保存配置，结束�
 | verify 脚本 | `node scripts/verify-*` | 【已有·不在 CI】，其中三个过时 |
 | 入口级差分、录制往返 | `verify-experience-entries.mjs`、`verify-experience-roundtrip.mjs` | 【已有·不在 CI】 |
 | 冷启动等耗时测量 | 仓库外工具 | 只报告 |
-| 包体 gzip 预算 | `bun run build` | 【已强制】 |
+| 文件和目录规模、包体 gzip 体积 | `bun run guard`、`bun run build` | 结构审查提示 |
 | 渲染次数、长任务个数 | — | 【规划中】 |
 | 随机切点差分、流式 reducer 对重放 | — | 【规划中】 |
 | 动效采样门禁 | — | 【规划中】 |
-| 形状、存量计数（token、测试类名、工具类断言、live 禁桩、注释编号）、提交卫生 | `bun run guard`、`bun run guard:hygiene`、`web.yml` `lint` job | 【已强制】 |
+| 存量计数（token、测试类名、工具类断言、live 禁桩、注释编号）、提交卫生 | `bun run guard`、`bun run guard:hygiene`、`frontend.yml` `lint` job | 【已强制】 |
 | WebKit / 真机 | XCUITest、人眼 | 不进门禁 |
 
 

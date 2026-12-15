@@ -20,7 +20,7 @@
 - **可跳过**：检查已经有了，但缺前置条件时会跳过，或者只写报告、退出码仍是 0。
 - **规划中**：方案已定，代码里还没有。
 
-先说 CI 管到哪里。后端由 `.github/workflows/mochy.yml` 管：向 main 提 PR、推到 main 时触发（条件见 8.1 节），拆成 `static`、`verify`、`e2e` 三个任务，分别跑 `make verify-static` + `verify-guard`、`make verify-unit`、`make verify-e2e`（8.1 节）。所以后端模块里写“已强制”的，在进 main 的 PR 和 main 上由 CI 挡；其他分支不自动跑，靠开发者推送前自己跑或手动触发。同一个工作流的 `harnesses-and-rollback` 任务共享一台测试 PG，顺序跑 `difftest/`、`e2e-frontend/` 的静态检查、单测、计数代理、语句预算（8.2 节）以及回滚兼容检查（8.3 节）；前两个模块的其余门禁（对照录像、历史导入、压测、浏览器流程）都只在本地跑。
+各工作流按事件和改动范围启用，具体见第 8 节。对照录像、历史导入、压测和旧前端浏览器流程仍只在本地跑。
 
 ## 0. 测试宪法与选层
 
@@ -163,7 +163,7 @@ SKIP 名单已经按同样规则检查，e2e-frontend 的预期错误白名单�
 - 所有“缺 DSN 就跳过”的判断都经 `matrix.AdminDSN`（`store/storetest/matrix/matrix.go`）：`PGDatabase`、`Run`、`One`、`Fresh`、`Reopen` 经它，e2e 的 S4（`pgEngine`）、S15 也经它。没设 `TEST_DATABASE_DSN` 时：
   - 设了 `MOCHY_REQUIRE_PG=1`：`t.Fatalf("TEST_DATABASE_DSN is not set and MOCHY_REQUIRE_PG=1")`，测试失败（**已强制**）。只认值 `1`。
   - 没设：`t.Skipf("TEST_DATABASE_DSN is not set")`，PG 一侧跳过，`go test` 照样打印 `ok`（**可跳过**）。本地不设变量时行为和以前一样。
-- `make verify` 带 `TEST_DATABASE_DSN` 时自动导出 `MOCHY_REQUIRE_PG=1`；不带时保留调用者自己的设置，所以 `MOCHY_REQUIRE_PG=1 make verify` 在没有 DSN 的机器上会失败。CI 的 `mochy` 工作流两个变量都设。`matrix.TestAdminDSN` 用子进程验证这三种情况，`TestOne` 另用子进程验证 `One` 在 `MOCHY_REQUIRE_PG=1` 且缺 DSN 时直接失败而不回落 SQLite。
+- `make verify` 带 `TEST_DATABASE_DSN` 时自动导出 `MOCHY_REQUIRE_PG=1`；不带时保留调用者自己的设置，所以 `MOCHY_REQUIRE_PG=1 make verify` 在没有 DSN 的机器上会失败。CI 的 `backend` 工作流两个变量都设。`matrix.TestAdminDSN` 用子进程验证这三种情况，`TestOne` 另用子进程验证 `One` 在 `MOCHY_REQUIRE_PG=1` 且缺 DSN 时直接失败而不回落 SQLite。
 - 另有两处检查“设了变量、PG 却没跑”：`store/storetest/matrix/matrix_test.go` 的 `TestRun`、`TestOne`，和 `work/data/harness_test.go`。
 - 不经 `make`、也不设 `MOCHY_REQUIRE_PG` 手跑时，确认办法仍是数 SKIP。跑的时候要加 `-v`，并把输出全部存下来：
 
@@ -208,21 +208,21 @@ Redis bus 的真 Redis 用例要 docker（D-h3-2）：
 - docker 起不了容器时，`TestRealRedisContract` 跳过，原因写在跳过信息里（**可跳过**）；miniredis 上的用例照常跑。
 - 经服务端走 Redis 的几条都用进程内的 miniredis，不要 docker，不会跳过（**已强制**，PG 部分要 `TEST_DATABASE_DSN`）：`cmd/server` 的 `TestSmokeRedisPostgres`（配了 `--hint-bus-url` 就订阅本实例的频道）、`TestRunHintBusRefused`（连不上、配在 SQLite 上、别的开头，都启动失败、退出 1，报错不带密码），`host/domain` 的 `TestPlanHints`，e2e 的 `TestStopOnHolderAndOnPeerRedisBus`。
 - 设了 `MOCHY_REQUIRE_REDIS=1`：没 docker 时 `t.Fatalf("docker is not available and MOCHY_REQUIRE_REDIS=1 ...")`，测试失败（**已强制**）。只认值 `1`。`redisbus.TestRequireDocker` 用子进程（PATH 里找不到 docker）验证三种情况。
-- `make verify` 不自动设它，因为没有哪个输入能推出“这里该有 docker”；要的时候显式传，比如 `make verify MOCHY_REQUIRE_REDIS=1`。CI 的 `mochy` 工作流设它。镜像固定为 `redis:8.10.2-alpine`，第一次跑要能拉到。
+- `make verify` 不自动设它，因为没有哪个输入能推出“这里该有 docker”；要的时候显式传，比如 `make verify MOCHY_REQUIRE_REDIS=1`。CI 的 `backend` 工作流设它。镜像固定为 `redis:8.10.2-alpine`，第一次跑要能拉到。
 
 `blob/s3` 的真存储用例也要 docker（D-mp43-9）：
 
 - 用例：`blob/s3` 的 `TestContract`、`TestPrefixOnMinIO`、`TestPresignEndpointOnMinIO`，`cmd/server` 的 `TestSmokeS3SQLite`、`TestSmokeS3Postgres`（后者另要 PG）。都经 `blob/blobtest/s3server.Start` 起一个 tmpfs 上的容器。
 - docker 起不了容器时，这些用例跳过，原因写在跳过信息里（**可跳过**）；`blob/s3` 用假 S3 的用例（前缀、presign 端点、创建结果）照常跑。
 - 设了 `MOCHY_REQUIRE_S3=1`：没 docker 时 `t.Fatalf("docker is not available and MOCHY_REQUIRE_S3=1 ...")`，测试失败（**已强制**）。只认值 `1`。`s3server.TestRequireDocker` 用子进程验证三种情况。
-- 和 Redis 一样，`make verify` 不自动设它，要的时候显式传：`make verify MOCHY_REQUIRE_S3=1`。CI 的 `mochy` 工作流设它。镜像固定为 `pgsty/silo:RELEASE.2026-10-18T00-00-00Z`（minio/minio 已从 Docker Hub 和 quay.io 撤下），第一次跑要能拉到。
+- 和 Redis 一样，`make verify` 不自动设它，要的时候显式传：`make verify MOCHY_REQUIRE_S3=1`。CI 的 `backend` 工作流设它。镜像固定为 `pgsty/silo:RELEASE.2026-10-18T00-00-00Z`（minio/minio 已从 Docker Hub 和 quay.io 撤下），第一次跑要能拉到。
 
 Docker 沙箱 `execenv/docker` 的真容器用例也要 docker（D-mp41-2）：
 
 - 用例：`execenv/docker` 的 `TestContract`（整套 `execenvtest`，含 `KillTree`）、`TestProcess*`、`TestRecovery*`。都经 `execenv/docker/dockertest.New` 连本机 daemon（`DOCKER_HOST` 或 docker CLI 当前 context），镜像是部署默认的 `ghcr.io/vickko/alpine-toolbox:latest`，标签前缀 `mochytest`，用完删容器。
 - 连不上 daemon 时，这些用例跳过，原因写在跳过信息里（**可跳过**）；假 client 上的用例（`TestWaitExec*`、`TestReadTarFile_*`、文件浏览路径、`limitedWriter`）照常跑。
 - 设了 `MOCHY_REQUIRE_DOCKER=1`：连不上时 `t.Fatalf("docker is not available and MOCHY_REQUIRE_DOCKER=1 ...")`，测试失败（**已强制**）。只认值 `1`。`dockertest.TestRequireDocker` 用子进程（`DOCKER_HOST` 指向不存在的 socket）验证三种情况。
-- 和 Redis、S3 一样，`make verify` 不自动设它，要的时候显式传：`make verify MOCHY_REQUIRE_DOCKER=1`。CI 的 `mochy` 工作流设它，第一次跑要能拉到镜像。验证机 .58 不跑 docker，那里这些用例跳过。
+- 和 Redis、S3 一样，`make verify` 不自动设它，要的时候显式传：`make verify MOCHY_REQUIRE_DOCKER=1`。CI 的 `backend` 工作流设它，第一次跑要能拉到镜像。
 
 **“不适用”要写理由**（**已强制**）。以前提供方少填一个钩子，依赖它的用例就悄悄跳过，“注销后旧凭据失效”“跨实例认可”这类保证就没人查了。现在 `identitytest`、`egresstest`、`execenvtest`、`credtest`、`bustest`、`blobtest` 都经 `testkit/contract` 判一项能力在不在：
 
@@ -478,20 +478,15 @@ difftest 是“以旧系统为准”的主要证据。它可信的前提是录�
 
 ## 5. 防腐脚本
 
-Go 代码的结构规则放在 archtest 里，其余的检查放在 `scripts/guard/` 下，细节以脚本开头的注释为准。提交前钩子只跑 hygiene、shape 和 grep 类快速棘轮：执行一次 `git config core.hooksPath .githooks` 打开，钩子查完本模块再调用 `web/.githooks/pre-commit`，这项配置在所有 worktree 之间共用。`shape.sh` 和 `ratchet.sh` 只读文件，另外作为 archtest 的 `TestGuard` 跑在 `go test ./...` 里，所以任何跑测试的途径都会经过它们。`hygiene.sh` 要用暂存区和 gitleaks，只在钩子和 CI 里跑。CI 的完整 shape/ratchet 在 `static` 任务里随 `make verify-guard` 经 `TestGuard` 跑一次，不再占用 `verify` 数据库任务的关键路径；另在同一任务用 `hygiene.sh --range` 检查本次新增提交；前端在 `web/scripts/guard/` 下另有一份，合并在 `web.yml` 的 `lint` 任务里跑。gitleaks 只按规则和值放过明确的测试假密钥。`commitmsg.sh` 和 commit-msg 钩子要求新提交使用 `type(scope): summary`，不改历史。三个脚本发现问题都退出 1。
+Go 代码的结构规则放在 archtest 里，其余的检查放在 `scripts/guard/` 下，细节以脚本开头的注释为准。提交前钩子只跑 hygiene、shape 和 grep 类快速棘轮：执行一次 `git config core.hooksPath .githooks` 打开，钩子查完本模块再调用 `web/.githooks/pre-commit`，这项配置在所有 worktree 之间共用。`shape.sh` 和 `ratchet.sh` 只读文件，另外作为 archtest 的 `TestGuard` 跑在 `go test ./...` 里，所以任何跑测试的途径都会经过它们。`hygiene.sh` 在钩子里查暂存区，预检和 CI 查提交范围。CI 的完整 shape/ratchet 在 `static` 任务里随 `make verify-guard` 经 `TestGuard` 跑一次，不再占用 `verify` 数据库任务的关键路径；另在同一任务用 `hygiene.sh --range` 检查本次新增提交；前端在 `web/scripts/guard/` 下另有一份，合并在 `frontend.yml` 的 `lint` 任务里跑。gitleaks 只按规则和值放过明确的测试假密钥。`commitmsg.sh` 和 commit-msg 钩子要求新提交使用 `type(scope): summary`，不改历史。
 
 ### 5.1 `scripts/guard/shape.sh`：文件形状
 
 ```sh
-scripts/guard/shape.sh             # 检查，有违规就退出 1
+scripts/guard/shape.sh
 ```
 
-- 只查 git 跟踪的 `.go` 文件，旁边的工具模块（`difftest/`、`e2e-frontend/`）除外。限值写在同目录的 `shape.conf`：
-  - 非测试 `.go` 文件：软上限 400 行（警告），硬上限 800 行（错误）。
-  - 测试 `.go` 文件：硬上限 1500 行。
-  - 一个目录下直接放的非测试 `.go` 文件数：30 个警告，50 个错误。
-- 硬上限没有例外：原来的例外清单 `shape-exceptions.txt` 已经删到 0 并删掉，超过硬上限就失败。
-- 为什么是这几个数：后端的风险是包和接口越拆越碎，不是文件太长。这几个上限只用来防止“上帝文件”长回来，不要求拆分。碎片化另用计数指标管：单实现接口数、deadcode 函数数已经登记基线、只降不升（**已强制**，5.3 节）；包数还没有（**规划中**）。
+脚本按 [shape.conf](../scripts/guard/shape.conf) 统计 Git 跟踪的 Go 文件行数和每个目录直属的非测试 Go 文件数，排除 `difftest/`、`e2e-frontend/`。超限按[仓库开发指南第 6 节](../AGENTS.md)审查结构，数值本身不判失败。
 
 ### 5.2 `scripts/guard/hygiene.sh`：提交卫生
 
@@ -546,7 +541,8 @@ scripts/guard/ratchet.sh --baseline process_refs  # 打印某条规则的当前�
 
 负载下才出现的失败，只可能是三种情况之一：产品里有竞态；测试的假设错了；或者是纯粹的延迟，而且有证据证明系统最后确实收敛了。“基线上也挂”“和以前的日志一样”都不能当理由。同样负载下做 A/B 对比，只能说明问题是不是这次改动引入的，不能说明可以不修。
 
-- 修偶发失败要改代码，不改测试。修完连续通过 20 次才算完。
+- 产品有竞态就修产品，不能放宽断言掩盖缺陷。测试自身有竞态或依赖错误的时序假设，就修测试，保留对原故障的检出能力。涉及删减或降级，按第 0 节提供变异证据。
+- 修完在原条件下连续通过 20 次才算完，记录根因和修复证据。
 - 复现的办法：把 CPU 限到和 CI 差不多，在同一个 cgroup 里起几个忙循环进程，再用 `-count` 跑几百遍。
 - 涉及时序的测试不要用 `Sleep` 去等，用计数或者事件来等。
 
@@ -603,9 +599,26 @@ scripts/guard/ratchet.sh --baseline process_refs  # 打印某条规则的当前�
 
 ## 8. 整轮验证：今天怎么跑
 
+**推送和交付前。** 把同一改动的修复和审查意见收齐，合成一份最终候选再推分支、走 PR。记录最新目标提交、分支头和合并树。按[工作流](../.github/workflows/)入口 `ci.yml` 和 `scripts/ci/scope.py` 的路径规则汇总应跑检查，在干净的合并结果上用本地或受控验证机一次跑齐能等价执行的部分。基线或候选变了，重新核对并验证受影响项。
+
+| 范围 | 预检入口 |
+|---|---|
+| 后端 | 按 [backend.yml](../.github/workflows/backend.yml) 和下文 8.1–8.3 跑主模块、工具模块、计数预算、回滚兼容和提交范围检查。原生 Windows 构建、vet 和测试要在 Windows 跑 |
+| 前端及共享样本 | 按 [frontend.yml](../.github/workflows/frontend.yml) 和[前端验证指南第 2 节](../web/docs/verification.md)跑护栏、静态检查、覆盖率和镜像构建 |
+| 真浏览器联调 | 按 [live.yml](../.github/workflows/live.yml) 构建并跑 [Playwright live](../web/docs/verification.md)，核验报告 |
+| 模型目录 | 按 [model-catalog.yml](../.github/workflows/model-catalog.yml) 跑 `GOWORK=off GOFLAGS=-tags=purego go test -count=1 ./internal/model/domain` |
+
+保留工作流的工具版本、真实依赖、必跑开关和断言。提交钩子、`scripts/guard/ratchet.sh --quick` 和单跑 `make verify` 都只覆盖一部分。缺少原生环境等条件时列明缺项和原因，交给 CI 补齐。预检不推镜像、不发布。
+
+**失败处理。** 一项失败后继续跑其余可独立执行的检查，汇总所有错误，包括取消前的失败和未处理异常。记录被阻塞、取消和漏跑的必需项，逐项补齐。先定位根因再修复验证，保留首轮结果，不靠反复重跑取绿。
+
+**合并和发布。** 预检失败先修再推。合并前确认 PR 实际启用的必需检查都已通过。`publish.yml` 推广镜像前，main 上对应提交的全部必需检查都要通过，包括真浏览器联调。失败或缺项就停发，保留上一可用版本，通过 PR 修复或回退，再验证新的 main 提交。手动从 `mochy.yml` 或 `web.yml` 补发时，在 main 上重验当前 squash 提交涉及的全部范围及指定端，只推广指定端镜像。其他分支和手动 flake 只验证。
+
+**耗时目标。** 同一事件触发的整组 CI 从最早创建到最后结束，含排队，目标少于 10 分钟。达到 10 分钟记为未达标，仍要收齐结果，不能为赶时间削减覆盖、放宽断言或掩盖偶发失败。
+
 ### 8.1 后端：`make verify`
 
-门禁定义在 `Makefile`。前三个目标可以单独跑，`verify` 按顺序跑这三个（**已强制**）；`verify-fuzz` 和 `verify-flake` 不在 `verify` 里，只在手动触发选 `flake` 时跑，也可以在本地单独跑：
+门禁定义在 `Makefile`。`verify` 依次跑 `verify-static`、`verify-test` 和 `verify-e2e`，各目标也能单独跑（**已强制**）；`verify-fuzz` 和 `verify-flake` 不在 `verify` 里，只在手动触发选 `flake` 时跑，也可以在本地单独跑：
 
 | 目标 | 跑什么 |
 |---|---|
@@ -620,11 +633,19 @@ scripts/guard/ratchet.sh --baseline process_refs  # 打印某条规则的当前�
 
 所有 go 命令都带 `GOWORK=off`。`make verify TEST_DATABASE_DSN=...` 会把 DSN 传给测试并设 `MOCHY_REQUIRE_PG=1`，PG 一侧跳过即失败（2.2 节）。不带 DSN 时 PG 一侧跳过，结果只说明 SQLite 一侧。`go mod tidy -diff` 不改文件，但它看的是工作区，工作区里改过的 `go.sum` 会让这一步失败（6.4 节）。
 
-CI（`.github/workflows/mochy.yml`）只在两种情况下自动触发：向 main 提 PR，和推到 main（含 PR 合并）；只改了 `web/` 或 `web.yml` 的不触发。其他分支的推送不触发，要跑就手动触发。推到 main 或在 main 手动非 flake 运行时，测试全过才构建并推送镜像（`image` 任务自动检测预配的 remote Buildx builder，有则直接复用，无则走 `docker/setup-buildx-action`）；PR 和其他分支只跑测试。仓库是私有免费账号，用不了分支保护，main 上这一轮是合并后、发布前唯一强制的检查，所以不省。同一分支新推送取消旧运行；本仓库的 PR 用仓库变量 `CI_RUNNER` 指定的 runner（没设时用 `ubuntu-latest`），外部仓库的 PR 一律用 `ubuntu-latest`。Go 缓存经本地 composite action（`.github/actions/setup-go-cache`）拆成两层（关闭 `actions/setup-go` 内置缓存，避免不同模块集或构建参数的任务共用主键导致残缺快照冻结或互相覆盖）：`GOMODCACHE` 按实际消费的模块范围分键（`verify`/`e2e`/`windows` 仅按根 `go.sum`，`static` 另含 `singleimpl/go.sum` 和钉死工具版本，`harnesses-and-rollback` 另含 `difftest/go.sum`）；各任务独立的 `GOCACHE`（`static` 另含 `~/.cache/staticcheck`）在每次运行恢复、仅 `push` 到 `main` 时回写。四个 Linux 任务加一个 Windows 任务并行：`static`（完整历史检出，不起数据库和容器）顺序跑 `make verify-static` 和 `make verify-guard`，再以 `if: !cancelled()` 查 hygiene 和提交格式；`verify`（浅检出，任务名 unit and contract tests）起一个 Debian glibc `postgres:17`（tmpfs、`fsync=off`、`max_connections=300`，和生产同源），设 `TEST_DATABASE_DSN` 和四个 `MOCHY_REQUIRE_{PG,REDIS,S3,DOCKER}=1`，跑 `make verify-unit`；`e2e`（浅检出）同样起 `postgres:17`、设同一组变量，跑 `make verify-e2e`；`harnesses-and-rollback` 合并工具模块检查、语句预算与回滚兼容（8.2、8.3 节）。
+后端 CI 的自动检查面向 main 的 PR 和 main 推送，其他分支可手动触发。只改前端或模型目录相关路径时，按工作流的路径过滤选择检查。同一 PR 新推送会取消旧运行。
 
-此外，新前端与新后端的真浏览器联调由 `.github/workflows/live.yml` 独立运行（**已接入 PR/main·独立工作流，不阻断 `mochy` 镜像发布**）：对向 `main` 的 PR、推到 `main` 以及手动触发一律运行（不设路径过滤，任何前后端改动都会经过）。它编出带 `-race` 的真实 `cmd/server` 与生产构建的 `web/dist`，用 `web/playwright.live.config.ts`（`retries: 0`）在无头 Chromium 中跑 `web/e2e/live/`（只假模型上游、禁止 stub 任何后端 API，由前端 `live_e2e_no_stub` 棘轮机械守住），检查服务端日志零 `WARNING: DATA RACE`，并通过 `web/scripts/verify-live-report.mjs` 对 `playwright-report/live/results.json` 与 `summary.json` 强制 fail-closed 核验具名 3 个主干场景、0 skip / 0 unexpected / 0 flaky、零重试及真实 `/api/*` 与假上游流量。
+Go 缓存经本地 composite action（`.github/actions/setup-go-cache`）拆成两层（关闭 `actions/setup-go` 内置缓存，避免不同模块集或构建参数的任务共用主键导致残缺快照冻结或互相覆盖）：`GOMODCACHE` 按实际消费的模块范围分键（`verify`/`e2e`/`windows` 仅按根 `go.sum`，`static` 另含 `singleimpl/go.sum` 和钉死工具版本，`harnesses-and-rollback` 另含 `difftest/go.sum`）；各任务独立的 `GOCACHE`（`static` 另含 `~/.cache/staticcheck`）在每次运行恢复、仅 `push` 到 `main` 时回写。
 
-`verify-e2e` 在每次 PR 和推送上只跑一遍：上线前连跑两遍是为了抖出偶发失败；2026-11-14 复核 CI 历史上的偶发失败，每一次普通的单次运行都已经碰到，第二遍只拉长了关键路径。工作流支持手动触发；选 `flake` 执行重复检查（下一小节）。不设定时任务：现在的提交频率和用户量用不上每晚重复跑，平时 push 和 PR 的 `-race` 跑一遍已经够用；要查偶发失败时手动触发，或在本地跑 `make verify-flake`。整轮验证还要：`go build -o /dev/null ./cmd/...`（e2e 已经编过两个二进制，这一步是给不跑 e2e 的时候用的）。
+Linux 预检按 `backend.yml` 的任务分开执行，避免前一步失败挡住后续独立检查。
+
+- `static` 跑 `make verify-static`、`make verify-guard`，再用 `scripts/guard/hygiene.sh --range "$BASE..$BRANCH_SHA"` 和 `scripts/guard/commitmsg.sh --range "$BASE..$BRANCH_SHA"` 查新增提交（`BASE` 为目标提交，`BRANCH_SHA` 为待推分支头，不含临时合并提交）。
+- `verify` 和 `e2e` 分别跑 `make verify-unit`、`make verify-e2e`。用 PostgreSQL 17，配置 `TEST_DATABASE_DSN`，将 `MOCHY_REQUIRE_PG`、`MOCHY_REQUIRE_REDIS`、`MOCHY_REQUIRE_S3`、`MOCHY_REQUIRE_DOCKER` 都设为 1，保留 SQLite 与 PostgreSQL 矩阵、真实容器、race 和跳过名单检查。
+- `harnesses-and-rollback` 要有完整历史，见 8.2、8.3 节。
+
+真浏览器联调见 `live.yml`。它编出带 `-race` 的真实 `cmd/server` 与生产构建的 `web/dist`，用 `web/playwright.live.config.ts`（`retries: 0`）在无头 Chromium 中跑 `web/e2e/live/`（只假模型上游、禁止 stub 任何后端 API，由前端 `live_e2e_no_stub` 棘轮机械守住），检查服务端日志零 `WARNING: DATA RACE`，并通过 `web/scripts/verify-live-report.mjs` 对 `playwright-report/live/results.json` 与 `summary.json` 核验脚本列出的全部主干场景、0 skip / 0 unexpected / 0 flaky、零重试及真实 `/api/*` 与假上游流量。
+
+常规验证中 `verify-e2e` 跑一遍：上线前连跑两遍是为了抖出偶发失败；2026-11-14 复核 CI 历史上的偶发失败，每一次普通的单次运行都已经碰到，第二遍只拉长了关键路径。工作流支持手动触发；选 `flake` 执行重复检查（下一小节）。不设定时任务：现在的提交频率和用户量用不上每晚重复跑，平时 push 和 PR 的 `-race` 跑一遍已经够用；要查偶发失败时手动触发，或在本地跑 `make verify-flake`。整轮验证还要：`go build -o /dev/null ./cmd/...`（e2e 已经编过两个二进制，这一步是给不跑 e2e 的时候用的）。
 
 **重复检查。** 手动选 `flake` 时，工作流只跑 `verify` 任务里的 `make verify-flake`；`static`、`e2e`、`harnesses-and-rollback`、`windows` 都跳过。任务超时 180 分钟。`verify-flake` 依次做四件事，前一步失败，后面的就不跑：
 
@@ -640,7 +661,7 @@ CI（`.github/workflows/mochy.yml`）只在两种情况下自动触发：向 mai
 
 ### 8.3 发版：回滚兼容
 
-CI（`mochy.yml` 的 `harnesses-and-rollback` 任务，与工具模块共享测试 PG 和完整历史检出，并以 `if: !cancelled()` 保留独立信号，触发条件同 8.1）跑 `scripts/rollback-check.sh BASE`（**已强制**）：用 BASE（PR 的目标、或这次推送之前的提交）的源码编 `cmd/server`，跑 `TestRollbackCompat`（含三个 salvage 兼容子测试）：上一版写一段对话并配一台电脑，本版迁移后读出这段历史、接着写、再配一台电脑，上一版再起来读出四条消息、两台电脑都在、续写、新开一棵树。脚本同时在 git 历史里查找删除 `internal/identity/app/ticket.go` 前的最后一个换票版本（当它存在且不同于 BASE 时另编该版本的 server），一并跑 `TestRollbackIdentityCompat` 验证旧换票表与资料列仍可读。每个预期用例都必须真正跑过且 PASS，跳过判失败；BASE 没有 `cmd/server` 时报跳过。本地跑：`TEST_DATABASE_DSN=... scripts/rollback-check.sh <上一版提交>`。
+CI（`backend.yml` 的 `harnesses-and-rollback` 任务，与工具模块共享测试 PG 和完整历史检出，并以 `if: !cancelled()` 保留独立信号，触发条件同 8.1）跑 `scripts/rollback-check.sh BASE`（**已强制**）：用 BASE（PR 的目标、或这次推送之前的提交）的源码编 `cmd/server`，跑 `TestRollbackCompat`（含三个 salvage 兼容子测试）：上一版写一段对话并配一台电脑，本版迁移后读出这段历史、接着写、再配一台电脑，上一版再起来读出四条消息、两台电脑都在、续写、新开一棵树。脚本同时在 git 历史里查找删除 `internal/identity/app/ticket.go` 前的最后一个换票版本（当它存在且不同于 BASE 时另编该版本的 server），一并跑 `TestRollbackIdentityCompat` 验证旧换票表与资料列仍可读。每个预期用例都必须真正跑过且 PASS，跳过判失败；BASE 没有 `cmd/server` 时报跳过。本地跑：`TEST_DATABASE_DSN=... scripts/rollback-check.sh <上一版提交>`。
 
 回滚检查没有覆盖的两块：
 
@@ -651,7 +672,7 @@ CI（`mochy.yml` 的 `harnesses-and-rollback` 任务，与工具模块共享测�
 
 ### 8.2 其余两个模块和压测
 
-门禁定义在 `difftest/Makefile`、`e2e-frontend/Makefile`。CI（`mochy.yml` 的 `harnesses-and-rollback` 任务，触发条件同 8.1）带一个测试 PG，顺序跑下面四步后再跑回滚兼容（**已强制**）：
+门禁定义在 `difftest/Makefile`、`e2e-frontend/Makefile`。CI（`backend.yml` 的 `harnesses-and-rollback` 任务，触发条件同 8.1）带一个测试 PG，顺序跑下面四步后再跑回滚兼容（**已强制**）：
 
 | 步骤 | 跑什么 |
 |---|---|

@@ -1,26 +1,9 @@
 name: live
 
 # Real frontend (web/dist) + real backend (cmd/server) browser smoke tests.
-# Intentionally has no paths/paths-ignore filter so protocol changes on either
-# side always exercise the full browser-to-server-to-upstream path.
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - 'internal/model/domain/preset/models.json'
-      - '.github/workflows/model-catalog.yml'
-  pull_request:
-    branches:
-      - main
-    paths-ignore:
-      - 'internal/model/domain/preset/models.json'
-      - '.github/workflows/model-catalog.yml'
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  workflow_call:
 
 permissions:
   contents: read

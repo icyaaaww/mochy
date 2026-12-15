@@ -1,0 +1,218 @@
+name: frontend
+
+# The frontend in web/ (Vue 3, Vite, Bun). Pushes and manual runs on main publish its image,
+# ghcr.io/<repository>-web.
+
+on:
+  workflow_call:
+    outputs:
+      digest:
+        value: ${{ jobs.security-scan.outputs.digest }}
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  # Guard checks (shape, ratchets, commit hygiene) run in the same job ahead of
+  # lint and type-check so a 6-second guard does not claim its own runner slot.
+  lint:
+    name: Guard, Lint & Type Check
+    # The repository variable CI_RUNNER picks the runner (unset: GitHub's ubuntu-latest).
+    # Pull requests from other repositories run untrusted code; they always get ubuntu-latest.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Pinned so a new upstream rule set cannot fail an unrelated change.
+      - name: Install gitleaks
+        run: bash ../scripts/ci/install-gitleaks.sh
+
+      - name: Shape and ratchets
+        run: bash scripts/guard/shape.sh && bash scripts/guard/ratchet.sh
+
+      # Only what this change adds: the PR's commits, or the pushed range.
+      - name: Commit hygiene
+        if: ${{ !cancelled() }}
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before || (github.ref == 'refs/heads/main' && 'HEAD^') }}
+        run: |
+          # A manual run has no "before" and a force push's is gone; then check
+          # the branch since it forked from main.
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then BASE=$(git merge-base origin/main HEAD); fi
+          bash scripts/guard/hygiene.sh --range "$BASE..HEAD"
+
+      # Node provides the runtime for the Type check step's vue-tsc (it
+      # mis-resolves .vue prop types under Bun's runtime). This job is the sole
+      # type gate — the production build (vite only) no longer runs vue-tsc.
+      # Bun is just the package manager.
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run ESLint
+        run: bun run lint
+
+      - name: Type check
+        run: bun run type-check
+
+      - name: Format check
+        run: bun run format:check
+
+  test:
+    name: Unit Tests
+    # The repository variable CI_RUNNER picks the runner (unset: GitHub's ubuntu-latest).
+    # Pull requests from other repositories run untrusted code; they always get ubuntu-latest.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Unit tests with coverage thresholds
+        run: bun run test:coverage
+
+  # Builds alongside the checks. Runs outside main only verify the build; main runs
+  # publish the commit tag, and `promote` moves the deployed tags once the
+  # checks pass.
+  build-and-push:
+    name: Build and Push Docker Image
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    # The repository variable CI_RUNNER picks the runner (unset: GitHub's ubuntu-latest).
+    # Pull requests from other repositories run untrusted code; they always get ubuntu-latest.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set lowercase image name
+        run: echo "IMAGE_NAME_LC=${GITHUB_REPOSITORY,,}-web" >> $GITHUB_ENV
+
+      # Keep a preconfigured remote Buildx builder (for example Namespace's
+      # persistent Remote Builder) instead of replacing it with an empty local
+      # docker-container builder.
+      - name: Detect preconfigured remote builder
+        id: buildx
+        run: |
+          if docker buildx inspect 2>/dev/null | grep -Eq '^[[:space:]]*Driver:[[:space:]]*remote$'; then
+            echo "has_remote=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_remote=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Docker Buildx
+        if: steps.buildx.outputs.has_remote != 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: ${{ github.ref == 'refs/heads/main' }}
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LC }}
+          tags: type=sha
+
+      - name: Build and push Docker image
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: web
+          push: ${{ github.ref == 'refs/heads/main' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          platforms: linux/amd64
+          # Keep the Dockerfile default off while cmd/server lacks the browser executor WebSocket.
+          build-args: |
+            VITE_COMMIT_HASH=${{ github.sha }}
+
+  security-scan:
+    name: Security Scan
+    outputs:
+      digest: ${{ needs.build-and-push.outputs.digest }}
+    # The repository variable CI_RUNNER picks the runner (unset: GitHub's ubuntu-latest).
+    # Pull requests from other repositories run untrusted code; they always get ubuntu-latest.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
+    needs: build-and-push
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      packages: read
+    timeout-minutes: 15
+
+    steps:
+      - name: Set lowercase image name
+        id: image
+        run: echo "name=$(echo '${{ github.repository }}-web' | tr '[:upper:]' '[:lower:]')" >> $GITHUB_OUTPUT
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Trivy
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wget
+          wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor | sudo tee /usr/share/keyrings/trivy.gpg > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb generic main" | sudo tee /etc/apt/sources.list.d/trivy.list
+          sudo apt-get update
+          sudo apt-get install -y trivy
+
+      # Results go to the job log: code scanning is not enabled on a private
+      # repository, so a SARIF upload is rejected there.
+      - name: Run Trivy vulnerability scanner
+        run: |
+          trivy image --format table --severity CRITICAL,HIGH --ignore-unfixed ${{ env.REGISTRY }}/${{ steps.image.outputs.name }}@${{ needs.build-and-push.outputs.digest }}

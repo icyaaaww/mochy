@@ -59,10 +59,10 @@ SHAPE_INCLUDE='\.go$'
 SHAPE_EXCLUDE='^third_party/'
 SHAPE_TEST='_test\.go$'
 FILE_SOFT=8
-FILE_HARD=10
-TEST_HARD=20
+FILE_REVIEW=10
+TEST_REVIEW=20
 DIR_WARN=2
-DIR_ERROR=3
+DIR_REVIEW=3
 `, 0o644)
 	f.write(filepath.Join(f.mod, "scripts", "guard", "ratchet.conf"), `RATCHET_ROOT=../..
 RATCHET_RULES="marks broken"
@@ -159,25 +159,28 @@ func lines(out, prefix string) int {
 func TestGuardScripts(t *testing.T) {
 	t.Parallel()
 	lines10 := strings.Repeat("// x\n", 9)
-	t.Run("shape reports a file over the hard limit and passes one at it", func(t *testing.T) {
+	t.Run("shape highlights only files above the review threshold", func(t *testing.T) {
 		f := newGuardFixture(t)
 		f.write(filepath.Join(f.mod, "long.go"), "package m\n"+lines10+"// x\n", 0o644)
 		f.write(filepath.Join(f.mod, "at.go"), "package m\n"+lines10, 0o644)
 		f.git("add", "-A")
-		out, code := f.guard(nil, "shape.sh")
-		if code != 1 || lines(out, "FAIL ") != 1 || !strings.Contains(out, "FAIL long.go: 11 lines, hard limit 10") {
-			t.Fatalf("exit %d, want 1 and one FAIL for long.go:\n%s", code, out)
+		out, code := f.guard(nil, "shape.sh", "--all")
+		if code != 0 || lines(out, "review ") != 1 || !strings.Contains(out, "review long.go: 11 lines, reference 10") {
+			t.Fatalf("exit %d, want success and one review for long.go:\n%s", code, out)
+		}
+		if !strings.Contains(out, "note at.go: 10 lines, reference 8") {
+			t.Fatalf("missing early notice at review threshold:\n%s", out)
 		}
 	})
-	t.Run("shape reports a directory over its file limit", func(t *testing.T) {
+	t.Run("shape reports a directory above its file count reference", func(t *testing.T) {
 		f := newGuardFixture(t)
 		for _, n := range []string{"a", "b", "c", "d"} {
 			f.write(filepath.Join(f.mod, "d", n+".go"), "package d\n", 0o644)
 		}
 		f.git("add", "-A")
 		out, code := f.guard(nil, "shape.sh")
-		if code != 1 || lines(out, "FAIL ") != 1 || !strings.Contains(out, "FAIL d/: 4 files, limit 3") {
-			t.Fatalf("exit %d, want 1 and one FAIL for d/:\n%s", code, out)
+		if code != 0 || lines(out, "review ") != 1 || !strings.Contains(out, "review d/: 4 files, reference 3") {
+			t.Fatalf("exit %d, want success and one review for d/:\n%s", code, out)
 		}
 	})
 	t.Run("ratchet reports a new hit, a grown count and a stale entry", func(t *testing.T) {
@@ -494,14 +497,14 @@ func TestRatchetQuickRulesOnPlantedSamples(t *testing.T) {
 	}
 }
 
-// The fixture's limits: files 10, test files 20, a directory 3 files.
+// The fixture's review thresholds: files 10, test files 20, a directory 3 files.
 func TestShapeTestFilesHaveTheirOwnLimits(t *testing.T) {
 	t.Parallel()
 	f := newGuardFixture(t)
 	w := func(name string, n int) {
 		f.write(filepath.Join(f.mod, name), "package m\n"+strings.Repeat("// x\n", n-1), 0o644)
 	}
-	w("mid_test.go", 15) // over a file's limit, under a test file's
+	w("mid_test.go", 15) // over the production threshold, under the test threshold
 	w("top_test.go", 21)
 	for _, n := range []string{"a", "b", "c"} {
 		w(filepath.Join("d", n+".go"), 1)
@@ -511,8 +514,57 @@ func TestShapeTestFilesHaveTheirOwnLimits(t *testing.T) {
 	}
 	f.git("add", "-A")
 	out, code := f.guard(nil, "shape.sh")
-	if code != 1 || lines(out, "FAIL ") != 1 || !strings.Contains(out, "FAIL top_test.go: 21 lines, hard limit 20") {
-		t.Fatalf("exit %d, want 1 and one FAIL for top_test.go:\n%s", code, out)
+	if code != 0 || lines(out, "review ") != 1 || !strings.Contains(out, "review top_test.go: 21 lines, reference 20") {
+		t.Fatalf("exit %d, want success and one review for top_test.go:\n%s", code, out)
+	}
+}
+
+func TestWebShapeReportsTrackedFilesWithoutExceptions(t *testing.T) {
+	t.Parallel()
+	f := newGuardFixture(t)
+	for _, file := range []string{"shape.sh", "shape.conf"} {
+		path := filepath.Join("web", "scripts", "guard", file)
+		b, err := os.ReadFile(filepath.Join(moduleRoot, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.write(filepath.Join(f.mod, path), string(b), 0o644)
+	}
+	web := filepath.Join(f.mod, "web")
+	f.write(filepath.Join(web, "src", "old view.vue"), strings.Repeat("// x\n", 1001), 0o644)
+	f.git("add", "-A")
+	f.git("commit", "-q", "-m", "test(web): existing file")
+	for _, file := range []string{"new.ts", "ignored.d.ts", "below.test.ts"} {
+		f.write(filepath.Join(web, "src", file), strings.Repeat("// x\n", 1001), 0o644)
+	}
+	f.git("add", "-A")
+	out, code := f.run(web, []string{"GITHUB_ACTIONS="}, "bash", "scripts/guard/shape.sh")
+	if code != 0 || lines(out, "review ") != 2 ||
+		!strings.Contains(out, "review src/old view.vue: 1001 lines, reference 1000\n") ||
+		!strings.Contains(out, "review src/new.ts: 1001 lines, reference 1000 [changed]\n") ||
+		!strings.Contains(out, "必须检查项目卫生") {
+		t.Fatalf("want both source files and no exceptions (exit %d):\n%s", code, out)
+	}
+}
+
+func TestShapeMeasurementFailures(t *testing.T) {
+	t.Parallel()
+	f := newGuardFixture(t)
+	f.write(filepath.Join(f.mod, "missing.go"), "package m\n", 0o644)
+	f.git("add", "-A")
+	if err := os.Remove(filepath.Join(f.mod, "missing.go")); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := f.guard(nil, "shape.sh"); code == 0 || !strings.Contains(out, "missing.go") {
+		t.Fatalf("missing tracked file: exit %d\n%s", code, out)
+	}
+	f.git("restore", "mochy/missing.go")
+	conf := filepath.Join(f.mod, "scripts", "guard", "shape.conf")
+	if err := os.Remove(conf); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := f.guard(nil, "shape.sh"); code == 0 {
+		t.Fatalf("missing config accepted:\n%s", out)
 	}
 }
 
@@ -621,6 +673,10 @@ func TestPreCommitHookRunsShapeAndRatchet(t *testing.T) {
 	if out, code := commit("ok.go", "package m\n"); code != 0 {
 		t.Fatalf("a clean file was refused (exit %d):\n%s", code, out)
 	}
-	refused("long.go", "package m\n"+strings.Repeat("// x\n", 10), "hard limit")
+	out, code := commit("long.go", "package m\n"+strings.Repeat("// x\n", 10))
+	if code != 0 || !strings.Contains(out, "review long.go: 11 lines, reference 10") ||
+		!strings.Contains(out, "必须检查项目卫生") {
+		t.Fatalf("want a successful commit with a size reminder (exit %d):\n%s", code, out)
+	}
 	refused("mark.go", "package m // MARK\n", "[marks]")
 }

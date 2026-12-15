@@ -1,0 +1,124 @@
+name: ci
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        required: true
+      flake:
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# A web-only merge must not cancel an in-flight backend release, or vice versa.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  scope:
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
+    env:
+      EXTERNAL_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.paths.outputs.backend }}
+      web: ${{ steps.paths.outputs.web }}
+      live: ${{ steps.paths.outputs.live }}
+      catalog: ${{ steps.paths.outputs.catalog }}
+      defer: ${{ steps.paths.outputs.defer }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test CI scope
+        if: env.EXTERNAL_PR != 'true'
+        working-directory: scripts/ci
+        run: python3 -B -m unittest test_scope
+      - id: paths
+        env:
+          CI_MAIN_ONLY_USER_ID: ${{ vars.CI_MAIN_ONLY_USER_ID }}
+          TARGET: ${{ inputs.target }}
+          FLAKE: ${{ inputs.flake }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          script=scripts/ci/scope.py
+          if [ "$EXTERNAL_PR" = true ]; then
+            # A fork must not choose which checks run on its own changes.
+            git show "$BASE:$script" > "$RUNNER_TEMP/scope.py"
+            script="$RUNNER_TEMP/scope.py"
+          fi
+          python3 -I "$script" >> "$GITHUB_OUTPUT"
+
+      # Squashing drops the individual commits. Check those even when the
+      # full suites will run only on the final main revision.
+      - name: Check original commits
+        if: steps.paths.outputs.defer == 'true' && steps.paths.outputs.live == 'true'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BACKEND: ${{ steps.paths.outputs.backend }}
+          WEB: ${{ steps.paths.outputs.web }}
+        run: |
+          bash scripts/ci/install-gitleaks.sh
+          if [ "$BACKEND" = true ]; then
+            bash scripts/guard/hygiene.sh --range "$BASE..$HEAD_SHA"
+            bash scripts/guard/commitmsg.sh --range "$BASE..$HEAD_SHA"
+          fi
+          if [ "$WEB" = true ]; then
+            bash web/scripts/guard/hygiene.sh --range "$BASE..HEAD"
+          fi
+
+  backend:
+    needs: scope
+    if: needs.scope.outputs.backend == 'true' && needs.scope.outputs.defer != 'true'
+    uses: ./.github/workflows/backend.yml
+    with:
+      flake: ${{ inputs.flake || false }}
+    permissions:
+      contents: read
+      packages: write
+
+  web:
+    needs: scope
+    if: needs.scope.outputs.web == 'true' && needs.scope.outputs.defer != 'true'
+    uses: ./.github/workflows/frontend.yml
+    permissions:
+      contents: read
+      packages: write
+
+  live:
+    needs: scope
+    if: needs.scope.outputs.live == 'true' && needs.scope.outputs.defer != 'true'
+    uses: ./.github/workflows/live.yml
+
+  catalog:
+    needs: scope
+    # The catalog syncs directly from main, outside the image release gate.
+    # The path decision is available even if the original commits failed hygiene.
+    if: "!cancelled() && needs.scope.outputs.catalog == 'true'"
+    uses: ./.github/workflows/model-catalog.yml
+
+  publish:
+    needs: [scope, backend, web, live, catalog]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && !inputs.flake &&
+      needs.scope.result == 'success' && needs.scope.outputs.live == 'true' && needs.live.result == 'success' &&
+      needs.backend.result == (needs.scope.outputs.backend == 'true' && 'success' || 'skipped') &&
+      needs.web.result == (needs.scope.outputs.web == 'true' && 'success' || 'skipped') &&
+      needs.catalog.result == (needs.scope.outputs.catalog == 'true' && 'success' || 'skipped')
+    uses: ./.github/workflows/publish.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      backend: ${{ (inputs.target == 'web' || needs.backend.result == 'skipped') && 'skip' || needs.backend.outputs.digest }}
+      web: ${{ (inputs.target == 'backend' || needs.web.result == 'skipped') && 'skip' || needs.web.outputs.digest }}

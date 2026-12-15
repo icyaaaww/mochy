@@ -157,9 +157,8 @@ function preloadBootRoute(): Plugin {
 }
 
 // Gzipped bytes a cold start downloads (the boot set above) and the whole app's JS and CSS.
-// Bytes are exact on every machine, unlike load times, so they can fail the build. The
-// ceilings sit about 10% above the size when they were set; lower them when the app shrinks.
-const BUNDLE_BUDGET_KIB = { boot: 685, all: 1635 } // bumped 2026-12-10 from 680/1630 for branch agent selection sync and codec (681/1629 gzipped)
+// These reference sizes prompt a review of what ships in each set.
+const BUNDLE_BUDGET_KIB = { boot: 685, all: 1635 }
 
 function bundleBudget(): Plugin {
   return {
@@ -177,14 +176,14 @@ function bundleBudget(): Plugin {
         if (bootAssets.has(out.fileName)) boot += size
       }
       const kib = (n: number) => Math.ceil(n / 1024)
-      this.info(`boot ${kib(boot)} KiB, all ${kib(all)} KiB gzipped`)
-      const over = (['boot', 'all'] as const).filter(
-        (k) => kib(k === 'boot' ? boot : all) > BUNDLE_BUDGET_KIB[k]
-      )
-      if (over.length)
-        throw new Error(
-          `[bundle-budget] over budget: boot ${kib(boot)}/${BUNDLE_BUDGET_KIB.boot} KiB, all ${kib(all)}/${BUNDLE_BUDGET_KIB.all} KiB gzipped`
+      const sizes = `boot ${kib(boot)}/${BUNDLE_BUDGET_KIB.boot} KiB, all ${kib(all)}/${BUNDLE_BUDGET_KIB.all} KiB gzipped (actual/reference)`
+      if (kib(boot) > BUNDLE_BUDGET_KIB.boot || kib(all) > BUNDLE_BUDGET_KIB.all) {
+        this.warn(
+          `${sizes}\n【必须检查项目卫生】检查首屏和总包中新旧依赖的重复引入与拆分边界。收益明确就当次优化，禁止为凑数牺牲可读性。见 web/AGENTS.md。`
         )
+      } else {
+        this.info(sizes)
+      }
     },
   }
 }

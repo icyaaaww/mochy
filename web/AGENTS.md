@@ -1,6 +1,6 @@
 # Mochy 前端：给接手开发的人和 agent
 
-本文件是入口。先读完这一页，再按第 5 节的路由表读对应文档。规则以本仓库的文档和代码为准；个人记忆、会话历史、外部笔记都不是依据。
+先读[仓库开发指南](../AGENTS.md)，再读这一页，再按第 5 节的路由表读对应文档。规则以本仓库的文档和代码为准；个人记忆、会话历史、外部笔记都不是依据。
 
 ## 1. 这是什么
 
@@ -31,19 +31,22 @@ Mochy 是一个自己部署的 AI 聊天加 agent 应用。本目录（`web/`）
 2. **读。** 按第 5 节读相关文档和代码。
 3. **定方案。** 视觉或交互改动先给对比：单项局部静态图加闪切，不用整页截图。偶发问题本地起服务加探针复现，不靠猜。
 4. **实现。** 守红线。最简：方向错了就回到需求重做那一段，不叠补丁。必要：不为想象中的场景加防御和抽象。忠实：需求里每个明确要点都落实，偏离要说明理由。
-5. **验证。** 推送前跑第 4 节的检查。新写或改过的测试在推送前单独跑一遍（大多数 CI 失败是新测试第一次运行就挂）。交付时分三栏写清：实现了什么 / 有什么检查 / 这次真跑过什么。
+5. **验证。** 按[仓库开发指南](../AGENTS.md)第 3 节执行。遇到文件长度、目录文件数或包体提示，交付前必须按根目录第 6 节检查项目卫生。新增或修改的测试推送前在验证机单独跑，前端全量检查见[前端验证指南](docs/verification.md)第 2 节。
 6. **审查。** 准备合并前，起两个独立只读审查者（需求、设计），只给它们需求原文和 diff 的查看方式，不给实现理由。质量（正确性、性能、兼容、时序、异常）由自己审。
-7. **合并。** 只推分支、走 PR，不直推 main。分支上的提交和推送不用先问；开 PR 和合并之前要先得到项目负责人确认。PR 和 main 冲突时 CI 不会触发，先合 main。
+7. **合并。** 遵守仓库根目录的 PR 流程。与 main 冲突时先同步 main、解决冲突，再验证合并结果。
 
 ## 4. 命令
 
 ```sh
 bun install --frozen-lockfile
-bun run format:check && bun run lint && bun run type-check   # 每次推送前
-bun run build                                                # 改了构建配置或依赖时再加；超出包体预算会失败
+bun run format:check
+bun run lint
+bun run type-check
+bun run build                                                # 生产构建，关注包体提示
 bun run guard                                                # 文件行数、目录形状、只降不升的存量计数
 bun run guard:hygiene                                        # 提交前，检查暂存区（要装 gitleaks）
-bunx vitest run <改过的测试文件>                               # 单独验证新增或修改的测试
+bunx vitest run <改过的测试文件>                               # 仅在验证机单独验证新增或修改的测试
+bun run test:coverage                                        # 验证机或 CI，全量及覆盖率
 ```
 
 各层测试查什么、怎样算过、性能与差分规则，见 `docs/verification.md`。
@@ -59,7 +62,7 @@ bunx vitest run <改过的测试文件>                               # 单独�
 | 测试、门禁、性能、差分 | `docs/verification.md` |
 | iOS、WebKit、Chrome、跨引擎 CSS/DOM、测试工具与第三方库的怪癖 | `docs/knowledge/README.md` |
 | 后端接口与流式协议 | 根目录的 `AGENTS.md`、`docs/` 和兼容层 `internal/host/compat`；不要从前端代码反推 |
-| CI | 根目录的 `.github/workflows/web.yml`；开发机、验证机和部署的资料不在本仓库 |
+| CI | 根目录的 `.github/workflows/` 和 [验证指南第 8 节](../docs/verification.md)；开发机、验证机和部署的资料不在本仓库 |
 
 `docs/` 下其他文件（`refactor/`、`validation/`、`testing/PHASE*`、根目录的 `*_DESIGN.md`、`*_TRACKER.md` 等）是过程记录，不代表现状；和代码冲突时以代码为准。
 
@@ -74,17 +77,13 @@ token 和视觉完全由我们定义。交互原语（焦点管理、键盘导�
 
 ## 7. 例外和债务
 
-存量问题统一用一个机制：登记现状，只许变少，新增即失败，删到 0 后转为硬禁止。
+以下存量问题按清单管理，登记现状，只许变少，新增即失败，删到 0 后转为硬禁止。
 
-- `scripts/guard/shape-exceptions.txt`：超过 1000 行的文件、超过 60 个文件的目录。
 - `scripts/guard/ratchet/*.txt`：按文件记录的存量计数，规则在 `scripts/guard/ratchet.conf`：散落的颜色、px 字号和非 hugeicons 图标（tokens），测试里按 CSS 类名定位元素（test_class_selectors），注释里的工单或 PR 编号（process_refs，今天为 0，即硬禁止）。
-- `vite.config.ts` 的 `BUNDLE_BUDGET_KIB`：启动下载和全部 JS/CSS 的 gzip 字节上限，构建超出即失败；应用变小时把上限调低。
 - `src/test/architecture.test.ts` 的 feature 依赖表。
 - `scripts/guard/hygiene-allow.txt`：卫生规则豁免，每条要能说出理由。
 
 改到一个文件时让它的计数变小是好事；让名单变长需要在 PR 里单独说明为什么不能不加。
-
-**撞到行数或文件数上限时（`scripts/guard/shape.sh` 和 `shape-exceptions.txt` 的天花板）**，不要为了压行数改写本来自然的写法：把语句挤成一行、删掉有用的注释、为省一行另包一层函数，都会损害可读性。先找能提取的抽象，或者能聚成一个职责明确、边界清楚的子领域的代码，把它整块移出这个文件；新代码照自然的写法放在该放的地方。Go、Vue、TS、CSS、脚本、测试、文档都一样。
 
 **碰到耦合太紧的代码**（改一处牵动好几处、边界说不清、抽不出去），不要绕开，它本身就说明那里的实现已经不好了。查清楚是哪里缠在一起，作为单独一项顺手清理掉（单独的提交），让代码保持整洁；要改变用户可见行为的，先确认再做。
 

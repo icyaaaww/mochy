@@ -122,7 +122,7 @@ SKIPCHECK := $(SKIPCHECKMOD) run . -root ../../.. -env $(SKIP_RUN_ENV)
 # the package list). A hung test fails after 15 minutes, inside CI's 30-minute
 # job, and GOTRACEBACK=all prints every goroutine's stack, not only the test's.
 verify-guard:
-	go test -count=1 -timeout 15m -run '^(TestArchitecture|TestGuard)$$' ./internal/archtest
+	go test -v -count=1 -timeout 15m -run '^(TestArchitecture|TestGuard)$$' ./internal/archtest
 	$(SINGLEIMPL) test -count=1 ./...
 	$(SKIPCHECKMOD) test -count=1 ./...
 
