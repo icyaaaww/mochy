@@ -40,6 +40,7 @@ func (d *DB) InTx(ctx context.Context, fn func(ctx context.Context, tx store.Tx)
 		return store.ErrNestedTx
 	}
 	fences := store.FencesOf(opts)
+	confirm := slices.Contains(opts, store.ConfirmCommit())
 	fenced := len(fences) > 0
 	start, backoff := time.Now(), redoBase
 	budget, ceil := d.cfg.LivenessTTL*2/3, max(d.cfg.LivenessTTL/6, redoBase)
@@ -54,7 +55,7 @@ func (d *DB) InTx(ctx context.Context, fn func(ctx context.Context, tx store.Tx)
 		}
 	}()
 	for {
-		err, redo := d.attempt(ctx, fn, fences, &prev)
+		err, redo := d.attempt(ctx, fn, fences, confirm, &prev)
 		if errors.Is(err, store.ErrCommitUnknown) {
 			unknown = true
 			if !fenced {
@@ -85,11 +86,27 @@ func (d *DB) InTx(ctx context.Context, fn func(ctx context.Context, tx store.Tx)
 // a fenced Tx whose COMMIT returned ErrCommitUnknown: once openFences
 // verifies every declared Gen unchanged, alreadyCommitted checks whether
 // prev's fenced append landed and, if so, finishes prev instead of running fn.
-func (d *DB) attempt(ctx context.Context, fn func(context.Context, store.Tx) error, fences []kernel.LeaseRef, prev **tx) (err error, redo bool) {
+func (d *DB) attempt(ctx context.Context, fn func(context.Context, store.Tx) error, fences []kernel.LeaseRef, confirm bool, prev **tx) (err error, redo bool) {
 	tctx, cancel := context.WithTimeout(ctx, d.cfg.MaxTxDuration)
 	defer cancel()
 	tctx = context.WithValue(tctx, txMark{}, true)
-	etx, err := d.engine.Begin(tctx)
+	// The driver uses Begin's context for COMMIT too. Keep the original
+	// context for fn, rollback checks and retries. Only the driver's
+	// cancellation link is cut when this attempt is ready to commit.
+	engineCtx := tctx
+	var stopCancel func() bool
+	if confirm {
+		if err := tctx.Err(); err != nil {
+			return err, false
+		}
+		deadline, _ := tctx.Deadline()
+		var cancelEngine context.CancelFunc
+		engineCtx, cancelEngine = context.WithDeadline(context.WithoutCancel(tctx), deadline)
+		defer cancelEngine()
+		stopCancel = context.AfterFunc(tctx, cancelEngine)
+		defer stopCancel()
+	}
+	etx, err := d.engine.Begin(engineCtx)
 	if err != nil {
 		return err, errors.Is(err, store.ErrRetryable) && ctx.Err() == nil
 	}
@@ -115,7 +132,13 @@ func (d *DB) attempt(ctx context.Context, fn func(context.Context, store.Tx) err
 			close((*prev).done)
 			*prev = nil
 		}
-		return fn(c, st)
+		err = fn(c, st)
+		if confirm && err == nil {
+			// Disarm before runTx's final tctx.Err check. If cancellation
+			// already won, runTx rolls back instead of sending COMMIT.
+			stopCancel()
+		}
+		return err
 	}); errors.Is(err, errAlreadyCommitted) {
 		p := *prev
 		*prev = nil

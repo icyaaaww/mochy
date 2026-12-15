@@ -10,8 +10,6 @@ import (
 	"os"
 	"testing"
 
-	_ "github.com/jackc/pgx/v5/stdlib" // the "pgx" database/sql driver for the admin connection
-
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/app"
 	"github.com/mochyai/mochy/internal/store/hintbus"
@@ -174,7 +172,7 @@ func Storage(t *testing.T, e store.Engine, migs []store.Migrations) string {
 	}
 	if !templates.on {
 		if e == store.EnginePG {
-			return pgDatabase(t, admin, "")
+			return pgDatabase(t, pgAdmin{dsn: admin}, "")
 		}
 		return "sqlite:" + t.TempDir()
 	}
@@ -270,14 +268,14 @@ func run(t *testing.T, dsn string, open openFunc, migs []store.Migrations, fn fu
 // DSNEnv it skips or fails t as AdminDSN does.
 func PGDatabase(t *testing.T) string {
 	t.Helper()
-	return pgDatabase(t, AdminDSN(t), "")
+	return pgDatabase(t, pgAdmin{dsn: AdminDSN(t)}, "")
 }
 
 // pgDatabase is PGDatabase on admin, copied from template unless it is "".
-func pgDatabase(t *testing.T, admin, template string) string {
+func pgDatabase(t *testing.T, admin pgAdmin, template string) string {
 	t.Helper()
 	name := "mochy_t_" + randHex(8)
-	dsn, err := pg.On(admin, name)
+	dsn, err := pg.On(admin.dsn, name)
 	if err != nil {
 		t.Fatalf("%s: %v", DSNEnv, err)
 	}

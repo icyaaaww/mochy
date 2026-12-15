@@ -3,6 +3,7 @@ package matrix
 import (
 	"context"
 	stdsql "database/sql"
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -32,13 +33,25 @@ func TestTemplateCopy(t *testing.T) {
 			fresh := "sqlite:" + t.TempDir()
 			if e.engine == store.EnginePG {
 				admin = AdminDSN(t)
-				fresh = pgDatabase(t, admin, "")
+				fresh = PGDatabase(t)
 			}
-			set := &templateSet{byKey: map[string]*template{}}
+			set := &templateSet{byKey: map[templateKey]*template{}}
 			tp, err := set.templateOf(e.engine, admin, migs)
 			if err != nil {
-				t.Fatalf("template: %v", err)
+				t.Fatalf("template: %v", errors.Join(err, set.remove()))
 			}
+			// As in Main, drop the copies before closing their template's admin pool.
+			t.Cleanup(func() {
+				if err := set.remove(); err != nil {
+					t.Errorf("remove: %v", err)
+				}
+				if gone, err := templateGone(context.Background(), tp); err != nil || !gone {
+					t.Errorf("template %s after remove: gone=%v, err=%v", tp.ref, gone, err)
+				}
+				if e.engine == store.EnginePG && tp.admin.pool.Stats().OpenConnections != 0 {
+					t.Error("template removal left admin connections open")
+				}
+			})
 			if again, err := set.templateOf(e.engine, admin, migs); err != nil || again != tp {
 				t.Fatalf("second templateOf: %p, %v; want the first, %p", again, err, tp)
 			}
@@ -61,12 +74,6 @@ func TestTemplateCopy(t *testing.T) {
 			second := openPair(t, tp.copyTo(t), e.open, migs)
 			if n := kvRows(t, second.iso); n != 0 {
 				t.Errorf("second copy holds %d rows of the first", n)
-			}
-			if err := set.remove(); err != nil {
-				t.Fatalf("remove: %v", err)
-			}
-			if gone, err := templateGone(t.Context(), tp); err != nil || !gone {
-				t.Errorf("template %s after remove: gone=%v, err=%v", tp.ref, gone, err)
 			}
 		})
 	}
@@ -155,7 +162,7 @@ func templateGone(ctx context.Context, tp *template) (bool, error) {
 		_, err := os.Stat(tp.ref)
 		return os.IsNotExist(err), nil
 	}
-	db, err := stdsql.Open("pgx", tp.admin)
+	db, err := stdsql.Open("pgx", tp.admin.dsn)
 	if err != nil {
 		return false, err
 	}

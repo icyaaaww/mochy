@@ -47,8 +47,8 @@ func TestNoArgCallRunsAndStays(t *testing.T) {
 	})
 }
 
-// Ports TestStoppedRunKeepsFinishedSiblingResult: a parallel sibling that
-// finished before the stop keeps its result; the stopped one is cancelled.
+// Stop as soon as the read result is visible, whether or not the serial
+// shell call has started. Only the unfinished call is cancelled.
 func TestStoppedRunKeepsFinishedSiblingResult(t *testing.T) {
 	t.Parallel()
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {

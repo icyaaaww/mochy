@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/domain"
@@ -21,7 +22,7 @@ import (
 )
 
 // Main runs a test binary's tests with Storage (so Run, One and Fresh)
-// copying, per engine and migration set, one migrated template instead of
+// copying, per engine, admin DSN and migration set, one migrated template instead of
 // migrating each case from scratch, and removes the templates when the tests have ended,
 // failed or not:
 //
@@ -40,12 +41,16 @@ func Main(m *testing.M) int {
 	return code
 }
 
-var templates = &templateSet{byKey: map[string]*template{}}
+var templates = &templateSet{byKey: map[templateKey]*template{}}
+
+type templateKey struct {
+	admin, migrations string
+}
 
 type templateSet struct {
 	on    bool // set by Main before any test runs
 	mu    sync.Mutex
-	byKey map[string]*template
+	byKey map[templateKey]*template
 }
 
 // template is one migrated instance that copies start from: its parent and
@@ -54,22 +59,23 @@ type templateSet struct {
 type template struct {
 	once  sync.Once
 	e     store.Engine
-	admin string // PG only
-	ref   string // SQLite: state directory; PG: database name
+	admin pgAdmin // PG only
+	ref   string  // SQLite: state directory; PG: database name
 	err   error
 }
 
 // templateOf returns the template of migs on engine e, built on first use.
 // admin is the PG admin DSN, unused on SQLite.
 func (s *templateSet) templateOf(e store.Engine, admin string, migs []store.Migrations) (*template, error) {
-	key, err := migrationsKey(e, migs)
+	ledger, err := migrationsKey(e, migs)
 	if err != nil {
 		return nil, err
 	}
+	key := templateKey{admin, ledger}
 	s.mu.Lock()
 	tp, ok := s.byKey[key]
 	if !ok {
-		tp = &template{e: e, admin: admin}
+		tp = &template{e: e, admin: pgAdmin{dsn: admin}}
 		s.byKey[key] = tp
 	}
 	s.mu.Unlock()
@@ -109,18 +115,27 @@ func (tp *template) build(migs []store.Migrations) error {
 		return migrateTemplate(ctx, "sqlite:"+dir, sqlite.Open, migs)
 	}
 	name := "mochy_tmpl_" + randHex(8)
-	dsn, err := pg.On(tp.admin, name)
+	dsn, err := pg.On(tp.admin.dsn, name)
 	if err != nil {
 		return err
 	}
-	if err := createDatabase(ctx, tp.admin, name, ""); err != nil {
+	cfg, err := pgx.ParseConfig(tp.admin.dsn)
+	if err != nil {
 		return err
+	}
+	// Check even recently used idle connections before sending non-replayable DDL.
+	tp.admin.pool = stdlib.OpenDB(*cfg, stdlib.OptionShouldPing(func(context.Context, stdlib.ShouldPingParams) bool {
+		return true
+	}))
+	tp.admin.pool.SetMaxIdleConns(1)
+	if err := createDatabase(ctx, tp.admin, name, ""); err != nil {
+		return errors.Join(err, tp.admin.pool.Close())
 	}
 	tp.ref = name
 	if err := migrateTemplate(ctx, dsn, pg.Open, migs); err != nil {
 		return err
 	}
-	return waitIdle(ctx, tp.admin, name)
+	return waitIdle(ctx, tp.admin.pool, name)
 }
 
 // migrateTemplate opens dsn and isolationID migrated, then forgets and
@@ -154,12 +169,7 @@ func forget(ctx context.Context, db store.DB) error {
 // waitIdle waits for the backends of database name to exit: closing a
 // pool does not wait for them, and CREATE DATABASE ... TEMPLATE refuses a
 // template other sessions are connected to (SQLSTATE 55006).
-func waitIdle(ctx context.Context, admin, name string) (err error) {
-	db, err := stdsql.Open("pgx", admin)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, db.Close()) }()
+func waitIdle(ctx context.Context, db *stdsql.DB, name string) error {
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		var n int
 		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = $1`, name).Scan(&n); err != nil {
@@ -199,28 +209,38 @@ func (s *templateSet) remove() error {
 		case tp.e == store.EngineSQLite:
 			errs = append(errs, os.RemoveAll(tp.ref))
 		default:
-			errs = append(errs, dropDatabase(context.Background(), tp.admin, tp.ref))
+			errs = append(errs, dropDatabase(context.Background(), tp.admin, tp.ref), tp.admin.pool.Close())
 		}
 	}
 	clear(s.byKey)
 	return errors.Join(errs...)
 }
 
-func createDatabase(ctx context.Context, admin, name, template string) error {
+// Only a template owns a pool. Standalone databases still open and close
+// one admin connection per statement.
+type pgAdmin struct {
+	dsn  string
+	pool *stdsql.DB
+}
+
+func createDatabase(ctx context.Context, admin pgAdmin, name, template string) error {
 	stmt := "CREATE DATABASE " + pgx.Identifier{name}.Sanitize()
 	if template != "" {
 		stmt += " TEMPLATE " + pgx.Identifier{template}.Sanitize()
 	}
-	return adminExec(ctx, admin, stmt)
+	return admin.exec(ctx, stmt)
 }
 
-func dropDatabase(ctx context.Context, admin, name string) error {
-	return adminExec(ctx, admin, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)")
+func dropDatabase(ctx context.Context, admin pgAdmin, name string) error {
+	return admin.exec(ctx, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)")
 }
 
-// adminExec runs stmt on a connection of its own to the admin database.
-func adminExec(ctx context.Context, admin, stmt string) error {
-	db, err := stdsql.Open("pgx", admin)
+func (admin pgAdmin) exec(ctx context.Context, stmt string) error {
+	if admin.pool != nil {
+		_, err := admin.pool.ExecContext(ctx, stmt)
+		return err
+	}
+	db, err := stdsql.Open("pgx", admin.dsn)
 	if err != nil {
 		return err
 	}

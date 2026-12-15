@@ -61,8 +61,9 @@ func (s Stores) InTx(ctx context.Context, fn func(ctx context.Context, tx store.
 // CutTx runs fn, which cuts the stream of lease's attempt, in one Tx of
 // s.Tx Fenced by lease, under execution's CutTx: a lost stream CAS reruns
 // it, and the chunks its tries held settle when it fails for good.
-func (s Stores) CutTx(ctx context.Context, lease kernel.LeaseRef, fn func(ctx context.Context, tx store.Tx, l *actapp.Listing) error) error {
-	return s.Exec.CutTx(ctx, lease, func() error { return s.InTx(ctx, fn, store.Fenced(lease)) })
+func (s Stores) CutTx(ctx context.Context, lease kernel.LeaseRef, fn func(ctx context.Context, tx store.Tx, l *actapp.Listing) error, opts ...store.TxOption) error {
+	opts = append(opts, store.Fenced(lease))
+	return s.Exec.CutTx(ctx, lease, func() error { return s.InTx(ctx, fn, opts...) })
 }
 
 // conv is conversation's Repos of l's Tx, its facts going to l.

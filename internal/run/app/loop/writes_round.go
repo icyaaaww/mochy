@@ -25,14 +25,14 @@ import (
 // not retried. Its first statement after the fence check locks the tree's
 // root; with stop it also reads whether the run's root execution is
 // stopping (roundTx.stopping).
-func (c *Writes) commit(ctx context.Context, w Write, stop bool, fn func(ctx context.Context, r *roundTx) error) error {
+func (c *Writes) commit(ctx context.Context, w Write, stop bool, fn func(ctx context.Context, r *roundTx) error, opts ...store.TxOption) error {
 	err := c.s.CutTx(ctx, w.Ref.Lease, func(ctx context.Context, tx store.Tx, l *actapp.Listing) error {
 		r := &roundTx{c: c, tx: tx, l: l, w: w}
 		if err := r.lockRoot(ctx, stop); err != nil {
 			return err
 		}
 		return fn(ctx, r)
-	})
+	}, opts...)
 	return fenced(err)
 }
 

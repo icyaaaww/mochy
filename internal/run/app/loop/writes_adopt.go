@@ -16,8 +16,11 @@ import (
 // A call this gen already adopted returns its lease unchanged. One lease
 // held elsewhere rolls the whole call back with ErrLeaseHeld.
 func (c *Writes) AdoptExecs(ctx context.Context, w Write, starts []ExecStart) (map[kernel.ExecID]kernel.LeaseRef, error) {
-	leases := make(map[kernel.ExecID]kernel.LeaseRef, len(starts))
+	// A durable lease without its OnCommit registration would block the
+	// stop itself when it tries to close outstanding calls.
+	var leases map[kernel.ExecID]kernel.LeaseRef
 	err := c.commit(ctx, w, false, func(ctx context.Context, r *roundTx) error {
+		taken := make(map[kernel.ExecID]kernel.LeaseRef, len(starts))
 		parent, err := c.root(w)
 		if err != nil {
 			return err
@@ -29,7 +32,7 @@ func (c *Writes) AdoptExecs(ctx context.Context, w Write, starts []ExecStart) (m
 				return err
 			}
 			if ok {
-				leases[s.Exec] = lease
+				taken[s.Exec] = lease
 				continue
 			}
 			lease, err = c.adopt(ctx, u, w, s)
@@ -42,10 +45,11 @@ func (c *Writes) AdoptExecs(ctx context.Context, w Write, starts []ExecStart) (m
 			if _, err := c.s.Exec.OpenAttemptIn(ctx, u, s.Exec, lease, 0, false, parent, ""); err != nil {
 				return err
 			}
-			leases[s.Exec] = lease
+			taken[s.Exec] = lease
 		}
+		r.tx.OnCommit(func() { leases = taken })
 		return nil
-	})
+	}, store.ConfirmCommit())
 	if err != nil {
 		return nil, err
 	}

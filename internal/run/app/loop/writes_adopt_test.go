@@ -1,6 +1,7 @@
 package loop_test
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -23,6 +24,14 @@ func TestAdoptExecs(t *testing.T) {
 		w := write(t, d, "1")
 		round(t, d, &w)
 		starts := []loopapp.ExecStart{execCall(w, 0), execCall(w, 1)}
+		stopped, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := writes(d).AdoptExecs(stopped, w, starts); !errors.Is(err, context.Canceled) {
+			t.Fatalf("already cancelled adoption = %v", err)
+		}
+		if execution(t, d, starts[0].Exec) != nil {
+			t.Fatal("cancelled adoption created an execution")
+		}
 		leases, err := writes(d).AdoptExecs(ctx, w, starts)
 		if err != nil {
 			t.Fatal(err)

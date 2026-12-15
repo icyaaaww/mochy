@@ -64,6 +64,10 @@ func (a *attempt) runCall(ctx context.Context, k domain.CallKey) (text string, e
 		}
 	}
 
+	// A stop can arrive while the segment is taking its leases.
+	if err := context.Cause(ctx); err != nil {
+		return "", err
+	}
 	policy, err := a.resolvePathPolicy(ctx)
 	if err != nil {
 		return "", fmt.Errorf("resolve path policy: %w", err)

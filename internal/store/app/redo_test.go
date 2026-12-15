@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -158,4 +159,29 @@ func TestUnknownCommitCanceledStillResyncs(t *testing.T) {
 	if n := f.bus.sentResyncs(); n != 1 {
 		t.Fatalf("Resyncs = %d, want 1", n)
 	}
+}
+
+// A stop racing a rejected COMMIT must not start a new transaction.
+func TestConfirmCommitStopsBeforeRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t, store.EnginePG)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		f.engine.faults = []commitFault{{err: store.ErrRetryable, then: func() {
+			cancel()
+			synctest.Wait()
+			if err := f.engine.lastBegin.Err(); err != nil {
+				t.Errorf("stop interrupted COMMIT: %v", err)
+			}
+		}}}
+		err := f.db.InTx(ctx, func(_ context.Context, tx store.Tx) error {
+			return put(tx, "k", "v")
+		}, store.ConfirmCommit())
+		if !errors.Is(err, store.ErrRetryable) {
+			t.Fatalf("commit after stop = %v, want retryable rollback", err)
+		}
+		if _, ok := f.engine.get("k"); ok {
+			t.Fatal("retried a cancelled transaction")
+		}
+	})
 }

@@ -15,7 +15,7 @@ type DB interface {
 	// InTx runs fn in one atomic commit. The ctx fn receives carries the
 	// transaction mark and deadline; fn uses only that ctx. Calling InTx or
 	// Read with a marked ctx returns ErrNestedTx. An error from fn, a panic,
-	// ctx cancellation or the deadline roll back.
+	// ctx cancellation before COMMIT or the deadline roll back.
 	//
 	// Redo rule: a failure known not to have committed (ErrRetryable) runs
 	// fn again; ErrCommitUnknown does only under Fenced, where unchanged
@@ -55,8 +55,17 @@ type DB interface {
 	Close() error
 }
 
-// TxOption modifies InTx. Fenced is the only one.
+// TxOption modifies InTx.
 type TxOption interface{ txOption() }
+
+type confirmCommitOption struct{}
+
+func (confirmCommitOption) txOption() {}
+
+// ConfirmCommit keeps caller cancellation from interrupting the reply
+// once COMMIT starts. The earlier of the caller and transaction deadlines
+// still applies. Work before COMMIT and retries remain cancellable.
+func ConfirmCommit() TxOption { return confirmCommitOption{} }
 
 type fencedOption struct{ refs []kernel.LeaseRef }
 

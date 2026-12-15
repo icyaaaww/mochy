@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,12 +39,15 @@ import (
 	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/sqlite"
+	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 	"github.com/mochyai/mochy/internal/tool"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 	workapp "github.com/mochyai/mochy/internal/work/app"
 	workdata "github.com/mochyai/mochy/internal/work/data"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
+
+func TestMain(m *testing.M) { os.Exit(matrix.Main(m)) }
 
 type sseFrame struct {
 	id string
@@ -119,7 +123,7 @@ func newFixtureReading(t *testing.T, batch int) *fixture {
 	migs := []store.Migrations{
 		workdata.Migrations(), executiondata.Migrations(), filesdata.Migrations(), modelsql.Migrations(),
 	}
-	db, err := sqlite.Open(context.Background(), "sqlite:"+t.TempDir(), migs)
+	db, err := sqlite.Open(context.Background(), matrix.Storage(t, store.EngineSQLite, migs), migs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -903,20 +907,25 @@ func TestStalledClientEndsIdleStream(t *testing.T) {
 		if recovered != nil {
 			t.Fatalf("handler panicked with %v, want a plain return", recovered)
 		}
+		if !sw.failedKeepalive {
+			t.Fatal("handler returned before a keepalive write failed")
+		}
 	case <-time.After(3 * httpkit.Keepalive):
 		t.Fatal("the stream outlived a failed keepalive")
 	}
 }
 
-// stallWriter fails every write once stalled, as a stalled client's
-// connection does at its write deadline.
+// The replay_end event may still follow TEXT_MESSAGE_START. Fail only
+// the keepalive comment so a failed replay cannot end the test early.
 type stallWriter struct {
 	*notifyWriter
-	stalled atomic.Bool
+	stalled         atomic.Bool
+	failedKeepalive bool
 }
 
 func (w *stallWriter) Write(p []byte) (int, error) {
-	if w.stalled.Load() {
+	if w.stalled.Load() && bytes.HasPrefix(p, []byte(":")) {
+		w.failedKeepalive = true
 		return 0, errors.New("write deadline exceeded")
 	}
 	return w.notifyWriter.Write(p)
