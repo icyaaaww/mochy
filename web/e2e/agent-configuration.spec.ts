@@ -599,6 +599,16 @@ test("reload continues in the last reply's mode, keeps remembered edits and mixe
         : 'chat'
     )
   ).toEqual(['agent', 'chat'])
+  expect(api.requests[1]!.body.agent).toEqual({
+    preset_id: 'builtin:chat',
+    model: 'model-a',
+    thinking: 'high',
+  })
+  await expectQuickIdle(page)
+  await switchTo(page, 'Agent')
+  await expect(await skillsTile(page)).toHaveText('1 个已开')
+  await send(page, 'agent after reload')
+  expect(api.requests[2]!.body.agent.inline.skills).toEqual(['writing'])
 })
 
 test('changing selection while a request is pending affects only the next turn', async ({

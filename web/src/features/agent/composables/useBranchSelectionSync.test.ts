@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick, ref } from 'vue'
 import { ApiClientError } from '@/shared/api/errors'
-import { readAppStorage, writeAppStorage } from '@/shared/lib/storage/appStorage'
+import { readAppStorage, removeAppStorage, writeAppStorage } from '@/shared/lib/storage/appStorage'
+import { writeJsonCache } from '@/shared/lib/storage/jsonCache'
 import { useAgentStore } from '../stores/agentStore'
 import { useAgentSession } from './useAgentSession'
 import {
@@ -141,6 +142,104 @@ describe('branch selection sync in useAgentSession', () => {
     expect(mockPut.mock.calls[0]?.[0]).toBe('br-1')
     expect(mockPut.mock.calls[0]?.[2]).toBe(2)
     expect(readAppStorage('lastManualChatSelection')).toBe(beforeStorage)
+    scope.stop()
+  })
+
+  const chat = { preset_id: 'builtin:chat', model: 'model-a' }
+  const writing = { name: 'writing', description: '' }
+
+  it('restores only available skills on the same account, branch and saved version after a Chat run', async () => {
+    const { session, store, scope } = setup()
+    store.registrySkills = [writing, { name: 'removed', description: '' }]
+    session.bindBranch('a', { hydrate: false })
+    mockPut.mockResolvedValueOnce({ from: 'branch', version: 1, selection: chat })
+    session.setField('skills', ['writing', 'removed'])
+    session.switchMode('chat')
+    await flushMicrotasks()
+    expect(mockPut.mock.calls[0]?.[1]).toMatchObject({ chat: true })
+    expect(mockPut.mock.calls[0]?.[1]).not.toHaveProperty('inline')
+    expect(readAppStorage('lastManualChatSelection')).toBeNull()
+    scope.stop()
+
+    const reopened = setup()
+    reopened.store.registrySkills = [writing]
+    async function open(branch: string, version: number) {
+      reopened.session.newSession()
+      mockGet.mockResolvedValueOnce({ from: 'run', version, selection: chat })
+      reopened.session.bindBranch(branch)
+      await flushMicrotasks()
+      expect(reopened.session.mode.value).toBe('chat')
+      return reopened.session.draft.value.skills
+    }
+    expect(await open('b', 1)).toEqual([])
+    expect(await open('a', 1)).toEqual(['writing'])
+    writeJsonCache('authUser', { sub: 'other' })
+    expect(await open('a', 1)).toEqual([])
+    removeAppStorage('authUser')
+    expect(await open('a', 2)).toEqual([])
+    reopened.scope.stop()
+  })
+
+  it('keeps the live preset when the Chat save finishes after leaving the branch', async () => {
+    const { session, store, scope } = setup()
+    const save = createDeferred<BranchSelectionResponse>()
+    store.registrySkills = [writing, { name: 'new', description: '' }]
+    store.agents = [{ ...savedPreset, skills: ['writing'] }]
+    session.bindBranch('a', { hydrate: false })
+    mockPut.mockReturnValueOnce(save.promise)
+    session.select('p1')
+    session.setField('skills', [])
+    session.setField('skills', ['writing'])
+    session.switchMode('chat')
+    await flushMicrotasks()
+    expect(mockPut).toHaveBeenCalledTimes(1)
+
+    session.newSession()
+    session.bindBranch('b', { hydrate: false })
+    const saved = { from: 'branch', version: 1, selection: chat } as const
+    save.resolve(saved)
+    await flushMicrotasks()
+    expect(session.activeId.value).toBe('temporary')
+    store.agents = [{ ...savedPreset, skills: ['new'] }]
+    session.newSession()
+    mockGet.mockResolvedValueOnce(saved)
+    session.bindBranch('a')
+    await flushMicrotasks()
+    expect(session.mode.value).toBe('chat')
+    expect(session.activeId.value).toBe('p1')
+    session.switchMode('agent')
+    expect(session.draft.value.skills).toEqual(['new'])
+    expect(session.settings()).toMatchObject({ presetId: 'p1' })
+    session.newSession()
+    scope.stop()
+  })
+
+  it('keeps an explicit clear on its own preset and drops it when the preset disappears', async () => {
+    const { session, store, scope } = setup()
+    store.registrySkills = [writing]
+    store.agents = [{ ...savedPreset, skills: ['writing'] }]
+    session.bindBranch('a', { hydrate: false })
+    mockPut.mockResolvedValueOnce({ from: 'branch', version: 1, selection: chat })
+    session.select('p1')
+    session.setField('skills', [])
+    session.switchMode('chat')
+    await flushMicrotasks()
+
+    const saved = { from: 'branch', version: 1, selection: chat } as const
+    mockGet.mockResolvedValueOnce(saved).mockResolvedValueOnce(saved)
+    session.newSession()
+    session.bindBranch('a')
+    await flushMicrotasks()
+    expect(session.mode.value).toBe('chat')
+    expect(session.activeId.value).toBe('p1')
+    session.switchMode('agent')
+    expect(session.settings()).toMatchObject({ presetId: 'p1', overrides: { skills: [] } })
+    session.newSession()
+    store.agents = []
+    session.bindBranch('a')
+    await flushMicrotasks()
+    expect(session.activeId.value).toBe('temporary')
+    expect(session.draft.value.skills).toEqual([])
     scope.stop()
   })
 

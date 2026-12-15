@@ -288,6 +288,12 @@ export function useAgentSession(
     isTouched: () => touched,
     isReady: () => ready.value,
     readSettings: () => settings(),
+    readInactiveSkills: () => {
+      if (mode.value !== 'chat') return
+      const saved = selectedSaved.value
+      const skills = saved ? overrides.value[saved.id]?.skills : temporaryOverride.value.skills
+      if (skills || saved?.skills?.length) return { presetId: saved?.id, skills }
+    },
     applyServerWire: (wire) => applyServerWire(wire),
     onLegacyFallback: () => legacyFallbackCb?.(),
     onError: options.onBranchSyncError,
@@ -438,6 +444,23 @@ export function useAgentSession(
       resolveModelKey,
       firstUsable,
     })
+    const inactive = decoded.mode === 'chat' && branchSync.inactiveSkills()
+    if (inactive) {
+      const saved = inactive.presetId && findSaved(inactive.presetId)
+      const skills = inactive.skills?.filter((name) =>
+        store.registrySkills.some((s) => s.name === name)
+      )
+      if (saved) {
+        decoded.activeId = saved.id
+        decoded.presetOverride = {
+          id: saved.id,
+          override: skills && setOverrideField(undefined, savedBase(saved), 'skills', skills),
+        }
+      } else if (!inactive.presetId && skills) {
+        decoded.temporaryOverride =
+          setOverrideField(decoded.temporaryOverride, temporaryBase(), 'skills', skills) ?? {}
+      }
+    }
     touched = false
     pendingServerWire = decoded.pendingAgent ? wire : undefined
     pendingAgent = decoded.pendingAgent

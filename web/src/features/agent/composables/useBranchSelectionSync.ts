@@ -6,6 +6,7 @@ import {
   putBranchAgentSelection,
   type BranchSelectionResponse,
 } from '../api/branchSelectionApi'
+import { branchSkills, type BranchSkills } from '../branchSkills'
 import { useAgentStore } from '../stores/agentStore'
 
 export interface BranchSelectionSyncDeps {
@@ -13,6 +14,7 @@ export interface BranchSelectionSyncDeps {
   isTouched: () => boolean
   isReady: () => boolean
   readSettings: () => NativeAgentSelection
+  readInactiveSkills: () => BranchSkills | undefined
   applyServerWire: (wire: WireAgentSelection) => void
   onLegacyFallback: () => void
   onError?: (message: string) => void
@@ -50,6 +52,10 @@ export function useBranchSelectionSync(deps: BranchSelectionSyncDeps) {
   let hydratedBranch: string | undefined
   let lastServerWire: WireAgentSelection | undefined
 
+  function isCurrent(targetBranch: string, sessionVer: number) {
+    return branchId.value === targetBranch && deps.getSessionVersion() === sessionVer
+  }
+
   function resetState() {
     branchId.value = undefined
     branchVersion = 0
@@ -83,16 +89,16 @@ export function useBranchSelectionSync(deps: BranchSelectionSyncDeps) {
     hydrating = true
     try {
       const res = await getBranchAgentSelection(targetBranch)
-      if (branchId.value !== targetBranch || deps.getSessionVersion() !== sessionVer) return
+      if (!isCurrent(targetBranch, sessionVer)) return
       hydratedBranch = targetBranch
       applyResponse(res, false)
     } catch {
-      if (branchId.value !== targetBranch || deps.getSessionVersion() !== sessionVer) return
+      if (!isCurrent(targetBranch, sessionVer)) return
       if (!deps.isTouched()) deps.onLegacyFallback()
     } finally {
-      if (branchId.value === targetBranch) {
+      if (isCurrent(targetBranch, sessionVer)) {
         hydrating = false
-        if (pendingWrite && deps.getSessionVersion() === sessionVer) {
+        if (pendingWrite) {
           queueFlush(targetBranch, sessionVer)
         }
       }
@@ -102,10 +108,10 @@ export function useBranchSelectionSync(deps: BranchSelectionSyncDeps) {
   async function reloadAfterError(targetBranch: string, sessionVer: number, err: unknown) {
     try {
       const latest = await getBranchAgentSelection(targetBranch)
-      if (branchId.value !== targetBranch || deps.getSessionVersion() !== sessionVer) return
+      if (!isCurrent(targetBranch, sessionVer)) return
       applyResponse(latest, true)
     } catch {
-      if (branchId.value !== targetBranch || deps.getSessionVersion() !== sessionVer) return
+      if (!isCurrent(targetBranch, sessionVer)) return
       if (lastServerWire) deps.applyServerWire(lastServerWire)
     }
     deps.onError?.(formatSyncError(err))
@@ -117,22 +123,25 @@ export function useBranchSelectionSync(deps: BranchSelectionSyncDeps) {
     try {
       while (pendingWrite) {
         pendingWrite = false
-        if (branchId.value !== targetBranch || deps.getSessionVersion() !== sessionVer) return
+        if (!isCurrent(targetBranch, sessionVer)) return
         const selection = deps.readSettings()
+        const inactive = deps.readInactiveSkills()
+        const cache = branchSkills(targetBranch)
         try {
           const saved = await putBranchAgentSelection(targetBranch, selection, branchVersion)
-          if (branchId.value !== targetBranch || deps.getSessionVersion() !== sessionVer) return
+          cache.write(saved.version, inactive)
+          if (!isCurrent(targetBranch, sessionVer)) return
           branchVersion = saved.version
           if (saved.selection) lastServerWire = saved.selection
         } catch (err) {
+          if (!isCurrent(targetBranch, sessionVer)) return
           pendingWrite = false
-          if (branchId.value !== targetBranch || deps.getSessionVersion() !== sessionVer) return
           await reloadAfterError(targetBranch, sessionVer, err)
           return
         }
       }
     } finally {
-      inFlight = false
+      if (isCurrent(targetBranch, sessionVer)) inFlight = false
     }
   }
 
@@ -141,7 +150,7 @@ export function useBranchSelectionSync(deps: BranchSelectionSyncDeps) {
     flushScheduled = true
     queueMicrotask(() => {
       flushScheduled = false
-      if (branchId.value !== targetBranch || deps.getSessionVersion() !== sessionVer) return
+      if (!isCurrent(targetBranch, sessionVer)) return
       if (pendingWrite) void flushSaves(targetBranch, sessionVer)
     })
   }
@@ -179,13 +188,7 @@ export function useBranchSelectionSync(deps: BranchSelectionSyncDeps) {
     const sessionVer = deps.getSessionVersion()
     try {
       const res = await getBranchAgentSelection(targetBranch)
-      if (
-        branchId.value !== targetBranch ||
-        deps.getSessionVersion() !== sessionVer ||
-        hydrating ||
-        inFlight ||
-        pendingWrite
-      ) {
+      if (!isCurrent(targetBranch, sessionVer) || hydrating || inFlight || pendingWrite) {
         return
       }
       // Self-echo suppression: only apply updates strictly newer than what we already hold.
@@ -223,5 +226,7 @@ export function useBranchSelectionSync(deps: BranchSelectionSyncDeps) {
     reset: resetState,
     scheduleSave,
     isBound: () => !!branchId.value,
+    inactiveSkills: () =>
+      branchId.value ? branchSkills(branchId.value).read(branchVersion) : undefined,
   }
 }
