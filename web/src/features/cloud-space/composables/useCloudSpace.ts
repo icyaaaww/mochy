@@ -1,7 +1,6 @@
 import { useCloudSpaceStore } from '../stores/cloudSpaceStore'
 import {
   fetchCloudFiles,
-  uploadCloudFile,
   deleteCloudFile,
   createCloudFolder,
   deleteCloudFolder,
@@ -33,11 +32,7 @@ export function useCloudSpace() {
 
   const upload = async (file: File) => {
     const path = store.currentPath || undefined
-    try {
-      await uploadFileToS3(file, path)
-    } catch {
-      await uploadCloudFile(file, path)
-    }
+    await uploadFileToS3(file, path)
     store.page = 1
     await reload()
   }

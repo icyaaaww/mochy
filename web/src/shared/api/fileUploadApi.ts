@@ -14,11 +14,10 @@ const reportProgress = (onProgress: UploadOptions['onProgress']) =>
         onProgress(total ? Math.min(100, Math.floor((loaded / total) * 100)) : null)
     : undefined
 
-// The longest an upload may go without progress: each upload progress event
-// restarts it, so a large file on a slow link is never cut for its size. It is
-// longer than a read's because after the last byte the server still stores the
-// object before it answers.
+// Server uploads and the wait for storage to acknowledge the last byte.
 export const UPLOAD_IDLE_MS = 120_000
+const DIRECT_START_MS = 12_000
+const DIRECT_STALL_MS = 25_000
 
 interface PresignedUrlResponse {
   upload_url: string
@@ -57,8 +56,16 @@ export const uploadToPresignedUrl = async (
   uploadUrl: string,
   file: File | Blob,
   contentType: string,
-  options: UploadOptions = {}
+  options: UploadOptions & { staged?: boolean } = {}
 ): Promise<void> => {
+  // Folder grants PUT through the server. Only staged attachments have a
+  // separate storage route we can abandon without committing a second copy.
+  let sent = 0
+  const uploadIdleMs = ({ loaded, total }: AxiosProgressEvent) => {
+    if (loaded <= sent) return undefined
+    sent = loaded
+    return loaded >= (total || file.size) ? UPLOAD_IDLE_MS : DIRECT_STALL_MS
+  }
   await requestWithPolicy(
     async (signal) => {
       // Use the bare client: signed object-storage URLs must not receive API credentials.
@@ -69,7 +76,9 @@ export const uploadToPresignedUrl = async (
         onUploadProgress: reportProgress(options.onProgress),
       })
     },
-    { retryCount: 0, timeoutMs: UPLOAD_IDLE_MS },
+    options.staged && file.size > 0
+      ? { timeoutMs: DIRECT_START_MS, uploadIdleMs }
+      : { timeoutMs: UPLOAD_IDLE_MS },
     options.signal
   )
 }

@@ -97,6 +97,16 @@ iOS 上一次轻点（未移动超过 10px、500ms 内）在 `touchend` 里取�
 - 代码：`ChatInput.vue` 的 `uploadImage`、`canUploadImages`；`src/features/chat/mappers/sessionMappers.ts` 的 `extractUserAttachments`
 - 测试：`src/components/chat/ChatInput.upload.test.ts`「keeps a failed image, shows the original error in ChatNotice, and retries the same file」「retains a failed original and its error across conversation switches and composer remounts」「reads and uploads URL-only history before confirming edits, keeping the original bytes」
 
+### 附件优先直传，停滞时只切换一次
+
+先申请预签名地址，再用不带应用凭据的 PUT 发原文件。12 秒还没传出字节，或已传了一部分、连续 25 秒没有新增字节，就中止直传，进度归零，交给后端上传一次。只要持续有进展，上传没有总时限。发完后给存储 120 秒确认，空文件直接等确认。进度达到 100% 仍要等成功响应。
+
+没有直传接口、存储网络或跨域错误也能走代理。用户取消、申请参数无效、明确的权限、额度或大小拒绝都直接停止。代理报错就保留原始原因，等用户重试。
+
+- 为什么：预签名 PUT 只写暂存对象，首次使用它的键才提交。即使确认响应丢失，回退后也只使用代理返回的键，原暂存对象由服务端过期回收。云空间批量上传用的是直接写入路径的服务端授权，沿用原有超时策略。
+- 代码：`src/shared/composables/useFileUpload.ts`、`src/shared/api/fileUploadApi.ts`、`internal/files/app/keys_ops.go`。
+- 测试：`src/shared/api/fileUploadApi.test.ts` 的 `staged attachment fallback`、`src/features/cloud-space/composables/useCloudSpace.test.ts`。
+
 ### 只收 PNG、JPEG、WebP、GIF，选的时候就拒
 
 消息能带的图片格式只有这四种，和服务端同一条规则（`internal/files/domain` 的 `imageExt`）。选择、粘贴、拖放都按 `chatImages.ts` 判断：有类型的按类型判断（截掉参数、转小写，和服务端读法一样），没有类型的才看扩展名。别的格式（HEIC、HEIF、BMP、SVG 等）选的时候就提示“只支持 PNG、JPEG、WebP、GIF 图片”，不上传。编辑或撤回恢复带回来的别的格式的图，按同一条规则留在框外并显示同一提示，其余内容照常。iPhone 相册经选择器选图时，系统会按 `accept` 转成 JPEG。

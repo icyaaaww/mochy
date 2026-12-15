@@ -1,4 +1,4 @@
-import axios, { type AxiosAdapter } from 'axios'
+import axios, { type AxiosAdapter, type AxiosProgressEvent } from 'axios'
 
 // The single application I/O seam. Every fetch (SSE included) and both axios
 // clients go through it. Request policy, stream decoding, adapters and all
@@ -43,10 +43,11 @@ export function decorateTransport(decorator: TransportDecorator): () => void {
 }
 
 // Idle-timeout reset callbacks keyed by the request's inner AbortSignal.
-const progressListeners = new WeakMap<AbortSignal, () => void>()
+type ProgressListener = (upload?: AxiosProgressEvent) => void
+const progressListeners = new WeakMap<AbortSignal, ProgressListener>()
 
 /** Register an idle-timeout reset callback for a request's inner AbortSignal. */
-export function registerRequestProgress(signal: AbortSignal, touch: () => void): () => void {
+export function registerRequestProgress(signal: AbortSignal, touch: ProgressListener): () => void {
   progressListeners.set(signal, touch)
   return () => {
     if (progressListeners.get(signal) === touch) {
@@ -87,7 +88,10 @@ export const transportAdapter: AxiosAdapter = (config) => {
     ...(config.data !== undefined
       ? {
           onUploadProgress: (progressEvent) => {
-            touchRequestProgress(signal)
+            // A throttled callback may arrive after abort or after the next route took over.
+            const touch = progressListeners.get(signal)
+            if (!touch || signal.aborted) return
+            touch(progressEvent)
             onUploadProgress?.(progressEvent)
           },
         }

@@ -1,3 +1,4 @@
+import type { AxiosProgressEvent } from 'axios'
 import {
   registerRequestProgress,
   touchRequestProgress,
@@ -14,6 +15,8 @@ export { touchRequestProgress }
 
 export interface RequestPolicy {
   timeoutMs?: number
+  /** Return the new idle window, or undefined to keep the existing deadline. */
+  uploadIdleMs?: (progress: AxiosProgressEvent) => number | undefined
   retryCount?: number
   retryDelayMs?: number
   retryMaxDelayMs?: number
@@ -66,7 +69,7 @@ const shouldRetry = (
 const runWithAbortAndTimeout = async <T>(
   task: (signal: AbortSignal) => Promise<T>,
   signal: AbortSignal | undefined,
-  timeoutMs: number
+  { timeoutMs = DEFAULT_TIMEOUT_MS, uploadIdleMs }: RequestPolicy = {}
 ): Promise<T> => {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | null = null
@@ -87,9 +90,13 @@ const runWithAbortAndTimeout = async <T>(
     signal?.addEventListener('abort', onAbort, { once: true })
   }
 
-  // Idle-since-last-progress timeout: each transport progress event resets the timer.
-  const resetTimer = () => {
-    if (settled || timeoutMs <= 0 || controller.signal.aborted) return
+  const resetTimer = (upload?: AxiosProgressEvent) => {
+    if (settled || controller.signal.aborted) return
+    if (upload && uploadIdleMs) {
+      const delay = uploadIdleMs(upload)
+      if (delay === undefined) return
+      timeoutMs = delay
+    }
     if (timer) clearTimeout(timer)
     timer = setTimeout(() => {
       timedOut = true
@@ -132,12 +139,11 @@ const runWithPolicy = async <T>(
 ): Promise<T> => {
   const retryCount = policy?.retryCount ?? 0
   const retryDelayMs = policy?.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS
-  const timeoutMs = policy?.timeoutMs ?? DEFAULT_TIMEOUT_MS
 
   let attempt = 0
   while (true) {
     try {
-      return await runWithAbortAndTimeout(task, signal, timeoutMs)
+      return await runWithAbortAndTimeout(task, signal, policy)
     } catch (error) {
       const normalized = normalizeApiError(error)
 
