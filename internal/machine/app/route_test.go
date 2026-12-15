@@ -67,6 +67,9 @@ func TestLocalHolderKeepsBodyInMemory(t *testing.T) {
 			if err != nil || data != "ab" || end == nil || *end != domain.Completed() {
 				t.Fatalf("got %q %v %v", data, end, err)
 			}
+			// The reader can see End before Report commits. ReceiveFrame
+			// acks End only after the commit.
+			waitAcks(t, c, 3)
 			if n := w.appends(); n != 0 {
 				t.Fatalf("body appends = %d, want 0", n)
 			}
@@ -74,9 +77,6 @@ func TestLocalHolderKeepsBodyInMemory(t *testing.T) {
 			if call.Route() != domain.RouteLocal || !call.Ended() || call.Outcome() != domain.Completed() {
 				t.Fatalf("call row %+v", call.Snapshot())
 			}
-			// The End reaches the reader before it is acked, on the daemon's
-			// goroutine, so Invoke can return before the last ack.
-			waitAcks(t, c, 3)
 			calls, _, acks, _ := c.snapshot()
 			if len(calls) != 1 || calls[0].Headers.Get("Authorization") != "Bearer x" || len(acks) != 3 {
 				t.Fatalf("sent %+v acks %+v", calls, acks)
