@@ -29,14 +29,14 @@
 
 ## 2. 提交和推送前跑什么
 
-在 `web/` 下用 `bun install --frozen-lockfile` 安装依赖。开发机不跑 Vitest，包括单文件。验证机不可用时把缺项写清楚，交给 CI 验证。
+在 `web/` 下用 `bun install --frozen-lockfile` 安装依赖。Vitest 单文件和全量测试都在隔离环境中运行。缺少运行条件时，列明缺项和原因，交给 CI 补验。
 
 | 时机 | 检查 |
 |---|---|
 | 每次提交前 | 分别跑 `bun run format:check`、`bun run lint`、`bun run type-check` |
-| 新增或修改测试 | 推送前在验证机单独跑改动的测试。单测用 `bunx vitest run <文件...>`，浏览器用例见 3.4 |
+| 新增或修改测试 | 推送前单独跑改动的测试。单测用 `bunx vitest run <文件...>`，浏览器用例见 3.4 |
 | 改了某个 e2e 用例覆盖的功能 | 跑相关用例（见 3.4） |
-| 最终候选涉及前端检查 | 跑 `bun run guard` 和 `scripts/guard/hygiene.sh --range "$BASE..HEAD"`（目标提交到合并结果），核对上述静态检查，在验证机跑 `bun run test:coverage`。按 `frontend.yml` 的平台和构建参数构建 Docker 镜像，不推送 |
+| 最终候选涉及前端检查 | 跑 `bun run guard` 和 `scripts/guard/hygiene.sh --range "$BASE..HEAD"`（目标提交到合并结果），核对上述静态检查，跑 `bun run test:coverage`。按 `frontend.yml` 的平台和构建参数构建 Docker 镜像，不推送 |
 | 涉及 live 联调 | 用同一候选的带 `-race` 后端和 `bun run build` 产物，按 `live.yml` 设置路径、安装 Chromium、跑用例并核验报告（见 3.4） |
 
 - `type-check` 在 CI 里用 Node 22.12.0 跑，因为 vue-tsc 在 Bun 运行时下会解析错 `.vue` 的 prop 类型。生产构建只跑 `vite build`，不做类型检查，所以 lint job 是唯一的类型门禁。

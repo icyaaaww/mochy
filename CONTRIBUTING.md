@@ -18,7 +18,7 @@ git config core.hooksPath .githooks
 按[验证指南第 8 节](docs/verification.md)核对本次改动需要的检查，推送前对最终候选一次跑齐可等价执行的部分。
 
 - 后端主模块用 `make verify`。未设置 `TEST_DATABASE_DSN` 时会跳过 PostgreSQL 测试。
-- 前端在 `web/` 下运行 `bun install --frozen-lockfile`，按[前端验证指南第 2 节](web/docs/verification.md)检查。Vitest 在验证机或 CI 跑，开发机不跑。
+- 前端在 `web/` 下运行 `bun install --frozen-lockfile`，按[前端验证指南第 2 节](web/docs/verification.md)检查。Vitest 在隔离环境中运行。
 
 ## 提交 Pull Request
 

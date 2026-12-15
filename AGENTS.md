@@ -40,7 +40,7 @@ Mochy 是一个自己部署的 AI 聊天加 agent 应用：在网页或手机上
 2. **读。** 按第 5 节读相关文档和代码。改的是旧系统已有的功能，先读它的行为约定和旧代码。
 3. **定方案。** 非平凡改动先写方案：三种形态下的行为、改变了哪些已有行为、怎么证明它对、代价（语句数、往返数）。会改变用户可见行为的，先确认再做。
 4. **实现。** 守红线，过三问自检（最简、必要、忠实，见 `docs/principles.md` 3.1–3.3）。
-5. **验证。** 推送和交付前，按[验证指南第 8 节](docs/verification.md)对最终候选一次跑齐本次改动能在本地或受控验证机等价执行的 CI 检查。开发机不跑 Vitest，单个文件也一样。遇到规模提示，交付前必须按第 6 节检查项目卫生。交付时分三栏写清实现、应跑检查和实跑结果，列明缺项及原因。
+5. **验证。** 推送和交付前，按[验证指南第 8 节](docs/verification.md)对最终候选一次跑齐本次改动能等价执行的 CI 检查。遇到规模提示，交付前必须按第 6 节检查项目卫生。交付时分三栏写清实现、应跑检查和实跑结果，列明缺项及原因。
 6. **审查。** 准备合并前做隔离审查：需求、设计各一个独立只读审查者，质量由自己审。做法和快照命令见 `docs/principles.md` 3.6。
 7. **合并。** 只推分支、走 PR，不直推主线。分支上的提交和推送不用先问；开 PR 和合并之前要先得到项目负责人确认。同步更新受影响的文档和例外清单。
 
@@ -86,7 +86,7 @@ PG 测试没设 `TEST_DATABASE_DSN` 时跳过；设了 `MOCHY_REQUIRE_PG=1` 时�
 | 工具、执行环境、Docker | `docs/knowledge/docker-and-exec.md`、`docs/knowledge/agent-tools-reference.md`（对齐 Claude Code / Codex 原版语义） |
 | 加、删、移测试 | `docs/verification.md` 第 0 节 |
 | 测试、门禁、性能、差分 | `docs/verification.md` |
-| CI | `.github/workflows/`、`docs/verification.md` 第 8 节；开发机、验证机和官方部署的资料不在本仓库 |
+| CI | `.github/workflows/`、`docs/verification.md` 第 8 节；私有环境和部署资料不入库 |
 | Go 运行时、PG、SQLite 的已知怪癖 | `docs/knowledge/README.md` |
 
 `docs/architecture/` 是重构期的设计文档，写的是目标结构；代码和它不一致时以代码为准，并把出入记下来。

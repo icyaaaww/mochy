@@ -1,3 +1,4 @@
+import csv
 import os
 import subprocess
 import tempfile
@@ -5,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from scope import changes, defer, manual, scope
+from scope import automatic, changes, defer, manual, scope
 
 
 class ScopeTest(unittest.TestCase):
@@ -25,6 +26,65 @@ class ScopeTest(unittest.TestCase):
         for paths, expected in cases:
             with self.subTest(paths=paths):
                 self.assertEqual({k for k, v in scope(paths).items() if v}, expected)
+
+    def test_prose_keeps_commit_checks_without_selecting_an_image(self):
+        for path in ["README.md", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md",
+                     "docs/quickstart.md", "docs/architecture/00-overview.md", "docs/knowledge/go-runtime.md"]:
+            for deferred in (False, True):
+                with self.subTest(path=path, deferred=deferred):
+                    self.assertEqual(automatic({path}, deferred), dict(
+                        backend=False, web=False, live=False, catalog=False,
+                        defer=deferred, root_commits=True, web_commits=False))
+
+    def test_mixed_changes_keep_the_affected_suites_and_check_commits_once(self):
+        cases = [
+            ("web/a", {"web", "live", "root_commits"}),
+            ("web/docs/design-system.md", {"web", "live", "root_commits"}),
+            ("internal/model/domain/preset/models.json", {"catalog", "root_commits"}),
+            ("internal/resourceuri/testdata/cases.json", {"backend", "web", "live"}),
+        ]
+        for path in ["docs/verification.md", "docs/legacy-tests.tsv", "docs/compose.yaml",
+                     "docs/architecture/plan.json", "docs/testdata/case.md", "internal/resourceuri/attachment.go",
+                     "internal/run/domain/loop/compaction_prompt.md", "internal/agui/testdata/spec/UPSTREAM.md",
+                     "scripts/guard/hygiene-allow.txt", "scripts/ci/scope.py", ".github/workflows/ci.yml"]:
+            cases.append((path, {"backend", "live"}))
+        for path, expected in cases:
+            with self.subTest(path=path):
+                result = automatic({"README.md", path})
+                self.assertEqual({k for k, v in result.items() if v}, expected)
+        for path in ["web/a", "go.mod", "internal/resourceuri/testdata/cases.json"]:
+            result = automatic({"README.md", path}, deferred=True)
+            self.assertTrue(result["root_commits"])
+            self.assertEqual(result["web_commits"], result["web"])
+
+    def test_legacy_decision_references_still_run_the_ledger_check(self):
+        ledger = Path(__file__).resolve().parents[2] / "docs/legacy-tests.tsv"
+        with ledger.open() as f:
+            for row in csv.reader(f, delimiter="\t"):
+                if row and not row[0].startswith("#") and row[2] == "-":
+                    path = os.path.normpath(row[3].split("#")[0])
+                    self.assertTrue(automatic({path})["backend"], path)
+
+    def test_moving_code_to_docs_still_supersedes_the_image(self):
+        with tempfile.TemporaryDirectory() as repo:
+            def git(*args):
+                subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.org", *args],
+                               cwd=repo, check=True)
+
+            git("init", "-q")
+            Path(repo, "main.go").write_text("package main")
+            git("add", "main.go")
+            git("commit", "-qm", "original")
+            git("mv", "main.go", "README.md")
+            git("commit", "-qm", "rename")
+            git("rm", "-q", "README.md")
+            git("commit", "-qm", "remove")
+            with patch.dict(os.environ, GIT_DIR=str(Path(repo, ".git"))):
+                self.assertTrue(automatic(changes("HEAD~2...HEAD^"))["backend"])
+                self.assertTrue(automatic(changes("HEAD~2..HEAD", history=True))["backend"])
+                deleted = automatic(changes("HEAD^..HEAD", history=True))
+                self.assertFalse(deleted["live"])
+                self.assertTrue(deleted["root_commits"])
 
     def test_revert_still_supersedes_the_previous_image(self):
         with tempfile.TemporaryDirectory() as repo:

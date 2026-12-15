@@ -31,7 +31,7 @@ Mochy 是一个自己部署的 AI 聊天加 agent 应用。本目录（`web/`）
 2. **读。** 按第 5 节读相关文档和代码。
 3. **定方案。** 视觉或交互改动先给对比：单项局部静态图加闪切，不用整页截图。偶发问题本地起服务加探针复现，不靠猜。
 4. **实现。** 守红线。最简：方向错了就回到需求重做那一段，不叠补丁。必要：不为想象中的场景加防御和抽象。忠实：需求里每个明确要点都落实，偏离要说明理由。
-5. **验证。** 按[仓库开发指南](../AGENTS.md)第 3 节执行。遇到文件长度、目录文件数或包体提示，交付前必须按根目录第 6 节检查项目卫生。新增或修改的测试推送前在验证机单独跑，前端全量检查见[前端验证指南](docs/verification.md)第 2 节。
+5. **验证。** 按[仓库开发指南](../AGENTS.md)第 3 节执行。遇到文件长度、目录文件数或包体提示，交付前必须按根目录第 6 节检查项目卫生。新增或修改的测试推送前在隔离环境中单独跑，前端全量检查见[前端验证指南](docs/verification.md)第 2 节。
 6. **审查。** 准备合并前，起两个独立只读审查者（需求、设计），只给它们需求原文和 diff 的查看方式，不给实现理由。质量（正确性、性能、兼容、时序、异常）由自己审。
 7. **合并。** 遵守仓库根目录的 PR 流程。与 main 冲突时先同步 main、解决冲突，再验证合并结果。
 
@@ -45,8 +45,8 @@ bun run type-check
 bun run build                                                # 生产构建，关注包体提示
 bun run guard                                                # 文件行数、目录形状、只降不升的存量计数
 bun run guard:hygiene                                        # 提交前，检查暂存区（要装 gitleaks）
-bunx vitest run <改过的测试文件>                               # 仅在验证机单独验证新增或修改的测试
-bun run test:coverage                                        # 验证机或 CI，全量及覆盖率
+bunx vitest run <改过的测试文件>                               # 单独验证新增或修改的测试
+bun run test:coverage                                        # 全量测试及覆盖率
 ```
 
 各层测试查什么、怎样算过、性能与差分规则，见 `docs/verification.md`。
@@ -62,7 +62,7 @@ bun run test:coverage                                        # 验证机或 CI�
 | 测试、门禁、性能、差分 | `docs/verification.md` |
 | iOS、WebKit、Chrome、跨引擎 CSS/DOM、测试工具与第三方库的怪癖 | `docs/knowledge/README.md` |
 | 后端接口与流式协议 | 根目录的 `AGENTS.md`、`docs/` 和兼容层 `internal/host/compat`；不要从前端代码反推 |
-| CI | 根目录的 `.github/workflows/` 和 [验证指南第 8 节](../docs/verification.md)；开发机、验证机和部署的资料不在本仓库 |
+| CI | 根目录的 `.github/workflows/` 和 [验证指南第 8 节](../docs/verification.md)；私有环境和部署资料不入库 |
 
 `docs/` 下其他文件（`refactor/`、`validation/`、`testing/PHASE*`、根目录的 `*_DESIGN.md`、`*_TRACKER.md` 等）是过程记录，不代表现状；和代码冲突时以代码为准。
 

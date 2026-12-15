@@ -17,6 +17,16 @@ WEB_FIXTURES = {
 CATALOG = {"internal/model/domain/preset/models.json", ".github/workflows/model-catalog.yml"}
 
 
+def prose(path):
+    # The verification guide is checked by TestVerificationDocTestsExist.
+    # Markdown elsewhere can be an embedded prompt or a protocol fixture.
+    if path in {"README.md", "CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md"}:
+        return True
+    parent, _, name = path.rpartition("/")
+    return (parent in {"docs", "docs/architecture", "docs/knowledge"}
+            and name.endswith(".md") and path != "docs/verification.md")
+
+
 def scope(paths):
     regular = set(paths) - CATALOG
     web = {p for p in regular if p.startswith("web/") or p in WEB_WORKFLOWS}
@@ -26,6 +36,17 @@ def scope(paths):
         "live": bool(regular),
         "catalog": bool(CATALOG.intersection(paths)),
     }
+
+
+def automatic(paths, deferred=False):
+    docs = {p for p in paths if prose(p)}
+    result = scope(set(paths) - docs)
+    # Each suite checks its own commits. Cover the same ranges here when
+    # a suite is deferred or root docs accompany only web/catalog changes.
+    result["root_commits"] = deferred if result["backend"] else bool(docs)
+    result["web_commits"] = deferred and result["web"]
+    result["defer"] = deferred
+    return result
 
 
 def defer(event, user_id, paths):
@@ -67,15 +88,14 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--newer"]:
         # Under the publish lock, check which images a newer push supersedes.
         subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD"], check=True)
-        result = scope(changes("HEAD..FETCH_HEAD", history=True))
+        result = automatic(changes("HEAD..FETCH_HEAD", history=True))
     else:
         with open(os.environ["GITHUB_EVENT_PATH"]) as f:
             event = json.load(f)
         if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
             pr = event["pull_request"]
             paths = changes(pr["base"]["sha"] + "..." + pr["head"]["sha"])
-            result = scope(paths)
-            result["defer"] = defer(event, os.getenv("CI_MAIN_ONLY_USER_ID"), paths)
+            result = automatic(paths, defer(event, os.getenv("CI_MAIN_ONLY_USER_ID"), paths))
         elif os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
             release = os.environ["GITHUB_REF"] == "refs/heads/main" and os.environ["FLAKE"] != "true"
             result = manual(os.environ["TARGET"], release)
@@ -85,6 +105,6 @@ if __name__ == "__main__":
                 # Branch creation or a force push whose old tip is unreachable.
                 result = dict(backend=True, web=True, live=True, catalog=True)
             else:
-                result = scope(changes(before + "..HEAD", history=not event.get("forced")))
+                result = automatic(changes(before + "..HEAD", history=not event.get("forced")))
     for key, value in result.items():
         print(f"{key}={str(value).lower()}")

@@ -194,7 +194,7 @@ ADK 仍只拿一个 `Bound`、一份 `ModelFailoverConfig`。每次 `GetFailover
 - 用量不双扣，失败/取消部分用量与迟到 Finish 幂等；公开列表、流、历史、导出和用量接口不含内部 ID、URL、上游名与原始错误。
 - 旧配置、同 ID 显式升级、直接渠道和旧版回滚均有回归覆盖。
 
-实施验证命令以仓库 Makefile 为准：定向 model/run/usage 测试和 archtest 后，执行 `make verify-static`、带真实 PG DSN 的 `make verify`、回滚检查及路由性能预算对比。前端变更的 Vitest 在验证机或 CI 跑，开发机不跑。
+实施验证命令以仓库 Makefile 为准：定向 model/run/usage 测试和 archtest 后，执行 `make verify-static`、带真实 PG DSN 的 `make verify`、回滚检查及路由性能预算对比。前端变更按[前端验证指南第 2 节](../web/docs/verification.md)检查。
 
 ## 9. 部署配置示例
 

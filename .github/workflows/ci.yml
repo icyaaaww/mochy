@@ -58,18 +58,16 @@ jobs:
           fi
           python3 -I "$script" >> "$GITHUB_OUTPUT"
 
-      # Squashing drops the individual commits. Check those even when the
-      # full suites will run only on the final main revision.
-      - name: Check original commits
-        if: steps.paths.outputs.defer == 'true' && steps.paths.outputs.live == 'true'
+      - name: Check commits outside the full suites
+        if: steps.paths.outputs.root_commits == 'true' || steps.paths.outputs.web_commits == 'true'
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BACKEND: ${{ steps.paths.outputs.backend }}
-          WEB: ${{ steps.paths.outputs.web }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          ROOT: ${{ steps.paths.outputs.root_commits }}
+          WEB: ${{ steps.paths.outputs.web_commits }}
         run: |
           bash scripts/ci/install-gitleaks.sh
-          if [ "$BACKEND" = true ]; then
+          if [ "$ROOT" = true ]; then
             bash scripts/guard/hygiene.sh --range "$BASE..$HEAD_SHA"
             bash scripts/guard/commitmsg.sh --range "$BASE..$HEAD_SHA"
           fi
