@@ -234,14 +234,16 @@ func TestCallbackStateBoundToBrowser(t *testing.T) {
 func TestCallbackOtherInstance(t *testing.T) {
 	g := newRig(t)
 	other := g.provider()
-	w := serveRoute(other, g.callbackFor(g.begin(g.p, "/chat"), "user-1"))
-	sc := cookieOf(w.Result(), SessionCookie)
-	if w.Code != http.StatusFound || sc == nil || w.Header().Get("Location") != frontend+"/chat" {
-		t.Fatalf("callback on the other instance = %d %v", w.Code, sc)
-	}
-	for _, p := range []*Provider{g.p, other} {
-		if ext, err := p.Authenticate(t.Context(), withCookies(request(), SessionCookie, sc.Value)); err != nil || ext.Subject != "user-1" {
-			t.Fatalf("session on an instance: %+v %v", ext, err)
+	for _, path := range []string{"/chat", "/chat/c/thread", "/chat/settings/devices#login-1234"} {
+		w := serveRoute(other, g.callbackFor(g.begin(g.p, path), "user-1"))
+		sc := cookieOf(w.Result(), SessionCookie)
+		if w.Code != http.StatusFound || sc == nil || w.Header().Get("Location") != frontend+path {
+			t.Fatalf("callback on the other instance = %d to %q, want %q", w.Code, w.Header().Get("Location"), frontend+path)
+		}
+		for _, p := range []*Provider{g.p, other} {
+			if ext, err := p.Authenticate(t.Context(), withCookies(request(), SessionCookie, sc.Value)); err != nil || ext.Subject != "user-1" {
+				t.Fatalf("session on an instance: %+v %v", ext, err)
+			}
 		}
 	}
 }

@@ -6,7 +6,7 @@ const ttl = 10 * 60_000
 export function browserLoginPath(target: string): string {
   const url = new URL(target, window.location.href)
   const origin = window.location.origin
-  if (url.origin !== origin || url.username || url.password) return '/api/auth/login?choose=1'
+  if (url.origin !== origin || url.username || url.password) return '/api/auth/login'
 
   const path = origin + url.pathname
   let returnTo = path
@@ -24,7 +24,7 @@ export function browserLoginPath(target: string): string {
   if (window.location.search || window.location.hash) {
     window.history.replaceState(window.history.state, '', origin + window.location.pathname)
   }
-  return '/api/auth/login?choose=1&return_to=' + encodeURIComponent(returnTo)
+  return '/api/auth/login?return_to=' + encodeURIComponent(returnTo)
 }
 
 // The devices page can preview a returned pairing once, without putting

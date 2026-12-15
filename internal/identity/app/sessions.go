@@ -52,42 +52,12 @@ func (s *Sessions) Start(ctx context.Context, ext identity.External) (string, ti
 		return "", time.Time{}, err
 	}
 	s.profiles.fill(ctx, acc, ver, ext.Profile)
-	return s.issue(ctx, ref, ext.Profile)
-}
-
-// StartTransition refuses ambiguous or unmigrated bindings. Only the normal
-// primary login may register an account. Never match by profile or email.
-func (s *Sessions) StartTransition(ctx context.Context, ext identity.External, primary, alternate string) (string, time.Time, error) {
-	ref, err := domain.NewSubjectRef(primary, ext.Subject)
-	if err != nil || alternate == "" || alternate == primary || (ext.Issuer != primary && ext.Issuer != alternate) {
-		return "", time.Time{}, identity.ErrRejected
-	}
-	other := domain.SubjectRef{Issuer: domain.IssuerID(alternate), Subject: ext.Subject}
-	if _, _, err := s.accounts.GetBySubject(ctx, other); !errors.Is(err, ErrNotFound) {
-		if err != nil {
-			return "", time.Time{}, undetermined("alternate binding", err)
-		}
-		return "", time.Time{}, identity.ErrRejected
-	}
-	if ext.Issuer == primary {
-		return s.Start(ctx, ext)
-	}
-	if _, _, err := s.accounts.GetBySubject(ctx, ref); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return "", time.Time{}, identity.ErrRejected
-		}
-		return "", time.Time{}, undetermined("existing binding", err)
-	}
-	return s.issue(ctx, ref, ext.Profile)
-}
-
-func (s *Sessions) issue(ctx context.Context, ref domain.SubjectRef, profile identity.ProfileClaims) (string, time.Time, error) {
 	now := s.clock.Now()
 	sess, err := domain.NewSession(ref, now)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("identity/app: start session: %w: %w", identity.ErrRejected, err)
 	}
-	sess.Email, sess.EmailVerified = profile.Email, profile.EmailVerified
+	sess.Email, sess.EmailVerified = ext.Profile.Email, ext.Profile.EmailVerified
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", time.Time{}, undetermined("session random", err)

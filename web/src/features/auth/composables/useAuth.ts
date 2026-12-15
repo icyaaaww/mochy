@@ -22,8 +22,9 @@ import { revokeClientExecutor } from '@/shared/services/clientExecutor'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { useDraftStore } from '@/features/chat/stores/draftStore'
 
-// 检查是否启用认证（从环境变量读取）
-const isAuthEnabled = computed(() => import.meta.env.VITE_ENABLE_AUTH === 'true')
+// 组件通过 ref 读取，内部直接检查开关，方便打包器裁掉未启用的分支。
+const authEnabled = () => import.meta.env.VITE_ENABLE_AUTH === 'true'
+const isAuthEnabled = computed(authEnabled)
 
 // 上次确认登录的身份。有它就乐观放行首帧，/userinfo 校验转后台：
 // 首帧不再卡在网络上（后台久置回来时连接常是死的，最坏要等满超时+重试）。
@@ -52,13 +53,13 @@ const endSession = () => {
 // The route guard and a late 401 can both request login in the same turn.
 let isRedirecting = false
 export const redirectToLogin = (target?: string): void => {
-  if (!isAuthEnabled.value || isRedirecting || typeof window === 'undefined') return
+  if (!authEnabled() || isRedirecting || typeof window === 'undefined') return
   isRedirecting = true
   getNavigation().replace(getRuntimeApiUrl(browserLoginPath(target ?? window.location.href)))
 }
 
 setUnauthorizedHandler(() => {
-  if (signedOut || !isAuthEnabled.value) return
+  if (signedOut || !authEnabled()) return
   const current = readJsonCache<UserInfo>('authUser', AUTH_USER_CACHE_VERSION)
   if (current && current.sub !== accountStorageKey()) return
   endSession()
@@ -82,7 +83,7 @@ export function useAuth() {
   // 看到乐观态（isLoading=false, isAuthenticated=true），据此决定是否等待。
   const runInitAuth = async (): Promise<void> => {
     // 如果认证被禁用，立即设置为已认证状态
-    if (!isAuthEnabled.value) {
+    if (!authEnabled()) {
       authStore.setAuthResult({
         isAuthenticated: true,
         user: null,
@@ -165,7 +166,7 @@ export function useAuth() {
    * 登出用户并重定向到首页
    */
   const logout = async (): Promise<void> => {
-    if (!isAuthEnabled.value) return
+    if (!authEnabled()) return
     signedOut = true
     resetChat()
     clearAccountCaches()
@@ -177,19 +178,11 @@ export function useAuth() {
       // Revoke while the auth cookie is still valid, and notify the user's other tabs.
       await revokeClientExecutor()
       await logoutApi()
-      authStore.setAuthResult({
-        isAuthenticated: false,
-        user: null,
-        error: null,
-      })
     } catch (err) {
       console.error('登出错误:', err)
+    } finally {
       // 即使登出失败，也清除本地状态
-      authStore.setAuthResult({
-        isAuthenticated: false,
-        user: null,
-        error: null,
-      })
+      authStore.setAuthResult({ isAuthenticated: false, user: null, error: null })
     }
   }
 
@@ -218,7 +211,7 @@ export function useAuth() {
   // 管理员标志：来自后端 /userinfo 注入的 is_admin。认证关闭时为单租户本地部署，
   // 当前用户即所有者（管理员），与后端 requireAdmin 的判断保持一致。
   const isAdmin = computed<boolean>(() => {
-    if (!isAuthEnabled.value) return true
+    if (!authEnabled()) return true
     return user.value?.is_admin === true
   })
 

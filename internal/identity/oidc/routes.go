@@ -25,20 +25,9 @@ const retryAfter = "5"
 // answered their failures in plain text.
 func (p *Provider) Routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /auth/login", func(w http.ResponseWriter, r *http.Request) {
-		if p.cfg.SameInstanceAlternateIssuer != "" && r.URL.Query().Get("choose") == "1" {
-			p.chooseLogin(w, r)
-			return
-		}
-		p.login(w, r)
-	})
+	mux.HandleFunc("GET /auth/login", p.login)
 	mux.HandleFunc("GET /auth/callback", p.callback)
 	mux.HandleFunc("POST /auth/logout", p.logout)
-	if p.cfg.SameInstanceAlternateIssuer != "" {
-		alt := p.alternate()
-		mux.HandleFunc("GET /auth/alternate/login", alt.login)
-		mux.HandleFunc("GET /auth/alternate/callback", alt.callback)
-	}
 	return mux
 }
 
@@ -69,7 +58,7 @@ func (p *Provider) login(w http.ResponseWriter, r *http.Request) {
 	state, verifier := oauth2.GenerateVerifier(), oauth2.GenerateVerifier()
 	now := p.clock.Now()
 	st := identity.LoginState{Verifier: verifier, ReturnTo: p.returnTo(r.URL.Query().Get("return_to")), ExpiresAt: now.Add(StateTTL)}
-	if err := p.states.Put(r.Context(), p.stateKey(state), st, now); err != nil {
+	if err := p.states.Put(r.Context(), state, st, now); err != nil {
 		p.log.WarnContext(r.Context(), "oidc: store login state", "err", err)
 		unavailable(w)
 		return
@@ -124,7 +113,7 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.setCookie(w, &http.Cookie{Name: name, Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode})
-	st, err := p.states.Take(r.Context(), p.stateKey(state), p.clock.Now())
+	st, err := p.states.Take(r.Context(), state, p.clock.Now())
 	switch {
 	case errors.Is(err, identity.ErrRejected):
 		http.Error(w, "invalid state parameter", http.StatusBadRequest)
@@ -165,11 +154,7 @@ func (p *Provider) callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to verify ID token", http.StatusUnauthorized)
 		return
 	}
-	token, expires, err := p.startSession(r.Context(), p.external(r.Context(), md, cl, tok.AccessToken))
-	if p.cfg.SameInstanceAlternateIssuer != "" && errors.Is(err, identity.ErrRejected) {
-		http.Error(w, "account unavailable for this login", http.StatusUnauthorized)
-		return
-	}
+	token, expires, err := p.sessions.Start(r.Context(), p.external(r.Context(), md, cl, tok.AccessToken))
 	if err != nil {
 		p.log.WarnContext(r.Context(), "oidc: start session", "err", err)
 		unavailable(w)

@@ -71,16 +71,21 @@ func login(t *testing.T, idp *oidctest.IdP, start, finish, sub string) *http.Coo
 	if err != nil {
 		t.Fatal(err)
 	}
-	cb := get(t, "http://"+finish+back.Path+"?"+back.RawQuery, l.Cookies())
+	return finishLogin(t, "http://"+finish+back.RequestURI(), l.Cookies(), "https://app.example/chat")
+}
+
+func finishLogin(t *testing.T, callback string, cookies []*http.Cookie, target string) *http.Cookie {
+	t.Helper()
+	cb := get(t, callback, cookies)
+	if cb.StatusCode != http.StatusFound || cb.Header.Get("Location") != target {
+		t.Fatalf("callback = %d to %q, want 302 to %q", cb.StatusCode, cb.Header.Get("Location"), target)
+	}
 	for _, c := range cb.Cookies() {
-		if c.Name == "mochy_session" && c.MaxAge > 0 {
-			if cb.StatusCode != http.StatusFound || cb.Header.Get("Location") != "https://app.example/chat" {
-				t.Fatalf("callback = %d to %q", cb.StatusCode, cb.Header.Get("Location"))
-			}
+		if c.Name == "mochy_session" && c.MaxAge > 0 && c.HttpOnly && c.SameSite == http.SameSiteStrictMode {
 			return c
 		}
 	}
-	t.Fatalf("callback = %d with cookies %v; want the session cookie", cb.StatusCode, cb.Cookies())
+	t.Fatal("missing HttpOnly, Strict session cookie")
 	return nil
 }
 
@@ -334,6 +339,98 @@ func uploadAvatar(t *testing.T, c *client, session *http.Cookie, data []byte) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("avatar upload = %d", resp.StatusCode)
+	}
+}
+
+// A restart preserves both an existing session and a login in progress.
+// Each must resolve to the same profile, history, files and paired computer.
+func TestOIDCLoginAcrossRestart(t *testing.T) {
+	idp := oidctest.New(t, time.Now)
+	idp.SetUser("member", oidctest.User{Name: "Original", Email: "same@example.org"})
+	dsn, dir := sqliteEngine.dsn(t), t.TempDir()
+	conf := filepath.Join(dir, "config.yaml")
+	body := "server:\n  base_url: https://app.example\nmachines:\n  enabled: true\nauth:\n  enabled: true\n  provider: " + idp.URL() +
+		"\n  client_id: " + oidctest.ClientID + "\n  frontend_url: https://app.example\n  admin_subs: [admin]\n"
+	if err := os.WriteFile(conf, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(dir, "state")
+	before := startServer(t, "before", dsn, state, "-conf", conf)
+	member := signedIn(t, idp, before.addr(), "member")
+	up := fakeoai.New(t, fakeoai.Reply{Content: []string{"preserved"}})
+	adm := member.newTree(member.configure(up), "hello")
+	member.follow(adm, "").toEnd(t)
+	file := upload(t, member, "sample.txt", "fixture")
+	device := pairComputer(t, &proc{client: member}).id
+
+	const target = "https://app.example/chat/settings/devices#login-1234"
+	start := get(t, before.base+"/api/auth/login?return_to="+url.QueryEscape(target), nil)
+	loc := start.Header.Get("Location")
+	if start.StatusCode != http.StatusFound || !strings.HasPrefix(loc, idp.URL()+"/") || strings.Contains(loc, "login-1234") {
+		t.Fatal("expected a direct redirect without the device link fragment")
+	}
+	back, err := url.Parse(idp.Approve(loc, "member"))
+	if err != nil || back.Scheme != "https" || back.Host != "app.example" || back.Path != "/api/auth/callback" {
+		t.Fatal("wrong callback")
+	}
+	before.terminate()
+
+	after := startServer(t, "after", dsn, state, "-conf", conf)
+	fresh := finishLogin(t, after.base+back.RequestURI(), start.Cookies(), target)
+	for _, token := range []string{member.token, fresh.Value} {
+		c := newClient(t, after.addr(), token)
+		var info struct {
+			Sub, Name string
+			Admin     bool `json:"is_admin"`
+		}
+		c.call(http.MethodGet, "/api/auth/userinfo", nil, http.StatusOK, &info)
+		if info.Sub != "member" || info.Name != "Original" || info.Admin {
+			t.Fatalf("wrong member profile after restart: %+v", info)
+		}
+		history := c.history(adm.Branch)
+		if len(history) == 0 || history[len(history)-1].text() != "preserved" {
+			t.Fatal("history missing")
+		}
+		var listed struct {
+			Machines []struct{ ID string } `json:"machines"`
+		}
+		c.call(http.MethodGet, "/api/v1/machines", nil, http.StatusOK, &listed)
+		if len(listed.Machines) != 1 || listed.Machines[0].ID != device {
+			t.Fatal("paired device changed")
+		}
+		checkFixtureDownload(t, c, file, "fixture")
+	}
+
+	idp.SetUser("admin", oidctest.User{Email: "same@example.org"})
+	admin := signedIn(t, idp, after.addr(), "admin")
+	var info struct {
+		Sub   string
+		Admin bool `json:"is_admin"`
+	}
+	admin.call(http.MethodGet, "/api/auth/userinfo", nil, http.StatusOK, &info)
+	if info.Sub != "admin" || !info.Admin {
+		t.Fatalf("wrong admin profile after restart: %+v", info)
+	}
+	if code, _ := admin.do(http.MethodGet, "/api/branches/"+adm.Branch+"/history", nil); code != http.StatusNotFound {
+		t.Fatalf("foreign history = %d", code)
+	}
+}
+
+func checkFixtureDownload(t *testing.T, c *client, key, want string) {
+	t.Helper()
+	var signed struct{ URL string }
+	c.call(http.MethodGet, "/api/v1/files/download-url?s3_key="+url.QueryEscape(key), nil, http.StatusOK, &signed)
+	if !strings.HasPrefix(signed.URL, "/api/blob/") {
+		t.Fatal("expected a local signed blob path")
+	}
+	resp, err := noRedirect.Get(c.base + signed.URL)
+	if err != nil {
+		t.Fatal("signed GET failed")
+	}
+	defer resp.Body.Close()
+	got, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK || string(got) != want {
+		t.Fatal("fixture bytes changed")
 	}
 }
 

@@ -21,8 +21,6 @@ type authSection struct {
 	FrontendURL  string   `yaml:"frontend_url"`
 	Scopes       []string `yaml:"scopes"`
 	AdminSubs    []string `yaml:"admin_subs"`
-
-	SameInstanceAlternateIssuer string `yaml:"same_instance_alternate_issuer"`
 }
 
 // applyAuth applies the old OIDC_* overrides to the auth block.
@@ -49,8 +47,7 @@ func oidcConfig(f *deployFile) (*oidc.Config, []identitydomain.SubjectRef, error
 		redirect = f.Server.BaseURL + "/api/auth/callback"
 	}
 	cfg := &oidc.Config{Issuer: a.Provider, ClientID: a.ClientID, ClientSecret: kernel.NewSecret(a.ClientSecret),
-		SameInstanceAlternateIssuer: a.SameInstanceAlternateIssuer,
-		RedirectURL:                 redirect, FrontendURL: a.FrontendURL, Scopes: a.Scopes, CookieSecure: a.CookieSecure}
+		RedirectURL: redirect, FrontendURL: a.FrontendURL, Scopes: a.Scopes, CookieSecure: a.CookieSecure}
 	if err := oidc.Check(*cfg); err != nil {
 		return nil, nil, fmt.Errorf("%w: auth: %w", domain.ErrInvalidConfig, err)
 	}

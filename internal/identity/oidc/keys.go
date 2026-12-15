@@ -3,7 +3,6 @@ package oidc
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -45,10 +44,9 @@ func (m *metadata) oauth(cfg Config) *oauth2.Config {
 // issuer reads the IdP's discovery document, kept once it has been read,
 // and its signing keys, read afresh for each login's ID token.
 type issuer struct {
-	url        string
-	sameOrigin bool
-	http       *http.Client
-	log        *slog.Logger
+	url  string
+	http *http.Client
+	log  *slog.Logger
 
 	mu sync.Mutex
 	md *metadata
@@ -72,9 +70,6 @@ func (is *issuer) metadata(ctx context.Context) (*metadata, error) {
 		err := fmt.Errorf("issuer %q, configured %q", md.Issuer, is.url)
 		is.log.WarnContext(ctx, "oidc: discovery names another issuer", "err", err)
 		return nil, undetermined("discovery", err)
-	}
-	if is.sameOrigin && !md.localEndpoints() {
-		return nil, undetermined("discovery", errors.New("issuer endpoint has a different origin"))
 	}
 	is.mu.Lock()
 	defer is.mu.Unlock()

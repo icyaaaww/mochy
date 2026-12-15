@@ -83,7 +83,7 @@ describe('router 首次导航的认证守卫', () => {
     expect(replaceSpy).toHaveBeenCalledTimes(1)
     const login = new URL(replaceSpy.mock.calls[0]?.[0], window.location.origin)
     expect(login.pathname).toBe('/api/auth/login')
-    expect(login.searchParams.get('choose')).toBe('1')
+    expect([...login.searchParams.keys()]).toEqual(['return_to'])
     expect(login.href).not.toContain('fixture')
     const target = new URL(login.searchParams.get('return_to')!)
     expect(target.origin).toBe(window.location.origin)

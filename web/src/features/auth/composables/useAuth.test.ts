@@ -37,6 +37,14 @@ const loadUseAuth = async () => {
   }
 }
 
+it('跨源或含用户信息的返回地址只跳到无参数登录入口', async () => {
+  const { browserLoginPath } = await import('@/shared/lib/loginReturn')
+  expect(browserLoginPath('https://other.example/chat')).toBe('/api/auth/login')
+  const target = new URL('/chat', window.location.origin)
+  target.username = 'user'
+  expect(browserLoginPath(target.href)).toBe('/api/auth/login')
+})
+
 describe('useAuth.initAuth 错误分类', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -180,7 +188,7 @@ describe('useAuth.initAuth 乐观认证（缓存身份）', () => {
 
     const url = new URL(String(replaceSpy.mock.calls[0]?.[0]), 'http://x')
     expect(url.pathname).toBe('/api/auth/login')
-    expect(url.searchParams.get('choose')).toBe('1')
+    expect([...url.searchParams.keys()]).toEqual(['return_to'])
     expect(url.href).not.toContain('fixture')
     expect(window.location.search).toBe('')
     const target = new URL(url.searchParams.get('return_to')!)

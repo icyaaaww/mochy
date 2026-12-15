@@ -93,19 +93,6 @@ func New(t *testing.T, now func() time.Time) *IdP {
 	return p
 }
 
-// Alias has independent discovery, code grants and userinfo on a second
-// origin, with the same signing authority as p at the time of creation.
-func (p *IdP) Alias() *IdP {
-	other := New(p.t, p.now)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	other.mu.Lock()
-	defer other.mu.Unlock()
-	other.keys = append(other.keys[:0], p.keys...)
-	other.kids = append(other.kids[:0], p.kids...)
-	return other
-}
-
 // URL is the issuer URL.
 func (p *IdP) URL() string { return p.srv.URL }
 

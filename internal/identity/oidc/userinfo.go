@@ -27,9 +27,9 @@ func (p *Provider) external(ctx context.Context, md *metadata, c claims, access 
 	} else if full.Sub == c.Sub {
 		prof = full
 	}
-	ext := identity.External{Issuer: p.issuer.url, Subject: c.Sub,
+	ext := identity.External{Issuer: p.cfg.Issuer, Subject: c.Sub,
 		Profile: identity.ProfileClaims{DisplayName: prof.displayName(), Email: prof.Email, EmailVerified: prof.EmailVerified}}
-	if p.primary == nil && prof.Picture != "" {
+	if prof.Picture != "" {
 		pic, err := p.fetchPicture(ctx, prof.Picture)
 		if err != nil {
 			p.log.WarnContext(ctx, "oidc: read the profile picture", "err", err)

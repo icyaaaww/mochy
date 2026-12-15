@@ -48,13 +48,9 @@ var ErrConfig = errors.New("oidc: invalid config")
 // Config is the old auth section.
 type Config struct {
 	// Issuer is the IdP's issuer URL (auth.provider).
-	Issuer string
-	// SameInstanceAlternateIssuer opts in to a second hostname for this exact
-	// client and subject namespace. Operators must verify both before enabling.
-	// The primary issuer remains the account and admin namespace.
-	SameInstanceAlternateIssuer string
-	ClientID                    string
-	ClientSecret                kernel.Secret // empty for a public PKCE client
+	Issuer       string
+	ClientID     string
+	ClientSecret kernel.Secret // empty for a public PKCE client
 	// RedirectURL is the callback the IdP sends the browser back to.
 	RedirectURL string
 	// FrontendURL is where a login lands; return_to must share its origin,
@@ -85,7 +81,6 @@ type Provider struct {
 	http     *http.Client
 	log      *slog.Logger
 	issuer   *issuer
-	primary  *issuer // set only on the alternate callback
 }
 
 var _ identity.Provider = (*Provider)(nil)
@@ -101,9 +96,6 @@ func Check(cfg Config) error {
 		return fmt.Errorf("%w: client id is empty", ErrConfig)
 	case cfg.RedirectURL == "":
 		return fmt.Errorf("%w: redirect URL is empty", ErrConfig)
-	}
-	if cfg.SameInstanceAlternateIssuer != "" {
-		return checkTransition(cfg)
 	}
 	return nil
 }
@@ -124,17 +116,12 @@ func New(cfg Config, d Deps) (*Provider, error) {
 	if hc == nil {
 		hc = &http.Client{}
 	}
-	if cfg.SameInstanceAlternateIssuer != "" {
-		local := *hc
-		local.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		hc = &local
-	}
 	log := d.Log
 	if log == nil {
 		log = slog.Default()
 	}
 	return &Provider{cfg: cfg, site: identity.SiteOrigin(cfg.FrontendURL), sessions: d.Sessions, states: d.States,
-		clock: d.Clock, http: hc, log: log, issuer: &issuer{url: cfg.Issuer, http: hc, log: log, sameOrigin: cfg.SameInstanceAlternateIssuer != ""}}, nil
+		clock: d.Clock, http: hc, log: log, issuer: &issuer{url: cfg.Issuer, http: hc, log: log}}, nil
 }
 
 // ID returns "oidc".
