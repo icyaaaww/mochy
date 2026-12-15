@@ -115,7 +115,7 @@ func TestS10BackgroundCommandSurvivesRestart(t *testing.T) {
 	preset := d.configure(up, "shell")
 	adm := d.newTree(preset, "run both")
 	st := d.follow(adm, "")
-	<-gate.Reached()
+	reached(t, gate)
 	gate.Release()
 	if es := st.toEnd(t); text(es) != "started" {
 		t.Fatalf("first turn = %q after %s", text(es), types(es))

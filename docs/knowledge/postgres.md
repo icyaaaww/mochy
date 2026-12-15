@@ -65,6 +65,12 @@ PG 本身和 Go 驱动（pgx）的行为事实。路径相对仓库根目录。
 - 我们的处理：当前代码用 `database/sql` + pgx，SQL 文本固定、参数走占位符。旧系统做法：旧系统用的 ORM 会在客户端拼参数，于是改成 `QueryExecModeSimpleProtocol`，每条 1 次往返（代价见上一条）。
 - 适用：pgx v5。
 
+## 重启后，监听恢复时空闲连接仍可能失效
+
+- pgx v5.12 的 `stdlib` 默认只在距上一次 `ResetSession` 超过 1 秒时探活。重启后，独立的 LISTEN 连接已经恢复，连接池里的旧连接仍可能在下一次 BEGIN 时才读到关库错误。
+- `store/pg/engine.go` 让同一实例的监听器和连接池共享关库信号。pgx 判定 `57P01` 或 `57P02` 导致连接关闭后，每条连接下次复用时先探活。单条连接被终止也会报 `57P01`，所以保留探活通过的连接。
+- 探活失败由 pgx 在事务开始前返回 `driver.ErrBadConn`，让 `database/sql` 换连接。正常流量保持原探活频率。读回调和已执行的业务请求不重放。
+
 ## 测试：没设连接串时 PG 测试静默跳过
 
 - 事实：PG 测试读 `TEST_DATABASE_DSN`，没设就 Skip，`go test` 照样输出 ok。

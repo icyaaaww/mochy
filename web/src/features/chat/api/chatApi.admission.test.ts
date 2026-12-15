@@ -126,6 +126,56 @@ describe('run admission retries', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it.each([false, true])(
+    'keeps an open stream pending across a pause and delivers each delta once (keepalive=%s)',
+    async (keepalive) => {
+      vi.mocked(chatApiClient.post).mockResolvedValueOnce(admitted)
+      let stream!: ReadableStreamDefaultController<Uint8Array>
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          stream = controller
+        },
+      })
+      const response = new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+      const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(response)
+      const write = (frame: string) => stream.enqueue(new TextEncoder().encode(frame))
+      const send = (event: object) => write(`data: ${JSON.stringify(event)}\n\n`)
+      const deltas: string[] = []
+      const onDone = vi.fn()
+      const onError = vi.fn()
+      const done = streamChatMessage(operation(), {
+        onEvent(event) {
+          if (event.type === 'TEXT_MESSAGE_CONTENT') deltas.push(event.delta)
+        },
+        onDone,
+        onError,
+      })
+      send(started)
+      send({ type: 'TEXT_MESSAGE_START', messageId: 'm', role: 'assistant' })
+      send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'first' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(deltas).toEqual(['first'])
+
+      // Same open reader, either receiving the server's comment frames or no bytes at all.
+      for (let i = 0; i < 6; i++) {
+        await vi.advanceTimersByTimeAsync(2000)
+        if (keepalive) write(': keepalive\n\n')
+      }
+      expect(onDone).not.toHaveBeenCalled()
+      expect(onError).not.toHaveBeenCalled()
+      expect(deltas).toEqual(['first'])
+      send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'second' })
+      send({ type: 'TEXT_MESSAGE_END', messageId: 'm' })
+      send(finished)
+      stream.close()
+      await done
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(deltas).toEqual(['first', 'second'])
+      expect(onDone).toHaveBeenCalledTimes(1)
+      expect(onError).not.toHaveBeenCalled()
+    }
+  )
+
   it('bounds repeated empty HTTP 200 EOFs before RUN_STARTED instead of retrying forever', async () => {
     const post = vi.mocked(chatApiClient.post).mockResolvedValueOnce(admitted)
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => sseResponse())

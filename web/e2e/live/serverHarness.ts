@@ -13,6 +13,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 export const LIVE_MODEL_ID = 'live-test-model'
+export const LIVE_UPSTREAM_ID = 'live-upstream-alias'
+export const LIVE_SKILL = 'live-preset-skill'
 export const LIVE_MODEL_NAME = 'Live Test Model'
 
 // Strip env vars cmd/server actually reads so a developer shell cannot steer
@@ -197,6 +199,12 @@ export class LiveServer {
         const listenAddr = `127.0.0.1:${port}`
         const baseUrl = `http://${listenAddr}`
 
+        const skills = path.join(workDir, 'skills')
+        mkdirSync(path.join(skills, LIVE_SKILL), { recursive: true })
+        writeFileSync(
+          path.join(skills, LIVE_SKILL, 'SKILL.md'),
+          `---\nname: ${LIVE_SKILL}\ndescription: Only for the live preset.\n---\nRead the prompt.\n`
+        )
         const deployPath = path.join(workDir, 'deploy.json')
         const deployConfig = {
           eino: {
@@ -215,7 +223,7 @@ export class LiveServer {
                 format: 'openai',
                 base_url: options.upstreamBaseUrl,
                 api_key: 'x',
-                models: [{ id: LIVE_MODEL_ID }],
+                models: [{ id: LIVE_MODEL_ID, api_model_id: LIVE_UPSTREAM_ID }],
               },
             ],
           },
@@ -235,6 +243,8 @@ export class LiveServer {
           '--form=single',
           '--dsn',
           `sqlite:${storeDir}`,
+          '--skills-dirs',
+          skills,
           '--state-dir',
           stateDir,
           '--listen',

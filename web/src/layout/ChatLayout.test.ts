@@ -4,14 +4,21 @@ import { flushPromises, mount } from '@vue/test-utils'
 import type { Conversation, Message } from '@/features/chat/types'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { useDraftStore } from '@/features/chat/stores/draftStore'
+import { usePreferenceStore } from '@/shared/stores/preferenceStore'
+import { useFilePreviewStore } from '@/features/file-preview'
+import { useContainerTerminalStore } from '@/features/container-terminal'
+import { useToolSourceStore } from '@/features/chat/stores/toolSourceStore'
+import ChatLayout from './ChatLayout.vue'
 
 // Opening a terminal reads its container over the network first; the layout has no
-// part in that. Hoisted, so every import of the store sees it, also after resetModules
-// (a vi.doMock registered per test did not always reach the store).
+// part in that. Hoist the mock so every import of the store sees it.
 vi.mock('@/features/container-terminal/api/terminalApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/container-terminal/api/terminalApi')>()),
   preflightTerminal: async () => {},
 }))
+
+// Module mocks are stable. Their composables read the fresh fixture on mount.
+let current: ReturnType<typeof setupMocks>
 
 const setupMocks = (
   mobile = false,
@@ -67,6 +74,7 @@ const setupMocks = (
   const cloudSpace = ref(false)
   const sandboxes = ref<string[]>([])
   const state = {
+    initialConversation,
     activeConversationId,
     showChatSidebar: ref(true),
     sidebarView,
@@ -101,8 +109,14 @@ const setupMocks = (
     historyLayers: {} as Record<string, { open: Readonly<Ref<boolean>>; close: () => void }>,
   }
 
-  vi.doMock('@/shared/stores/capabilitiesStore', () => ({
-    useCapabilitiesStore: () => ({
+  current = state
+  return state
+}
+
+vi.mock('@/shared/stores/capabilitiesStore', () => ({
+  useCapabilitiesStore: () => {
+    const state = current
+    return {
       get cloudSpace() {
         return state.cloudSpace.value
       },
@@ -110,55 +124,58 @@ const setupMocks = (
         return state.sandboxes.value
       },
       load: state.loadCapabilities,
-    }),
-  }))
+    }
+  },
+}))
 
-  vi.doMock('@/features/provider', () => ({
-    useModelCatalogStore: () => ({
-      syncing: false,
-      loadFromApi: state.loadCatalog,
-    }),
-    useProviderStore: () => ({
-      syncing: false,
-      loadFromApi: state.loadProviders,
-      loadRequestFormats: state.loadRequestFormats,
-    }),
-    useOfficialChannelStore: () => ({
-      loadFromApi: state.loadOfficialChannels,
-    }),
-  }))
+vi.mock('@/features/provider', () => ({
+  useModelCatalogStore: () => ({
+    syncing: false,
+    loadFromApi: current.loadCatalog,
+  }),
+  useProviderStore: () => ({
+    syncing: false,
+    loadFromApi: current.loadProviders,
+    loadRequestFormats: current.loadRequestFormats,
+  }),
+  useOfficialChannelStore: () => ({
+    loadFromApi: current.loadOfficialChannels,
+  }),
+}))
 
-  vi.doMock('@/shared/composables/useDestinationNav', () => ({
-    useDestinationNav: () => ({
-      isSettings: state.isSettings,
-      isDestination: state.isDestination,
-      settingsSection: state.settingsSection,
-      settingsSub: ref([]),
-      leaveDestination: state.leaveDestination,
-      toggleSettings: vi.fn(),
-      goToSettings: vi.fn(),
-      leaveSettingsSection: vi.fn(),
-    }),
-  }))
+vi.mock('@/shared/composables/useDestinationNav', () => ({
+  useDestinationNav: () => ({
+    isSettings: current.isSettings,
+    isDestination: current.isDestination,
+    settingsSection: current.settingsSection,
+    settingsSub: ref([]),
+    leaveDestination: current.leaveDestination,
+    toggleSettings: vi.fn(),
+    goToSettings: vi.fn(),
+    leaveSettingsSection: vi.fn(),
+  }),
+}))
 
-  // Idle work runs only when a test runs it.
-  vi.doMock('@/shared/lib/mermaidLoader', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@/shared/lib/mermaidLoader')>()),
-    whenIdle: (task: () => void) => state.idle.push(task),
-  }))
+// Idle work runs only when a test runs it.
+vi.mock('@/shared/lib/mermaidLoader', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/shared/lib/mermaidLoader')>()),
+  whenIdle: (task: () => void) => current.idle.push(task),
+}))
 
-  vi.doMock('@/shared/composables/useNativeTraversal', () => ({
-    useNativeTraversal: () => state.nativeTraversal,
-  }))
+vi.mock('@/shared/composables/useNativeTraversal', () => ({
+  useNativeTraversal: () => current.nativeTraversal,
+}))
 
-  vi.doMock('@/shared/composables/useHistoryLayer', () => ({
-    useHistoryLayer: (key: string, open: Readonly<Ref<boolean>>, close: () => void) => {
-      state.historyLayers[key] = { open, close }
-    },
-  }))
+vi.mock('@/shared/composables/useHistoryLayer', () => ({
+  useHistoryLayer: (key: string, open: Readonly<Ref<boolean>>, close: () => void) => {
+    current.historyLayers[key] = { open, close }
+  },
+}))
 
-  vi.doMock('@/features/chat', () => ({
-    useChatShell: () => ({
+vi.mock('@/features/chat', () => ({
+  useChatShell: () => {
+    const state = current
+    return {
       conversations: state.conversations,
       activities: state.activities,
       messages: state.messages,
@@ -182,35 +199,33 @@ const setupMocks = (
       sidebarView: state.sidebarView,
       setSidebarView: state.setSidebarView,
       activityFeed: { state: ref('live'), sync: vi.fn(async () => {}) },
-    }),
-    useSidebarResize: () => ({
-      sidebarWidth: ref(344),
-      isDragging: ref(false),
-      setContainer: vi.fn(),
-      onPointerDown: vi.fn(),
-      nudgeWidth: vi.fn(),
-      toggleCollapse: vi.fn(),
-      hidden: ref(false),
-    }),
-  }))
+    }
+  },
+  useSidebarResize: () => ({
+    sidebarWidth: ref(344),
+    isDragging: ref(false),
+    setContainer: vi.fn(),
+    onPointerDown: vi.fn(),
+    nudgeWidth: vi.fn(),
+    toggleCollapse: vi.fn(),
+    hidden: ref(false),
+  }),
+}))
 
-  vi.doMock('@/features/chat/composables/useConversationRoute', () => ({
-    useConversationRoute: (
-      _activeConversationId: Ref<string | null>,
-      selectConversation: (id: string) => void
-    ) => {
-      if (initialConversation) selectConversation(initialConversation)
-      return {
-        openConversation: state.openConversation,
-        openDraft: state.openDraft,
-        goBack: state.navigateBack,
-        shownLocation: ref({ name: 'chat' }),
-      }
-    },
-  }))
-
-  return state
-}
+vi.mock('@/features/chat/composables/useConversationRoute', () => ({
+  useConversationRoute: (
+    _activeConversationId: Ref<string | null>,
+    selectConversation: (id: string) => void
+  ) => {
+    if (current.initialConversation) selectConversation(current.initialConversation)
+    return {
+      openConversation: current.openConversation,
+      openDraft: current.openDraft,
+      goBack: current.navigateBack,
+      shownLocation: ref({ name: 'chat' }),
+    }
+  },
+}))
 
 const makeStub = (name: string, props?: string[]) => ({
   name,
@@ -272,29 +287,26 @@ const ChatCardStub = {
   },
 }
 
+const paneStubs = {
+  ChatCard: ChatCardStub,
+  ChatSidebar: makeStub('ChatSidebar'),
+  CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
+  ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
+  SettingsList: makeStub('SettingsList'),
+  SettingsView: makeStub('SettingsView'),
+}
+const stubs = { ...paneStubs, SidebarNavBar: makeStub('SidebarNavBar') }
+const settingsStubs = { ...stubs, SettingsPanel: makeStub('SettingsPanel') }
+
 describe('ChatLayout', () => {
   afterEach(() => {
     vi.useRealTimers()
-    vi.resetModules()
     vi.clearAllMocks()
   })
 
   it('prepares the initial mobile sheet offscreen and reuses its card and navigation', async () => {
     const state = setupMocks(true, null)
-    const ChatLayout = (await import('./ChatLayout.vue')).default
-    const wrapper = mount(ChatLayout, {
-      global: {
-        stubs: {
-          ChatCard: ChatCardStub,
-          ChatSidebar: makeStub('ChatSidebar'),
-          CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-          ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-          SidebarNavBar: makeStub('SidebarNavBar'),
-          SettingsList: makeStub('SettingsList'),
-          SettingsView: makeStub('SettingsView'),
-        },
-      },
-    })
+    const wrapper = mount(ChatLayout, { global: { stubs } })
     await flushPromises()
     const sheet = wrapper.get('.conversation-sheet').element
     const card = wrapper.get('[data-testid="chat-card"]').element
@@ -359,20 +371,7 @@ describe('ChatLayout', () => {
     'settles the first sheet when back interrupts entry (reduced motion: %s)',
     async (reducedMotion) => {
       const state = setupMocks(true, null, reducedMotion)
-      const ChatLayout = (await import('./ChatLayout.vue')).default
-      const wrapper = mount(ChatLayout, {
-        global: {
-          stubs: {
-            ChatCard: ChatCardStub,
-            ChatSidebar: makeStub('ChatSidebar'),
-            CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-            ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-            SidebarNavBar: makeStub('SidebarNavBar'),
-            SettingsList: makeStub('SettingsList'),
-            SettingsView: makeStub('SettingsView'),
-          },
-        },
-      })
+      const wrapper = mount(ChatLayout, { global: { stubs } })
       await flushPromises()
       state.openConversation('c-1')
       await flushPromises()
@@ -399,20 +398,7 @@ describe('ChatLayout', () => {
       frames.push(callback)
       return frames.length
     })
-    const ChatLayout = (await import('./ChatLayout.vue')).default
-    const wrapper = mount(ChatLayout, {
-      global: {
-        stubs: {
-          ChatCard: ChatCardStub,
-          ChatSidebar: makeStub('ChatSidebar'),
-          CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-          ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-          SidebarNavBar: makeStub('SidebarNavBar'),
-          SettingsList: makeStub('SettingsList'),
-          SettingsView: makeStub('SettingsView'),
-        },
-      },
-    })
+    const wrapper = mount(ChatLayout, { global: { stubs } })
     await flushPromises()
     wrapper.findComponent(ChatCardStub).vm.$emit('back')
     await flushPromises()
@@ -446,20 +432,7 @@ describe('ChatLayout', () => {
     const state = setupMocks(true, null)
     const drafts = useDraftStore()
     state.navigateBack.mockImplementation(() => drafts.close())
-    const ChatLayout = (await import('./ChatLayout.vue')).default
-    const wrapper = mount(ChatLayout, {
-      global: {
-        stubs: {
-          ChatCard: ChatCardStub,
-          ChatSidebar: makeStub('ChatSidebar'),
-          CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-          ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-          SidebarNavBar: makeStub('SidebarNavBar'),
-          SettingsList: makeStub('SettingsList'),
-          SettingsView: makeStub('SettingsView'),
-        },
-      },
-    })
+    const wrapper = mount(ChatLayout, { global: { stubs } })
     await flushPromises()
     // The card's wrapper is hidden from readers while nothing is shown or the list is.
     const hidden = () =>
@@ -483,20 +456,7 @@ describe('ChatLayout', () => {
       state.isSettings.value = true
       state.isDestination.value = true
       state.settingsSection.value = 'display'
-      const ChatLayout = (await import('./ChatLayout.vue')).default
-      const wrapper = mount(ChatLayout, {
-        global: {
-          stubs: {
-            ChatCard: ChatCardStub,
-            ChatSidebar: makeStub('ChatSidebar'),
-            CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-            ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-            SidebarNavBar: makeStub('SidebarNavBar'),
-            SettingsList: makeStub('SettingsList'),
-            SettingsView: makeStub('SettingsView'),
-          },
-        },
-      })
+      const wrapper = mount(ChatLayout, { global: { stubs } })
       await flushPromises()
       expect(wrapper.get('.mobile-nav-shell').classes()).toContain('mobile-nav-hidden')
       return { state, wrapper }
@@ -540,20 +500,7 @@ describe('ChatLayout', () => {
   it('keeps the mobile conversation mounted beside the list and restores it on tap', async () => {
     vi.useFakeTimers()
     const state = setupMocks(true)
-    const ChatLayout = (await import('./ChatLayout.vue')).default
-    const wrapper = mount(ChatLayout, {
-      global: {
-        stubs: {
-          ChatCard: ChatCardStub,
-          ChatSidebar: makeStub('ChatSidebar'),
-          CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-          ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-          SidebarNavBar: makeStub('SidebarNavBar'),
-          SettingsList: makeStub('SettingsList'),
-          SettingsView: makeStub('SettingsView'),
-        },
-      },
-    })
+    const wrapper = mount(ChatLayout, { global: { stubs } })
     await flushPromises()
     const card = wrapper.get('[data-testid="chat-card"]').element
     expect(wrapper.get('.sidebar-container').attributes('inert')).toBeDefined()
@@ -634,27 +581,13 @@ describe('ChatLayout', () => {
     const parkFrom = async ({ native }: { native: boolean }) => {
       vi.useFakeTimers()
       const state = setupMocks(true)
-      const { usePreferenceStore } = await import('@/shared/stores/preferenceStore')
       usePreferenceStore().setConversationPeek(false)
       const frames: FrameRequestCallback[] = []
       vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
         frames.push(callback)
         return frames.length
       })
-      const ChatLayout = (await import('./ChatLayout.vue')).default
-      const wrapper = mount(ChatLayout, {
-        global: {
-          stubs: {
-            ChatCard: ChatCardStub,
-            ChatSidebar: makeStub('ChatSidebar'),
-            CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-            ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-            SidebarNavBar: makeStub('SidebarNavBar'),
-            SettingsList: makeStub('SettingsList'),
-            SettingsView: makeStub('SettingsView'),
-          },
-        },
-      })
+      const wrapper = mount(ChatLayout, { global: { stubs } })
       await flushPromises()
       const sheet = wrapper.get('.conversation-sheet')
       await sheet.trigger('transitionend', { propertyName: 'transform' })
@@ -716,20 +649,7 @@ describe('ChatLayout', () => {
     it('never drops a card that peeks beside the list', async () => {
       vi.useFakeTimers()
       const state = setupMocks(true)
-      const ChatLayout = (await import('./ChatLayout.vue')).default
-      const wrapper = mount(ChatLayout, {
-        global: {
-          stubs: {
-            ChatCard: ChatCardStub,
-            ChatSidebar: makeStub('ChatSidebar'),
-            CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-            ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-            SidebarNavBar: makeStub('SidebarNavBar'),
-            SettingsList: makeStub('SettingsList'),
-            SettingsView: makeStub('SettingsView'),
-          },
-        },
-      })
+      const wrapper = mount(ChatLayout, { global: { stubs } })
       await flushPromises()
       state.activeConversationId.value = null
       await flushPromises()
@@ -745,22 +665,8 @@ describe('ChatLayout', () => {
   it('with the peek turned off, back to the list parks the conversation and gives the list its full width', async () => {
     vi.useFakeTimers()
     const state = setupMocks(true)
-    const { usePreferenceStore } = await import('@/shared/stores/preferenceStore')
     usePreferenceStore().setConversationPeek(false)
-    const ChatLayout = (await import('./ChatLayout.vue')).default
-    const wrapper = mount(ChatLayout, {
-      global: {
-        stubs: {
-          ChatCard: ChatCardStub,
-          ChatSidebar: makeStub('ChatSidebar'),
-          CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-          ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-          SidebarNavBar: makeStub('SidebarNavBar'),
-          SettingsList: makeStub('SettingsList'),
-          SettingsView: makeStub('SettingsView'),
-        },
-      },
-    })
+    const wrapper = mount(ChatLayout, { global: { stubs } })
     await flushPromises()
     await wrapper.get('.conversation-sheet').trigger('transitionend', { propertyName: 'transform' })
     const card = wrapper.get('[data-testid="chat-card"]').element
@@ -781,22 +687,8 @@ describe('ChatLayout', () => {
 
   it('renders the active conversation when route sync selects it during setup', async () => {
     const state = setupMocks()
-    const ChatLayout = (await import('./ChatLayout.vue')).default
 
-    const wrapper = mount(ChatLayout, {
-      global: {
-        stubs: {
-          ChatCard: ChatCardStub,
-          ChatSidebar: makeStub('ChatSidebar'),
-          CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-          ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-          SidebarNavBar: makeStub('SidebarNavBar'),
-          SettingsList: makeStub('SettingsList'),
-          SettingsPanel: makeStub('SettingsPanel'),
-          SettingsView: makeStub('SettingsView'),
-        },
-      },
-    })
+    const wrapper = mount(ChatLayout, { global: { stubs: settingsStubs } })
     await flushPromises()
 
     const chatCard = wrapper.get('[data-testid="chat-card"]')
@@ -804,28 +696,17 @@ describe('ChatLayout', () => {
     expect(chatCard.attributes('data-title')).toBe('Restored conversation')
     expect(chatCard.attributes('data-message-count')).toBe('1')
     expect(state.activeConversationId.value).toBe('c-1')
+    wrapper.findComponent(ChatCardStub).vm.$emit('switch-branch', 's-b')
+    expect(state.switchMessageBranch).toHaveBeenCalledExactlyOnceWith('c-1', 's-b')
+    wrapper.unmount()
   })
 
   it('shows a spinner while uncached conversation history is loading', async () => {
     const state = setupMocks()
     state.messages.value = {}
     state.isLoadingMessages.value = true
-    const ChatLayout = (await import('./ChatLayout.vue')).default
 
-    const wrapper = mount(ChatLayout, {
-      global: {
-        stubs: {
-          ChatCard: ChatCardStub,
-          ChatSidebar: makeStub('ChatSidebar'),
-          CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-          ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-          SidebarNavBar: makeStub('SidebarNavBar'),
-          SettingsList: makeStub('SettingsList'),
-          SettingsPanel: makeStub('SettingsPanel'),
-          SettingsView: makeStub('SettingsView'),
-        },
-      },
-    })
+    const wrapper = mount(ChatLayout, { global: { stubs: settingsStubs } })
     await flushPromises()
 
     expect(wrapper.get('[data-testid="chat-card"]').attributes('data-history-loading')).toBe('true')
@@ -847,53 +728,27 @@ describe('ChatLayout', () => {
       'false'
     )
     expect(wrapper.get('[data-testid="chat-card"]').attributes('data-message-count')).toBe('1')
+    wrapper.unmount()
   })
 
   it('keeps cached messages visible during a background history refresh', async () => {
     const state = setupMocks()
     state.isLoadingMessages.value = true
-    const ChatLayout = (await import('./ChatLayout.vue')).default
 
-    const wrapper = mount(ChatLayout, {
-      global: {
-        stubs: {
-          ChatCard: ChatCardStub,
-          ChatSidebar: makeStub('ChatSidebar'),
-          CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-          ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-          SidebarNavBar: makeStub('SidebarNavBar'),
-          SettingsList: makeStub('SettingsList'),
-          SettingsPanel: makeStub('SettingsPanel'),
-          SettingsView: makeStub('SettingsView'),
-        },
-      },
-    })
+    const wrapper = mount(ChatLayout, { global: { stubs: settingsStubs } })
     await flushPromises()
 
     expect(wrapper.get('[data-testid="chat-card"]').attributes('data-history-loading')).toBe('true')
     expect(wrapper.get('[data-testid="chat-card"]').attributes('data-message-count')).toBe('1')
+    wrapper.unmount()
   })
 
   it('hides the spinner when an empty history request finishes', async () => {
     const state = setupMocks()
     state.messages.value = {}
     state.isLoadingMessages.value = true
-    const ChatLayout = (await import('./ChatLayout.vue')).default
 
-    const wrapper = mount(ChatLayout, {
-      global: {
-        stubs: {
-          ChatCard: ChatCardStub,
-          ChatSidebar: makeStub('ChatSidebar'),
-          CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-          ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-          SidebarNavBar: makeStub('SidebarNavBar'),
-          SettingsList: makeStub('SettingsList'),
-          SettingsPanel: makeStub('SettingsPanel'),
-          SettingsView: makeStub('SettingsView'),
-        },
-      },
-    })
+    const wrapper = mount(ChatLayout, { global: { stubs: settingsStubs } })
     await flushPromises()
 
     expect(wrapper.get('[data-testid="chat-card"]').attributes('data-history-loading')).toBe('true')
@@ -905,22 +760,14 @@ describe('ChatLayout', () => {
       'false'
     )
     expect(wrapper.get('[data-testid="chat-card"]').attributes('data-message-count')).toBe('0')
+    wrapper.unmount()
   })
 
-  const stubs = {
-    ChatCard: ChatCardStub,
-    ChatSidebar: ChatSidebarRowStub,
-    CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-    ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-    SidebarNavBar: makeStub('SidebarNavBar'),
-    SettingsList: makeStub('SettingsList'),
-    SettingsView: makeStub('SettingsView'),
-  }
+  const rowStubs = { ...stubs, ChatSidebar: ChatSidebarRowStub }
 
   it('a stop names what is shown: the conversation, or the draft by its key', async () => {
     const state = setupMocks()
-    const ChatLayout = (await import('./ChatLayout.vue')).default
-    const wrapper = mount(ChatLayout, { global: { stubs } })
+    const wrapper = mount(ChatLayout, { global: { stubs: rowStubs } })
     await flushPromises()
     wrapper.findComponent(ChatCardStub).vm.$emit('stop')
     expect(state.stopStreaming).toHaveBeenLastCalledWith('c-1')
@@ -936,8 +783,7 @@ describe('ChatLayout', () => {
   it('on the phone, a conversation left for the list with a fork over it waits there as itself', async () => {
     vi.useFakeTimers()
     const state = setupMocks(true)
-    const ChatLayout = (await import('./ChatLayout.vue')).default
-    const wrapper = mount(ChatLayout, { global: { stubs } })
+    const wrapper = mount(ChatLayout, { global: { stubs: rowStubs } })
     await flushPromises()
     const chat = useChatStore()
     const asked = { conversationId: 'c-1', role: 'user' as const, timestamp: 2 }
@@ -968,8 +814,7 @@ describe('ChatLayout', () => {
   it('on the phone, a draft left for the list in flight shows what its 202 made of it', async () => {
     vi.useFakeTimers()
     const state = setupMocks(true, null)
-    const ChatLayout = (await import('./ChatLayout.vue')).default
-    const wrapper = mount(ChatLayout, { global: { stubs } })
+    const wrapper = mount(ChatLayout, { global: { stubs: rowStubs } })
     await flushPromises()
     const drafts = useDraftStore()
     const draft = drafts.ensureEmptyDraft()
@@ -1005,21 +850,7 @@ describe('ChatLayout', () => {
 
   it('on desktop something always shows beside the list: it never widens over the row', async () => {
     const state = setupMocks()
-    const ChatLayout = (await import('./ChatLayout.vue')).default
-    const wrapper = mount(ChatLayout, {
-      attachTo: document.body,
-      global: {
-        stubs: {
-          ChatCard: ChatCardStub,
-          ChatSidebar: makeStub('ChatSidebar'),
-          CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-          ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-          SidebarNavBar: makeStub('SidebarNavBar'),
-          SettingsList: makeStub('SettingsList'),
-          SettingsView: makeStub('SettingsView'),
-        },
-      },
-    })
+    const wrapper = mount(ChatLayout, { attachTo: document.body, global: { stubs } })
     await flushPromises()
     const sidebar = wrapper.get('.sidebar-container').element as HTMLElement
     expect(sidebar.style.width).toBe('344px')
@@ -1050,21 +881,7 @@ describe('ChatLayout', () => {
       for (const cb of run) cb(now)
     }
     const state = setupMocks()
-    const ChatLayout = (await import('./ChatLayout.vue')).default
-    const wrapper = mount(ChatLayout, {
-      attachTo: document.body,
-      global: {
-        stubs: {
-          ChatCard: ChatCardStub,
-          ChatSidebar: makeStub('ChatSidebar'),
-          CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-          ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-          SidebarNavBar: makeStub('SidebarNavBar'),
-          SettingsList: makeStub('SettingsList'),
-          SettingsView: makeStub('SettingsView'),
-        },
-      },
-    })
+    const wrapper = mount(ChatLayout, { attachTo: document.body, global: { stubs } })
     await flushPromises()
     const sidebar = wrapper.get('.sidebar-container').element as HTMLElement
     // jsdom has no layout: the list is where its inline width puts it.
@@ -1097,21 +914,9 @@ describe('ChatLayout', () => {
     const state = setupMocks()
     state.isSettings.value = true
     state.isDestination.value = true
-    const ChatLayout = (await import('./ChatLayout.vue')).default
 
     const wrapper = mount(ChatLayout, {
-      global: {
-        stubs: {
-          ChatCard: ChatCardStub,
-          ChatSidebar: ChatSidebarCreateStub,
-          CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-          ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-          SidebarNavBar: makeStub('SidebarNavBar'),
-          SettingsList: makeStub('SettingsList'),
-          SettingsPanel: makeStub('SettingsPanel'),
-          SettingsView: makeStub('SettingsView'),
-        },
-      },
+      global: { stubs: { ...settingsStubs, ChatSidebar: ChatSidebarCreateStub } },
     })
     await flushPromises()
 
@@ -1124,15 +929,12 @@ describe('ChatLayout', () => {
     await wrapper.get('[data-testid="new-chat"]').trigger('click')
     expect(state.openDraft).toHaveBeenLastCalledWith(key)
     expect(Object.keys(useDraftStore().drafts)).toEqual([key])
+    wrapper.unmount()
   })
 
   describe('back over the workspace', () => {
     const mountWorkspace = async (mobile: boolean, realToolSource = false) => {
       const state = setupMocks(mobile)
-      const ChatLayout = (await import('./ChatLayout.vue')).default
-      const { useFilePreviewStore } = await import('@/features/file-preview')
-      const { useContainerTerminalStore } = await import('@/features/container-terminal')
-      const { useToolSourceStore } = await import('@/features/chat/stores/toolSourceStore')
       const wrapper = mount(ChatLayout, {
         ...(realToolSource ? { attachTo: document.body } : {}),
         global: {
@@ -1264,7 +1066,6 @@ describe('ChatLayout', () => {
 
     it('keeps tool source open across same-tree branch switches and closes on another tree or draft', async () => {
       const { state, wrapper, toolSource, openToolSource } = await mountWorkspace(false)
-      const { useChatStore } = await import('@/features/chat/stores/chatStore')
       const chatStore = useChatStore()
       chatStore.recordBranchTree('c-1', 'tree-1')
       chatStore.recordBranchTree('c-1-branch', 'tree-1')
@@ -1315,6 +1116,8 @@ describe('ChatLayout', () => {
 
   it('loads the panes its first screen does not show only once idle, then shows them', async () => {
     const state = setupMocks()
+    // Only this test needs a cold import to detect eager pane dependencies.
+    vi.resetModules()
     const panes: Record<string, string> = {
       SettingsView: '@/components/chat/SettingsView.vue',
       SettingsList: '@/components/chat/SettingsList.vue',
@@ -1332,8 +1135,8 @@ describe('ChatLayout', () => {
       })
     }
     try {
-      const ChatLayout = (await import('./ChatLayout.vue')).default
-      const wrapper = mount(ChatLayout, {
+      const ColdLayout = (await import('./ChatLayout.vue')).default
+      const wrapper = mount(ColdLayout, {
         global: {
           stubs: {
             ChatCard: ChatCardStub,
@@ -1357,25 +1160,14 @@ describe('ChatLayout', () => {
       wrapper.unmount()
     } finally {
       for (const path of Object.values(panes)) vi.doUnmock(path)
+      vi.resetModules()
     }
   })
 
   describe('deployment capability gating for cloud space and containers', () => {
     it('hides cloud space and containers until capabilities enable them, and loads capabilities on mount', async () => {
       const state = setupMocks()
-      const ChatLayout = (await import('./ChatLayout.vue')).default
-      const wrapper = mount(ChatLayout, {
-        global: {
-          stubs: {
-            ChatCard: ChatCardStub,
-            ChatSidebar: makeStub('ChatSidebar'),
-            CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-            ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-            SettingsList: makeStub('SettingsList'),
-            SettingsView: makeStub('SettingsView'),
-          },
-        },
-      })
+      const wrapper = mount(ChatLayout, { global: { stubs: paneStubs } })
       await flushPromises()
 
       expect(state.loadCapabilities).toHaveBeenCalledTimes(1)
@@ -1428,19 +1220,7 @@ describe('ChatLayout', () => {
       state.sandboxes.value = ['docker']
       state.sidebarView.value = 'cloud-space'
 
-      const ChatLayout = (await import('./ChatLayout.vue')).default
-      const wrapper = mount(ChatLayout, {
-        global: {
-          stubs: {
-            ChatCard: ChatCardStub,
-            ChatSidebar: makeStub('ChatSidebar'),
-            CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-            ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-            SettingsList: makeStub('SettingsList'),
-            SettingsView: makeStub('SettingsView'),
-          },
-        },
-      })
+      const wrapper = mount(ChatLayout, { global: { stubs: paneStubs } })
       await flushPromises()
       expect(wrapper.findComponent({ name: 'CloudSpaceSidebar' }).exists()).toBe(true)
 
@@ -1472,19 +1252,7 @@ describe('ChatLayout', () => {
       state.sidebarView.value = 'cloud-space'
       state.leaveDestination.mockResolvedValueOnce(true)
 
-      const ChatLayout = (await import('./ChatLayout.vue')).default
-      const wrapper = mount(ChatLayout, {
-        global: {
-          stubs: {
-            ChatCard: ChatCardStub,
-            ChatSidebar: makeStub('ChatSidebar'),
-            CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-            ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
-            SettingsList: makeStub('SettingsList'),
-            SettingsView: makeStub('SettingsView'),
-          },
-        },
-      })
+      const wrapper = mount(ChatLayout, { global: { stubs: paneStubs } })
       await flushPromises()
 
       await wrapper.get('nav[aria-label="主导航"] button[title="容器"]').trigger('click')

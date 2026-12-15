@@ -45,9 +45,12 @@ func TestSubagentCommandWakeReportsToParent(t *testing.T) {
 				mount.Release()
 				eventually(t, "initial result delivered", func() bool {
 					requests := parent.ChatRequests()
-					return len(requests) >= 2 && strings.Contains(string(requests[len(requests)-1].Body), "interim-child-result") && !s.activity()[adm.Branch].Running
+					return len(requests) >= 2 && strings.Contains(string(requests[len(requests)-1].Body), "interim-child-result") && s.activity()[adm.Branch].idleWith("succeeded")
 				})
 				before := len(parent.ChatRequests())
+				if before != 2 && before != 3 {
+					t.Fatalf("parent requests before wake = %d, want 2 or 3", before)
+				}
 				first := string(parent.ChatRequests()[before-1].Body)
 				if strings.Count(first, "interim-child-result") != 1 || !strings.Contains(first, "background_work_pending: true") {
 					t.Fatalf("first report: %s", first)
@@ -80,7 +83,9 @@ func TestSubagentCommandWakeReportsToParent(t *testing.T) {
 					t.Fatalf("continuation missing from parent tasks: %+v", tasks)
 				}
 				wakeHold.Release()
-				eventually(t, "final report delivered", func() bool { return len(parent.ChatRequests()) == before+1 && !s.activity()[adm.Branch].Running })
+				eventually(t, "final report delivered", func() bool {
+					return len(parent.ChatRequests()) == before+1 && s.activity()[adm.Branch].idleWith("succeeded")
+				})
 				final := string(parent.ChatRequests()[before].Body)
 				if strings.Count(final, "final-child-result") != 1 || !strings.Contains(final, "session_id: "+branch) || !strings.Contains(final, "run_id: "+current) {
 					t.Fatalf("final report: %s", final)
@@ -88,6 +93,15 @@ func TestSubagentCommandWakeReportsToParent(t *testing.T) {
 				if len(child.ChatRequests()) != 4 {
 					t.Fatalf("child requests %d", len(child.ChatRequests()))
 				}
+				h := s.checkReply(branch, "final-child-result", "completed")
+				if got := h[len(h)-1].Body.Origin.Run; got != current {
+					t.Fatalf("child reply from %s, want continuation %s", got, current)
+				}
+				want := "received-next-result"
+				if before == 3 {
+					want = "received-final-result"
+				}
+				s.checkReply(adm.Branch, want, "completed")
 			})
 		}
 	}

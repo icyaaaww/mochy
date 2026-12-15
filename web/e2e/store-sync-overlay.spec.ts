@@ -1,4 +1,5 @@
 import { expect, test, type Page } from './fixtures/cdp'
+import { installAgentApi } from './fixtures/agent-api'
 import {
   activitySnapshot,
   branchMessages,
@@ -106,3 +107,26 @@ for (const c of cases) {
     })
   }
 }
+
+test('model reset is separated from the list by more space than adjacent rows', async ({
+  page,
+}) => {
+  await installAgentApi(page)
+  await page.route('**/api/models/presets', (route) => route.fulfill({ json: [] }))
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/chat/settings/models')
+  const rows = '[data-reorder-list] [data-model-id]'
+  await expect(page.locator(rows)).toHaveCount(2)
+  const reset = page.getByRole('button', { name: '重置模型列表' })
+  await expect(reset).toBeVisible()
+  const { groupGap, rowGap } = await reset.evaluate((button, selector) => {
+    const rows = document.querySelectorAll(selector)
+    const first = rows[0]!.getBoundingClientRect()
+    const last = rows[1]!.getBoundingClientRect()
+    return {
+      groupGap: button.getBoundingClientRect().top - last.bottom,
+      rowGap: last.top - first.bottom,
+    }
+  }, rows)
+  expect(groupGap).toBeGreaterThan(Math.max(0, rowGap))
+})

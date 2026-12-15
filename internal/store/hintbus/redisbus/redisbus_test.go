@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/alicebob/miniredis/v2/server"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/mochyai/mochy/internal/store"
@@ -140,22 +141,44 @@ func TestResubscribeRefused(t *testing.T) {
 	}()
 	ch := b.Subscribe(t.Context(), "t")
 	m.Close()
-	m.SetError("LOADING Redis is loading the dataset in memory")
+	// Keep the server unavailable until the SUBSCRIBE hook is installed.
+	const loading = "LOADING Redis is loading the dataset in memory"
+	m.SetError(loading)
 	if err := m.Restart(); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(300 * time.Millisecond) // the reconnect meets the error
-	m.SetError("")
-	for deadline := time.After(10 * time.Second); ; {
-		b.Publish([]store.Hint{{Topic: "t", Payload: []byte("p")}})
-		select {
-		case h := <-ch:
-			if h.Topic == "t" {
-				return
-			}
-		case <-time.After(100 * time.Millisecond):
-		case <-deadline:
-			t.Fatal("no Hint after the refused resubscription")
+	refused := make(chan struct{})
+	srv := m.Server()
+	srv.SetPreHook(func(c *server.Peer, cmd string, _ ...string) bool {
+		if cmd != "SUBSCRIBE" {
+			return false
 		}
+		c.WriteError(loading)
+		srv.SetPreHook(nil)
+		close(refused)
+		return true
+	})
+	deadline := time.After(10 * time.Second)
+	select {
+	case <-refused:
+	case <-deadline:
+		t.Fatal("no SUBSCRIBE reached the restarting server")
+	}
+	select {
+	case h := <-ch:
+		if !h.IsResync() {
+			t.Fatalf("after resubscription: got %+v, want Resync", h)
+		}
+	case <-deadline:
+		t.Fatal("no Resync after the refused resubscription")
+	}
+	b.Publish([]store.Hint{{Topic: "t", Payload: []byte("p")}})
+	select {
+	case h := <-ch:
+		if h.Topic != "t" || string(h.Payload) != "p" {
+			t.Fatalf("after recovery: got %+v, want t/p", h)
+		}
+	case <-deadline:
+		t.Fatal("no Hint after the refused resubscription")
 	}
 }

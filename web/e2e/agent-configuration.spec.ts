@@ -162,7 +162,7 @@ for (const dependency of ['agents', 'registry'] as const) {
     const pill = (await responder(page).boundingBox())!
     await page.mouse.click(pill.x + pill.width / 2, pill.y + pill.height / 2)
     await expect(responder(page)).toHaveAttribute('aria-expanded', 'true')
-    await longFade.evaluate((style) => style.remove())
+    await longFade.evaluate((style) => (style as HTMLStyleElement).remove())
     await page.keyboard.press('Escape')
     await expect(await capsTile(page)).toHaveText('2 项已开')
     await sendButton(page).click()
@@ -690,7 +690,11 @@ test('blocked send retains an uploaded attachment and releases it only after suc
 }) => {
   const api = await start(page)
   await choosePreset(page, 'preset-invalid')
-  await page.locator('input[type=file]').setInputFiles({
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: '上传图片', exact: true }).click(),
+  ])
+  await chooser.setFiles({
     name: 'pixel.png',
     mimeType: 'image/png',
     buffer: Buffer.from(

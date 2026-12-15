@@ -79,7 +79,7 @@ func (r *machineRig) startOnA(later []fakeoai.Reply, cmds ...string) (string, []
 	r.up.Enqueue(later...)
 	adm := r.a.newTree(r.preset, "go")
 	st := r.a.follow(adm, "")
-	<-gate.Reached()
+	reached(t, gate)
 	gate.Release()
 	if es := st.toEnd(t); text(es) != "started" {
 		t.Fatalf("first turn = %q after %s", text(es), types(es))
@@ -333,7 +333,7 @@ while [ ! -e go ]; do sleep 0.05; done; echo out-$((40+2))`
 		r.up.Enqueue(fakeoai.Text("noted"))
 	}
 	adm := r.a.newTree(r.preset, "go")
-	<-gate.Reached()
+	reached(t, gate)
 	gate.Release()
 	eventually(t, "the foreground command running", func() bool { return r.pc.alive("fg.pid") })
 	if _, listed := r.a.tasks(adm.Branch)["call_fg"]; listed {

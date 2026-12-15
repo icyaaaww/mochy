@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -106,13 +107,43 @@ type engine struct{ db *stdsql.DB }
 
 var dialect = storedata.Dialect{Engine: store.EnginePG, Classify: classify, ClassifyCommit: classifyCommit}
 
-func openPool(pc *pgx.ConnConfig, p pool) *stdsql.DB {
-	db := stdlib.OpenDB(*pc)
+// A shutdown reported by LISTEN or another connection can leave a fatal
+// error queued even on recently used sockets. Ask pgx to check each one
+// before reuse. Only a failed ping makes pgx return driver.ErrBadConn,
+// before BEGIN, so no business operation is replayed.
+func watchShutdown(pc *pgx.ConnConfig) func(map[string]any, time.Duration) bool {
+	var generation atomic.Uint64
+	onError := pc.OnPgError
+	pc.OnPgError = func(c *pgconn.PgConn, err *pgconn.PgError) bool {
+		keep := onError(c, err)
+		if !keep && (err.Code == "57P01" || err.Code == "57P02") {
+			generation.Add(1)
+		}
+		return keep
+	}
+	return func(data map[string]any, idle time.Duration) bool {
+		const key = "mochy.shutdown"
+		if n := generation.Load(); n != 0 && data[key] != n {
+			data[key] = n
+			return true
+		}
+		return idle > time.Second // pgx stdlib's normal ResetSession rule
+	}
+}
+
+// The listener uses the returned config to share shutdown signals with
+// this pool. Isolated schemas start with independent copies of base.
+func openPool(base *pgx.ConnConfig, p pool) (*stdsql.DB, *pgx.ConnConfig) {
+	pc := base.Copy()
+	ping := watchShutdown(pc)
+	db := stdlib.OpenDB(*pc, stdlib.OptionShouldPing(func(_ context.Context, p stdlib.ShouldPingParams) bool {
+		return ping(p.Conn.PgConn().CustomData(), p.IdleDuration)
+	}))
 	db.SetMaxOpenConns(p.maxOpen)
 	db.SetMaxIdleConns(p.maxIdle)
 	db.SetConnMaxLifetime(p.lifetime)
 	db.SetConnMaxIdleTime(p.idleTime)
-	return db
+	return db, pc
 }
 
 func (e engine) Begin(ctx context.Context) (app.EngineTx, error) {

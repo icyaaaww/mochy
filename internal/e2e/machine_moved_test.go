@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -15,15 +16,24 @@ import (
 // request open; stopped closes when the request is cancelled.
 func heldUpstream(t *testing.T) (url string, reached, stopped chan struct{}) {
 	reached, stopped = make(chan struct{}), make(chan struct{})
+	var started atomic.Bool
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if started.Swap(true) {
+			t.Error("the model request was retried")
+			http.Error(w, "unexpected retry", http.StatusBadRequest)
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprintf(w, "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":%q,"+
 			"\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"par\"}}]}\n\n", upstreamModel)
 		w.(http.Flusher).Flush()
 		close(reached)
-		<-r.Context().Done()
-		close(stopped)
+		select {
+		case <-r.Context().Done():
+			close(stopped)
+		case <-t.Context().Done():
+		}
 	}))
 	t.Cleanup(up.Close)
 	return up.URL, reached, stopped
@@ -54,8 +64,13 @@ func TestHintReachesTheComputerAfterItMovedProcess(t *testing.T) {
 	body := message(agent, "hi")
 	var adm admission
 	a.call(http.MethodPost, "/api/trees", body, http.StatusAccepted, &adm)
-	a.follow(adm, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
-	<-reached
+	stream := a.follow(adm, "")
+	es := stream.until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
+	select {
+	case <-reached:
+	case <-time.After(runTimeout):
+		t.Fatal("the upstream did not flush the first piece")
+	}
 
 	b := startServer(t, "B", dsn, filepath.Join(dir, "b"), machinesConfig(t, 120)...)
 	pc.proxy.online(b.addr())
@@ -72,5 +87,16 @@ func TestHintReachesTheComputerAfterItMovedProcess(t *testing.T) {
 	case <-stopped:
 	case <-time.After(15 * time.Second):
 		t.Fatal("the stop on A never reached the computer, now held by B: the request is still open")
+	}
+	es = append(es, stream.toEnd(t)...)
+	if end := es[len(es)-1]; end.Type != "RUN_FINISHED" || text(es) != "par" {
+		t.Fatalf("stopped stream = %q, end %s", text(es), end.Raw)
+	}
+	if row := a.activity()[adm.Branch]; !row.idleWith("cancelled") || row.LatestRun.ID != body["key"] {
+		t.Fatalf("activity on A after stop: %+v, latest %+v", row, row.LatestRun)
+	}
+	h := b.checkReply(adm.Branch, "par", "stopped")
+	if got := h[len(h)-1].Body.Origin.Run; got != adm.Run {
+		t.Fatalf("stopped reply from %s, want %s", got, adm.Run)
 	}
 }

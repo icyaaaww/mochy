@@ -30,7 +30,7 @@ func s1(t *testing.T, eng engine) *transcript {
 	// it by a delta, so the client drops after the first one.
 	first := s.follow(a, "")
 	before := first.until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
-	<-gate.Reached()
+	reached(t, gate)
 	first.close()
 	gate.Release()
 

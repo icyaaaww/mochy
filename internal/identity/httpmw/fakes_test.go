@@ -15,9 +15,10 @@ import (
 var errDown = errors.New("store down")
 
 type accounts struct {
-	mu   sync.Mutex
-	rows map[domain.SubjectRef]domain.Account
-	down bool
+	mu      sync.Mutex
+	rows    map[domain.SubjectRef]domain.Account
+	down    bool
+	nextErr error
 }
 
 func (a *accounts) GetBySubject(_ context.Context, ref domain.SubjectRef) (domain.Account, uint64, error) {
@@ -25,6 +26,10 @@ func (a *accounts) GetBySubject(_ context.Context, ref domain.SubjectRef) (domai
 	defer a.mu.Unlock()
 	if a.down {
 		return domain.Account{}, 0, errDown
+	}
+	if err := a.nextErr; err != nil {
+		a.nextErr = nil
+		return domain.Account{}, 0, err
 	}
 	acc, ok := a.rows[ref]
 	if !ok {

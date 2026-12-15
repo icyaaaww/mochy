@@ -84,8 +84,8 @@ type DB struct {
 	closeErr error
 }
 
-func openInstance(ctx context.Context, pc *pgx.ConnConfig, cfg config, migs []store.Migrations, parent *DB) (*DB, error) {
-	pool := openPool(pc, cfg.pool)
+func openInstance(ctx context.Context, base *pgx.ConnConfig, cfg config, migs []store.Migrations, parent *DB) (*DB, error) {
+	pool, pc := openPool(base, cfg.pool)
 	in, err := instanceOf(ctx, pool)
 	if err != nil {
 		return nil, errors.Join(err, pool.Close())
@@ -113,7 +113,7 @@ func openInstance(ctx context.Context, pc *pgx.ConnConfig, cfg config, migs []st
 	if err != nil {
 		return nil, errors.Join(err, b.Close(), pool.Close())
 	}
-	return &DB{DB: inner, pc: pc, cfg: cfg, migs: migs, pool: pool, schema: in.schema, parent: parent}, nil
+	return &DB{DB: inner, pc: base, cfg: cfg, migs: migs, pool: pool, schema: in.schema, parent: parent}, nil
 }
 
 // newBus is the instance's bus: cfg.newBus's, else the PG bus.

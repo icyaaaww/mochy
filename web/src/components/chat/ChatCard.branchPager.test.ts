@@ -72,6 +72,33 @@ describe('branch pager on a forked reply', () => {
     wrapper.unmount()
   })
 
+  it.each(['assistant', 'user'] as const)(
+    'clicks through the %s fork by branch id and disables the outer edges',
+    async (role) => {
+      const page = (current: number) =>
+        nativeRow({
+          role,
+          no: fork.options[current - 1]?.no,
+          text: 'branch',
+          siblings: { ...fork, current },
+        })
+      const wrapper = setup([page(1)])
+      const previous = () => wrapper.get<HTMLButtonElement>('[aria-label="上一个分支"]')
+      const next = () => wrapper.get<HTMLButtonElement>('[aria-label="下一个分支"]')
+      expect(previous().element.disabled).toBe(true)
+      expect(next().element.disabled).toBe(false)
+      await next().trigger('click')
+      expect(wrapper.emitted('switch-branch')).toEqual([['s-b']])
+
+      await wrapper.setProps({ messages: mapSessionMessages([page(2)], 'c') })
+      expect(previous().element.disabled).toBe(false)
+      expect(next().element.disabled).toBe(true)
+      await previous().trigger('click')
+      expect(wrapper.emitted('switch-branch')).toEqual([['s-b'], ['s-a']])
+      wrapper.unmount()
+    }
+  )
+
   it('still shows on a forked plain text reply and on a forked user turn', () => {
     const wrapper = setup([
       nativeRow({ no: 1, role: 'user', text: 'go', siblings: fork }),

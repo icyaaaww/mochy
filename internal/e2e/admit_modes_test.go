@@ -86,7 +86,7 @@ func (a *admitScenario) busySend() {
 	a.s.follow(tree, "").toEnd(a.t)
 	before := a.observe(tree.Tree)
 	hold := a.s.send(tree.Branch, a.preset, "hold")
-	<-gate.Reached()
+	reached(a.t, gate)
 	path, body := "/api/branches/"+tree.Branch+"/messages", a.body("later")
 	got := a.same(a.s.race(path, body))
 	if !got.Queued || got.Run != "" || got.Item == "" || got.Branch != tree.Branch {
@@ -119,7 +119,7 @@ func (a *admitScenario) continued() {
 	start := a.body("stop me")
 	var tree reply
 	a.s.call(http.MethodPost, "/api/trees", start, http.StatusAccepted, &tree)
-	<-gate.Reached()
+	reached(a.t, gate)
 	a.s.call(http.MethodPost, "/api/runs/stop", map[string]any{"key": start["key"]}, http.StatusNoContent, nil)
 	a.s.follow(tree.admission, "").toEnd(a.t)
 	before := a.observe(tree.Tree)

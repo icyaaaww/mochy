@@ -5,8 +5,11 @@ package e2e
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -89,7 +92,8 @@ func TestMonitorWakesOnlyOnOutput(t *testing.T) {
 
 // A one-time monitor without a check command, due while the desktop is
 // closed, fires once after the next start: the conversation is woken with
-// its notice and the panel lists it done.
+// its notice and the panel lists it done. A branch edit saved without
+// sending another message must take effect in that wake.
 func TestMonitorMissedWhileClosedFiresAfterRestart(t *testing.T) {
 	t.Parallel()
 	if !supported() {
@@ -99,6 +103,7 @@ func TestMonitorMissedWhileClosedFiresAfterRestart(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "state")
 	d := startDesktop(t, state)
 	preset := d.configure(up, "shell")
+	imageCalls := configureWakeImages(t, d.client)
 	// The first turn and the drain must both finish before the monitor is
 	// due, or the restart would prove nothing.
 	at := dueIn(10 * time.Second)
@@ -108,7 +113,16 @@ func TestMonitorMissedWhileClosedFiresAfterRestart(t *testing.T) {
 	if es := d.follow(adm, "").toEnd(t); text(es) != "set" {
 		t.Fatalf("first turn = %q after %s", text(es), types(es))
 	}
-	id := taskIDs(t, up.ChatRequests()[1].Body, "call_mon")["call_mon"]
+	first := up.ChatRequests()[1].Body
+	id := taskIDs(t, first, "call_mon")["call_mon"]
+	if slices.Contains(wireToolNames(t, first), "generate_image") {
+		t.Fatal("image generation already enabled before the branch edit")
+	}
+	d.call(http.MethodPut, "/api/branches/"+adm.Branch+"/agent-selection", map[string]any{
+		"expected_version": 0, "selection": map[string]any{
+			"preset_id": preset, "tools": []string{"shell", "image"}, "image_model": "branch-image",
+		},
+	}, http.StatusOK, nil)
 
 	d.terminate()
 	if !time.Now().Before(at) {
@@ -120,13 +134,21 @@ func TestMonitorMissedWhileClosedFiresAfterRestart(t *testing.T) {
 	eventually(t, "the monitor's due time to pass while the desktop is closed", func() bool {
 		return time.Now().After(at.Add(time.Second))
 	})
-	up.Enqueue(fakeoai.Text("noted"))
+	// Omit the model argument: only the saved selection can override the default.
+	up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{
+		ID: "draw", Name: "generate_image", Arguments: `{"prompt":"a dot"}`,
+	}}}, fakeoai.Text("noted"))
 	d = startDesktop(t, state)
 
 	eventually(t, "the monitor done and the woken branch idle", func() bool {
-		return d.monitorStatuses(adm.Tree)[id] == "done" && len(up.ChatRequests()) == 3 && !d.activity()[adm.Branch].Running
+		return d.monitorStatuses(adm.Tree)[id] == "done" && len(up.ChatRequests()) == 4 &&
+			d.activity()[adm.Branch].idleWith("succeeded")
 	})
-	woken := string(up.ChatRequests()[2].Body)
+	reqs := up.ChatRequests()
+	if !slices.Contains(wireToolNames(t, reqs[2].Body), "generate_image") {
+		t.Error("the woken run did not offer generate_image")
+	}
+	woken := string(reqs[2].Body)
 	for _, want := range []string{`kind=\"monitor\"`, `id=\"` + id + `\"`, `fire=\"1\"`, `content=\"data\"`, `trust=\"untrusted\"`, "look at reminder"} {
 		if !strings.Contains(woken, want) {
 			t.Errorf("the woken run's request lacks %q", want)
@@ -135,9 +157,53 @@ func TestMonitorMissedWhileClosedFiresAfterRestart(t *testing.T) {
 	if n := strings.Count(woken, `<monitor-task>`); n != 1 {
 		t.Errorf("the woken run's request carries the monitor's notice %d times, want once", n)
 	}
-	if n := len(up.ChatRequests()); n != 3 {
-		t.Fatalf("upstream chat requests = %d, want 3", n)
+	if got := toolResults(t, reqs[3].Body)["draw"]; imageCalls.Load() != 1 || !strings.Contains(got, "a single blue dot") {
+		t.Fatalf("image requests = %d, tool result = %q", imageCalls.Load(), got)
 	}
+	d.checkReply(adm.Branch, "noted", "completed")
+	if n := len(up.ChatRequests()); n != 4 {
+		t.Fatalf("upstream chat requests = %d, want 4", n)
+	}
+}
+
+// With only one image model the automatic fallback would hide a lost selection.
+func configureWakeImages(t *testing.T, c *client) *atomic.Int32 {
+	t.Helper()
+	var calls atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/images/generations", func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var req struct{ Model, Prompt string }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Model != "render-branch-image" || req.Prompt != "a dot" {
+			t.Errorf("image request = %+v, %v; want render-branch-image and a dot", req, err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		image := map[string]string{"b64_json": onePixelPNG, "revised_prompt": "a single blue dot"}
+		if err := json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{image}}); err != nil {
+			t.Error(err)
+		}
+	})
+	up := httptest.NewServer(mux)
+	t.Cleanup(up.Close)
+	var ch struct{ ID string }
+	c.call(http.MethodPost, "/api/channels", map[string]any{
+		"name": "images", "base_url": up.URL + "/v1", "format": "openai",
+		"location": map[string]any{"kind": "server"}, "key": map[string]any{"plain": "test"},
+	}, http.StatusCreated, &ch)
+	for _, key := range []string{"default-image", "branch-image"} {
+		var model struct {
+			ID      string
+			Version int
+		}
+		c.call(http.MethodPost, "/api/catalog", map[string]any{
+			"key": key, "name": key, "capabilities": map[string]any{"in": []string{"text"}, "out": []string{"image"}},
+		}, http.StatusCreated, &model)
+		c.call(http.MethodPost, "/api/catalog/"+model.ID+"/bind", map[string]any{
+			"version": model.Version, "channel": ch.ID, "upstream": "render-" + key,
+		}, http.StatusOK, nil)
+	}
+	c.call(http.MethodPut, "/api/model/settings", map[string]any{"default_image_model": "default-image"}, http.StatusOK, nil)
+	return &calls
 }
 
 // dueIn is a monitor's at, d from now, at the whole second the tool's

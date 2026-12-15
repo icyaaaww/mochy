@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { expect, test } from './fixtures'
-import { LIVE_MODEL_ID } from './serverHarness'
+import { LIVE_MODEL_ID, LIVE_SKILL, LIVE_UPSTREAM_ID } from './serverHarness'
 
 const SELECTION_STORAGE_KEY = 'eino_flow_ui:v1:last_manual_chat_selection'
 const STORAGE_VERSION_KEY = 'eino_flow_ui:storage_version'
@@ -155,7 +155,7 @@ test('heals poisoned preset cache, sends live updated persona hash, and rejects 
           thinking: 'high',
           mode: 'agent',
           tool_groups: [],
-          skills: [],
+          skills: [LIVE_SKILL],
         },
       },
     }
@@ -207,7 +207,7 @@ test('heals poisoned preset cache, sends live updated persona hash, and rejects 
           thinking: 'high',
           mode: 'agent',
           tool_groups: [],
-          skills: [],
+          skills: [LIVE_SKILL],
         },
       },
     }
@@ -240,6 +240,93 @@ test('heals poisoned preset cache, sends live updated persona hash, and rejects 
   expect(
     upstreamRequests[0]?.messages.some((m) => m.role === 'user' && m.text.includes(prompt))
   ).toBe(true)
+  const agent = upstreamRequests[0]!
+  expect(
+    agent.messages.some(
+      (m) => ['system', 'developer'].includes(m.role) && m.text.includes(sseUpdatedPersona)
+    )
+  ).toBe(true)
+  expect(agent.messages.some((m) => m.text.includes(LIVE_SKILL))).toBe(true)
+  expect(agent.tools).toContain('activate_skill')
+
+  // Switching an existing branch must persist before any further send.
+  await dialog.getByRole('button', { name: '取消' }).click()
+  const selectionUrl = `${baseUrl}/api/branches/${encodeURIComponent(branchId)}/agent-selection`
+  const saved = page.waitForResponse(
+    (res) => res.request().method() === 'PUT' && res.url() === selectionUrl
+  )
+  const switchToChat = page.getByRole('button', { name: '切换为 Chat', exact: true })
+  await switchToChat.click()
+  expect((await saved).status()).toBe(200)
+  const selection = await page.request.get(selectionUrl)
+  expect(selection.status()).toBe(200)
+  expect(await selection.json()).toMatchObject({
+    from: 'branch',
+    selection: { preset_id: 'builtin:chat', thinking: 'high' },
+  })
+  expect(liveStack.upstream.requests()).toHaveLength(1)
+
+  async function sendChat(path: string, question: string, reply: string) {
+    await expect(responder).toHaveAttribute('aria-label', /^Chat：/)
+    const chat = liveStack.upstream.enqueue({ chunks: [reply] })
+    await composer.fill(question)
+    const admitted = page.waitForResponse(
+      (res) => res.request().method() === 'POST' && res.url() === baseUrl + path
+    )
+    await page.getByRole('button', { name: '发送消息' }).click()
+    const admission = await admitted
+    expect(admission.status()).toBe(202)
+    expect(admission.request().postDataJSON().agent).toEqual({
+      preset_id: 'builtin:chat',
+      model: LIVE_MODEL_ID,
+      thinking: 'high',
+    })
+    expect((await chat.closed).aborted).toBe(false)
+    await expect(page.locator('[data-message-id]', { hasText: reply })).toHaveCount(1)
+    await expect(page.getByRole('button', { name: '停止生成' })).toBeHidden()
+    const request = liveStack.upstream.requests().at(-1)!
+    expect(request.model).toBe(LIVE_UPSTREAM_ID)
+    expect(request.messages.some((m) => m.role === 'user' && m.text.includes(question))).toBe(true)
+    const context = request.messages.map((m) => m.text).join('\n')
+    for (const marker of [
+      initialPersona,
+      updatedPersona,
+      sseUpdatedPersona,
+      'POISONED_TEMP_PROMPT',
+    ]) {
+      expect(context).not.toContain(marker)
+    }
+    return request
+  }
+
+  // Existing history keeps its tool declarations and receives a disable notice.
+  const sameBranch = await sendChat(
+    `/api/branches/${encodeURIComponent(branchId)}/messages`,
+    'Live chat after switch',
+    'LIVE_SWITCH_VERIFIED'
+  )
+  expect(liveStack.upstream.requests()).toHaveLength(2)
+  expect(sameBranch.messages.some((m) => m.role === 'user' && m.text.includes(prompt))).toBe(true)
+  expect(
+    sameBranch.messages.some((m) => m.role === 'assistant' && m.text.includes(expectedReply))
+  ).toBe(true)
+  expect(
+    sameBranch.messages.some((m) => /disabled or unavailable.*activate_skill/.test(m.text))
+  ).toBe(true)
+  await expect(page.locator('[data-message-id]')).toHaveCount(4)
+
+  // In a fresh draft there is no historical declaration to preserve.
+  const openList = page.getByRole('button', { name: '打开对话列表', exact: true })
+  if (await openList.isVisible()) await openList.click()
+  await newChatButton.click()
+  await expect(responder).toContainText('Live Persona Agent SSE')
+  await switchToChat.click()
+  const plain = await sendChat('/api/trees', 'Live plain chat prompt', 'LIVE_CHAT_VERIFIED')
+  expect(liveStack.upstream.requests()).toHaveLength(3)
+  expect(plain.tools).not.toContain('activate_skill')
+  const context = plain.messages.map((m) => m.text).join('\n')
+  for (const marker of [LIVE_SKILL, prompt, expectedReply]) expect(context).not.toContain(marker)
+
   expect(liveStack.apiResponses.length).toBeGreaterThan(0)
   const unexpectedErrors = liveStack
     .unexpectedApiErrors()

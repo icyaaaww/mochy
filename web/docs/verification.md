@@ -97,10 +97,15 @@ ESLint（`eslint.config.js`）另有一组 `no-restricted-imports`：feature 不
 
 | 配置 | 用途 | 跑法 | 状态 |
 |---|---|---|---|
-| `playwright.live.config.ts` | `e2e/live/**/*.live.ts`，单 worker、`retries: 0`，拉起同提交的 `-race` `cmd/server` + 生产 `web/dist` + 本地假模型上游，覆盖主干流式发送与无缓存落盘复访、中途停止、活动流断线重连、预设缓存与并发更新，零浏览器路由打桩 | `bun run test:e2e:live && node scripts/verify-live-report.mjs` | `live.yml` 核验具名用例、零重试及真实 `/api/*` 与上游流量 |
+| `playwright.live.config.ts` | `e2e/live/**/*.live.ts`，单 worker、`retries: 0`，拉起同提交的 `-race` `cmd/server` + 生产 `web/dist` + 本地假模型上游，覆盖多轮图文、无缓存复访、中途停止、断流续接、预设更新与 Chat 隔离。浏览器不打桩 | `bun run test:e2e:live && node scripts/verify-live-report.mjs` | `live.yml` 逐项核对必跑清单、通过报告和流量摘要，漏项、重复、跳过、重试和缺流量都失败 |
 | `playwright.config.ts` | `e2e/*.spec.ts`，单个 chromium project（Desktop Chrome，1280×720），webServer 起 dev server 在 5173；CI 环境下重试 2 次、1 个 worker | `bun run e2e` | 【已有·不在 CI】 |
 | `playwright.agent.config.ts` | 同一批 spec 跑 desktop（1280×800）和 mobile（390×844，触屏）两个 project；2 个 worker，不重试，屏蔽 Service Worker，baseURL 5199；不起 webServer，要自己先起 preview | `bunx playwright test --config=playwright.agent.config.ts`（没有 package script） | 【已有·不在 CI】 |
 | `e2e/background-tasks.cdp.mjs` | 后台工具的 8 个场景，跑真实后端和真实模型 | `bun run e2e:background <场景>` | 【已有·不在 CI】 |
+
+`test:e2e:live` 先用 Node 合成正常和异常报告自检核验器，再跑 4 个浏览器场景。新增场景或轮次时，同步更新 `scripts/verify-live-report.mjs` 里的项目、文件、标题和逐次提示词。每次上游请求单独记录用户文本，第二轮携带的历史不能替第一轮作证。
+
+- 首轮流式检查署名、正文和暖冷复访。第二轮用上传按钮选图，核对上传键、上游原图和前文。回环代理在首段可见时结束该条 HTTP 响应，原页带游标续接后才发尾段，再冷读四条消息和解码图片。另保留离页后新页面接回、用户主动停止两条独立路径。连接保持却收不到数据和心跳的情况不在这项断流测试内。
+- 预设用例保留缓存修复、实时更新和并发冲突。手动切 Chat 先查分支已保存，再查同分支下一次请求保留对话、停用技能且没有旧人设。新草稿再从该预设切 Chat，核对上游没有预设技能和旧对话。
 
 要点：
 
@@ -126,7 +131,7 @@ CI 的单测步骤跑 `bun run test:coverage`。`vitest.config.ts` 不再使用�
 
 ### 3.6 verify 脚本 【已有·不在 CI】
 
-`scripts/verify-*.{cjs,mjs}` 是浏览器验收脚本，CI 和 `package.json` 都不调用。前置条件：已经起好 dev server（端口见各脚本头部注释），并有一个开着 CDP（9222）的单独 Chrome。跑法：`node scripts/<脚本>`。
+除上述 live 报告核验器及其自检，`scripts/verify-*.{cjs,mjs}` 是手动浏览器验收脚本。前置条件：已经起好 dev server（端口见各脚本头部注释），并有一个开着 CDP（9222）的单独 Chrome。跑法：`node scripts/<脚本>`。
 
 UI 类脚本只用内置演示会话，不发消息、不保存配置，结束时恢复主题和视口。证据（截图加 `report.json`）默认写到 `test-results/validation/...`，值得留存的归档到 `docs/validation/<主题>/`。
 
@@ -308,7 +313,7 @@ UI 类脚本只用内置演示会话，不发消息、不保存配置，结束�
 | Playwright 默认配置 | `bun run e2e` | 【已有·不在 CI】，手动验收用，不算门禁 |
 | Playwright agent 矩阵 | `bunx playwright test --config=playwright.agent.config.ts` | 【已有·不在 CI】 |
 | 后台工具 e2e | `bun run e2e:background <场景>` | 【已有·不在 CI】，要真实后端 |
-| verify 脚本 | `node scripts/verify-*` | 【已有·不在 CI】，其中三个过时 |
+| 手动 verify 脚本（不含 live） | `node scripts/verify-*` | 【已有·不在 CI】，其中三个过时 |
 | 入口级差分、录制往返 | `verify-experience-entries.mjs`、`verify-experience-roundtrip.mjs` | 【已有·不在 CI】 |
 | 冷启动等耗时测量 | 仓库外工具 | 只报告 |
 | 文件和目录规模、包体 gzip 体积 | `bun run guard`、`bun run build` | 结构审查提示 |

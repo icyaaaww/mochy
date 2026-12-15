@@ -1,5 +1,5 @@
 import { test, expect, type Page } from './fixtures/cdp'
-import { installAgentApi } from './fixtures/agent-api'
+import { gate, installAgentApi } from './fixtures/agent-api'
 import {
   branchMessages,
   nativeAssistantRow,
@@ -93,7 +93,13 @@ const after = [
 async function open(page: Page) {
   await installAgentApi(page)
   let over = false
-  await page.exposeFunction('__runOver', () => (over = true))
+  const resume = gate()
+  const finish = gate()
+  await page.exposeFunction('__resume', () => resume.promise)
+  await page.exposeFunction('__runOver', async () => {
+    await finish.promise
+    over = true
+  })
   await page.route(/\/api\/branches\/tree-a\/messages(?:\?|$)/, (route) => {
     if (route.request().method() === 'POST') {
       return route.fulfill({
@@ -115,10 +121,14 @@ async function open(page: Page) {
     // geometry of the pill and of each next reply's bubble once it mounts.
     const log: { at: number; shown: boolean }[] = []
     const w = window as unknown as {
+      __resume: () => Promise<void>
+      __runOver: () => Promise<void>
+      __streams: number
       __pill: typeof log
       __toolShownAt?: number
       __opened: Record<string, Handoff>
     }
+    w.__streams = 0
     w.__pill = log
     w.__opened = {}
     const box = (el: Element): Box => {
@@ -197,6 +207,7 @@ async function open(page: Page) {
         parsed.searchParams.get('run') !== 'run-stall'
       )
         return realFetch(input, init)
+      w.__streams++
       const encoder = new TextEncoder()
       const body = new ReadableStream<Uint8Array>({
         async start(controller) {
@@ -207,8 +218,10 @@ async function open(page: Page) {
                 performance.now()
               continue
             }
-            if (step.event.type === 'RUN_FINISHED')
-              await (window as unknown as { __runOver: () => Promise<void> }).__runOver()
+            // Leave the original reader pending with no bytes, not even a heartbeat.
+            if (step.event.type === 'TEXT_MESSAGE_START' && step.event.messageId === 'm3')
+              await w.__resume()
+            if (step.event.type === 'RUN_FINISHED') await w.__runOver()
             controller.enqueue(encoder.encode(`data: ${JSON.stringify(step.event)}\n\n`))
           }
           controller.close()
@@ -221,6 +234,7 @@ async function open(page: Page) {
   }, script)
   await page.goto('/chat/c/tree-a')
   await expect(page.getByTestId('responder')).toBeVisible()
+  return { resume: resume.release, finish: finish.release }
 }
 
 type Box = { x: number; y: number; w: number; h: number }
@@ -229,12 +243,14 @@ const pillLog = (page: Page) =>
   page.evaluate(() => {
     const w = window as unknown as {
       __pill: { at: number; shown: boolean }[]
+      __streams: number
       __pauseOver: number
       __round2: number
       __toolShownAt: number
       __opened: Record<string, Handoff>
     }
     return {
+      streams: w.__streams,
       log: w.__pill,
       pauseOver: w.__pauseOver,
       round2: w.__round2,
@@ -244,7 +260,7 @@ const pillLog = (page: Page) =>
   })
 
 test('dots fill the silent gaps of a connected run and nothing else', async ({ page }) => {
-  await open(page)
+  const { resume, finish } = await open(page)
   await page.getByRole('textbox', { name: '消息', exact: true }).fill('go')
   await page.getByRole('button', { name: '发送消息', exact: true }).click()
 
@@ -267,16 +283,36 @@ test('dots fill the silent gaps of a connected run and nothing else', async ({ p
   await expect(pill).toHaveCount(0, { timeout: 4000 })
   await expect(pill).toHaveCount(1, { timeout: 4000 })
   await expect(page.locator('[data-message-id] [data-stall-indicator]')).toHaveCount(1)
+  const stop = page.getByRole('button', { name: '停止生成', exact: true })
+  const stopped = page.getByText(/本轮已停止|本轮运行已中断|本轮运行失败/)
+  const replies = page.locator('[data-message-text]').filter({ hasText: /token|Done\./ })
+  const prefix = Array.from({ length: 30 }, (_, i) => `token${i}`).join(' ')
+  await expect(page.locator('[data-tool-ids="c2"]')).toBeVisible()
+  await expect(replies).toHaveText([prefix])
+  await expect(stop).toBeVisible()
+  await expect(stopped).toHaveCount(0)
+  resume()
   // The final reply arrives; the run is still closing for 2s, and no dots follow it.
   await expect(
     page.locator('[data-keyboard-content]').getByText('Done.', { exact: true })
   ).toBeVisible({ timeout: 6000 })
-  const stop = page.getByRole('button', { name: '停止生成', exact: true })
+  // Check the stream before the history response can repair missing or doubled text.
+  await expect(replies).toHaveText([prefix, 'Done.'])
   await expect(stop).toBeVisible()
+  const history = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'GET' &&
+      new URL(response.url()).pathname === '/api/branches/tree-a/messages'
+  )
+  finish()
   await expect(stop).toBeHidden()
+  expect((await history).ok()).toBe(true)
+  await expect(stopped).toHaveCount(0)
+  await expect(replies).toHaveText([prefix, 'Done.'])
   await expect(pill).toHaveCount(0)
 
-  const { log, pauseOver, round2, toolShownAt, opened } = await pillLog(page)
+  const { log, streams, pauseOver, round2, toolShownAt, opened } = await pillLog(page)
+  expect(streams).toBe(1)
   const shownAt = log.filter((entry) => entry.shown).map((entry) => entry.at)
   // Exactly the two gaps: not while the first round's text paused before its tool,
   // not while the final reply's run closed.

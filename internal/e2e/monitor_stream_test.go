@@ -48,7 +48,7 @@ func streamOutlivesARestart(t *testing.T, eng engine) {
 	}
 	adm := r.a.newTree(r.preset, "watch")
 	st := r.a.follow(adm, "")
-	<-gate.Reached()
+	reached(t, gate)
 	gate.Release()
 	if es := st.toEnd(t); text(es) != "set" {
 		t.Fatalf("first turn = %q after %s", text(es), types(es))

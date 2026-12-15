@@ -153,8 +153,13 @@ func TestPGRestartMidRun(t *testing.T) {
 		if run.Outcome.Kind != "completed" {
 			t.Fatalf("the finished run's outcome is %q", run.Outcome.Kind)
 		}
-		if got := text(stream); got != "partially" && got != "after the restart" {
-			t.Fatalf("the finished run's text %q", got)
+		got := text(stream)
+		if got != "partially" && got != "after the restart" {
+			t.Fatalf("the finished run's text %q, %d upstream calls, events: %s", got, chatCalls(up), types(stream))
+		}
+		h := withoutKeptPartials(t, a.history(adm.Branch))
+		if len(h) != 2 || h[1].Body.Role != "assistant" || h[1].Body.Incomplete || texts(h) != "hi|"+got {
+			t.Fatalf("want one completed reply %q in history, got %q", got, texts(h))
 		}
 	case "RUN_ERROR":
 		if run.Outcome.Kind != "failed" {

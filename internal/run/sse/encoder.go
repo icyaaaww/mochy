@@ -53,6 +53,7 @@ type encoder struct {
 
 	seen      bool
 	gen       int64
+	round     int // round of the most recent data chunk
 	msg       string
 	reasoning string
 	text      bool
@@ -179,10 +180,11 @@ func (e *encoder) chunk(c execdomain.Chunk, id string) error {
 			return nil
 		}
 		e.gen = c.Gen
-		return e.restart(id)
+		return e.restart(id, c.Round)
 	case execdomain.ChunkRound:
 		e.msg = ""
 	case execdomain.ChunkData:
+		e.round = c.Round
 		return e.data(c.Payload, id)
 	}
 	return nil
@@ -338,8 +340,14 @@ func (e *encoder) settleAsk(call string) {
 	e.asked = slices.DeleteFunc(e.asked, func(q runevent.AskUserQuestion) bool { return q.ToolCallID == call })
 }
 
-func (e *encoder) restart(id string) error {
-	if e.msg != "" || e.busy() {
+func (e *encoder) restart(id string, round int) error {
+	// A later round proves the previous one committed, even if its END
+	// did not reach the log. Profile 2 keeps its frozen replay.
+	if e.p3 && round > e.round {
+		if err := e.closeOpen(); err != nil {
+			return err
+		}
+	} else if e.msg != "" || e.busy() {
 		discardID := id
 		if len(e.asked) > 0 {
 			discardID = ""

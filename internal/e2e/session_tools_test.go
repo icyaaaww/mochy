@@ -23,10 +23,10 @@ func TestSessionsDiscoverSendReadReply(t *testing.T) {
 			receiver := s.configureAgentFor(target, "receiver", "agent")
 			target.Enqueue(fakeoai.Text("ready for a question"))
 			peer := s.newTree(receiver, "introduce yourself")
-			eventually(t, "target idle", func() bool { return len(target.ChatRequests()) == 1 && !s.activity()[peer.Branch].Running })
+			eventually(t, "target idle", func() bool { return len(target.ChatRequests()) == 1 && s.activity()[peer.Branch].idleWith("succeeded") })
 			source.Enqueue(fakeoai.Text("sender ready"))
 			home := s.newTree(sender, "introduce yourself")
-			eventually(t, "source idle", func() bool { return len(source.ChatRequests()) == 1 && !s.activity()[home.Branch].Running })
+			eventually(t, "source idle", func() bool { return len(source.ChatRequests()) == 1 && s.activity()[home.Branch].idleWith("succeeded") })
 			call := func(id, name string, args map[string]any) fakeoai.Reply {
 				return fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: id, Name: name, Arguments: jsonArgs(args)}}}
 			}
@@ -35,7 +35,7 @@ func TestSessionsDiscoverSendReadReply(t *testing.T) {
 			source.Enqueue(call("list", "ListSessions", map[string]any{}), call("read", "ReadSession", map[string]any{"session_id": peer.Branch}), call("ask", "SendMessage", map[string]any{"to": peer.Branch, "message": "what is the answer?"}), fakeoai.Text("waiting for reply"), fakeoai.Text("reply received"))
 			s.send(home.Branch, sender, "find the other session and ask")
 			reached(t, hold)
-			eventually(t, "receipt before peer finishes", func() bool { return len(source.ChatRequests()) >= 5 && !s.activity()[home.Branch].Running })
+			eventually(t, "receipt before peer finishes", func() bool { return len(source.ChatRequests()) >= 5 && s.activity()[home.Branch].idleWith("succeeded") })
 			var body struct {
 				Messages []struct {
 					Role    string
@@ -67,11 +67,18 @@ func TestSessionsDiscoverSendReadReply(t *testing.T) {
 			if !found["list"] || !found["read"] || !found["ask"] {
 				t.Fatalf("session tool results: %+v", body.Messages)
 			}
+			s.checkReply(home.Branch, "waiting for reply", "completed")
 			hold.Release()
 			eventually(t, "peer reply", func() bool {
 				reqs := source.ChatRequests()
-				return len(reqs) == 6 && strings.Contains(string(reqs[5].Body), "the answer is seven") && !s.activity()[home.Branch].Running
+				if len(reqs) != 6 || !strings.Contains(string(reqs[5].Body), "the answer is seven") {
+					return false
+				}
+				rows := s.activity()
+				return rows[home.Branch].idleWith("succeeded") && rows[peer.Branch].idleWith("succeeded")
 			})
+			s.checkReply(peer.Branch, "answered", "completed")
+			s.checkReply(home.Branch, "reply received", "completed")
 		})
 	}
 }

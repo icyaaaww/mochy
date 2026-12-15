@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { test as base, expect, type Page } from '@playwright/test'
 import { FakeUpstream } from './fakeUpstream'
 import { LIVE_SUMMARY_PATH } from './globalSetup'
 import {
-  LIVE_MODEL_ID,
+  LIVE_UPSTREAM_ID,
   LiveServer,
   resolveFrontendDir,
   resolveServerBinary,
@@ -43,18 +43,8 @@ interface LiveSummaryFile {
 }
 
 function appendLiveSummary(entry: LiveSummaryEntry): void {
-  mkdirSync(path.dirname(LIVE_SUMMARY_PATH), { recursive: true })
-  let current: LiveSummaryFile = { tests: [] }
-  if (existsSync(LIVE_SUMMARY_PATH)) {
-    try {
-      const parsed = JSON.parse(readFileSync(LIVE_SUMMARY_PATH, 'utf8')) as Partial<LiveSummaryFile>
-      if (Array.isArray(parsed.tests)) {
-        current = { tests: parsed.tests }
-      }
-    } catch {
-      current = { tests: [] }
-    }
-  }
+  // globalSetup creates the file. A missing or corrupt record must fail the run.
+  const current = JSON.parse(readFileSync(LIVE_SUMMARY_PATH, 'utf8')) as LiveSummaryFile
   current.tests.push(entry)
   writeFileSync(LIVE_SUMMARY_PATH, `${JSON.stringify(current, null, 2)}\n`, 'utf8')
 }
@@ -97,7 +87,7 @@ export const test = base.extend<
   ],
 
   liveStack: async ({ compiledServer, page }, use, testInfo) => {
-    const upstream = await FakeUpstream.start(LIVE_MODEL_ID)
+    const upstream = await FakeUpstream.start(LIVE_UPSTREAM_ID)
     let server: LiveServer | null = null
     const pageErrors: string[] = []
     const apiResponses: ObservedApiResponse[] = []
@@ -235,8 +225,11 @@ export const test = base.extend<
                 status: 'passed',
                 realApiCount: apiResponses.length,
                 upstreamRequestCount: upstreamRequests.length,
-                upstreamPrompts: upstreamRequests.flatMap((req) =>
-                  req.messages.filter((m) => m.role === 'user').map((m) => m.text)
+                upstreamPrompts: upstreamRequests.map((req) =>
+                  req.messages
+                    .filter((m) => m.role === 'user')
+                    .map((m) => m.text)
+                    .join('\n')
                 ),
               })
             }

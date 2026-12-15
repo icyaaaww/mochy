@@ -30,7 +30,7 @@ func stopOnce(t *testing.T, up *fakeoai.Server, preset string, holder, peer, via
 	body := message(preset, "stop me")
 	var adm admission
 	holder.call(http.MethodPost, "/api/trees", body, http.StatusAccepted, &adm)
-	<-gate.Reached()
+	reached(t, gate)
 	peer.signal(syscall.SIGCONT)
 	content := func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" }
 	streams := []*stream{holder.follow(adm, ""), peer.follow(adm, "")}

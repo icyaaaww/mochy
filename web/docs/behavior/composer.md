@@ -95,7 +95,7 @@ iOS 上一次轻点（未移动超过 10px、500ms 内）在 `touchend` 里取�
 
 - 为什么：失败时把图丢掉会让用户以为发出去了。Chrome 读不了某些剪贴板文件时也只报 "Network Error"，见 [../knowledge/chrome.md](../knowledge/chrome.md)「上传几毫秒就报 Network Error，其实是读不了文件」。
 - 代码：`ChatInput.vue` 的 `uploadImage`、`canUploadImages`；`src/features/chat/mappers/sessionMappers.ts` 的 `extractUserAttachments`
-- 测试：`src/components/chat/ChatInput.upload.test.ts`「keeps a failed image, shows the original error in ChatNotice, and retries the same file」「retains a failed original and its error across conversation switches and composer remounts」「reads and uploads URL-only history before confirming edits, keeping the original bytes」
+- 测试：`src/components/chat/ChatInput.upload.test.ts`「keeps a failed image, shows the original error in ChatNotice, and retries the same file」「retains a failed original and its error across conversation switches and composer remounts」「reads and uploads URL-only history before confirming edits, keeping the original bytes」。选图到冷读复访见 `e2e/live/chat-smoke.live.ts`。
 
 ### 附件优先直传，停滞时只切换一次
 
@@ -141,7 +141,7 @@ Chat 只代表"当前模型 + 当前思考档位"，永远不带任何已保存 
 
 - 为什么：Chat 隐式带着上一个 Agent 预设会悄悄发出预设的 `system_prompt`、导致缓存提示与实际请求分叉，而且在 Chat 里换画图模型会污染原预设的覆盖。
 - 代码：`src/features/agent/composables/useAgentSession.ts`（`findSaved`、`selectedSaved`、`activeSaved`、`effectiveInstruction`、`switchMode`、`resume`、`save`、`settings`）；`src/components/chat/sessionPanel/SessionPanel.vue`（`v-if="mode === 'agent'"`）；`src/components/chat/agent/ComposerResponder.vue`（`agentTargetModel` / `agentAutoSwitch`）
-- 测试：`src/features/agent/composables/useAgentSession.test.ts`、`src/components/chat/sessionPanel/SessionPanel.test.ts`、`src/components/chat/agent/ComposerResponder.image.test.ts`、`src/components/chat/AgentChatCard.cacheNotice.test.ts`、`e2e/agent-configuration.spec.ts`
+- 测试：`src/features/agent/composables/useAgentSession.test.ts`、`src/components/chat/sessionPanel/SessionPanel.test.ts`、`src/components/chat/agent/ComposerResponder.image.test.ts`、`src/components/chat/AgentChatCard.cacheNotice.test.ts`、`e2e/agent-configuration.spec.ts`、`e2e/live/agent-overrides.live.ts`
 
 ### 发送受阻的原因叠在药丸上，药丸下面永远不写字
 
@@ -175,7 +175,7 @@ Chat 只代表"当前模型 + 当前思考档位"，永远不带任何已保存 
 
 - 为什么：标题里的历史和输入框要一致；但不能盖掉用户刚做的选择。
 - 代码：`src/components/chat/agent/useCardAgentLifecycle.ts`、`src/features/agent/composables/useBranchSelectionSync.ts`、`useAgentSession.ts` 的 `applyServerWire` 和 `resume`
-- 测试：`useBranchSelectionSync.test.ts`、`ChatCard.selection.test.ts`、`e2e/agent-configuration.spec.ts`
+- 测试：`useBranchSelectionSync.test.ts`、`ChatCard.selection.test.ts`、`e2e/agent-configuration.spec.ts`、`e2e/live/agent-overrides.live.ts`
 
 ### 思考档位控件只画当前模型自己的档
 

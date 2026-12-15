@@ -123,6 +123,29 @@ func TestMiddlewareStoreDown(t *testing.T) {
 	}
 }
 
+// A successful lookup cannot authorize the next request if its own
+// lookup fails. Only the following request can use the recovered store.
+func TestMiddlewareTransientLookupFailure(t *testing.T) {
+	e := newEnv(t)
+	handled := 0
+	h := httpmw.Middleware(provider{}, e.svc)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handled++
+		echo.ServeHTTP(w, r)
+	}))
+	get := func() *httptest.ResponseRecorder { return serve(h, http.MethodGet, "/x", "Bearer local") }
+	if w := get(); w.Code != http.StatusOK || handled != 1 {
+		t.Fatalf("initial lookup: status %d, handled %d", w.Code, handled)
+	}
+	e.accounts.nextErr = fmt.Errorf("account lookup: %w", store.ErrRetryable)
+	w := get()
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || handled != 1 {
+		t.Fatalf("transient failure: status %d, Retry-After %q, handled %d", w.Code, w.Header().Get("Retry-After"), handled)
+	}
+	if w := get(); w.Code != http.StatusOK || handled != 2 {
+		t.Fatalf("recovered lookup: status %d, handled %d", w.Code, handled)
+	}
+}
+
 // The handler sees the External the provider verified, so the old
 // userinfo can answer the login's email.
 func TestMiddlewareCarriesExternal(t *testing.T) {

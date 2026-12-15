@@ -99,12 +99,12 @@ func TestPoolDefaults(t *testing.T) {
 			}
 		}
 	}
-	db := openPool(&pgx.ConnConfig{}, defaults.pool)
+	db, _ := openPool(&pgx.ConnConfig{}, defaults.pool)
 	defer db.Close()
 	if got := db.Stats().MaxOpenConnections; got != 25 {
 		t.Errorf("pool opens up to %d connections, want 25", got)
 	}
-	unlimited := openPool(&pgx.ConnConfig{}, pool{maxOpen: -1, maxIdle: -1, lifetime: -time.Second, idleTime: -time.Second})
+	unlimited, _ := openPool(&pgx.ConnConfig{}, pool{maxOpen: -1, maxIdle: -1, lifetime: -time.Second, idleTime: -time.Second})
 	defer unlimited.Close()
 	if got := unlimited.Stats().MaxOpenConnections; got != 0 {
 		t.Errorf("negative max_conns opens up to %d connections, want 0 (no limit)", got)
@@ -176,5 +176,32 @@ func TestClassify(t *testing.T) {
 	}
 	if classify(nil) != nil || classifyCommit(nil) != nil {
 		t.Error("nil classified as non-nil")
+	}
+}
+
+// TestShutdownPing uses each connection's private data and the same
+// error hook that a copy of the config uses for LISTEN.
+func TestShutdownPing(t *testing.T) {
+	pc := &pgx.ConnConfig{}
+	pc.OnPgError = func(_ *pgconn.PgConn, err *pgconn.PgError) bool { return err.Severity != "FATAL" }
+	ping := watchShutdown(pc)
+	listener := pc.Copy()
+	a, b := map[string]any{}, map[string]any{}
+	if ping(a, time.Second) || !ping(b, time.Second+1) {
+		t.Fatal("changed pgx's normal idle ping threshold")
+	}
+	if !listener.OnPgError(nil, &pgconn.PgError{Severity: "ERROR", Code: "57P01"}) || ping(a, 0) {
+		t.Fatal("ordinary statement error changed connection checks")
+	}
+	if listener.OnPgError(nil, &pgconn.PgError{Severity: "FATAL", Code: "28P01"}) || ping(b, 0) {
+		t.Fatal("unrelated connection failure changed connection checks")
+	}
+	for _, code := range []string{"57P01", "57P02"} {
+		if listener.OnPgError(nil, &pgconn.PgError{Severity: "FATAL", Code: code}) {
+			t.Fatal("lost pgx's fatal error handling")
+		}
+		if !ping(a, 0) || ping(a, 0) || !ping(b, 0) || ping(b, 0) {
+			t.Fatalf("each idle connection should be checked once after %s", code)
+		}
 	}
 }

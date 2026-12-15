@@ -20,7 +20,8 @@ import (
 func TestNativeUploadedImageReachesModel(t *testing.T) {
 	t.Parallel()
 	up := fakeoai.New(t, fakeoai.Text("a red dot"))
-	s := startServer(t, "server", sqliteEngine.dsn(t), filepath.Join(t.TempDir(), "state"))
+	state := filepath.Join(t.TempDir(), "state")
+	s := startServer(t, "server", sqliteEngine.dsn(t), state)
 	preset := s.configureIn(up, "e2e", []string{"text", "image"})
 	png, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jUaUAAAAASUVORK5CYII=")
 	if err != nil {
@@ -58,20 +59,32 @@ func TestNativeUploadedImageReachesModel(t *testing.T) {
 			{"t": "text", "text": "what is it"},
 			{"t": "image", "key": pre.S3Key, "mime": "image/png"},
 		}}}, http.StatusAccepted, &a)
-	s.follow(a, "").toEnd(t)
+	es := s.follow(a, "").toEnd(t)
+	if end := es[len(es)-1]; end.Type != "RUN_FINISHED" || text(es) != "a red dot" {
+		t.Fatalf("image reply = %q, end %s", text(es), end.Raw)
+	}
 
 	want := "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
 	if got := imageURLs(t, up); len(got) != 1 || got[0] != want {
 		t.Fatalf("upstream image URLs = %.80q, want the uploaded image inline", got)
 	}
-	h := s.history(a.Branch)
-	var named bool
-	for _, p := range h[0].Body.Parts {
-		named = named || p.Type == "image" && p.Key == pre.S3Key
+	check := func(s *proc) {
+		t.Helper()
+		h := s.checkReply(a.Branch, "a red dot", "completed")
+		if len(h) != 2 || h[0].Body.Role != "user" || pre.S3Key == "" || h[1].Body.Origin.Run != a.Run {
+			t.Fatalf("image turn %s: %s, key %q", a.Run, texts(h), pre.S3Key)
+		}
+		var named bool
+		for _, p := range h[0].Body.Parts {
+			named = named || p.Type == "image" && p.Key == pre.S3Key
+		}
+		if !named {
+			t.Fatalf("first history node %+v does not name the image by %s", h[0].Body, pre.S3Key)
+		}
 	}
-	if !named {
-		t.Fatalf("first history node %+v does not name the image by %s", h[0].Body, pre.S3Key)
-	}
+	check(s)
+	s.kill()
+	check(startServer(t, "reopened", s.dsn, state))
 }
 
 // imageURLs are the image URLs of every user message the upstream was sent.

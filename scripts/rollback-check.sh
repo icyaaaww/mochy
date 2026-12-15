@@ -62,34 +62,19 @@ if [ -n "$ticket_rev" ]; then
 fi
 
 run='^TestRollbackCompat$'
-wants=$(printf '%s\n%s\n%s\n%s' \
-  '--- PASS: TestRollbackCompat' \
-  '--- PASS: TestRollbackCompat/salvage_dual_node_compat' \
-  '--- PASS: TestRollbackCompat/salvage_open_keep_takeover' \
-  '--- PASS: TestRollbackCompat/salvage_deferred_stop_rollback')
 if [ -n "$ticket_server" ]; then
   run='^(TestRollbackCompat|TestRollbackIdentityCompat)$'
-  wants=$(printf '%s\n%s' "$wants" '--- PASS: TestRollbackIdentityCompat')
   echo "rollback-check: the ticket-era release is $ticket_rev"
 else
   echo "rollback-check: no ticket-era release in history; identity compatibility not run"
 fi
 
-out="$work/test.out"
-status=0
-(cd "$module" && GOWORK=off MOCHY_REQUIRE_PG=1 MOCHY_PREV_SERVER="$work/previous-server" \
+# With pipefail, a failed test command and a missing required result both fail the gate.
+if ! (cd "$module" && GOWORK=off MOCHY_REQUIRE_PG=1 MOCHY_PREV_SERVER="$work/previous-server" \
   MOCHY_TICKET_SERVER="$ticket_server" \
-  go test -count=1 -tags e2e -run "$run" -v ./internal/e2e/) > "$out" 2>&1 || status=$?
-cat "$out"
-# A skip would read as a pass: every case that has a binary must have run.
-if [ $status -ne 0 ]; then
-  echo "rollback-check: FAIL: $rev cannot serve the database this build migrated"
+  go test -count=1 -tags e2e -run "$run" -json ./internal/e2e/) |
+  python3 "$here/guard/rollback.py" "$ticket_server"; then
+  echo "rollback-check: FAIL: $rev rollback checks did not pass"
   exit 1
 fi
-while IFS= read -r want; do
-  if ! grep -q -- "$want" "$out"; then
-    echo "rollback-check: FAIL: $want did not run"
-    exit 1
-  fi
-done <<< "$wants"
 echo "rollback-check: ok: $rev serves the database this build migrated"

@@ -137,7 +137,7 @@ func TestOIDCAdminCannotReadAnotherOwner(t *testing.T) {
 	msg := message(o2.configure(up), "hi")
 	var a admission
 	o2.call(http.MethodPost, "/api/trees", msg, http.StatusAccepted, &a)
-	<-gate.Reached()
+	reached(t, gate)
 
 	foreign := []struct{ method, path string }{
 		{http.MethodGet, "/api/runs/" + a.Run},
@@ -458,7 +458,7 @@ func TestOIDCSessionAcrossInstances(t *testing.T) {
 	up := fakeoai.New(t, fakeoai.Reply{Content: []string{"held"}, Hold: gate, HoldBefore: 0})
 	var adm admission
 	a.call(http.MethodPost, "/api/trees", message(a.configure(up), "hi"), http.StatusAccepted, &adm)
-	<-gate.Reached()
+	reached(t, gate)
 	cookieOnly := newClient(t, addrA, "")
 	streamReq := func(h map[string]string) *http.Request {
 		req := cookieOnly.request(http.MethodGet, "/api/branches/"+adm.Branch+"/events?run="+adm.Run, nil)

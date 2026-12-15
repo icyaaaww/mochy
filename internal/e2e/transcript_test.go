@@ -122,7 +122,10 @@ type entry struct {
 		Role       string `json:"role"`
 		Incomplete bool   `json:"incomplete"`
 		Superseded bool   `json:"superseded"`
-		Parts      []struct {
+		Origin     struct {
+			Run string `json:"run"`
+		} `json:"origin"`
+		Parts []struct {
 			Type string `json:"t"`
 			Text string `json:"text"`
 			Key  string `json:"key"`

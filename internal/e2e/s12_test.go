@@ -3,19 +3,12 @@
 package e2e
 
 import (
-	"net/http"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
 
 	"github.com/mochyai/mochy/internal/testkit/fakeoai"
 )
-
-// drainProbeDelay mirrors host/app.DrainProbeDelay: attempts are told to
-// yield only after it, once the probes have reported not-ready.
-const drainProbeDelay = 5 * time.Second
 
 const todoArgs = `{"todos":[{"content":"Ship it","activeForm":"Shipping it","status":"in_progress"}]}`
 
@@ -41,19 +34,19 @@ func s12(t *testing.T, eng engine) *transcript {
 	// The first event with a cursor: the attempt has started; its model
 	// call is held.
 	before := first.until(t, func(e event) bool { return e.ID != "" })
-	<-gate.Reached()
+	reached(t, gate)
 	first.close()
 
-	a.signal(syscall.SIGTERM)
-	eventually(t, "first not ready", func() bool {
-		code, _ := a.do(http.MethodGet, "/readyz", nil)
-		return code == http.StatusServiceUnavailable
-	})
-	time.Sleep(drainProbeDelay + time.Second)
+	probe := beginDrain(t, a, adm)
+	waitForAPIDrain(t, a, probe)
 	gate.Release()
 	a.terminate()
 	if !strings.Contains(a.logs(), "stopped: drained") {
 		t.Fatalf("first did not drain within grace:\n%s", a.logs())
+	}
+
+	if n := len(up.Requests()); n != 1 {
+		t.Fatalf("first server made %d upstream calls, want round 1 only", n)
 	}
 
 	b := startServer(t, "second", dsn, state)

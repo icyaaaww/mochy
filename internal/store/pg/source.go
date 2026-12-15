@@ -32,7 +32,7 @@ func OpenSource(ctx context.Context, dsn string) (store.Source, error) {
 	if err != nil {
 		return nil, err
 	}
-	pool := openPool(pc, cfg.pool)
+	pool, _ := openPool(pc, cfg.pool)
 	if err := pool.PingContext(ctx); err != nil {
 		return nil, errors.Join(classify(err), pool.Close())
 	}

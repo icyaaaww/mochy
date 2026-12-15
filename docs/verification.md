@@ -666,14 +666,14 @@ Linux 预检按 `backend.yml` 的任务分开执行，避免前一步失败挡�
 
 ### 8.3 发版：回滚兼容
 
-CI（`backend.yml` 的 `harnesses-and-rollback` 任务，与工具模块共享测试 PG 和完整历史检出，并以 `if: !cancelled()` 保留独立信号，触发条件同 8.1）跑 `scripts/rollback-check.sh BASE`（**已强制**）：用 BASE（PR 的目标、或这次推送之前的提交）的源码编 `cmd/server`，跑 `TestRollbackCompat`（含三个 salvage 兼容子测试）：上一版写一段对话并配一台电脑，本版迁移后读出这段历史、接着写、再配一台电脑，上一版再起来读出四条消息、两台电脑都在、续写、新开一棵树。脚本同时在 git 历史里查找删除 `internal/identity/app/ticket.go` 前的最后一个换票版本（当它存在且不同于 BASE 时另编该版本的 server），一并跑 `TestRollbackIdentityCompat` 验证旧换票表与资料列仍可读。每个预期用例都必须真正跑过且 PASS，跳过判失败；BASE 没有 `cmd/server` 时报跳过。本地跑：`TEST_DATABASE_DSN=... scripts/rollback-check.sh <上一版提交>`。
+CI（`backend.yml` 的 `harnesses-and-rollback` 任务，与工具模块共享测试 PG 和完整历史检出，并以 `if: !cancelled()` 保留独立信号，触发条件同 8.1）跑 `scripts/rollback-check.sh BASE`（**已强制**）：用 BASE（PR 的目标、或这次推送之前的提交）的源码编 `cmd/server`，跑 `TestRollbackCompat`（含三个 salvage 子测试，以及原生上下文、压缩边界、委派分叉三个兼容子测试）：上一版写一段对话并配一台电脑，本版迁移后读出这段历史、接着写、再配一台电脑，上一版再起来读出四条消息、两台电脑都在、续写、新开一棵树。脚本同时在 git 历史里查找删除 `internal/identity/app/ticket.go` 前的最后一个换票版本（当它存在且不同于 BASE 时另编该版本的 server），一并跑 `TestRollbackIdentityCompat` 验证旧换票表与资料列仍可读。脚本用 Python 3 读取 `go test -json`，按完整名称核对父测试、六个子测试和适用的身份测试。必须逐项通过，缺失、跳过或命令失败均判失败。BASE 没有 `cmd/server` 时报跳过。本地跑：`TEST_DATABASE_DSN=... scripts/rollback-check.sh <上一版提交>`。
 
 回滚检查没有覆盖的两块：
 
 - **无换票历史时的身份回滚**：若仓库历史（例如浅克隆）找不到删除 `internal/identity/app/ticket.go` 前的提交，脚本不会跑 `TestRollbackIdentityCompat`，相关列和表的保留仍靠评审（红线 13）。
 - **迁移只扩不缩本身**：没有机械检查拦住一条 `DROP`。上一版还在读写的列和表，靠评审（红线 13）。
 
-怎样算过：退出码是 0。回滚检查失败说明本版的迁移收缩了上一版还在读写的表、列或默认值（红线 13），改成先扩展、下一版再收缩。
+怎样算过：退出码是 0。失败时先看日志定位漏跑或失败的用例。若迁移收缩了上一版还在读写的表、列或默认值（红线 13），改成先扩展、下一版再收缩。
 
 ### 8.2 其余两个模块和压测
 

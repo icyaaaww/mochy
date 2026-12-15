@@ -1,6 +1,8 @@
-import type { Browser, BrowserContext, Page, Response } from '@playwright/test'
+import type { Browser, BrowserContext, Page } from '@playwright/test'
 import { expect, test, type LiveStack } from './fixtures'
-import { LIVE_MODEL_NAME } from './serverHarness'
+import { startStreamProxy } from './streamProxy'
+import { checkColdHistory, isHistoryResponse, sendImageFollowUp } from './followUp'
+import { LIVE_MODEL_NAME, LIVE_UPSTREAM_ID } from './serverHarness'
 
 async function openFreshDraft(page: Page, baseUrl: string): Promise<void> {
   await page.goto(baseUrl)
@@ -14,20 +16,15 @@ async function openFreshDraft(page: Page, baseUrl: string): Promise<void> {
   await expect(page.getByRole('textbox', { name: '消息' })).toBeVisible()
 }
 
-function isHistoryResponse(response: Response, serverBaseUrl: string): boolean {
-  if (response.request().method() !== 'GET') return false
-  const url = new URL(response.url())
-  if (url.origin !== serverBaseUrl) return false
-  return /^\/api\/(branches|trees)\/[^/]+\/messages$/.test(url.pathname)
-}
-
 async function openCacheFreeContext(
   browser: Browser,
   sourcePage: Page,
-  liveStack: LiveStack
+  liveStack: LiveStack,
+  proxy?: { server: string }
 ): Promise<{ context: BrowserContext; page: Page; cleanup: () => Promise<void> }> {
   const cookies = await sourcePage.context().cookies()
   const context = await browser.newContext({
+    proxy,
     serviceWorkers: 'block',
     viewport: { width: 1280, height: 800 },
   })
@@ -74,6 +71,7 @@ test('streams a reply end-to-end and persists history to server', async ({
   const stopButton = page.getByRole('button', { name: '停止生成' })
   await expect(stopButton).toBeVisible()
   await expect(page.locator('[data-message-id]', { hasText: firstChunk.trim() })).toBeVisible()
+  await expect(page.getByTestId('message-sender')).toContainText(LIVE_MODEL_NAME)
   await expect(page.locator('[data-message-id]', { hasText: secondChunk })).toHaveCount(0)
 
   handle.release()
@@ -93,35 +91,52 @@ test('streams a reply end-to-end and persists history to server', async ({
 
   // Verify persistence in a brand-new, cache-free browser context so local
   // storage or IndexedDB caches cannot mask a failed server persistence write.
-  const fresh = await openCacheFreeContext(browser, page, liveStack)
+  const proxy = await startStreamProxy(liveStack.server.baseUrl)
+  let followUp
   try {
-    const historyPromise = fresh.page.waitForResponse((response) =>
-      isHistoryResponse(response, liveStack.server.baseUrl)
-    )
-    await fresh.page.goto(conversationUrl)
-    const historyResponse = await historyPromise
-    expect(historyResponse.status()).toBe(200)
-    const historyBody = await historyResponse.text()
-    expect(historyBody).toContain(prompt)
-    expect(historyBody).toContain(fullReply)
+    const fresh = await openCacheFreeContext(browser, page, liveStack, { server: proxy.server })
+    try {
+      const historyPromise = fresh.page.waitForResponse((response) =>
+        isHistoryResponse(response, liveStack.server.baseUrl)
+      )
+      await fresh.page.goto(conversationUrl)
+      const historyResponse = await historyPromise
+      expect(historyResponse.status()).toBe(200)
+      const historyBody = await historyResponse.text()
+      expect(historyBody).toContain(prompt)
+      expect(historyBody).toContain(fullReply)
 
-    await expect(fresh.page.getByTestId('conversation-history-loading')).toBeHidden()
-    const freshRows = fresh.page.locator('[data-message-id]')
-    await expect(freshRows).toHaveCount(2)
-    await expect(freshRows.nth(0)).toContainText(prompt)
-    await expect(freshRows.nth(1)).toContainText(fullReply)
-    await expect(fresh.page.locator('[data-message-id]', { hasText: prompt })).toHaveCount(1)
-    await expect(fresh.page.locator('[data-message-id]', { hasText: fullReply })).toHaveCount(1)
-    await expect(fresh.page.getByRole('button', { name: '停止生成' })).toBeHidden()
+      await expect(fresh.page.getByTestId('conversation-history-loading')).toBeHidden()
+      const freshRows = fresh.page.locator('[data-message-id]')
+      await expect(freshRows).toHaveCount(2)
+      await expect(freshRows.nth(0)).toContainText(prompt)
+      await expect(freshRows.nth(1)).toContainText(fullReply)
+      await expect(fresh.page.locator('[data-message-id]', { hasText: prompt })).toHaveCount(1)
+      await expect(fresh.page.locator('[data-message-id]', { hasText: fullReply })).toHaveCount(1)
+      await expect(fresh.page.getByRole('button', { name: '停止生成' })).toBeHidden()
+
+      await expect(freshRows.nth(1).getByTestId('message-sender')).toContainText(LIVE_MODEL_NAME)
+      const upstreamRequests = liveStack.upstream.requests()
+      expect(upstreamRequests).toHaveLength(1)
+      expect(upstreamRequests[0]?.model).toBe(LIVE_UPSTREAM_ID)
+      expect(
+        upstreamRequests[0]?.messages.some((m) => m.role === 'user' && m.text.includes(prompt))
+      ).toBe(true)
+      followUp = await sendImageFollowUp(fresh.page, liveStack, proxy, prompt, fullReply)
+    } finally {
+      await fresh.cleanup()
+    }
   } finally {
-    await fresh.cleanup()
+    await proxy.close()
   }
 
-  const upstreamRequests = liveStack.upstream.requests()
-  expect(upstreamRequests).toHaveLength(1)
-  expect(
-    upstreamRequests[0]?.messages.some((m) => m.role === 'user' && m.text.includes(prompt))
-  ).toBe(true)
+  const cold = await openCacheFreeContext(browser, page, liveStack)
+  try {
+    await checkColdHistory(cold.page, conversationUrl, followUp.previous, followUp.imageKey)
+  } finally {
+    await cold.cleanup()
+  }
+  expect(liveStack.upstream.requests()).toHaveLength(2)
   expect(liveStack.apiResponses.length).toBeGreaterThan(0)
   expect(liveStack.unexpectedApiErrors()).toEqual([])
   expect(liveStack.pageErrors).toEqual([])

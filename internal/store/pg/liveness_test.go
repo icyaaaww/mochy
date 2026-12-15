@@ -99,15 +99,27 @@ func TestTwoProcessTakeover(t *testing.T) {
 func TestCloseFlushesRetire(t *testing.T) {
 	dsn := matrix.PGDatabase(t)
 	a, b := open(t, dsn+"&hint_flush=10s"), open(t, dsn)
-	resync := b.Hints().Subscribe(t.Context(), "none")
+	hints := b.Hints().Subscribe(t.Context(), "warm")
 	mustTx(t, a, func(tx store.Tx) error { return a.Hints().Publish(tx, "warm", nil) })
-	time.Sleep(200 * time.Millisecond)
+	select {
+	case h := <-hints:
+		if h.Topic != "warm" {
+			t.Fatalf("before Retire: got %+v, want warm", h)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("B got no warm Hint")
+	}
 	if err := a.Process().Retire(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	_ = a.Close()
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
 	select {
-	case <-resync:
+	case h := <-hints:
+		if !h.IsResync() {
+			t.Fatalf("after Retire: got %+v, want Resync", h)
+		}
 	case <-time.After(time.Second):
 		t.Fatal("B got no Resync after A retired and closed")
 	}

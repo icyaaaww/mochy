@@ -5,6 +5,7 @@ export interface UpstreamScript {
   chunks: string[]
   /** 0-based index of the chunk after which streaming pauses until released or aborted. */
   holdAfterChunk?: number
+  beforeFinish?: Promise<void>
   finishReason?: string
 }
 
@@ -20,6 +21,7 @@ export interface ScriptHandle {
 export interface RecordedMessage {
   role: string
   text: string
+  images: string[]
 }
 
 export interface RecordedUpstreamRequest {
@@ -29,6 +31,7 @@ export interface RecordedUpstreamRequest {
   path: string
   model: string
   stream: boolean
+  tools: string[]
   messages: RecordedMessage[]
   status: number
   chunksSent: string[]
@@ -45,13 +48,14 @@ interface QueuedReply {
 
 interface WireMessage {
   role?: string
-  content?: string | Array<{ text?: string }>
+  content?: string | Array<{ text?: string; image_url?: { url: string } }>
 }
 
 interface WireChatRequest {
   model?: string
   stream?: boolean
   messages?: WireMessage[]
+  tools?: Array<{ function: { name: string } }>
 }
 
 function extractMessageText(content: WireMessage['content']): string {
@@ -146,7 +150,8 @@ export class FakeUpstream {
   requests(): RecordedUpstreamRequest[] {
     return this.recorded.map((entry) => ({
       ...entry,
-      messages: entry.messages.map((m) => ({ ...m })),
+      tools: [...entry.tools],
+      messages: entry.messages.map((m) => ({ ...m, images: [...m.images] })),
       chunksSent: [...entry.chunksSent],
     }))
   }
@@ -206,20 +211,22 @@ export class FakeUpstream {
     }
 
     const next = this.queue.shift()
-    const messages: RecordedMessage[] = (parsed.messages ?? [])
-      .filter((m) => m.role !== 'system' && m.role !== 'developer')
-      .map((m) => ({
-        role: m.role ?? 'unknown',
-        text: extractMessageText(m.content),
-      }))
+    const messages: RecordedMessage[] = (parsed.messages ?? []).map((m) => ({
+      role: m.role ?? 'unknown',
+      text: extractMessageText(m.content),
+      images: Array.isArray(m.content)
+        ? m.content.flatMap((part) => (part.image_url ? [part.image_url.url] : []))
+        : [],
+    }))
 
     const record: RecordedUpstreamRequest = {
       index: this.recorded.length + 1,
       receivedAt: new Date().toISOString(),
       method: 'POST',
       path: urlPath,
-      model: parsed.model ?? this.modelId,
+      model: parsed.model ?? '',
       stream: Boolean(parsed.stream),
+      tools: (parsed.tools ?? []).map((tool) => tool.function.name),
       messages,
       status: next ? 200 : 500,
       chunksSent: [],
@@ -274,14 +281,17 @@ export class FakeUpstream {
         if (next.script.holdAfterChunk === i) {
           next.markReached()
           await Promise.race([next.gateReleased, clientAborted])
-          if (aborted || res.destroyed) {
-            record.aborted = true
-            next.markClosed({ aborted: true })
-            return
-          }
         }
       }
 
+      if (next.script.beforeFinish && !aborted) {
+        await Promise.race([next.script.beforeFinish, clientAborted])
+      }
+      if (aborted || res.destroyed) {
+        record.aborted = true
+        next.markClosed({ aborted: true })
+        return
+      }
       writeSseChunk(res, this.modelId, {}, next.script.finishReason ?? 'stop')
       const usagePayload = JSON.stringify({
         id: 'live-fake-upstream',

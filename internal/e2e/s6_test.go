@@ -33,12 +33,12 @@ func s6(t *testing.T, eng engine) *transcript {
 	// Ordered admission keeps the script deterministic: the left call
 	// takes the second reply, the fork's call the third.
 	l := s.send(root.Branch, preset, "go left")
-	<-left.Reached()
+	reached(t, left)
 	var r admission
 	s.call(http.MethodPost, "/api/trees/"+root.Tree+"/fork",
 		map[string]any{"from": answer, "key": key(), "message": map[string]any{"content": "go right"},
 			"agent": map[string]any{"preset_id": preset}}, http.StatusAccepted, &r)
-	<-right.Reached()
+	reached(t, right)
 	if r.Tree != root.Tree || r.Branch == root.Branch {
 		t.Fatalf("fork admission %+v, want a new branch of tree %s", r, root.Tree)
 	}

@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"cmp"
 	"net/http"
 	"testing"
 )
@@ -55,4 +56,42 @@ func (c *client) latest(t *testing.T, branch string) string {
 		return ""
 	}
 	return b.LatestRun.Status
+}
+
+func (b listed) idleWith(status string) bool {
+	return b.Branch != "" && b.Status == "idle" && !b.Running && b.ActiveRun == nil &&
+		b.LatestRun != nil && b.LatestRun.ID != "" && b.LatestRun.Status == status
+}
+
+// checkReply reads the committed message independently of the stream. History
+// names the producing run, while the list shows its admit key when it has one.
+func (c *client) checkReply(branch, want, outcome string) []entry {
+	c.t.Helper()
+	h := c.history(branch)
+	if len(h) == 0 {
+		c.t.Fatalf("empty history on %s, want %q", branch, want)
+	}
+	last := h[len(h)-1]
+	id := last.Body.Origin.Run
+	if last.Kind != "node" || last.Body.Role != "assistant" || id == "" || last.Body.Superseded ||
+		last.Body.Incomplete != (outcome == "stopped") || last.text() != want {
+		c.t.Fatalf("last message on %s = %s, want %s reply %q", branch, last.Raw, outcome, want)
+	}
+	var run struct {
+		ID, Branch, Status string
+		AdmitKey           string `json:"admit_key"`
+		Outcome            struct{ Kind string }
+	}
+	c.call(http.MethodGet, "/api/runs/"+id, nil, http.StatusOK, &run)
+	if run.ID != id || run.Branch != branch || run.Status != "ended" || run.Outcome.Kind != outcome {
+		c.t.Fatalf("run %s on %s = %+v, want ended/%s", id, branch, run, outcome)
+	}
+	status := "succeeded"
+	if outcome == "stopped" {
+		status = "cancelled"
+	}
+	if b := c.activity()[branch]; !b.idleWith(status) || b.LatestRun.ID != cmp.Or(run.AdmitKey, id) {
+		c.t.Fatalf("activity on %s = %+v, latest %+v, want idle after %+v", branch, b, b.LatestRun, run)
+	}
+	return h
 }

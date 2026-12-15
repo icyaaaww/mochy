@@ -10,6 +10,7 @@ import (
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest/bustest"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
+	"github.com/mochyai/mochy/internal/testkit"
 	"github.com/mochyai/mochy/internal/work/app"
 	workdata "github.com/mochyai/mochy/internal/work/data"
 	"github.com/mochyai/mochy/internal/work/domain"
@@ -158,9 +159,22 @@ func TestClaimLoopDegradedCandidates(t *testing.T) {
 			waitSucceeded(t, stores[0], enqueue(i, "job", "p", clock.Now()))
 		}
 		for i := range 10 {
+			// A finished job's timeout has the same deadline as the
+			// next Due. Let it disarm before looking for the loop's timer.
+			testkit.Eventually(t, "previous timers to stop", bustest.Wait, func() bool {
+				_, armed := clock.NextDeadline()
+				return !armed
+			})
 			due := clock.Now().Add(time.Minute)
 			id := enqueue(i, "job", "p", due)
-			time.Sleep(5 * time.Millisecond) // let the loops arm their timers
+			// Also race the last enqueue on each store against the wake:
+			// the loop may first see the job when it is already due.
+			if i < 10-len(stores) {
+				testkit.Eventually(t, "claim timer for the next job", bustest.Wait, func() bool {
+					at, armed := clock.NextDeadline()
+					return armed && at.Equal(due)
+				})
+			}
 			clock.AdvanceTo(due)
 			waitSucceeded(t, stores[0], id)
 		}

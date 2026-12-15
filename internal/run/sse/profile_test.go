@@ -9,6 +9,7 @@ import (
 	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/agui/aguitest"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/run/sse"
 	"github.com/mochyai/mochy/internal/runevent"
 )
@@ -118,6 +119,50 @@ func TestProfile3ResumeRestatesWhatIsOpen(t *testing.T) {
 	}
 	if frames[1].id != "" {
 		t.Errorf("restated start carries id %q; it must not move the cursor", frames[1].id)
+	}
+}
+
+// The reply commits before its END is emitted. A takeover starting the
+// next round must close the message without withdrawing the committed text.
+func TestProfile3TakeoverAfterRoundCommit(t *testing.T) {
+	f := newFixture(t)
+	se := f.startRun(t, "o1", "t1", "b1", "r1", "k", agentdomain.ModeAgent, "", "")
+	if _, err := f.exec.OpenRound(se.lease, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.emit(t, se, runevent.NewTextMessageStart("m1"))
+	f.emit(t, se, runevent.NewTextMessageContent("m1", "first"))
+	f.emit(t, se, runevent.NewTextMessageContent("m1", "second"))
+	f.cut(t, se)
+	f.releaseLease(t, se)
+	next := f.openAttempt(t, "r1", "r1", kernel.WriterKey("b1"), 2, "")
+	f.endExec(t, next, execdomain.Outcome{Status: execdomain.Completed})
+
+	const path = "/branches/b1/events?run=r1"
+	var cursor string
+	for _, want := range []string{"firstsecond", "second"} {
+		var text string
+		var closed, finished bool
+		for _, fr := range f.stream3(t, path, cursor) {
+			switch ev := fr.ev.(type) {
+			case agui.TextMessageContent:
+				if ev.Delta == "first" {
+					cursor = fr.id
+				}
+				text += ev.Delta
+			case agui.TextMessageEnd:
+				closed = ev.MessageID == "m1"
+			case agui.Custom:
+				if ev.Name == "mochy."+sse.RoundDiscardName {
+					t.Errorf("withdrew committed text at %s: %v", fr.id, ev.Value)
+				}
+			case agui.RunFinished:
+				finished = true
+			}
+		}
+		if cursor == "" || text != want || !closed || !finished {
+			t.Fatalf("cursor %q, text %q (want %q), closed %v, finished %v", cursor, text, want, closed, finished)
+		}
 	}
 }
 

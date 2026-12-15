@@ -16,7 +16,8 @@ func OpenPoolExpiring(dsn string, d time.Duration) (*stdsql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	return openPool(pc, pool{maxOpen: 2, maxIdle: 2, lifetime: d, idleTime: d}), nil
+	db, _ := openPool(pc, pool{maxOpen: 2, maxIdle: 2, lifetime: d, idleTime: d})
+	return db, nil
 }
 
 // StartBus starts the bus of the instance dsn's search_path resolves to,
@@ -26,7 +27,7 @@ func StartBus(ctx context.Context, dsn string) (hintbus.Bus, error) {
 	if err != nil {
 		return nil, err
 	}
-	pool := openPool(pc, cfg.pool)
+	pool, pc := openPool(pc, cfg.pool)
 	id, err := instanceOf(ctx, pool)
 	if err != nil {
 		return nil, errors.Join(err, pool.Close())

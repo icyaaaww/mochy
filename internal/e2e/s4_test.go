@@ -35,7 +35,7 @@ func TestS4KillTakeover(t *testing.T) {
 	preset := a.configure(up)
 	adm := a.newTree(preset, "hi")
 	seen := a.follow(adm, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
-	<-gate.Reached()
+	reached(t, gate)
 	a.kill()
 
 	b := startServer(t, "B", dsn, filepath.Join(dir, "b"), leaseFlags...)
@@ -68,7 +68,7 @@ func TestS4StoppedHolderFenced(t *testing.T) {
 	preset := a.configure(up)
 	adm := a.newTree(preset, "hi")
 	a.follow(adm, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
-	<-gate.Reached()
+	reached(t, gate)
 	a.signal(syscall.SIGSTOP)
 
 	b := startServer(t, "B", dsn, filepath.Join(dir, "b"), leaseFlags...)

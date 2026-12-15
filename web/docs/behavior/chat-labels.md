@@ -25,4 +25,4 @@
 内容首末时间由服务端记录，流式、历史与重放共用；传输时间和客户端接收时间不作为新记录的内容时间。时间随现有消息和事件保存，不增加逐 token 数据库写入，不增加请求往返。旧记录缺少内容时间时沿用原有创建时间。
 
 - 代码：`features/chat/utils/conversationLabels.ts`、`conversationDisplayMessages.ts`、`contentTiming.ts`；`components/chat/ChatCard.vue`；后端 `run/app/loop/content_timing.go`、`msg/wire/timing.go`。
-- 测试：`conversationLabels.test.ts`、`chatLabels.integration.test.ts`、`MessageBubble.sender.test.ts`；后端 `TestContentTimingSurvivesRecovery`、`TestContentTimeSurvivesStreamEncoding`、`TestDeliveredNoticeKeepsTimingAndContinuity`。
+- 测试：`conversationLabels.test.ts`、`chatLabels.integration.test.ts`、`MessageBubble.sender.test.ts`、`e2e/live/chat-smoke.live.ts`；后端 `TestContentTimingSurvivesRecovery`、`TestContentTimeSurvivesStreamEncoding`、`TestDeliveredNoticeKeepsTimingAndContinuity`。
