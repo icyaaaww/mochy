@@ -176,6 +176,7 @@ func TestPlanBlobProvider(t *testing.T) {
 		{"s3 ignores the blob dir", BinaryServer, RawConfig{Form: FormSingle, DSN: "sqlite:/s/db", BlobDir: "/b", BlobURL: "s3://bkt"}, nil, BlobS3, true},
 		{"desktop refuses s3", BinaryDesktop, RawConfig{DSN: "sqlite:/s/db", BlobURL: "s3://bkt"}, ErrAxisProviderNotAllowed, "", false},
 		{"other blob URL scheme", BinaryServer, RawConfig{Form: FormSingle, DSN: "sqlite:/s/db", BlobURL: "file:///b"}, ErrInvalidConfig, "", false},
+		{"localfs with a public origin", BinaryServer, RawConfig{Form: FormSingle, DSN: "sqlite:/s/db", BlobDir: "/b", PresignPublicOrigin: "https://files.example.com"}, ErrInvalidConfig, "", false},
 		{"negative file size", BinaryServer, RawConfig{Form: FormSingle, DSN: "sqlite:/s/db", BlobDir: "/b", MaxFileSize: -1}, ErrInvalidConfig, "", false},
 		{"negative presign expiry", BinaryServer, RawConfig{Form: FormSingle, DSN: "sqlite:/s/db", BlobDir: "/b", PresignExpiry: -time.Second}, ErrInvalidConfig, "", false},
 		{"presign expiry past the signing limit", BinaryServer, RawConfig{Form: FormSingle, DSN: "sqlite:/s/db", BlobDir: "/b", PresignExpiry: 7*24*time.Hour + time.Second}, ErrInvalidConfig, "", false},
@@ -205,8 +206,7 @@ func TestPlanBlobProvider(t *testing.T) {
 	}
 }
 
-// TestBlobPublicURL: signed URLs are public only when the store signs at a
-// configured public endpoint (old isPublicPresignEndpoint); localfs never.
+// Only S3 can declare signed URLs reachable, directly or via a proxy.
 func TestBlobPublicURL(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -216,12 +216,16 @@ func TestBlobPublicURL(t *testing.T) {
 		{"localfs", RawConfig{BlobDir: "/b", PresignEndpoint: "https://ignored"}, false},
 		{"s3 without a presign endpoint", RawConfig{BlobURL: "s3://bkt"}, false},
 		{"s3 with a presign endpoint", RawConfig{BlobURL: "s3://bkt", PresignEndpoint: "https://oss.example.com"}, true},
+		{"s3 with a proxy", RawConfig{BlobURL: "s3://bkt", PresignPublicOrigin: "https://files.example.com"}, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.cfg.Form, tt.cfg.DSN, tt.cfg.Listen, tt.cfg.Timings = FormSingle, "sqlite:/s/db", "127.0.0.1:0", DefaultTimings()
 			p, err := Plan(BinaryServer, tt.cfg)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if cfg := p.ExperienceBlobConfig(); cfg.PresignEndpoint != "" || cfg.PresignPublicOrigin != "" {
+				t.Fatal("recordings inherited public URL settings")
 			}
 			if got := DeriveCapabilities(p, Optional{}).BlobPublicURL; got != tt.want {
 				t.Fatalf("BlobPublicURL = %v, want %v", got, tt.want)

@@ -53,10 +53,11 @@ type databaseSection struct {
 
 // storageSection is the old storage block. presign_expiry is seconds.
 type storageSection struct {
-	BlobURL         string `yaml:"blob_url"`
-	PresignEndpoint string `yaml:"presign_endpoint"`
-	MaxFileSize     int64  `yaml:"max_file_size"`
-	PresignExpiry   int    `yaml:"presign_expiry"`
+	BlobURL             string `yaml:"blob_url"`
+	PresignEndpoint     string `yaml:"presign_endpoint"`
+	PresignPublicOrigin string `yaml:"presign_public_origin"`
+	MaxFileSize         int64  `yaml:"max_file_size"`
+	PresignExpiry       int    `yaml:"presign_expiry"`
 }
 
 // runnerSection is the old Docker sandbox block; task_timeout is seconds,

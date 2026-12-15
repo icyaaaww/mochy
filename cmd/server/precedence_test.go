@@ -26,6 +26,7 @@ database:
 storage:
   blob_url: s3://file-bucket
   presign_endpoint: https://file.example.com
+  presign_public_origin: https://files.example.com
   max_file_size: 300
   presign_expiry: 30
 ask_user:
@@ -52,7 +53,8 @@ eino:
 		"form": {"single", "cloud"}, "sandbox": {"none", "docker"}, "dsn": {"sqlite:/env-a", "sqlite:/env-b"},
 		"state-dir": {"/state-a", "/state-b"}, "blob-dir": {"/blob-a", "/blob-b"}, "blob-url": {"s3://a", "s3://b"},
 		"hint-bus-url": {"redis://a:6379", "redis://b:6379"}, "presign-endpoint": {"https://a.example.com", "https://b.example.com"},
-		"max-file-size": {"100", "200"}, "presign-expiry": {"10s", "20s"}, "experience-blob-url": {"file:///a", "file:///b"},
+		"presign-public-origin": {"https://files-a.example.com", "https://files-b.example.com"},
+		"max-file-size":         {"100", "200"}, "presign-expiry": {"10s", "20s"}, "experience-blob-url": {"file:///a", "file:///b"},
 		"experience-retention-days": {"7", "8"}, "listen": {"127.0.0.1:1234", "127.0.0.1:1235"},
 		"frontend-dir": {"/front-a", "/front-b"}, "skills-dirs": {"/skills-a", "/skills-b"},
 		"pprof-addr": {"127.0.0.1:3333", "127.0.0.1:3334"}, "site-url": {"https://a.example.com", "https://b.example.com"},
@@ -107,6 +109,15 @@ eino:
 				value := values[old.flag][0]
 				equal(t, parse(t, nil, map[string]string{old.env: value}), parse(t, []string{"--" + old.flag + "=" + value}, nil))
 			})
+		}
+	})
+	t.Run("public origin reaches the store config", func(t *testing.T) {
+		if got := parse(t, nil, nil).Raw.PresignPublicOrigin; got != "https://files.example.com" {
+			t.Fatalf("public origin from file = %q", got)
+		}
+		env := map[string]string{"MOCHY_PRESIGN_PUBLIC_ORIGIN": "https://proxy.example.com"}
+		if got := parse(t, nil, env).Raw.PresignPublicOrigin; got != env["MOCHY_PRESIGN_PUBLIC_ORIGIN"] {
+			t.Fatalf("public origin from environment = %q", got)
 		}
 	})
 	for _, s := range settings {

@@ -200,9 +200,11 @@ func catalog(idp app.IdentityProvider, oidcp func(domain.RawConfig, identity.Bui
 				}
 				return app.BlobProvider{Store: s, Handler: s.Handler(), Closer: s}, nil
 			},
-			// The store's signed URLs name S3 itself, so there is no handler.
+			// Clients reach S3 directly or through a proxy, so there is no handler.
 			domain.BlobS3: func(cfg domain.RawConfig) (app.BlobProvider, error) {
-				s, err := s3.New(context.Background(), s3.Config{URL: cfg.BlobURL, PresignEndpoint: cfg.PresignEndpoint})
+				s, err := s3.New(context.Background(), s3.Config{
+					URL: cfg.BlobURL, PresignEndpoint: cfg.PresignEndpoint, PresignPublicOrigin: cfg.PresignPublicOrigin,
+				})
 				if err != nil {
 					return app.BlobProvider{}, err
 				}

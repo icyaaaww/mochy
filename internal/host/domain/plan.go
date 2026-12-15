@@ -145,9 +145,10 @@ type RawConfig struct {
 	BlobDir string // localfs root
 	// BlobURL, an s3:// blob URL, picks blob/s3 instead of localfs.
 	BlobURL string
-	// PresignEndpoint is the public endpoint blob/s3 signs URLs at; set, it
-	// declares signed URLs reachable from the public internet.
-	PresignEndpoint string
+	// PresignEndpoint overrides the S3 signing endpoint. PresignPublicOrigin
+	// replaces the origin after signing. Either declares public reachability.
+	PresignEndpoint     string
+	PresignPublicOrigin string
 	// MaxFileSize bounds one file; zero is DefaultMaxFileSize.
 	MaxFileSize int64
 	// PresignExpiry is the life of a signed download; zero is
@@ -397,6 +398,9 @@ func planBlob(cfg *RawConfig) (BlobKind, error) {
 		}
 		return BlobS3, nil
 	}
+	if cfg.PresignPublicOrigin != "" {
+		return "", fmt.Errorf("%w: presign public origin requires an s3:// blob URL", ErrInvalidConfig)
+	}
 	if cfg.BlobDir == "" {
 		return "", fmt.Errorf("%w: blob dir", ErrMissingConfig)
 	}
@@ -429,7 +433,8 @@ func planExperience(cfg *RawConfig) (BlobKind, error) {
 // nothing for the public.
 func (p DeploymentPlan) ExperienceBlobConfig() RawConfig {
 	cfg := p.Cfg
-	cfg.BlobDir, cfg.BlobURL, cfg.PresignEndpoint = cfg.ExperienceBlobDir, cfg.ExperienceBlobURL, ""
+	cfg.BlobDir, cfg.BlobURL = cfg.ExperienceBlobDir, cfg.ExperienceBlobURL
+	cfg.PresignEndpoint, cfg.PresignPublicOrigin = "", ""
 	return cfg
 }
 

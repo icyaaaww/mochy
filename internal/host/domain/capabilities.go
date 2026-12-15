@@ -32,7 +32,7 @@ func DeriveCapabilities(plan DeploymentPlan, opt Optional) Capabilities {
 		Identity:      string(plan.Identity),
 		Sandboxes:     sb,
 		WebSearch:     opt.WebSearch,
-		BlobPublicURL: plan.Blob == BlobS3 && plan.Cfg.PresignEndpoint != "",
+		BlobPublicURL: plan.Blob == BlobS3 && (plan.Cfg.PresignEndpoint != "" || plan.Cfg.PresignPublicOrigin != ""),
 		CloudSpace:    opt.CloudSpace,
 		Memory:        opt.Memory,
 		Pairing:       opt.Pairing,

@@ -140,6 +140,8 @@ var settings = []setting{
 	{flag: "hint-bus-url", env: []string{"MOCHY_HINT_BUS_URL"}},
 	{"presign-endpoint", []string{"MOCHY_PRESIGN_ENDPOINT", "STORAGE_PRESIGN_ENDPOINT"},
 		func(f *deployFile) string { return f.Storage.PresignEndpoint }, false},
+	{"presign-public-origin", []string{"MOCHY_PRESIGN_PUBLIC_ORIGIN"},
+		func(f *deployFile) string { return f.Storage.PresignPublicOrigin }, false},
 	// Old bytes and seconds; 0 or less is the default.
 	{"max-file-size", []string{"MOCHY_MAX_FILE_SIZE"}, func(f *deployFile) string {
 		return intOrEmpty(int(max(f.Storage.MaxFileSize, 0)))
@@ -227,6 +229,7 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 		form, dsn, blobDir      string
 		sandbox                 string
 		blobURL, presign        string
+		presignPublicOrigin     string
 		hintBusURL              string
 		expBlob, expRetention   string
 		listen                  string
@@ -243,7 +246,8 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	set.StringVar(&blobDir, "blob-dir", "", "localfs blob root; default <state-dir>/blob")
 	set.StringVar(&blobURL, "blob-url", "", "s3:// blob URL (the old storage.blob_url); set, blobs go to S3 instead of --blob-dir")
 	set.StringVar(&hintBusURL, "hint-bus-url", "", "redis:// or rediss:// URL: Hints between the processes on one PostgreSQL go over Redis instead of NOTIFY; empty keeps the engine's own")
-	set.StringVar(&presign, "presign-endpoint", "", "public endpoint S3 signed URLs name; set, they are given to model vendors")
+	set.StringVar(&presign, "presign-endpoint", "", "S3 endpoint used for signing; declares signed URLs reachable by model vendors")
+	set.StringVar(&presignPublicOrigin, "presign-public-origin", "", "HTTPS proxy origin substituted after S3 signing; declares signed URLs reachable by model vendors")
 	set.Int64Var(&maxFile, "max-file-size", 0, "largest file in bytes; 0 is 100MB")
 	set.DurationVar(&presignExpiry, "presign-expiry", 0, "life of a signed download; 0 is 1h (a signed upload lives at most 15m)")
 	set.StringVar(&expBlob, "experience-blob-url", "", "where recordings keep their bytes: file://<dir> or s3://...; default <state-dir>/experience-blobs")
@@ -392,6 +396,7 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 		BlobURL:              blobURL,
 		HintBusURL:           hintBusURL,
 		PresignEndpoint:      presign,
+		PresignPublicOrigin:  presignPublicOrigin,
 		MaxFileSize:          maxFile,
 		PresignExpiry:        presignExpiry,
 		ExperienceBlobDir:    expDir,

@@ -2,8 +2,11 @@ package s3
 
 import (
 	"fmt"
+	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
+	"strings"
 )
 
 // location is a parsed blob URL: s3://<bucket>?<params>.
@@ -94,6 +97,39 @@ func checkEndpoint(what, raw string) error {
 		return fmt.Errorf("s3: %s has a query or fragment; want an http(s) URL such as https://s3.example.com", what)
 	}
 	return nil
+}
+
+var hostLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+
+// parsePublicOrigin accepts only a bare HTTPS origin, optionally ending in /.
+// Even empty query and fragment delimiters would change the signed URL.
+func parsePublicOrigin(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || strings.ContainsAny(raw, "?#") ||
+		(u.EscapedPath() != "" && u.EscapedPath() != "/") {
+		return "", fmt.Errorf("s3: presign public origin must be an HTTPS origin without credentials, path, query or fragment")
+	}
+	host := u.Hostname()
+	if strings.HasPrefix(u.Host, "[") {
+		if ip, err := netip.ParseAddr(host); err != nil || !ip.Is6() || ip.Zone() != "" {
+			return "", fmt.Errorf("s3: presign public origin has an invalid IPv6 address")
+		}
+	} else {
+		for label := range strings.SplitSeq(strings.TrimSuffix(host, "."), ".") {
+			if !hostLabel.MatchString(label) {
+				return "", fmt.Errorf("s3: presign public origin needs a valid host")
+			}
+		}
+	}
+	if u.Port() != "" || strings.HasSuffix(u.Host, ":") {
+		if port, err := strconv.ParseUint(u.Port(), 10, 16); err != nil || port == 0 {
+			return "", fmt.Errorf("s3: presign public origin needs a port between 1 and 65535")
+		}
+	}
+	return "https://" + u.Host, nil
 }
 
 // redact drops the input url.Parse quotes back in its error.

@@ -4,10 +4,9 @@
 // Every call goes through one native client of aws-sdk-go-v2 and names its
 // object with key(), which puts the blob URL's prefix= in front: there is
 // no second client with its own idea of the key, which once made a
-// prefixed store delete and sign the bare key. Signed URLs come from a
-// clone of that client's options with the public endpoint swapped in, so
-// they sign with the same credentials, region and retry policy while the
-// store's own calls stay on the internal endpoint.
+// prefixed store delete and sign the bare key. A separate signing endpoint
+// inherits the client's options. A public proxy origin only changes the
+// URLs handed out after signing. Neither affects the store's own calls.
 //
 // Objects carry their verified SHA-256 in x-amz-meta-sha256, and up to
 // multipartThreshold are buffered and verified before one PutObject; larger
@@ -36,12 +35,11 @@ type Config struct {
 	// (the old storage.blob_url); see parseURL for its parameters.
 	// Credentials come from the AWS default chain, never from the URL.
 	URL string
-	// PresignEndpoint is the public endpoint signed URLs name, e.g. when the
-	// store sits on a private network behind a public proxy. Empty signs
-	// with the URL's endpoint. Setting it declares signed URLs reachable from
-	// the public internet (Caps.PublicURLReachable): only the deployment
-	// knows whether its store is reachable.
+	// PresignEndpoint overrides the SDK endpoint for signing only.
 	PresignEndpoint string
+	// PresignPublicOrigin replaces the origin after signing. Its proxy must
+	// restore the signed Host. Either setting declares public reachability.
+	PresignPublicOrigin string
 }
 
 // maxConnsPerHost bounds idle keep-alive connections to the store; the SDK
@@ -51,11 +49,12 @@ const maxConnsPerHost = 64
 
 // Store is a blob.Store on one bucket, under an optional key prefix.
 type Store struct {
-	client *s3api.Client
-	signer *s3api.PresignClient
-	bucket string
-	prefix string
-	public bool
+	client       *s3api.Client
+	signer       *s3api.PresignClient
+	bucket       string
+	prefix       string
+	public       bool
+	publicOrigin string
 }
 
 var _ blob.Store = (*Store)(nil)
@@ -72,6 +71,10 @@ func newStore(ctx context.Context, cfg Config, wrap func(aws.HTTPClient) aws.HTT
 		return nil, err
 	}
 	if err := checkEndpoint("presign endpoint", cfg.PresignEndpoint); err != nil {
+		return nil, err
+	}
+	publicOrigin, err := parsePublicOrigin(cfg.PresignPublicOrigin)
+	if err != nil {
 		return nil, err
 	}
 	var opts []func(*config.LoadOptions) error
@@ -109,13 +112,12 @@ func newStore(ctx context.Context, cfg Config, wrap func(aws.HTTPClient) aws.HTT
 		signing = s3api.New(c.Options(), func(o *s3api.Options) { o.BaseEndpoint = aws.String(cfg.PresignEndpoint) })
 	}
 	return &Store{client: c, signer: s3api.NewPresignClient(signing), bucket: loc.bucket, prefix: loc.prefix,
-		public: cfg.PresignEndpoint != ""}, nil
+		public: cfg.PresignEndpoint != "" || publicOrigin != "", publicOrigin: publicOrigin}, nil
 }
 
 // key is the object name of k in the bucket: every call names its object
 // through it.
 func (s *Store) key(k string) *string { return aws.String(s.prefix + k) }
 
-// Capabilities reports signed URLs public exactly when a presign endpoint
-// was configured: whether the store is reachable is a deployment fact.
+// Capabilities reports the deployment's declaration of public reachability.
 func (s *Store) Capabilities() blob.Caps { return blob.Caps{PublicURLReachable: s.public} }

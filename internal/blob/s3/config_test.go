@@ -68,6 +68,26 @@ func TestParseURLRejects(t *testing.T) {
 	}
 }
 
+func TestPresignPublicOriginConfig(t *testing.T) {
+	for _, raw := range []string{"", "https://files.example.com", "https://files.example.com:8443/", "https://[2001:db8::1]/"} {
+		if got, err := parsePublicOrigin(raw); err != nil || got != strings.TrimSuffix(raw, "/") {
+			t.Errorf("parsePublicOrigin(%q) = %q, %v", raw, got, err)
+		}
+	}
+	for _, raw := range []string{
+		"secret.example.com", "http://secret.example.com", "https://", "https://:443", "https://secret@files.example.com",
+		"https://files.example.com/secret", "https://secret.example.com/%2F", "https://secret.example.com//",
+		"https://files.example.com?key=secret", "https://files.example.com#secret", "https://secret.example.com?", "https://secret.example.com#",
+		"https://secret.example.com:", "https://secret.example.com:0", "https://secret.example.com:65536", "https://files.example.com:secret",
+		"https://[secret]", "https://secret..example.com", "https://secret.example.com/%zz",
+	} {
+		_, err := New(t.Context(), Config{URL: "s3://bkt", PresignPublicOrigin: raw})
+		if err == nil || !strings.Contains(err.Error(), "presign public origin") || strings.Contains(err.Error(), "secret") {
+			t.Errorf("public origin %q: want a redacted configuration error, got %v", raw, err)
+		}
+	}
+}
+
 func TestParsePresignEndpoint(t *testing.T) {
 	for _, ok := range []string{"", "https://oss.example.com", "http://127.0.0.1:9000", "https://cdn.example.com/s3"} {
 		if err := checkEndpoint("presign endpoint", ok); err != nil {

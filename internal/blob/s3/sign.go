@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -76,6 +77,15 @@ func (s *Store) SignedURL(ctx context.Context, key string, o blob.SignOpts) (blo
 		return blob.Signed{}, fmt.Errorf("s3: sign %s %q: %w", o.Method, key, err)
 	}
 	sg := blob.Signed{URL: req.URL, Method: o.Method, Headers: http.Header{}, ExpiresAt: now.Truncate(time.Second).Add(o.TTL)}
+	if s.publicOrigin != "" {
+		// Keep the SDK's escaped path and raw query together, including the
+		// signature. The proxy restores the signed Host on its upstream hop.
+		u, err := url.Parse(req.URL)
+		if err != nil {
+			return blob.Signed{}, fmt.Errorf("s3: invalid presigned URL")
+		}
+		sg.URL = s.publicOrigin + u.RequestURI()
+	}
 	for k, vs := range req.SignedHeader {
 		if k != "Host" && k != "Content-Length" {
 			sg.Headers[k] = vs
