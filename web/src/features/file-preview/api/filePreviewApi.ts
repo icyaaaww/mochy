@@ -22,10 +22,11 @@ const contentParams = (file: PreviewFile, download = false): Record<string, stri
 // A cloud-space file's signed download URL, absolute: it needs no session,
 // so another program can fetch it.
 export const fetchCloudDownloadUrl = async (file: PreviewFile): Promise<string> => {
-  const response = await chatApiClient.get<{ url: string }>(
+  const { data } = await chatApiClient.get<{ url: string; expires_in?: number }>(
     `/api/cloud-space/files/${encodeURIComponent(file.id)}/download-url`
   )
-  return new URL(response.data.url, window.location.href).href
+  if (!data.url || (data.expires_in !== undefined && data.expires_in <= 0)) return ''
+  return new URL(data.url, window.location.href).href
 }
 
 export const buildPreviewContentUrl = (file: PreviewFile): string => {

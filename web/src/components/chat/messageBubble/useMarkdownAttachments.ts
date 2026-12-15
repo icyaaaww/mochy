@@ -92,7 +92,8 @@ export function useMarkdownAttachments(options: { markdown: Ref<string>; message
   const sanitize: SanitizeOptions = {
     resolveAttachmentSrc(ref) {
       const item = picture(ref)
-      return item && !sources.unavailable(item) ? item.src : undefined
+      if (!item || sources.unavailable(item)) return
+      return sources.proxyFor(item) ? { objectUrl: item.src } : item.src
     },
   }
 

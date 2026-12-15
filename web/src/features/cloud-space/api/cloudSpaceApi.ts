@@ -61,12 +61,12 @@ export const getCloudFileDownloadUrl = async (id: string): Promise<DownloadUrlRe
   return requestWithPolicy(
     async (signal) => {
       const response = await chatApiClient.get<DownloadUrlResponse>(
-        `/api/cloud-space/files/${id}/download-url`,
+        `/api/cloud-space/files/${encodeURIComponent(id)}/download-url`,
         { signal }
       )
       return response.data
     },
-    { retryCount: 1, timeoutMs: 10000 }
+    { retryCount: 0, timeoutMs: 10000 }
   )
 }
 

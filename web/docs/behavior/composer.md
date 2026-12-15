@@ -115,6 +115,16 @@ iOS 上一次轻点（未移动超过 10px、500ms 内）在 `touchend` 里取�
 - 代码：`src/features/chat/utils/chatImages.ts`；`ChatInput.vue` 的 `addImageFiles`、`handlePaste`、`setText`、`restoreQueuedInput`
 - 测试：`src/features/chat/utils/chatImages.test.ts`（和服务端共读 `internal/files/domain/testdata/chat-image-types.json`）；`ChatInput.upload.test.ts`「refuses image types a message may not carry, typed or named」「pastes an untyped image by its name, and refuses one of another type, saying so」「leaves out an edited image of another type, saying so」「offers the picker only the chat image types」
 
+### 已存图片在续签后仍无法加载时，由应用读取当前分支的附件
+
+有链接就先直读。已存图片缺少链接或实际加载失败时，同一分支的附件引用合批续签。续签拿不到链接，或重试链接仍打不开时，应用带上当前会话身份，用分支 ID 和 `attachment:/` 引用请求一次 `GET /api/branches/{id}/attachments/content`。取消或明确拒绝访问时停止。没有引用的旧图片仍由用户手动刷新历史。
+
+缩略图、正文和灯箱共享同一引用的读取结果，灯箱可直接保存这份图片。缩放预览按自身的 `ref` 读取，引用原图才用 `sourceRef`。离开分支或卸载时取消读取并释放临时地址。读取或解码仍失败就等手动刷新。
+
+- 对象存储的链接可能已过期，也可能在用户网络上始终无法访问。应用只把当前引用交给后端校验，避免转发签名地址。
+- `src/features/chat/composables/imageRefreshContext.ts` 的 `renew` 和 `fallback` 管续签与回退，`src/components/chat/image/useImageSources.ts` 管显示与手动重试。
+- `src/components/chat/image/imageRenewal.test.ts` 的「reading attachment bytes after link failure」覆盖同地址续签、合并读取、保存、手动重试和分支切换。
+
 ## 4. 模型药丸与选择记忆
 
 ### 回答者只在输入框的模型药丸里，标题只代表会话

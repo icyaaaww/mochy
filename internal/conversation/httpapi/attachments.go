@@ -1,13 +1,17 @@
 package httpapi
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"strconv"
 
 	"github.com/mochyai/mochy/internal/conversation/app"
 	"github.com/mochyai/mochy/internal/conversation/domain"
+	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/resourceuri"
@@ -114,6 +118,71 @@ func (h *handler) resolveAttachments(w http.ResponseWriter, r *http.Request) {
 		out.Resolved = map[string]resolvedAttachmentJSON{}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// attachmentContent serves the displayed copy, even when it names an
+// original in SourceRef. Only the branch path supplies the storage key.
+func (h *handler) attachmentContent(w http.ResponseWriter, r *http.Request) {
+	o, ok := owner(w, r)
+	if !ok {
+		return
+	}
+	b, err := kernel.ParseID[kernel.BranchID](r.PathValue("id"))
+	if err != nil {
+		h.writeError(w, r, domain.ErrBranchNotFound)
+		return
+	}
+	p, err := resourceuri.Parse(r.URL.Query().Get("ref"))
+	if err != nil || p.Kind != resourceuri.KindAttachment {
+		h.writeError(w, r, errBadRequest)
+		return
+	}
+	ctx := r.Context()
+	img, err := h.reads.ResolveAttachment(ctx, o, b, p.Attachment.Node, p.Attachment.Index)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	if err := h.requireVisibleBranch(ctx, o, b); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	if h.files == nil {
+		h.writeError(w, r, app.ErrImageNotFound)
+		return
+	}
+	m, body, err := h.files.Open(ctx, o, img.Key)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	defer body.Close()
+	// Detect the type from the same stream we serve. Neither the message
+	// nor the uploader's declared type can authorize active content here.
+	reader := bufio.NewReader(body)
+	sample, err := reader.Peek(int(min(512, m.Size)))
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	mt, ok := filesdomain.ImageMediaType(http.DetectContentType(sample))
+	if !ok || (m.ID != "" && m.Use != filesdomain.UseAttachment) {
+		h.writeError(w, r, app.ErrImageNotFound)
+		return
+	}
+	headers := w.Header()
+	headers.Set("Content-Type", mt)
+	headers.Set("Content-Length", strconv.FormatInt(m.Size, 10))
+	headers.Set("Content-Disposition", "inline")
+	headers.Set("Cache-Control", "private, no-store")
+	headers.Set("X-Content-Type-Options", "nosniff")
+	headers.Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		if _, err := io.CopyN(w, reader, m.Size); err != nil {
+			h.log.WarnContext(ctx, "conversation/httpapi: image cut short", "err", err)
+		}
+	}
 }
 
 // attachmentRefs are the attachment references among raw, each once.

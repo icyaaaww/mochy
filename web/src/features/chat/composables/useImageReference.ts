@@ -55,10 +55,13 @@ export function toReferenceAttachment(
   const quotedRef = quotableAttachmentRef(item)
   if (!quotedRef) return undefined
   const original = item.sourceRef ? previewByRef?.(quotedRef) : undefined
+  // A draft can outlive the branch that owns an object URL. Its reference
+  // still resolves when the draft reopens, even without a preview link.
+  const preview = original?.src || item.src
   return {
     mimeType: original?.mimeType || item.mimeType || 'image/png',
     data: '',
-    url: original?.src || item.src,
+    url: preview.startsWith('blob:') ? '' : preview,
     name: item.alt || '参考图',
     quotedRef,
   }

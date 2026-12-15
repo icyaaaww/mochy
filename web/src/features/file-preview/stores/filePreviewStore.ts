@@ -8,7 +8,8 @@ import {
 } from '../api/filePreviewApi'
 import { decodePreviewText } from '../lib/decodeText'
 import { hostUi } from '@/shared/services/hostUi'
-import { openOnHost, saveOnHost } from '@/shared/api/hostUiApi'
+import { saveOnHost } from '@/shared/api/hostUiApi'
+import { downloadCloudContent } from '@/shared/utils/downloadCloudContent'
 import { isApiClientError } from '@/shared/api/errors'
 import type { PreviewFile } from '../types'
 
@@ -201,16 +202,11 @@ export const useFilePreviewStore = defineStore('filePreview', () => {
     await loadCurrent()
   }
 
-  // Where the server's own host has a screen the page's window cannot save
-  // a file itself: the host's browser fetches a cloud-space file by its
-  // signed URL into the downloads folder, and the server keeps any other
-  // file there.
   const download = async () => {
     const file = currentFile.value
     if (!file) return
-    if (hostUi.available && file.source === 'cloud-space') {
-      await openOnHost(await fetchCloudDownloadUrl(file))
-      return
+    if (file.source === 'cloud-space') {
+      return downloadCloudContent(file.id, file.name, () => fetchCloudDownloadUrl(file))
     }
     const blob = await fetchPreviewBlob(file, true)
     if (hostUi.available) {

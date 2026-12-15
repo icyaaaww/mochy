@@ -80,6 +80,13 @@ describe('toReferenceAttachment', () => {
     })
   })
 
+  it('keeps the reference without copying a temporary preview URL into a draft', () => {
+    expect(toReferenceAttachment({ ...original, src: 'blob:preview' })).toMatchObject({
+      quotedRef: original.ref,
+      url: '',
+    })
+  })
+
   it('makes nothing of an image that cannot be quoted', () => {
     expect(toReferenceAttachment({ src: 'data:image/png;base64,AA' })).toBeUndefined()
   })

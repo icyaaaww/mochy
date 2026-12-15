@@ -24,7 +24,7 @@ export interface SanitizeOptions {
    * The address an image's attachment:/ reference shows from, by its canonical form;
    * undefined while unknown, and the image keeps no source.
    */
-  resolveAttachmentSrc?: (canonicalRef: string) => string | undefined
+  resolveAttachmentSrc?: (canonicalRef: string) => string | { objectUrl: string } | undefined
 }
 
 // What a resolved attachment may show from: a link, the server's blob path, or inline bytes.
@@ -42,8 +42,17 @@ purify.addHook('uponSanitizeAttribute', (node, data) => {
   if (!ref) return
   const canonical = formatAttachmentUri(ref)
   const src = resolveAttachmentSrc(canonical)
-  if (!src || !ATTACHMENT_SRC.test(src)) return
-  data.attrValue = src
+  if (!src) return
+  if (typeof src === 'string') {
+    if (!ATTACHMENT_SRC.test(src)) return
+    data.attrValue = src
+  } else {
+    // Only the resolver can supply a local object URL it created. Never admit
+    // blob: from Markdown or the server's link fields into the general allowlist.
+    if (!src.objectUrl.startsWith('blob:')) return
+    node.setAttribute('src', src.objectUrl)
+    data.forceKeepAttr = true
+  }
   node.setAttribute('data-attachment-ref', canonical)
 })
 

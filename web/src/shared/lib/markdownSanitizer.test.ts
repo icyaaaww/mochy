@@ -297,6 +297,21 @@ describe('markdown sanitizer: attachment images', () => {
     expect(image?.hasAttribute('data-attachment-ref')).toBe(false)
   })
 
+  it('accepts only a local object URL supplied explicitly by the attachment resolver', () => {
+    const resolve = (objectUrl: string) =>
+      parse(
+        sanitizeMarkdownHtml('<img src="attachment:/n1/0" onerror="alert(1)">', {
+          resolveAttachmentSrc: () => ({ objectUrl }),
+        })
+      ).querySelector('img')
+    const image = resolve('blob:preview')
+    expect(image?.getAttribute('src')).toBe('blob:preview')
+    expect(image?.getAttribute('data-attachment-ref')).toBe('attachment:/n1/0')
+    expect(image?.hasAttribute('onerror')).toBe(false)
+    expect(resolve('javascript:alert(1)')?.hasAttribute('src')).toBe(false)
+    expect(img('<img src="blob:preview">')?.hasAttribute('src')).toBe(false)
+  })
+
   it('resolves nothing without a resolver, for a malformed reference or a link', () => {
     expect(img('<img src="attachment:/n1/0">')?.hasAttribute('src')).toBe(false)
     const resolve = vi.fn(() => 'https://cdn.test/x.png')

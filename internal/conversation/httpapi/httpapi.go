@@ -18,6 +18,7 @@ import (
 	"github.com/mochyai/mochy/internal/conversation/app"
 	"github.com/mochyai/mochy/internal/conversation/domain"
 	filesapp "github.com/mochyai/mochy/internal/files/app"
+	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -86,6 +87,7 @@ func Register(mux *http.ServeMux, reads *app.Service, d app.Deps, cfg Config) {
 	mux.HandleFunc("GET /branches/{id}/history", h.history)
 	mux.HandleFunc("GET /branches/{id}/messages", h.branchMessages)
 	mux.HandleFunc("POST /branches/{id}/attachments/resolve", h.resolveAttachments)
+	mux.HandleFunc("GET /branches/{id}/attachments/content", h.attachmentContent)
 	mux.HandleFunc("PATCH /branches/{id}", h.patchBranch)
 	if h.imports != nil {
 		mux.HandleFunc("POST /conversation-imports", h.importConversations)
@@ -133,7 +135,8 @@ func status(err error) int {
 	case errors.Is(err, domain.ErrForbidden):
 		return http.StatusForbidden
 	case errors.Is(err, domain.ErrTreeNotFound), errors.Is(err, domain.ErrBranchNotFound),
-		errors.Is(err, domain.ErrBranchDeleted), errors.Is(err, domain.ErrTreeDeleted):
+		errors.Is(err, domain.ErrBranchDeleted), errors.Is(err, domain.ErrTreeDeleted),
+		errors.Is(err, app.ErrImageNotFound), errors.Is(err, filesdomain.ErrForbiddenKey):
 		return http.StatusNotFound
 	case errors.Is(err, app.ErrForkRace), errors.Is(err, domain.ErrMetaVersionConflict):
 		return http.StatusConflict

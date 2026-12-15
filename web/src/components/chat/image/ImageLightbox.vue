@@ -47,6 +47,7 @@ const {
   retry,
   refreshing,
   revision,
+  proxyFor,
 } = useImageSources(
   () => props.conversationId,
   () => (props.open ? props.items.slice(currentIndex.value, currentIndex.value + 1) : [])
@@ -101,7 +102,7 @@ watch(
   ([src, , failed]) => {
     abortPrefetch()
     feedback.value = ''
-    if (!src || failed) return
+    if (!src || failed || (current.value && proxyFor(current.value))) return
     const controller = new AbortController()
     prefetchController = controller
     prefetching.value = true
@@ -162,7 +163,7 @@ function handleSave() {
   saving.value = true
   // Pass preloadedBlob directly so saveImage invokes navigator.share synchronously on iOS PWA.
   void saveImage(item.src, {
-    preloadedBlob: prefetched.value?.blob ?? null,
+    preloadedBlob: proxyFor(item)?.blob ?? prefetched.value?.blob ?? null,
     filename: prefetched.value?.filename,
     mimeType: item.mimeType || prefetched.value?.mimeType,
   })

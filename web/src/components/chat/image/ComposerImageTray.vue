@@ -37,15 +37,16 @@ const titleOf = (image: ComposerImageAttachment) =>
 const retryable = (image: ComposerImageAttachment) =>
   !!image.uploadError && !!(image.file || (image.url && !image.url.startsWith('blob:')))
 
+const originals = () =>
+  props.images.map((image) => ({
+    src: srcOf(image),
+    ref: image.quotedRef,
+    mimeType: image.mimeType,
+    alt: nameOf(image),
+  }))
 const { items, unavailable, onLoad, onError, revision } = useImageSources(
   () => undefined,
-  () =>
-    props.images.map((image) => ({
-      src: srcOf(image),
-      ref: image.quotedRef,
-      mimeType: image.mimeType,
-      alt: nameOf(image),
-    }))
+  originals
 )
 function imageEvent(image: ComposerImageAttachment, event: Event) {
   const item = items.value[props.images.indexOf(image)]
@@ -54,9 +55,12 @@ function imageEvent(image: ComposerImageAttachment, event: Event) {
   else onError(item)
 }
 function preview(index: number) {
-  const item = items.value[index]
+  // Keep the selection stable, but let the lightbox resolve a replacement
+  // when retrying a quote revokes the tray's temporary preview URL.
+  const pictures = originals()
+  const item = pictures[index]
   if (!item?.src && !item?.ref) return
-  const shown = items.value.filter((pic) => pic.src || pic.ref)
+  const shown = pictures.filter((pic) => pic.src || pic.ref)
   lightbox?.open({ items: shown, index: shown.indexOf(item), source: 'composer' })
 }
 </script>

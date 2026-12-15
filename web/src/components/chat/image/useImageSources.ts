@@ -19,7 +19,9 @@ export function useImageSources(
   }
   const attempt = (item: MessageImageItem) => state(item)?.sources.get(item.src)
   const display = (item: MessageImageItem) => {
-    const image = item.src ? attempt(item)?.replacement : state(item)?.item
+    const entry = state(item)
+    if (!item.src && entry?.proxy) return { ...item, src: entry.proxy.url }
+    const image = entry?.sources.get(item.src)?.replacement ?? (!item.src ? entry?.item : undefined)
     return image ? { ...image, ...item, src: image.src } : item
   }
   const items = computed(() => originals().map(display))
@@ -34,7 +36,13 @@ export function useImageSources(
     `${revision(item)}:${attempt(item)?.retryAfter ?? Infinity}`
   const unavailable = (item: MessageImageItem) =>
     !item.src || failed.get(key(item)) === failureVersion(item)
-  const refreshing = (item: MessageImageItem) => !!state(item)?.pending
+  const refreshing = (item: MessageImageItem) =>
+    !!(state(item)?.pending || state(item)?.loadingContent)
+  const proxyFor = (item: MessageImageItem) => {
+    const ref = canonicalAttachmentRef(item.ref)
+    const proxy = ref && host?.preview(conversationId(), ref)?.proxy
+    return proxy && proxy.url === item.src ? proxy : undefined
+  }
 
   function onLoad(item: MessageImageItem) {
     const source = attempt(item)
@@ -50,7 +58,8 @@ export function useImageSources(
 
   async function retry(item: MessageImageItem) {
     if (refreshing(item)) return
-    const ref = reference(item)
+    const proxy = proxyFor(item)
+    const ref = proxy ? canonicalAttachmentRef(item.ref) : reference(item)
     if (ref && branch.value) return host?.renew(conversationId(), ref, item.src, true)
     // Legacy links can still reload history. Local bytes only need a new img.
     failed.delete(key(item))
@@ -70,5 +79,5 @@ export function useImageSources(
     { immediate: true }
   )
 
-  return { items, display, unavailable, refreshing, onLoad, onError, retry, revision }
+  return { items, display, unavailable, refreshing, onLoad, onError, retry, revision, proxyFor }
 }

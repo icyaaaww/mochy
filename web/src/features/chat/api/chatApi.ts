@@ -579,6 +579,20 @@ export const fetchBranchLeaf = async (id: string): Promise<string> =>
     { retryCount: 1, timeoutMs: 10000 }
   )
 
+export const fetchAttachmentContent = (branch: string, ref: string, signal: AbortSignal) =>
+  requestWithPolicy(
+    async (requestSignal) => {
+      const { data } = await chatApiClient.get<Blob>(
+        `/api/branches/${encodeURIComponent(branch)}/attachments/content?ref=${encodeURIComponent(ref)}`,
+        { signal: requestSignal, responseType: 'blob' }
+      )
+      if (!data.size || !data.type.startsWith('image/')) throw new Error('Invalid image response')
+      return data
+    },
+    { retryCount: 0, timeoutMs: 30_000 },
+    signal
+  )
+
 // The server resolves at most this many references in one request.
 export const RESOLVE_ATTACHMENTS_BATCH = 64
 

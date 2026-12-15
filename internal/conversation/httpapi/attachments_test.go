@@ -1,17 +1,25 @@
 package httpapi_test
 
 import (
+	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
+	"github.com/mochyai/mochy/internal/blob"
 	"github.com/mochyai/mochy/internal/conversation/httpapi"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
@@ -221,6 +229,94 @@ func TestMessagesResolvedAttachmentsShareTheInlineBudget(t *testing.T) {
 		}
 		if len(got) != 3 {
 			t.Fatalf("over the budget resolved %d, want 3", len(got))
+		}
+	})
+}
+
+func TestAttachmentContent(t *testing.T) {
+	runMatrix(t, func(t *testing.T, db store.DB) {
+		f := newConvFixture(t, db, true, 100)
+		picture := func(side int) []byte {
+			t.Helper()
+			var buf bytes.Buffer
+			enc := png.Encoder{CompressionLevel: png.NoCompression}
+			if err := enc.Encode(&buf, image.NewRGBA(image.Rect(0, 0, side, side))); err != nil {
+				t.Fatal(err)
+			}
+			return buf.Bytes()
+		}
+		large, small := picture(256), picture(1)
+		original := f.putImage("o1", "image/png", large)
+		preview := f.putImage("o1", "image/png", small)
+		foreign := f.putImage("o2", "image/png", large)
+		spoof := f.putImage("o1", "image/png", []byte("<svg onload='alert(1)'/>"))
+		f.openTree("o1", "tree", "root")
+		f.appendEntries("root", wire.Node{ID: "orig", Role: wire.RoleUser, Parts: wire.Parts{wire.Image{Key: original, Mime: "image/png"}}})
+		f.fork("o1", "root", "orig", "child", wire.BranchUser)
+		f.appendEntries("root", wire.Node{ID: "later", Role: wire.RoleAssistant, Parts: wire.Parts{
+			wire.File{Key: preview, Mime: "image/png"},
+			wire.Image{Key: preview, Mime: "image/png", SourceRef: resourceuri.AttachmentRef{Node: "orig"}},
+			wire.Image{Key: foreign, Mime: "image/png"},
+			wire.Image{Key: spoof, Mime: "image/png"},
+			wire.Image{Mime: "image/png", Data: base64.StdEncoding.EncodeToString(small)},
+		}})
+		get := func(owner kernel.OwnerID, branch, ref string, want int) *httptest.ResponseRecorder {
+			t.Helper()
+			rec := f.do(owner, http.MethodGet, "/branches/"+branch+"/attachments/content?ref="+url.QueryEscape(ref), "")
+			if rec.Code != want {
+				t.Errorf("%s %s %s: got %d, want %d", owner, branch, ref, rec.Code, want)
+			}
+			return rec
+		}
+		const orig, copyRef = "attachment:/orig/0", "attachment:/later/1"
+		get("", "root", orig, 401)
+		get("o2", "root", orig, 403)
+		get("o1", "missing", orig, 404)
+		get("o1", "a:b", orig, 404)
+		for _, ref := range []string{"", original, "space:/a.png", "https://example.org/a.png", "attachment:/orig/-1"} {
+			get("o1", "root", ref, 400)
+		}
+		for _, ref := range []string{"attachment:/later/0", "attachment:/later/2", "attachment:/later/3", "attachment:/later/4", "attachment:/orig/1"} {
+			get("o1", "root", ref, 404)
+		}
+		get("o1", "child", copyRef, 404)
+		if f.blobs.gets(original)+f.blobs.gets(preview)+f.blobs.gets(foreign) != 0 {
+			t.Fatal("opened an inaccessible image")
+		}
+		f.blobs.failSign[preview] = errors.New("signing unavailable")
+		for _, tc := range []struct {
+			branch, ref string
+			want        []byte
+		}{{"root", copyRef, small}, {"child", orig, large}} {
+			rec := get("o1", tc.branch, tc.ref, 200)
+			h := rec.Header()
+			if !bytes.Equal(rec.Body.Bytes(), tc.want) || h.Get("Content-Length") != strconv.Itoa(len(tc.want)) ||
+				h.Get("Content-Type") != "image/png" || h.Get("Content-Disposition") != "inline" ||
+				h.Get("Cache-Control") != "private, no-store" || h.Get("X-Content-Type-Options") != "nosniff" ||
+				h.Get("Content-Security-Policy") != "sandbox; default-src 'none'" {
+				t.Errorf("%s: headers %v, %d bytes, want %d original bytes", tc.ref, h, rec.Body.Len(), len(tc.want))
+			}
+		}
+		if f.blobs.gets(original) != 1 || f.blobs.gets(preview) != 1 {
+			t.Fatal("expected a single read of each displayed image")
+		}
+		f.deleteBranch("o1", "child")
+		get("o1", "child", orig, 404)
+		f.blobs.failGet[original] = blob.ErrNotFound
+		get("o1", "root", orig, 404)
+		f.blobs.failGet[original] = errors.New("storage unavailable")
+		get("o1", "root", orig, 500)
+
+		// Hide the same live branch from the session list, keeping the image readable.
+		hidden := actapp.NewBranchAccess(allowAllReadDB{}, actapp.NewGetSessions(func(store.Snapshot, actapp.SessionPage) ([]actapp.SessionEntry, error) {
+			return nil, nil
+		}))
+		mux := http.NewServeMux()
+		httpapi.Register(mux, f.svc, f.deps, httpapi.Config{Files: f.keys, Branches: hidden})
+		f.h = mux
+		get("o1", "root", copyRef, 404)
+		if f.blobs.gets(preview) != 1 {
+			t.Fatal("opened an image on a hidden branch")
 		}
 	})
 }

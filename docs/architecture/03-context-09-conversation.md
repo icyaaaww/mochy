@@ -335,6 +335,7 @@ type PathBatch struct {
   - `GET /branches/{id}/history` 调 ReadHistory。
   - `PATCH /branches/{id}` 按改的字段调 SetTitle 或 SetPinned。
   - `POST /branches/{id}/attachments/resolve` 调 ResolveAttachments：在分支路径上解析 1–64 个 `attachment:/` 引用，给出图片和新签名的 URL（`expires_in` 是 URL 实际剩余的秒数）；解析不到的引用（兄弟分支的、别人的、不存在的、文件、只存 inline 的图）直接省略，仍返回 200。消息读取（`GET /branches/{id}/messages`、`GET /trees/{id}/messages`）在助手节点的 `view.resolved_attachments` 里给出同样的结果，只在该节点自己和它的祖先里找，不另查库。
+  - 图片直连失败时，网页可用登录态请求 `GET /branches/{id}/attachments/content?ref=attachment:/节点/序号`。`ResolveAttachment` 按当前用户和分支路径找展示图，确认分支可见后由 `Keys.Open` 核对文件归属，按实际图片类型流式返回。缩略图仍返回缩略图，不追溯原图。只接受附件引用，不接受存储键或外部网址。
   - 删分支的 `DELETE /branches/{id}` 不在这里：它要停掉分支上的运行，由 run/httpapi 调 run 的 DeleteBranch（D-cln-1）。
 
   错误映射：ErrTreeNotFound 和 ErrBranchDeleted 返回 404；ForkRace 重试耗尽返回 409。原生 `POST /conversation-imports` 和兼容路由 `POST /api/v1/conversation-imports` 都只接收消息，按下标生成的临时 ID 不用于重绑附件。这里没有 fork 接口，因为用户从某条消息 fork 走的是 run.Admit。

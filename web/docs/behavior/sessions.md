@@ -120,6 +120,15 @@
 - 代码：`src/components/chat/ModelAvatar.vue` 的 `cellKind`
 - 测试：`src/components/chat/ModelAvatar.test.ts`「fits compact grid Agent cells into their 15px cell」
 
+### 云空间文件交给浏览器下载
+
+浏览器里的云空间侧栏和预览窗都直接用带会话身份的 `GET /api/cloud-space/files/{id}/content?download=1`，无需额外申请签名。页面无法检测签名链接交给浏览器后的传输失败。直接下载经鉴权的响应时，浏览器负责流式下载和报告传输结果，页面点击链接后不宣称文件已保存。
+
+桌面应用只能把签名链接交给外部浏览器，因为外部浏览器没有应用的登录身份。签名或打开链接失败时，应用自己读取文件再交给主机保存，受主机保存接口 64 MiB 上限约束。外部浏览器接手后的传输错误，应用无法得知。必须由客户端添加鉴权头的请求也由应用读取，这两种情况需要先取得完整的 Blob。用户取消或明确拒绝访问时不再自动重试。
+
+- `src/shared/utils/downloadCloudContent.ts` 供云空间侧栏和预览窗共用。
+- `src/features/cloud-space/lib/download.test.ts` 的「downloadCloudFile」和 `src/features/file-preview/stores/filePreviewStore.test.ts` 的「streams a cloud download in the browser without signing or building a Blob」覆盖下载地址、取消、鉴权和主机保存。
+
 ## 6. 会话面板
 
 ### 用量统计覆盖当前路径

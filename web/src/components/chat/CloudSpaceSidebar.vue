@@ -429,7 +429,7 @@ const handleBreadcrumbNav = (path: string) => {
               v-if="!file.is_dir"
               class="p-1 rounded-md hover:bg-fill-1 transition-colors text-ink-2 hover:text-ink"
               title="Download"
-              @click="download(file.id).catch((e: unknown) => console.error('Download failed:', e))"
+              @click="download(file.id).catch(() => console.error('Download failed'))"
             >
               <Download class="w-3.5 h-3.5" />
             </button>

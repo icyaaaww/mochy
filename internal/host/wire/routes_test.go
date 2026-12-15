@@ -114,6 +114,7 @@ func TestNativeMuxRouting(t *testing.T) {
 		{"GET", "/api/branches/b1/history", "rest"},
 		{"GET", "/api/branches/b1/messages", "rest"},
 		{"POST", "/api/branches/b1/attachments/resolve", "rest"},
+		{"GET", "/api/branches/b1/attachments/content", "rest"},
 		{"GET", "/api/trees/t1/map", "rest"},
 		{"GET", "/api/trees/t1/messages", "rest"},
 		{"PATCH", "/api/branches/b1", "rest"},

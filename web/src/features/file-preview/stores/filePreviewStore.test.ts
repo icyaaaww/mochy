@@ -201,6 +201,22 @@ describe('file preview store', () => {
     expect(hostApi.saveOnHost).toHaveBeenCalledTimes(2)
     click.mockRestore()
   })
+  it('streams a cloud download in the browser without signing or building a Blob', async () => {
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const store = useFilePreviewStore()
+    store.currentFile = { ...textFile(100_000_000), id: 'file/1' }
+    try {
+      await store.download()
+      expect(fetchPreviewBlob).not.toHaveBeenCalled()
+      expect(fetchCloudDownloadUrl).not.toHaveBeenCalled()
+      expect(click).toHaveBeenCalledOnce()
+      const link = click.mock.instances[0] as unknown as HTMLAnchorElement
+      expect(link.href).toContain('/api/cloud-space/files/file%2F1/content?download=1')
+      expect(link.download).toBe('notes.txt')
+    } finally {
+      click.mockRestore()
+    }
+  })
   it("hands a cloud-space file's signed URL to the host's browser", async () => {
     vi.mocked(fetchCloudDownloadUrl).mockResolvedValue('http://127.0.0.1:2000/blob/f?sig=1')
     hostApi.openOnHost.mockReset().mockResolvedValue(undefined)

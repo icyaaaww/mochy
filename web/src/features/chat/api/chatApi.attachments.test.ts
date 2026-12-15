@@ -21,6 +21,7 @@ vi.mock('@/shared/api/sse', () => ({
 
 import { chatApiClient } from '@/shared/api/base'
 import {
+  fetchAttachmentContent,
   fetchSessionInbox,
   queueMessage,
   resolveBranchAttachments,
@@ -124,6 +125,27 @@ describe('sending a quoted image', () => {
       { s3_key: 'u/new-1.png' },
       { s3_key: 'u/orig.png', quoted_ref: 'attachment:/n_1/0' },
     ])
+  })
+})
+
+describe('attachment content', () => {
+  it('uses the authenticated client and an encoded branch and reference', async () => {
+    const data = new Blob(['preview'], { type: 'image/png' })
+    vi.mocked(chatApiClient.get).mockResolvedValueOnce({ data })
+    const read = () =>
+      fetchAttachmentContent('b/1', 'attachment:/n/2', new AbortController().signal)
+    await expect(read()).resolves.toBe(data)
+    expect(chatApiClient.get).toHaveBeenCalledWith(
+      '/api/branches/b%2F1/attachments/content?ref=attachment%3A%2Fn%2F2',
+      {
+        signal: expect.any(AbortSignal),
+        responseType: 'blob',
+      }
+    )
+    vi.mocked(chatApiClient.get).mockResolvedValueOnce({
+      data: new Blob(['login'], { type: 'text/html' }),
+    })
+    await expect(read()).rejects.toThrow('Invalid image response')
   })
 })
 

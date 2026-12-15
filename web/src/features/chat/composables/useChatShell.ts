@@ -8,7 +8,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useNavButton } from '@/shared/composables/useNavButton'
 import { useChat, isEphemeralConversationId } from '@/features/chat/composables/useChat'
 import { writeAppStorage, removeAppStorage } from '@/shared/lib/storage/appStorage'
-import { resolveBranchAttachments } from '@/features/chat/api/chatApi'
+import { fetchAttachmentContent, resolveBranchAttachments } from '@/features/chat/api/chatApi'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 
 export function useChatShell() {
@@ -59,10 +59,15 @@ export function useChatShell() {
     return target && (chatStore.viewOf(target)?.session ?? target)
   }
   provideSessionImageRefresh(
-    createSessionImageRefresh(branchOf, resolveBranchAttachments, async (id) => {
-      const target = onServer(id)
-      if (target) await chat.loadSessionMessages(target, { force: true })
-    })
+    createSessionImageRefresh(
+      branchOf,
+      resolveBranchAttachments,
+      async (id) => {
+        const target = onServer(id)
+        if (target) await chat.loadSessionMessages(target, { force: true })
+      },
+      fetchAttachmentContent
+    )
   )
   provideChatPagination({ loadMoreSessions, loadOlderMessages })
 

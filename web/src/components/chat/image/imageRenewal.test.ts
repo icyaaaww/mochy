@@ -1,6 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
+import { ApiClientError } from '@/shared/api/errors'
 import {
   createSessionImageRefresh,
   IMAGE_BATCH_MS,
@@ -15,7 +16,9 @@ import MessageUserImages from './MessageUserImages.vue'
 import ToolCallImages from '../toolCall/ToolCallImages.vue'
 
 const prefetch = vi.hoisted(() => vi.fn())
+const saveImage = vi.hoisted(() => vi.fn())
 vi.mock('@/shared/utils/saveImage', () => ({
+  saveImage,
   prefersNativeShare: () => false,
   prefetchImageBlob: async (src: string) => {
     prefetch(src)
@@ -43,7 +46,8 @@ function setup() {
   const resolve = vi.fn().mockResolvedValue(answer(fresh))
   const reload = vi.fn()
   const open = vi.fn()
-  const host = createSessionImageRefresh(() => branch.value, resolve, reload)
+  const read = vi.fn().mockRejectedValue(new Error('unavailable'))
+  const host = createSessionImageRefresh(() => branch.value, resolve, reload, read)
   const global = {
     stubs: { Teleport: true },
     provide: {
@@ -51,7 +55,7 @@ function setup() {
       [IMAGE_LIGHTBOX_KEY as symbol]: { open },
     },
   }
-  return { global, resolve, reload, branch, open }
+  return { global, resolve, reload, branch, open, read }
 }
 
 const advanceBatch = () => vi.advanceTimersByTimeAsync(IMAGE_BATCH_MS)
@@ -62,6 +66,178 @@ const mounted: VueWrapper[] = []
 afterEach(() => {
   mounted.splice(0).forEach((w) => w.unmount())
   vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+describe('reading attachment bytes after link failure', () => {
+  const blob = new Blob(['preview'], { type: 'image/png' })
+  beforeEach(() => {
+    vi.stubGlobal(
+      'URL',
+      class extends URL {
+        static createObjectURL = vi.fn(() => 'blob:preview')
+        static revokeObjectURL = vi.fn()
+      }
+    )
+  })
+
+  it.each([fresh, old])(
+    'shares one read after the renewed address %s fails, including saving',
+    async (address) => {
+      const { global, read, resolve, branch } = setup()
+      read.mockResolvedValue(blob)
+      resolve.mockResolvedValue(answer(address))
+      const pile = mount(ChatImages, { props: { items: [item] }, global })
+      const box = mount(ImageLightbox, {
+        props: { items: [item], open: true, index: 0, source: 'tool_read' },
+        global,
+      })
+      mounted.push(pile, box)
+      const fail = async () => {
+        await Promise.all([pile, box].map((w) => w.get('img').trigger('error')))
+        await advanceBatch()
+      }
+      await fail()
+      expect(read).not.toHaveBeenCalled()
+      expect(box.get('img').attributes('src')).toBe(address)
+      prefetch.mockClear()
+      await fail()
+      expect(read.mock.calls).toEqual([['branch-a', attachment, expect.any(AbortSignal)]])
+      expect(URL.createObjectURL).toHaveBeenCalledOnce()
+      for (const w of [pile, box]) expect(w.get('img').attributes('src')).toBe('blob:preview')
+      expect(prefetch).not.toHaveBeenCalled()
+      saveImage.mockResolvedValue('cancelled')
+      await box.get('[data-testid="lightbox-save"]').trigger('click')
+      expect(saveImage).toHaveBeenCalledWith(
+        'blob:preview',
+        expect.objectContaining({ preloadedBlob: blob })
+      )
+      await fail()
+      expect(read).toHaveBeenCalledOnce()
+      expect(resolve).toHaveBeenCalledOnce()
+      branch.value = 'branch-b'
+      await advanceBatch()
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview')
+      expect(pile.get('img').attributes('src')).toBe(old)
+    }
+  )
+
+  it('isolates two refs with one URL and drops late bytes after leaving the branch', async () => {
+    const { global, read, resolve, branch } = setup()
+    resolve.mockResolvedValue({})
+    let finish!: (data: Blob) => void
+    read.mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          finish = done
+        })
+    )
+    const other = { ...item, ref: 'attachment:/preview/1' }
+    const pile = mount(ChatImages, { props: { items: [item, other] }, global })
+    mounted.push(pile)
+    await Promise.all(pile.findAll('img').map((img) => img.trigger('error')))
+    await advanceBatch()
+    expect(read.mock.calls.map((args) => args[1])).toEqual([attachment, other.ref])
+    expect(pile.text()).toContain('图片加载失败')
+    branch.value = 'branch-b'
+    expect(read.mock.calls[0]?.[2].aborted).toBe(true)
+    finish(blob)
+    await advanceBatch()
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    expect(pile.findAll('img').map((img) => img.attributes('src'))).toEqual([old, old])
+  })
+
+  it('recovers a reference without a URL, including manual retry of undecodable bytes', async () => {
+    const { global, read, resolve } = setup()
+    resolve.mockResolvedValue({})
+    read.mockResolvedValue(blob)
+    const pile = mount(ChatImages, { props: { items: [{ ...item, src: '' }] }, global })
+    mounted.push(pile)
+    await advanceBatch()
+    expect(pile.get('img').attributes('src')).toBe('blob:preview')
+    await pile.get('img').trigger('error')
+    expect(read).toHaveBeenCalledOnce()
+    vi.mocked(URL.createObjectURL).mockReturnValueOnce('blob:retry')
+    await pile.get('[data-testid="chat-image-refresh"]').trigger('click')
+    await advanceBatch()
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview')
+    expect(pile.get('img').attributes('src')).toBe('blob:retry')
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(resolve).toHaveBeenCalledTimes(2)
+  })
+
+  it('refreshes both the composer tray and its open lightbox after a broken proxy preview', async () => {
+    const { global, resolve, read, open } = setup()
+    resolve.mockResolvedValueOnce({})
+    read.mockResolvedValue(blob)
+    const tray = mount(ComposerImageTray, {
+      props: {
+        images: [{ id: 'q', data: '', size: 0, mimeType: 'image/png', quotedRef: attachment }],
+      },
+      global,
+    })
+    mounted.push(tray)
+    await advanceBatch()
+    expect(tray.get('img').attributes('src')).toBe('blob:preview')
+    await tray.get('img').trigger('error')
+    await tray.get('[aria-label^="预览"]').trigger('click')
+    const request = open.mock.calls[0]?.[0]
+    const box = mount(ImageLightbox, { props: { ...request, open: true }, global })
+    mounted.push(box)
+    expect(box.get('img').attributes('src')).toBe('blob:preview')
+    await box.get('img').trigger('error')
+    await box.get('[data-testid="lightbox-refresh"]').trigger('click')
+    await advanceBatch()
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview')
+    for (const w of [tray, box]) expect(w.get('img').attributes('src')).toBe(fresh)
+    expect(resolve).toHaveBeenCalledTimes(2)
+    expect(read).toHaveBeenCalledOnce()
+  })
+
+  it('allows manual recovery after a denied renewal without a read from a late sibling', async () => {
+    const { global, read, resolve } = setup()
+    resolve.mockRejectedValueOnce(
+      new ApiClientError({ kind: 'http', status: 404, message: 'not found' })
+    )
+    const pile = mount(ChatImages, { props: { items: [item] }, global })
+    const copy = mount(ChatImages, { props: { items: [item] }, global })
+    mounted.push(pile, copy)
+    for (const w of [pile, copy]) {
+      await w.get('img').trigger('error')
+      await advanceBatch()
+    }
+    expect(read).not.toHaveBeenCalled()
+    expect(resolve).toHaveBeenCalledOnce()
+    await copy.get('[data-testid="chat-image-refresh"]').trigger('click')
+    await advanceBatch()
+    for (const w of [pile, copy]) expect(w.get('img').attributes('src')).toBe(fresh)
+    expect(resolve).toHaveBeenCalledTimes(2)
+  })
+
+  it('allows a new attempt after the content endpoint returned 404', async () => {
+    const { global, read, resolve } = setup()
+    resolve.mockResolvedValue({})
+    read.mockRejectedValueOnce(new ApiClientError({ kind: 'http', status: 404, message: 'gone' }))
+    read.mockResolvedValue(blob)
+    const pile = mount(ChatImages, { props: { items: [{ ...item, src: '' }] }, global })
+    mounted.push(pile)
+    await advanceBatch()
+    expect(read).toHaveBeenCalledOnce()
+    await pile.get('[data-testid="chat-image-refresh"]').trigger('click')
+    await advanceBatch()
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(pile.get('img').attributes('src')).toBe('blob:preview')
+  })
+
+  it('does not turn cancellation of a renewal into a content request', async () => {
+    const { global, read, resolve } = setup()
+    resolve.mockRejectedValue(new DOMException('cancelled', 'AbortError'))
+    const pile = mount(ChatImages, { props: { items: [item] }, global })
+    mounted.push(pile)
+    await pile.get('img').trigger('error')
+    await advanceBatch()
+    expect(read).not.toHaveBeenCalled()
+  })
 })
 
 describe('renewing visible branch images', () => {
