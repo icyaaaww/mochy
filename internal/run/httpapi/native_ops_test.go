@@ -366,12 +366,20 @@ func TestInlineImagesAndModelCheck(t *testing.T) {
 		}
 	})
 
-	// Text-only model refuses inline images with 400 model_image_unsupported.
+	// Text-only conversational model accepts inline images (projected as text notes);
+	// pure-image T2I model refuses inline images with 400 model_image_unsupported.
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, false)
 		got := s.do(t, "POST", "/branches/b1/messages", "o1", body)
-		if got.Code != http.StatusBadRequest || got.Body["code"] != "model_image_unsupported" {
-			t.Fatalf("text model image = %d %v, want 400 model_image_unsupported", got.Code, got.Body)
+		if got.Code != http.StatusAccepted {
+			t.Fatalf("text conversational model image = %d %v, want 202", got.Code, got.Body)
+		}
+		s.cfg.mode = agentdomain.ModeChat
+		s.cfg.model = pureImageModel
+		t2iBody := `{"key":"img-t2i","message":{"parts":[{"t":"text","text":"draw"},{"t":"image","data":"` + png + `","mime":"image/png"}]},"agent":{"model":"` + pureImageModel + `"}}`
+		refused := s.do(t, "POST", "/branches/b1/messages", "o1", t2iBody)
+		if refused.Code != http.StatusBadRequest || refused.Body["code"] != "model_image_unsupported" {
+			t.Fatalf("T2I model image = %d %v, want 400 model_image_unsupported", refused.Code, refused.Body)
 		}
 	})
 }

@@ -6,6 +6,8 @@ export type BranchSelectionSource = 'branch' | 'run' | 'legacy'
 
 export interface BranchSelectionResponse {
   selection?: WireAgentSelection
+  inactive_agent?: WireAgentSelection
+  run_id?: string
   version: number
   from: BranchSelectionSource
 }

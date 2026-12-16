@@ -1,7 +1,10 @@
 package httpapi_test
 
 import (
+	"bytes"
 	"errors"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -237,6 +240,92 @@ func TestModelAttachmentPrivateObjectStore(t *testing.T) {
 		h := fileshttp.SignedHandler(fileshttp.Config{Keys: keys})
 		if w := modelRequest(h, http.MethodGet, link, ""); w.Code != http.StatusOK || w.Body.String() != raw {
 			t.Fatalf("object-store response = %d, %q", w.Code, w.Body.String())
+		}
+	})
+}
+
+func TestModelImageURLServesFittedWithin2000px(t *testing.T) {
+	matrix.One(t, []store.Migrations{data.Migrations()}, func(t *testing.T, db store.DB) {
+		ctx := t.Context()
+		f := newFixture(t, db, 10<<20, 10<<20)
+		secret := strings.Repeat("c", 32)
+		keys := f.modelKeys(f.blobs, false, secret)
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 3000, 2400))); err != nil {
+			t.Fatal(err)
+		}
+		raw := buf.Bytes()
+		key, err := keys.PutImage(ctx, "owner", "image/png", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawLink, err := keys.ModelURL(ctx, "owner", key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fitLink, err := keys.ModelImageURL(ctx, "owner", key)
+		if err != nil || fitLink == rawLink {
+			t.Fatalf("ModelImageURL = %q (raw=%q), err=%v", fitLink, rawLink, err)
+		}
+		f.clock.AdvanceTo(f.clock.Now().Add(30 * 24 * time.Hour))
+		restarted := f.modelKeys(f.blobs, false, secret)
+		if next, err := restarted.ModelImageURL(ctx, "owner", key); err != nil || next != fitLink {
+			t.Fatalf("replayed ModelImageURL changed: %q vs %q, err=%v", next, fitLink, err)
+		}
+		h := fileshttp.SignedHandler(fileshttp.Config{Keys: restarted})
+		// Raw ModelURL still delivers the full 3000x2400 bytes.
+		wRaw := modelRequest(h, http.MethodGet, rawLink, "")
+		if wRaw.Code != http.StatusOK || !bytes.Equal(wRaw.Body.Bytes(), raw) {
+			t.Fatalf("raw GET = %d, %d bytes (want %d)", wRaw.Code, wRaw.Body.Len(), len(raw))
+		}
+		// Fitted ModelImageURL delivers <= 2000px image with matching Content-Type, HEAD, and Range support.
+		wFit := modelRequest(h, http.MethodGet, fitLink, "")
+		if wFit.Code != http.StatusOK {
+			t.Fatalf("fitted GET = %d, %v", wFit.Code, wFit.Header())
+		}
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(wFit.Body.Bytes()))
+		if err != nil {
+			t.Fatalf("decode fitted response: %v", err)
+		}
+		if cfg.Width > domain.MaxInlineSide || cfg.Height > domain.MaxInlineSide {
+			t.Fatalf("fitted URL image = %dx%d, want <= %d", cfg.Width, cfg.Height, domain.MaxInlineSide)
+		}
+		wHead := modelRequest(h, http.MethodHead, fitLink, "")
+		if wHead.Code != http.StatusOK || wHead.Body.Len() != 0 || wHead.Header().Get("Content-Length") != strconv.Itoa(wFit.Body.Len()) {
+			t.Fatalf("fitted HEAD = %d, len=%d, cl=%s", wHead.Code, wHead.Body.Len(), wHead.Header().Get("Content-Length"))
+		}
+		wRange := modelRequest(h, http.MethodGet, fitLink, "bytes=0-15")
+		if wRange.Code != http.StatusPartialContent || !bytes.Equal(wRange.Body.Bytes(), wFit.Body.Bytes()[:16]) {
+			t.Fatalf("fitted Range = %d, %d bytes", wRange.Code, wRange.Body.Len())
+		}
+		// Without stable model URLs, ModelImageURL refuses to bypass 2000px via raw presign
+		// while ModelURL keeps serving raw presigns.
+		publicNoStable := f.modelKeys(f.blobs, true, "")
+		if link, err := publicNoStable.ModelImageURL(ctx, "owner", key); err == nil || link != "" {
+			t.Fatalf("public ModelImageURL without stable URLs = %q, %v; want error", link, err)
+		}
+		if link, err := publicNoStable.ModelURL(ctx, "owner", key); err != nil || !strings.HasPrefix(link, "/api/blob/") {
+			t.Fatalf("public ModelURL = %q, %v", link, err)
+		}
+		// Corrupt image on a fitted grant fails with 422 instead of streaming raw bytes.
+		badKey, err := keys.PutImage(ctx, "owner", "image/png", strings.NewReader("\x89PNG\r\n\x1a\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		badLink, err := restarted.ModelImageURL(ctx, "owner", badKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wBad := modelRequest(h, http.MethodGet, badLink, ""); wBad.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("fitted GET on corrupt image = %d, want 422", wBad.Code)
+		}
+		// Deleted blob returns 404.
+		if err := f.blobs.Delete(ctx, key); err != nil {
+			t.Fatal(err)
+		}
+		fresh := f.modelKeys(f.blobs, false, secret)
+		if wGone := modelRequest(fileshttp.SignedHandler(fileshttp.Config{Keys: fresh}), http.MethodGet, fitLink, ""); wGone.Code != http.StatusNotFound {
+			t.Fatalf("fitted GET after blob delete = %d, want 404", wGone.Code)
 		}
 	})
 }

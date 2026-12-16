@@ -33,26 +33,30 @@ type Agents interface {
 	ForRun(ctx context.Context, owner kernel.OwnerID, sel agentapp.RunSelection) (agentapp.RunConfig, error)
 }
 
-// BranchSelectionView is the branch's effective selection as read by
-// GET /branches/{id}/agent-selection and branchSelection resolution.
-// Version is always the stored branch row's CAS version (0 when no row exists).
+// BranchSelectionView is the branch's committed run selection as read by
+// GET /branches/{id}/agent-selection. When the latest run is in chat mode,
+// InactiveAgent carries the branch's (or root branch's) most recent agent-mode
+// run selection so switching back to Agent restores the prior preset/overrides.
 type BranchSelectionView struct {
-	Selection *agentapp.RunSelection
-	Version   int64
-	From      string
+	Selection     *agentapp.RunSelection
+	InactiveAgent *agentapp.RunSelection
+	RunID         kernel.RunID
+	Version       int64
+	From          string
 }
 
 // Configs is the ConfigResolver of admission: an explicit selection freezes
-// the agent it chooses; none (continue, wake, compact) resolves the newer of
-// the branch's stored selection and its last run's recorded selection against
-// live presets, falling back to last.Config on legacy snapshots or when the
-// referenced preset/model is no longer available (revised M20). FgWindow, when
-// zero, is DefaultFgWindow.
+// the agent it chooses; none (continue, wake, compact, peer message) reuses
+// the branch's last committed run, re-resolving its recorded selection against
+// live presets and falling back to last.Config on legacy snapshots or when the
+// referenced preset/model is no longer available. Uncommitted composer edits
+// never alter server run identity. FgWindow, when zero, is DefaultFgWindow.
 type Configs struct {
 	Agents     Agents
 	Selections *agentapp.BranchSelectionService
 	Runs       interface {
 		Last(ctx context.Context, b kernel.BranchID) (*domain.Record, error)
+		LastAgent(ctx context.Context, tree kernel.TreeID, b kernel.BranchID) (*domain.Record, error)
 	}
 	FgWindow time.Duration
 	Log      *slog.Logger
@@ -75,24 +79,30 @@ func (c Configs) Resolve(ctx context.Context, o kernel.OwnerID, b kernel.BranchI
 	return c.freeze(ctx, o, *sel)
 }
 
-// ResolveWithLast resolves a selection-less run (wake, continue, compact)
-// reusing last without re-reading Runs.Last.
+// ResolveWithLast resolves a selection-less run (wake, continue, compact, peer
+// message) strictly from last's committed run snapshot, never from uncommitted
+// branch draft rows.
 func (c Configs) ResolveWithLast(ctx context.Context, o kernel.OwnerID, b kernel.BranchID, last *domain.Record) (domain.ConfigSnapshot, error) {
-	view, err := c.EffectiveSelection(ctx, o, b, last)
-	if err != nil {
-		return domain.ConfigSnapshot{}, err
+	if last == nil {
+		return domain.ConfigSnapshot{}, fmt.Errorf("%w: branch %s has no run to reuse", agentdomain.ErrInvalidSpec, b)
 	}
-	if view.Selection == nil {
-		if last == nil {
-			return domain.ConfigSnapshot{}, fmt.Errorf("%w: branch %s has no run to reuse", agentdomain.ErrInvalidSpec, b)
-		}
+	if len(last.Config.Body) == 0 {
 		return last.Config, nil
 	}
-	cfg, err := c.freeze(ctx, o, *view.Selection)
+	lastSel, err := agentapp.DecodeRunSelection(last.Config.Body)
 	if err != nil {
-		if last != nil && isSelectionFallbackErr(ctx, err) {
-			c.logger().WarnContext(ctx, "run: re-resolve branch selection failed; falling back to last run config",
-				"branch", b, "from", view.From, "err", err)
+		c.logger().WarnContext(ctx, "run: decode last run selection failed; reusing frozen config",
+			"branch", b, "run", last.ID, "err", err)
+		return last.Config, nil
+	}
+	if lastSel == nil {
+		return last.Config, nil
+	}
+	cfg, err := c.freeze(ctx, o, *lastSel)
+	if err != nil {
+		if isSelectionFallbackErr(ctx, err) {
+			c.logger().WarnContext(ctx, "run: re-resolve last run selection failed; falling back to frozen config",
+				"branch", b, "run", last.ID, "err", err)
 			return last.Config, nil
 		}
 		return domain.ConfigSnapshot{}, err
@@ -100,56 +110,54 @@ func (c Configs) ResolveWithLast(ctx context.Context, o kernel.OwnerID, b kernel
 	return cfg, nil
 }
 
-// EffectiveSelection picks the newer of the branch's stored selection row and
-// last's recorded selection. Version always reflects the stored branch row's
-// CAS version (0 when absent) so the caller can issue a valid next PUT.
-func (c Configs) EffectiveSelection(ctx context.Context, o kernel.OwnerID, b kernel.BranchID, last *domain.Record) (BranchSelectionView, error) {
-	var row *agentapp.BranchSelection
-	if c.Selections != nil {
-		var err error
-		if row, err = c.Selections.Get(ctx, o, b); err != nil {
-			return BranchSelectionView{}, err
-		}
-	}
-	var lastSel *agentapp.RunSelection
-	if last != nil && len(last.Config.Body) > 0 {
-		sel, err := agentapp.DecodeRunSelection(last.Config.Body)
-		if err != nil {
-			c.logger().WarnContext(ctx, "run: decode last run selection failed; treating as legacy",
-				"branch", b, "run", last.ID, "err", err)
-		} else {
-			lastSel = sel
-		}
-	}
-	var version int64
-	if row != nil {
-		version = row.Version
-	}
-	switch {
-	case row != nil && lastSel != nil:
-		if !row.UpdatedAt.Before(last.AdmittedAt) {
-			cp := row.Selection.Clone()
-			return BranchSelectionView{Selection: &cp, Version: version, From: SelectionFromBranch}, nil
-		}
-		return BranchSelectionView{Selection: lastSel, Version: version, From: SelectionFromRun}, nil
-	case row != nil:
-		cp := row.Selection.Clone()
-		return BranchSelectionView{Selection: &cp, Version: version, From: SelectionFromBranch}, nil
-	case lastSel != nil:
-		return BranchSelectionView{Selection: lastSel, Version: version, From: SelectionFromRun}, nil
-	default:
-		return BranchSelectionView{Version: version, From: SelectionFromLegacy}, nil
-	}
-}
-
-// GetSelection reads the branch's effective selection view for
-// GET /branches/{id}/agent-selection.
-func (c Configs) GetSelection(ctx context.Context, o kernel.OwnerID, b kernel.BranchID) (BranchSelectionView, error) {
+// GetSelection reads the branch's committed run selection for
+// GET /branches/{id}/agent-selection. Uncommitted composer drafts live client-
+// side; when the latest committed run is in chat mode, InactiveAgent returns
+// the most recent committed agent-mode run selection on the branch (or its
+// tree's root branch).
+func (c Configs) GetSelection(ctx context.Context, _ kernel.OwnerID, b kernel.BranchID) (BranchSelectionView, error) {
 	last, err := c.Runs.Last(ctx, b)
 	if err != nil {
 		return BranchSelectionView{}, err
 	}
-	return c.EffectiveSelection(ctx, o, b, last)
+	if last == nil || len(last.Config.Body) == 0 {
+		return BranchSelectionView{From: SelectionFromLegacy}, nil
+	}
+	sel, err := agentapp.SelectionFromSnapshot(last.Config.Body)
+	if err != nil {
+		c.logger().WarnContext(ctx, "run: decode last run selection failed; treating as legacy",
+			"branch", b, "run", last.ID, "err", err)
+		return BranchSelectionView{From: SelectionFromLegacy}, nil
+	}
+	if sel == nil {
+		return BranchSelectionView{From: SelectionFromLegacy}, nil
+	}
+	view := BranchSelectionView{
+		Selection: sel,
+		RunID:     last.ID,
+		From:      SelectionFromRun,
+	}
+	if last.Config.Mode == agentdomain.ModeChat || isChatRunSelection(*sel) {
+		lastAgent, err := c.Runs.LastAgent(ctx, last.Tree, b)
+		if err != nil {
+			return BranchSelectionView{}, err
+		}
+		if lastAgent != nil && len(lastAgent.Config.Body) > 0 {
+			inactive, err := agentapp.SelectionFromSnapshot(lastAgent.Config.Body)
+			if err != nil {
+				c.logger().WarnContext(ctx, "run: decode last agent selection failed; omitting inactive_agent",
+					"branch", b, "run", lastAgent.ID, "err", err)
+			} else {
+				view.InactiveAgent = inactive
+			}
+		}
+	}
+	return view, nil
+}
+
+func isChatRunSelection(sel agentapp.RunSelection) bool {
+	return sel.Chat || sel.PresetID == agentdomain.BuiltinPrefix+string(agentdomain.ModeChat) ||
+		(sel.Inline == nil && sel.PresetID == "" && sel.UseDraft == "")
 }
 
 // PutSelection validates and saves the branch's declarative selection under

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -69,21 +70,42 @@ func (k *Keys) canGrant(m ObjectMeta) bool {
 // ModelURL signs only committed attachments for permanent reads. Old keys
 // without an immutable object ID keep using a public presign or inline data.
 func (k *Keys) ModelURL(ctx context.Context, owner kernel.OwnerID, key string) (string, error) {
-	if k.StableModelURLs() || !k.public {
+	return k.modelURL(ctx, owner, key, false)
+}
+
+// ModelImageURL signs a permanent deterministic URL for conversational model
+// image delivery. Committed attachments within MaxFitSourceBytes receive a
+// fitted ("\x00fit") grant served through readForInlineMeta (capped at
+// MaxInlineSide / MaxInlineFitBytes); oversized (>32 MiB) attachments stream
+// raw so large images on link-capable routes never blow RAM.
+func (k *Keys) ModelImageURL(ctx context.Context, owner kernel.OwnerID, key string) (string, error) {
+	return k.modelURL(ctx, owner, key, true)
+}
+
+func (k *Keys) modelURL(ctx context.Context, owner kernel.OwnerID, key string, fitImage bool) (string, error) {
+	if fitImage || k.StableModelURLs() || !k.public {
 		m, err := k.access(ctx, owner, key)
 		if err != nil {
 			return "", forbidden(err)
 		}
 		if k.canGrant(m) {
-			body := base64.RawURLEncoding.EncodeToString([]byte(string(owner) + "\x00" + string(m.ID)))
-			return k.cfg.model.base + ModelAttachmentPath + "?token=" + body + "." + k.cfg.model.signature(body), nil
+			return k.signModelGrant(owner, m.ID, fitImage && m.Size <= domain.MaxFitSourceBytes), nil
 		}
-		if !k.public {
+		if fitImage || !k.public {
 			return "", errors.New("files: no public model URL for this attachment")
 		}
 	}
 	s, err := k.Sign(ctx, owner, key)
 	return s.URL, err
+}
+
+func (k *Keys) signModelGrant(owner kernel.OwnerID, id domain.ObjectID, fit bool) string {
+	payload := string(owner) + "\x00" + string(id)
+	if fit {
+		payload += "\x00fit"
+	}
+	body := base64.RawURLEncoding.EncodeToString([]byte(payload))
+	return k.cfg.model.base + ModelAttachmentPath + "?token=" + body + "." + k.cfg.model.signature(body)
 }
 
 func (m modelURLs) signature(body string) string {
@@ -92,34 +114,67 @@ func (m modelURLs) signature(body string) string {
 	return base64.RawURLEncoding.EncodeToString(h.Sum(nil))
 }
 
-// modelMeta checks the grant before accessing storage. A grant never accepts
-// a caller-supplied blob key and cannot commit a pending upload.
-func (k *Keys) modelMeta(ctx context.Context, grant string) (ObjectMeta, error) {
+// parseModelGrant verifies the grant signature and committed attachment row
+// before accessing storage. A grant never accepts a caller-supplied blob key
+// and cannot commit a pending upload.
+func (k *Keys) parseModelGrant(ctx context.Context, grant string) (ObjectMeta, bool, error) {
 	body, sig, ok := strings.Cut(grant, ".")
 	if !k.StableModelURLs() || !ok || !hmac.Equal([]byte(sig), []byte(k.cfg.model.signature(body))) {
-		return ObjectMeta{}, domain.ErrNotFound
+		return ObjectMeta{}, false, domain.ErrNotFound
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(body)
-	owner, id, ok := strings.Cut(string(raw), "\x00")
-	if err != nil || !ok {
-		return ObjectMeta{}, domain.ErrNotFound
+	if err != nil {
+		return ObjectMeta{}, false, domain.ErrNotFound
+	}
+	parts := strings.Split(string(raw), "\x00")
+	var owner, id string
+	var fit bool
+	switch len(parts) {
+	case 2:
+		owner, id = parts[0], parts[1]
+	case 3:
+		if parts[2] != "fit" {
+			return ObjectMeta{}, false, domain.ErrNotFound
+		}
+		owner, id, fit = parts[0], parts[1], true
+	default:
+		return ObjectMeta{}, false, domain.ErrNotFound
 	}
 	ms, err := NewCheckAttachments(k.tx, k.bind).Do(ctx, kernel.OwnerID(owner), []domain.ObjectID{domain.ObjectID(id)})
 	if refused(err) {
-		return ObjectMeta{}, domain.ErrNotFound
+		return ObjectMeta{}, false, domain.ErrNotFound
 	}
 	if err != nil {
-		return ObjectMeta{}, err
+		return ObjectMeta{}, false, err
 	}
-	return ms[0], nil
+	return ms[0], fit, nil
 }
 
-// OpenModelAttachment returns metadata even on an unsatisfiable range. HEAD
-// and empty files check the blob exists without opening a response stream.
+// OpenModelAttachment validates grant once and opens the attachment (or its
+// fitted 2000px representation for "\x00fit" grants). It returns metadata even
+// on an unsatisfiable range. HEAD and empty files check existence without
+// opening a response stream.
 func (k *Keys) OpenModelAttachment(ctx context.Context, grant, span string, head bool) (ObjectMeta, domain.ByteRange, io.ReadCloser, error) {
-	m, err := k.modelMeta(ctx, grant)
+	m, fit, err := k.parseModelGrant(ctx, grant)
 	if err != nil {
 		return ObjectMeta{}, domain.ByteRange{}, nil, err
+	}
+	if fit {
+		fitted, ferr := k.readForInlineMeta(ctx, m, domain.MaxInlineFitBytes, false)
+		switch {
+		case ferr == nil:
+			m.MediaType = fitted.MIME
+			m.Size = int64(len(fitted.Data))
+			rg, rerr := domain.ParseRange(span, m.Size)
+			if rerr != nil || head || rg.Length == 0 {
+				return m, rg, nil, rerr
+			}
+			return m, rg, io.NopCloser(bytes.NewReader(fitted.Data[rg.Offset : rg.Offset+rg.Length])), nil
+		case errors.Is(ferr, blob.ErrNotFound), errors.Is(ferr, domain.ErrForbiddenKey):
+			return ObjectMeta{}, domain.ByteRange{}, nil, domain.ErrNotFound
+		default:
+			return ObjectMeta{}, domain.ByteRange{}, nil, ferr
+		}
 	}
 	rg, err := domain.ParseRange(span, m.Size)
 	if err != nil {

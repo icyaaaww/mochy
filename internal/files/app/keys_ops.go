@@ -124,11 +124,22 @@ func (k *Keys) Open(ctx context.Context, owner kernel.OwnerID, key string) (Obje
 // ReadForInline reads an owner's image attachment for inline model delivery,
 // fitting it within maxBytes when it exceeds passthrough bounds and is at most
 // domain.MaxFitSourceBytes. Pure-image reference calls (pureImage=true) use
-// PureImageFitLimits so model byte caps apply without chat's 8000px/3072^2
-// caps. Fitted results (with dimensions and passthrough state) and
-// deterministic fit-limit failures are cached in an in-process LRU keyed by
+// PureImageFitLimits so model byte caps apply without chat's 2000px caps.
+// Fitted results (with dimensions and passthrough state) and deterministic
+// fit-limit failures are cached in an in-process LRU keyed by
 // (key, maxBytes, pureImage); owner access is always checked before cache use.
 func (k *Keys) ReadForInline(ctx context.Context, owner kernel.OwnerID, key string, maxBytes int64, pureImage bool) (FittedImage, error) {
+	m, err := k.access(ctx, owner, key)
+	if err != nil {
+		return FittedImage{}, forbidden(err)
+	}
+	if m.Key == "" {
+		m.Key = key
+	}
+	return k.readForInlineMeta(ctx, m, maxBytes, pureImage)
+}
+
+func (k *Keys) readForInlineMeta(ctx context.Context, m ObjectMeta, maxBytes int64, pureImage bool) (FittedImage, error) {
 	if maxBytes <= 0 {
 		if pureImage {
 			maxBytes = domain.MaxInlineBytes
@@ -136,18 +147,14 @@ func (k *Keys) ReadForInline(ctx context.Context, owner kernel.OwnerID, key stri
 			maxBytes = domain.MaxInlineFitBytes
 		}
 	}
-	m, err := k.access(ctx, owner, key)
-	if err != nil {
-		return FittedImage{}, forbidden(err)
-	}
 	if m.Size > domain.MaxFitSourceBytes {
 		return FittedImage{}, &domain.ImageTooLargeError{Size: m.Size, Limit: domain.MaxFitSourceBytes}
 	}
-	ck := inlineCacheKey{key: key, maxBytes: maxBytes, pureImage: pureImage}
+	ck := inlineCacheKey{key: m.Key, maxBytes: maxBytes, pureImage: pureImage}
 	if cached, cerr, ok := k.fitCache.get(ck); ok {
 		return cached, cerr
 	}
-	rc, info, err := openInfo(ctx, k.blobs, key, 0, blob.Whole.Length, k.cfg.policy.ReadDeadline)
+	rc, info, err := openInfo(ctx, k.blobs, m.Key, 0, blob.Whole.Length, k.cfg.policy.ReadDeadline)
 	if err != nil {
 		return FittedImage{}, forbidden(err)
 	}

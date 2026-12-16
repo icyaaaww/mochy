@@ -249,20 +249,17 @@ test('heals poisoned preset cache, sends live updated persona hash, and rejects 
   expect(agent.messages.some((m) => m.text.includes(LIVE_SKILL))).toBe(true)
   expect(agent.tools).toContain('activate_skill')
 
-  // Switching an existing branch must persist before any further send.
+  // Switching mode in the composer without sending must stay client-local and
+  // leave the server's committed branch selection intact.
   await dialog.getByRole('button', { name: '取消' }).click()
   const selectionUrl = `${baseUrl}/api/branches/${encodeURIComponent(branchId)}/agent-selection`
-  const saved = page.waitForResponse(
-    (res) => res.request().method() === 'PUT' && res.url() === selectionUrl
-  )
   const switchToChat = page.getByRole('button', { name: '切换为 Chat', exact: true })
   await switchToChat.click()
-  expect((await saved).status()).toBe(200)
-  const selection = await page.request.get(selectionUrl)
-  expect(selection.status()).toBe(200)
-  expect(await selection.json()).toMatchObject({
-    from: 'branch',
-    selection: { preset_id: 'builtin:chat', thinking: 'high' },
+  const selectionBeforeSend = await page.request.get(selectionUrl)
+  expect(selectionBeforeSend.status()).toBe(200)
+  expect(await selectionBeforeSend.json()).toMatchObject({
+    from: 'run',
+    selection: { preset_id: created.id },
   })
   expect(liveStack.upstream.requests()).toHaveLength(1)
 
@@ -305,6 +302,13 @@ test('heals poisoned preset cache, sends live updated persona hash, and rejects 
     'Live chat after switch',
     'LIVE_SWITCH_VERIFIED'
   )
+  const selectionAfterSend = await page.request.get(selectionUrl)
+  expect(selectionAfterSend.status()).toBe(200)
+  expect(await selectionAfterSend.json()).toMatchObject({
+    from: 'run',
+    selection: { preset_id: 'builtin:chat', thinking: 'high' },
+    inactive_agent: { preset_id: created.id },
+  })
   expect(liveStack.upstream.requests()).toHaveLength(2)
   expect(sameBranch.messages.some((m) => m.role === 'user' && m.text.includes(prompt))).toBe(true)
   expect(

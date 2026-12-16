@@ -336,3 +336,27 @@ const (
 func atHead(_ any, keys []seg) bool {
 	return keys[len(keys)-1].idx == 0
 }
+
+// onlyOldEveryRunTools reports whether oldFrame's tools.defs held solely the
+// three legacy EveryRun tools (TaskStop, write_stdin, AskUserQuestion) and the
+// leaf under comparison is one of them.
+func onlyOldEveryRunTools(oldFrame any, keys []seg) bool {
+	if len(keys) != 3 || keys[0].key != "tools" || keys[1].key != "defs" {
+		return false
+	}
+	m, _ := oldFrame.(map[string]any)
+	tools, _ := m["tools"].(map[string]any)
+	defs, _ := tools["defs"].(map[string]any)
+	if len(defs) == 0 || len(defs) > 3 {
+		return false
+	}
+	for name := range defs {
+		switch name {
+		case "TaskStop", "write_stdin", "AskUserQuestion":
+		default:
+			return false
+		}
+	}
+	_, ok := defs[keys[2].key]
+	return ok
+}

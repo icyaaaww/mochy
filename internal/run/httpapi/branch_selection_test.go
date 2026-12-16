@@ -11,6 +11,7 @@ import (
 	"github.com/mochyai/mochy/internal/agent/data/skilldir"
 	agentsql "github.com/mochyai/mochy/internal/agent/data/sql"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
+	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
@@ -162,10 +163,34 @@ func TestBranchAgentSelectionHTTPAPI(t *testing.T) {
 			t.Fatalf("stale CAS PUT = %d, want 409", r.Code)
 		}
 
-		// GET now returns from="branch", version=1.
+		// GET still returns committed from="run", version=0 (uncommitted PUT does not override it).
 		r = s.do(t, "GET", "/branches/"+br+"/agent-selection", "o1", "")
-		if r.Code != http.StatusOK || r.Body["from"] != "branch" || r.Body["version"] != float64(1) {
+		if r.Code != http.StatusOK || r.Body["from"] != "run" || r.Body["version"] != float64(0) || r.Body["run_id"] != started.Body["run"] {
 			t.Fatalf("GET after PUT = %d %v", r.Code, r.Body)
+		}
+
+		// Finish initial agent run and commit a Chat turn: GET returns selection=chat + inactive_agent=p1.
+		w.end(t, kernel.RunID(started.Body["run"].(string)), execdomain.Outcome{Status: execdomain.Completed})
+		chatStarted := s.do(t, "POST", "/branches/"+br+"/messages", "o1",
+			`{"key":"k-chat","message":{"content":"bare"},"agent":{"preset_id":"builtin:chat","model":"main-key"}}`)
+		if chatStarted.Code != http.StatusAccepted {
+			t.Fatalf("chat send = %d %v", chatStarted.Code, chatStarted.Body)
+		}
+		r = s.do(t, "GET", "/branches/"+br+"/agent-selection", "o1", "")
+		if r.Code != http.StatusOK || r.Body["from"] != "run" || r.Body["run_id"] != chatStarted.Body["run"] {
+			t.Fatalf("GET after Chat run = %d %v", r.Code, r.Body)
+		}
+		rawChat, _ := json.Marshal(r.Body["selection"])
+		rawInactive, _ := json.Marshal(r.Body["inactive_agent"])
+		var gotChat, gotInactive app.AgentSelection
+		if err := json.Unmarshal(rawChat, &gotChat); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(rawInactive, &gotInactive); err != nil {
+			t.Fatal(err)
+		}
+		if gotChat.PresetID != agentdomain.BuiltinPrefix+"chat" || gotInactive.PresetID != "p1" {
+			t.Fatalf("GET after Chat run: selection=%+v inactive_agent=%+v", gotChat, gotInactive)
 		}
 	})
 }

@@ -432,13 +432,7 @@ test('temporary edits stay marked until reset, independently on a branch and in 
   await ready(page)
   await expect(await skillsTile(page)).toHaveText('1 个已开')
   await responder(page).click()
-  const saved = page.waitForResponse(
-    (r) => r.url().endsWith('/branches/tree-b/agent-selection') && r.request().method() === 'PUT'
-  )
   await page.getByTestId('reset-agent-menu').click()
-  const response = await saved
-  expect(response.ok()).toBe(true)
-  expect(response.request().postDataJSON().selection.inline.skills).toEqual([])
   await expect(dot).toHaveCount(0)
   await expect(await skillsTile(page)).toHaveText('未开启')
   await newConversation(page)
@@ -541,14 +535,7 @@ test('leaving for settings and returning continues the conversation; preset edit
 }) => {
   await start(page)
   await choosePreset(page, 'preset-b')
-  const saved = page.waitForResponse(
-    (r) =>
-      r.url().endsWith('/branches/tree-a/agent-selection') &&
-      r.request().method() === 'PUT' &&
-      r.request().postDataJSON().selection.skills?.includes('writing')
-  )
   await toggleSkill(page, 'writing')
-  expect((await saved).ok()).toBe(true)
   await openList(page)
   const settings = page.getByRole('button', { name: '设置', exact: true })
   await settings.click()
@@ -889,16 +876,7 @@ test('a branch restores its own preset on reload without overwriting the draft p
   await page.reload()
   await ready(page)
   await expect(page.getByTestId('responder-label')).toHaveText('Model A')
-  const saved = page.waitForResponse(
-    (r) => r.url().endsWith('/branches/tree-a/agent-selection') && r.request().method() === 'PUT'
-  )
   await choosePreset(page, 'preset-b')
-  const response = await saved
-  expect(response.ok()).toBe(true)
-  expect(response.request().postDataJSON()).toEqual({
-    expected_version: 0,
-    selection: { preset_id: 'preset-b', model: 'model-b', thinking: 'high' },
-  })
   await page.reload()
   await ready(page)
   await expect(page.getByTestId('responder-label')).toHaveText('Coder')

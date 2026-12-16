@@ -236,6 +236,14 @@ var Registry = []Intended{
 			"skips files with matching size (size-only diff, not content hash)",
 			"skips files with matching size and SHA-256 content hash",
 		)},
+
+	// Chat mode omits all tools (including EveryRun background/ask tools); agent
+	// runs still declare them. Scoped to frames whose old tool set held only
+	// the three legacy EveryRun tools so tool drops on agent runs still fail.
+	{ID: "chat-no-every-run-tools", Decision: "chat mode omits tools (docs/decisions.md)", Channel: "upstream/*",
+		Path: "tools.defs.*", Old: "a legacy EveryRun tool", New: missing,
+		Same:  func(o, n string) bool { return o != missing && n == missing },
+		Where: onlyOldEveryRunTools},
 }
 
 func (r Intended) matches(ch string, oldFrame, newFrame any, keys []seg, o, n string) bool {

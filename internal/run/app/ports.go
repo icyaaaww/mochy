@@ -50,6 +50,7 @@ type RunStore interface {
 	Get(ctx context.Context, id kernel.RunID) (domain.Record, error)
 	Active(ctx context.Context, b kernel.BranchID) (*domain.Record, error)
 	Last(ctx context.Context, b kernel.BranchID) (*domain.Record, error)
+	LastAgent(ctx context.Context, tree kernel.TreeID, b kernel.BranchID) (*domain.Record, error)
 	ByAdmitKey(ctx context.Context, o kernel.OwnerID, k domain.AdmitKey) (*domain.Record, error)
 	ListActive(ctx context.Context, o kernel.OwnerID) ([]domain.Record, error)
 }

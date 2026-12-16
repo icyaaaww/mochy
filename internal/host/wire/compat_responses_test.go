@@ -201,12 +201,12 @@ func TestCompatResponsesCompaction(t *testing.T) {
 			t.Fatalf("summary request %v", turns[2])
 		}
 		// The summary replaces the path before the latest reply, which stays
-		// as it was, replayed from its stored items.
+		// as it was, replayed from its stored items. Pure chat carries no
+		// <system-reminder> tool snapshot ahead of the handoff summary.
 		in, _ := turns[3]["input"].([]any)
-		snap, _ := in[0].(map[string]any)
-		handoff, _ := in[1].(map[string]any)
+		handoff, _ := in[0].(map[string]any)
 		retry, _ := json.Marshal(in)
-		if !strings.Contains(fmt.Sprint(snap["content"]), "<system-reminder>") ||
+		if strings.Contains(string(retry), "<system-reminder>") ||
 			!strings.Contains(fmt.Sprint(handoff["content"]), "Summary of turn one.") ||
 			strings.Contains(string(retry), `"content":"hello"`) {
 			t.Fatalf("retry is not on the compacted context: %s", retry)

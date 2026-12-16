@@ -270,11 +270,10 @@ const {
   newSession,
   resume,
   bindBranch,
+  beginCommit: beginSessionCommit,
   settings,
   load,
-} = useAgentSession(models, () => firstUsableModel(modelWorld.value), {
-  onBranchSyncError: (message) => showTopNotice(message, 'error'),
-})
+} = useAgentSession(models, () => firstUsableModel(modelWorld.value))
 const composerImage = useAgentComposerImage({ models, activeModelId: () => draft.value.model })
 // One index of the branch's images serves the message views below and quoting.
 const branchAttachments = provideBranchAttachments(() => props.messages)
@@ -398,7 +397,7 @@ const compactionThreshold = computed(
 onMounted(load)
 // Reopening a conversation hydrates its server branch selection (falling back to the last run's
 // model/agent for legacy branches), while draft-to-branch sends keep the active session.
-const { markCommitted } = useCardAgentLifecycle({
+const { beginCommit } = useCardAgentLifecycle({
   ready,
   configurationActive: () => props.configurationActive,
   conversation: () => props.conversation,
@@ -408,6 +407,7 @@ const { markCommitted } = useCardAgentLifecycle({
   newSession,
   resume,
   bindBranch,
+  onBeginCommit: beginSessionCommit,
   onReset: () => {
     saveSnapshot.value = null
     saveDialog.value?.close()
@@ -422,7 +422,7 @@ function canSend() {
   return !blocked.value
 }
 function run<T extends object>(payload: T) {
-  markCommitted()
+  beginCommit()
   return { ...payload, selection: settings() }
 }
 function send(payload: { text: string; attachments?: ImageAttachment[] }) {
@@ -489,6 +489,7 @@ async function compactContext(fromPanel = false) {
   }
   if (fromPanel) panelOpen.value = false
   if (!chatActions) return
+  beginCommit()
   const res = await chatActions.compactRun(props.conversationId, settings())
   if (!res.ok && res.error) {
     showTopNotice(res.error, 'error')

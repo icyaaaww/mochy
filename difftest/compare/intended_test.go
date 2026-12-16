@@ -238,3 +238,32 @@ func TestToolErrorInvokeLineIsRegistered(t *testing.T) {
 		t.Errorf("another change: %v, %d marked", Report(Transcripts(o, n)), len(applied))
 	}
 }
+
+func TestChatNoEveryRunToolsIntended(t *testing.T) {
+	var rule []Intended
+	for _, r := range Registry {
+		if r.ID == "chat-no-every-run-tools" {
+			rule = append(rule, r)
+		}
+	}
+	if len(rule) != 1 {
+		t.Fatalf("found %d chat-no-every-run-tools rules, want 1", len(rule))
+	}
+	o, n := PairTools(
+		upstreamTools(t, []def{{name: "TaskStop"}, {name: "write_stdin"}, {name: "AskUserQuestion"}}),
+		upstreamTools(t, nil),
+	)
+	o, n, applied := ApplyIntended(rule, o, n)
+	if diffs := Transcripts(o, n); len(diffs) != 0 || len(applied) != 3 {
+		t.Errorf("chat 3 tools omitted: diffs=%s applied=%d", Report(diffs), len(applied))
+	}
+	// Dropping TaskStop from a frame with other tools must still fail.
+	o, n = PairTools(
+		upstreamTools(t, []def{{name: "exec_command"}, {name: "TaskStop"}, {name: "write_stdin"}, {name: "AskUserQuestion"}}),
+		upstreamTools(t, []def{{name: "exec_command"}, {name: "write_stdin"}, {name: "AskUserQuestion"}}),
+	)
+	o, n, applied = ApplyIntended(rule, o, n)
+	if diffs := Transcripts(o, n); len(diffs) != 1 || len(applied) != 0 {
+		t.Errorf("agent TaskStop dropped: diffs=%s applied=%d", Report(diffs), len(applied))
+	}
+}

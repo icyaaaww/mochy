@@ -193,7 +193,7 @@ func TestFitImageOpaquePNGOverBudgetBecomesJPEG(t *testing.T) {
 }
 
 func TestFitImageWideOver8192FitsWithinSideAndArea(t *testing.T) {
-	// 8200x400 solid PNG (> 8000px MaxInlineSide, <= 64M MaxDecodePixels).
+	// 8200x400 solid PNG (> 2000px MaxInlineSide, <= 64M MaxDecodePixels).
 	raw := encodeTestPNG(t, image.NewGray(image.Rect(0, 0, 8200, 400)))
 	fitted, err := FitImage(context.Background(), raw, InlineFitLimits(domain.MaxInlineFitBytes))
 	if err != nil {
@@ -210,6 +210,16 @@ func TestFitImageWideOver8192FitsWithinSideAndArea(t *testing.T) {
 	}
 	if int64(fitted.Width)*int64(fitted.Height) > domain.InlineTargetArea {
 		t.Fatalf("fitted area %d exceeds InlineTargetArea", int64(fitted.Width)*int64(fitted.Height))
+	}
+
+	// 2400x1800 PNG (> 2000px MaxInlineSide) also downscales to <= 2000px.
+	raw2400 := encodeTestPNG(t, image.NewGray(image.Rect(0, 0, 2400, 1800)))
+	fitted2400, err := FitImage(context.Background(), raw2400, InlineFitLimits(domain.MaxInlineFitBytes))
+	if err != nil {
+		t.Fatalf("FitImage 2400x1800 = %v", err)
+	}
+	if fitted2400.Passthrough || fitted2400.Width > 2000 || fitted2400.Height > 2000 {
+		t.Fatalf("fitted 2400x1800 = %dx%d passthrough=%v, want <= 2000px", fitted2400.Width, fitted2400.Height, fitted2400.Passthrough)
 	}
 }
 

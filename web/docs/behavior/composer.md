@@ -160,21 +160,21 @@ Chat 只代表"当前模型 + 当前思考档位"，永远不带任何已保存 
 
 ### 新会话沿用上次在草稿里选的配置
 
-还没发出第一条消息时，切换模式、预设、临时 Agent 模型或修改工具、技能、思考档位，会把选择记在本机的 `lastManualChatSelection`。下次新建沿用这份选择。预设只记改动过的字段，其余跟随服务端。已有分支上的改动只保存到该分支，不改新会话的默认选择。旧版只记模型的记录仍可读，旧的画图模型覆盖在读取时清除。
+还没发出第一条消息时，切换模式、预设、临时 Agent 模型或修改工具、技能、思考档位，会把选择记在本机的 `lastManualChatSelection`。下次新建沿用这份选择。预设只记改动过的字段，其余跟随服务端。已有分支上的未发送改动只存在本机按分支隔离的草稿存储里，不改新会话的默认选择，也不在发送前写入服务端。旧版只记模型的记录仍可读，旧的画图模型覆盖在读取时清除。
 
-- 代码：`src/features/agent/rememberedSelection.ts`、`src/features/agent/composables/useAgentSession.ts` 的 `persistCurrentSelection` 和 `newSession`
-- 测试：`useAgentSession.test.ts`、`e2e/agent-configuration.spec.ts` 的草稿继承和分支刷新用例
+- 代码：`src/features/agent/rememberedSelection.ts`、`src/features/agent/branchDraftStorage.ts`、`src/features/agent/composables/useAgentSession.ts` 的 `persistCurrentSelection` 和 `newSession`
+- 测试：`useAgentSession.test.ts`、`useBranchSelectionSync.test.ts`、`e2e/agent-configuration.spec.ts` 的草稿继承和分支刷新用例
 
-### 重开已有会话优先恢复分支选择
+### 重开已有会话优先恢复已提交选择，并叠加本机未发送草稿
 
-打开分支时，`GET /api/branches/{id}/agent-selection` 返回分支保存的选择和上次运行选择中较新的一份。旧会话缺少选择记录或读取失败时，再按最后一条带模式的可见助手消息恢复。用户已经动过选择器，迟到的初始配置就不能覆盖它。
+打开分支时，`GET /api/branches/{id}/agent-selection` 返回该分支最近一次已提交运行的选择（以及在最近一次运行为 Chat 模式时，附带该分支或根分支最近一次已提交 Agent 运行的选择 `inactive_agent`）。若本机存在针对同一账号、同一分支且锚定到同一已提交基线的未发送草稿（`branchDraftStorage.ts`），前端会在已提交选择之上叠加这份本地草稿；若分支已有更新的已提交运行，旧本地草稿自动失效并清理。未发送的输入框切换绝不向服务端发 `PUT`，避免后台 Monitor / 续跑等任务被误点带偏。旧会话缺少选择记录或读取失败时，再按最后一条带模式的可见助手消息恢复。用户已经动过选择器，迟到的初始配置就不能覆盖它。
 
-在已有分支上从 Agent 切到 Chat，本机按服务、账号、分支和保存版本记住 Agent 的技能改动。刷新或重新进入同一分支，Chat 仍不使用技能，切回 Agent 时恢复仍可用的选择。预设的改动只还给原预设。分支重置或其他设备更新选择后，旧记录不再生效。新会话沿用原有草稿规则。
+在已有分支上从 Agent 切到 Chat，本机按服务、账号、分支和已提交基线记住挂起的 Agent 配置（含预设、工具、技能与画图模型覆盖），已提交 Chat 运行后服务端也会经 `inactive_agent` 返回最近一次已提交的 Agent 配置。刷新或重新进入同一分支，Chat 仍保持纯净，切回 Agent 时恢复仍可用的选择；预设的改动只还给原预设，已删除预设或已下架技能自动清理。新会话沿用原有草稿规则。
 
 新会话草稿、编辑或重试的视图、从演示会话发出的那一轮在 202 时变成新分支，是同一个会话接着走，不算打开别的会话：选择器、"动没动过"和开着的保存 Agent 对话框都原样留着，新分支随后到的回复也不再按它的形态改选择器；切换到别的会话才关闭对话框，按上述顺序恢复选择。
 
-- 为什么：标题里的历史和输入框要一致；但不能盖掉用户刚做的选择。
-- 代码：`src/components/chat/agent/useCardAgentLifecycle.ts`、`src/features/agent/composables/useBranchSelectionSync.ts`、`useAgentSession.ts` 的 `applyServerWire` 和 `resume`
+- 为什么：标题里的历史和输入框要一致；未发送的输入框改动只属于本机草稿，不能污染服务端后台运行身份；同时不能盖掉用户刚做的选择。
+- 代码：`src/components/chat/agent/useCardAgentLifecycle.ts`、`src/features/agent/branchDraftStorage.ts`、`src/features/agent/composables/useBranchSelectionSync.ts`、`useAgentSession.ts` 的 `applyServerWire`、`beginCommit`、`commitAccepted` 和 `resume`
 - 测试：`useBranchSelectionSync.test.ts`、`ChatCard.selection.test.ts`、`e2e/agent-configuration.spec.ts`、`e2e/live/agent-overrides.live.ts`
 
 ### 思考档位控件只画当前模型自己的档

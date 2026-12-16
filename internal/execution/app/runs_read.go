@@ -15,6 +15,7 @@ type RunReader interface {
 	Get(ctx context.Context, id kernel.ExecID) (*RunRow, error)
 	Active(ctx context.Context, b kernel.BranchID) (*RunRow, error)
 	Last(ctx context.Context, b kernel.BranchID) (*RunRow, error)
+	LastAgent(ctx context.Context, tree kernel.TreeID, b kernel.BranchID) (*RunRow, error)
 	ByKey(ctx context.Context, o kernel.OwnerID, key string) (*RunRow, error)
 	ListActive(ctx context.Context, o kernel.OwnerID) ([]*RunRow, error)
 	LiveBranchRuns(ctx context.Context, o kernel.OwnerID, bs []kernel.BranchID) ([]kernel.ExecID, error)
@@ -46,6 +47,10 @@ func (s *Service) ActiveRun(ctx context.Context, b kernel.BranchID) (*RunRow, er
 
 func (s *Service) LastRun(ctx context.Context, b kernel.BranchID) (*RunRow, error) {
 	return s.d.Runs.Last(ctx, b)
+}
+
+func (s *Service) LastAgentRun(ctx context.Context, tree kernel.TreeID, b kernel.BranchID) (*RunRow, error) {
+	return s.d.Runs.LastAgent(ctx, tree, b)
 }
 
 func (s *Service) RunByKey(ctx context.Context, o kernel.OwnerID, key string) (*RunRow, error) {

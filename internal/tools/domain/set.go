@@ -58,11 +58,15 @@ func (s ToolSet[I]) Lookup(name string) (Entry[I], bool) {
 	return s.entries[i], true
 }
 
-// Selected reports whether sel chooses a tool with traits t: an EveryRun
-// tool always; otherwise its Modes are empty or hold sel.Mode, and its
-// group is selected, directly or through an old name in GroupAliases
-// (skill tools when sel names at least one skill).
+// Selected reports whether sel chooses a tool with traits t: chat mode selects
+// no tools; otherwise an EveryRun tool is always selected, and any other tool
+// requires its Modes to be empty or hold sel.Mode and its group to be selected,
+// directly or through an old name in GroupAliases (skill tools when sel names
+// at least one skill).
 func Selected(t tool.Traits, sel tool.Selection) bool {
+	if sel.Mode == "chat" {
+		return false
+	}
 	if t.EveryRun {
 		return true
 	}

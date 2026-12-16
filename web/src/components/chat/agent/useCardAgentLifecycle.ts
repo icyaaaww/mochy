@@ -18,6 +18,7 @@ export interface CardAgentLifecycleOptions {
     branchId: string | undefined,
     opts?: BindBranchOptions & { onLegacyFallback?: () => void }
   ) => void
+  onBeginCommit?: () => void
   onReset?: () => void
 }
 
@@ -128,8 +129,9 @@ export function useCardAgentLifecycle(opts: CardAgentLifecycleOptions) {
   )
 
   return {
-    markCommitted: () => {
+    beginCommit: () => {
       restorePending = false
+      opts.onBeginCommit?.()
     },
   }
 }

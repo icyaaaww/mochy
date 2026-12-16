@@ -44,10 +44,17 @@ func (k ownKeys) ProbeImage(_ context.Context, o kernel.OwnerID, key string) (fi
 }
 
 // textOnly is a model whose catalog entry declares only text input when
-// declared is set, and nothing otherwise.
-type textOnly struct{ declared bool }
+// declared is set, and nothing otherwise; pureT2I makes it a reference-less
+// text-to-image pure-image model.
+type textOnly struct {
+	declared bool
+	pureT2I  bool
+}
 
 func (m textOnly) Capabilities(context.Context, kernel.OwnerID, modeldomain.ModelID) (modelapp.Capabilities, error) {
+	if m.pureT2I {
+		return modelapp.Capabilities{Key: "m-t2i", Name: "m-t2i", In: []modeldomain.Modality{modeldomain.ModalityText}, Out: []modeldomain.Modality{modeldomain.ModalityImage}}, nil
+	}
 	c := modelapp.Capabilities{Key: "m-text", Name: "m-text", Out: []modeldomain.Modality{modeldomain.ModalityText}, SupportsTools: true}
 	if m.declared {
 		c.In = []modeldomain.Modality{modeldomain.ModalityText}
@@ -116,7 +123,8 @@ func TestAdmitImageLimits(t *testing.T) {
 			msg.SetInputBlobKey(&p, "u/"+string(owner)+"/images/uploaded/a.png")
 			return withImages(p)
 		}(), textOnly{}, runapp.ErrUnsupportedContent},
-		{"declared text only", withImages(own("a")), textOnly{declared: true}, domain.ErrModelImageUnsupported},
+		{"declared text only conversational accepts", withImages(own("a")), textOnly{declared: true}, nil},
+		{"pure image text-to-image refuses", withImages(own("a")), textOnly{pureT2I: true}, domain.ErrModelImageUnsupported},
 		{"undeclared accepts", withImages(own("a")), textOnly{}, nil},
 		{"text only never asks the model", text("hi"), textOnly{declared: true}, nil},
 	}
@@ -157,7 +165,8 @@ func TestAdmitImageKeysPort(t *testing.T) {
 }
 
 // Send-now onto a busy branch checks the image against the active run's
-// model.
+// model: text-only conversational models admit images (folded at projection),
+// while reference-less pure-image models refuse them without releasing.
 func TestSendNowImageChecked(t *testing.T) {
 	t.Parallel()
 	oneRig(t, func(t *testing.T, r *rig) {
@@ -167,12 +176,30 @@ func TestSendNowImageChecked(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		sn := runapp.NewSendNow(a)
+		if _, err := sn.Do(ctx, p1, runapp.SendInput{Branch: out.Branch, Key: "k1",
+			Message: withImages(keyImage("u/" + string(owner) + "/images/uploaded/a.png"))}); err != nil {
+			t.Fatalf("text-only conversational send-now err = %v, want nil", err)
+		}
+	})
+	oneRig(t, func(t *testing.T, r *rig) {
+		body, err := agentapp.EncodeRunConfig(agentdomain.RunConfig{Model: "m-t2i", Mode: agentdomain.ModeChat}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.config.Body = body
+		r.config.Mode = agentdomain.ModeChat
+		a := r.imageAdmission(ownKeys{}, textOnly{pureT2I: true})
+		out, err := a.AdmitRun(ctx, p1, runapp.AdmitRunInput{Target: domain.NewTree(), Key: "k0", Message: text("hi")})
+		if err != nil {
+			t.Fatal(err)
+		}
 		pending := r.pendingTurns(t, out.Branch)
 		sn := runapp.NewSendNow(a)
 		_, err = sn.Do(ctx, p1, runapp.SendInput{Branch: out.Branch, Key: "k1",
 			Message: withImages(keyImage("u/" + string(owner) + "/images/uploaded/a.png"))})
 		if !errors.Is(err, domain.ErrModelImageUnsupported) {
-			t.Fatalf("err = %v, want ErrModelImageUnsupported", err)
+			t.Fatalf("pure-image T2I send-now err = %v, want ErrModelImageUnsupported", err)
 		}
 		if r.pendingTurns(t, out.Branch) != pending {
 			t.Fatal("refused send-now released")

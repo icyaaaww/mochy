@@ -99,7 +99,7 @@ describe('imageCapabilities', () => {
     expect(imageInputLimit(legacyUnsetModel)).toBe(MAX_IMAGE_COUNT)
 
     expect(acceptsImageInput(textOnlyModel)).toBe(false)
-    expect(imageInputLimit(textOnlyModel)).toBe(0)
+    expect(imageInputLimit(textOnlyModel)).toBe(MAX_IMAGE_COUNT)
 
     expect(acceptsImageInput(pureImageT2I)).toBe(false)
     expect(imageInputLimit(pureImageT2I)).toBe(0)

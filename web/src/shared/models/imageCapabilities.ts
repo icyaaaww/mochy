@@ -97,7 +97,9 @@ export const acceptsImageInput = (model: ModelCapabilityLike | null | undefined)
 }
 
 export const imageInputLimit = (model: ModelCapabilityLike | null | undefined): number => {
-  if (!acceptsImageInput(model)) return 0
+  if (!acceptsImageInput(model)) {
+    return isPureImageModel(model) ? 0 : MAX_IMAGE_COUNT
+  }
   const caps = getImageCapabilities(model)
   if (typeof caps?.max_input_images === 'number' && Number.isFinite(caps.max_input_images)) {
     return Math.max(0, Math.min(MAX_IMAGE_COUNT, Math.floor(caps.max_input_images)))

@@ -209,6 +209,10 @@ func (f fakeRuns) Last(_ context.Context, b kernel.BranchID) (*rundomain.Record,
 	return f.pick(b, func(*rundomain.Record) bool { return true }), nil
 }
 
+func (f fakeRuns) LastAgent(_ context.Context, _ kernel.TreeID, b kernel.BranchID) (*rundomain.Record, error) {
+	return f.pick(b, func(r *rundomain.Record) bool { return r.Config.Mode == "agent" }), nil
+}
+
 func (f fakeRuns) Origin(context.Context, kernel.BranchID) (*execapp.SubagentOrigin, error) {
 	return nil, nil
 }

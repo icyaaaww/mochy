@@ -190,6 +190,7 @@ type Images interface {
 	Read(ctx context.Context, owner kernel.OwnerID, key string) (data []byte, mime string, err error)
 	ReadForInline(ctx context.Context, owner kernel.OwnerID, key string, maxBytes int64, pureImage bool) (filesapp.FittedImage, error)
 	ModelURL(ctx context.Context, owner kernel.OwnerID, key string) (string, error)
+	ModelImageURL(ctx context.Context, owner kernel.OwnerID, key string) (string, error)
 }
 
 // CallSpec is one model call request. Lease must be non-zero; usage's

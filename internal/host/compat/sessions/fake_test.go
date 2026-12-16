@@ -151,6 +151,9 @@ func (f fakeRuns) Active(context.Context, kernel.BranchID) (*rundomain.Record, e
 func (f fakeRuns) Last(context.Context, kernel.BranchID) (*rundomain.Record, error) {
 	return nil, nil
 }
+func (f fakeRuns) LastAgent(context.Context, kernel.TreeID, kernel.BranchID) (*rundomain.Record, error) {
+	return nil, nil
+}
 func (f fakeRuns) ByAdmitKey(context.Context, kernel.OwnerID, rundomain.AdmitKey) (*rundomain.Record, error) {
 	return nil, nil
 }

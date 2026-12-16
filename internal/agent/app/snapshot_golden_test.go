@@ -265,3 +265,121 @@ func TestSelectionOfCarriesImageInput(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectionFromSnapshot(t *testing.T) {
+	t.Run("recorded selection returns deep clone", func(t *testing.T) {
+		tools := []string{"web"}
+		skills := []string{}
+		sel := &RunSelection{PresetID: "p1", Model: "m1", Tools: &tools, Skills: &skills}
+		b, err := EncodeRunConfigWithSelection(domain.RunConfig{
+			Source: domain.PresetRef{Kind: domain.RefUser, ID: "p1", Version: 1},
+			Model:  "m1", Mode: domain.ModeAgent, ToolGroups: []string{"web"},
+		}, nil, sel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := SelectionFromSnapshot(b)
+		if err != nil || got == nil || got.PresetID != "p1" || got.Model != "m1" ||
+			got.Tools == nil || !reflect.DeepEqual(*got.Tools, []string{"web"}) ||
+			got.Skills == nil || len(*got.Skills) != 0 {
+			t.Fatalf("SelectionFromSnapshot = %+v, %v", got, err)
+		}
+		(*got.Tools)[0] = "mutated"
+		got2, err := SelectionFromSnapshot(b)
+		if err != nil || (*got2.Tools)[0] != "web" {
+			t.Fatalf("SelectionFromSnapshot clone broken: %+v, %v", got2, err)
+		}
+	})
+
+	t.Run("legacy user preset reconstructs empty skills and image model", func(t *testing.T) {
+		b, err := EncodeRunConfig(domain.RunConfig{
+			Source:     domain.PresetRef{Kind: domain.RefUser, ID: "p1", Version: 2},
+			Model:      "m1",
+			ImageModel: "img-m1",
+			Thinking:   kernel.ThinkingHigh,
+			Mode:       domain.ModeAgent,
+			ToolGroups: []string{"fs"},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := SelectionFromSnapshot(b)
+		if err != nil || got == nil {
+			t.Fatalf("SelectionFromSnapshot = %+v, %v", got, err)
+		}
+		if got.PresetID != "p1" || got.Model != "m1" || got.ImageModel == nil || *got.ImageModel != "img-m1" ||
+			got.Thinking == nil || *got.Thinking != kernel.ThinkingHigh ||
+			got.Tools == nil || !reflect.DeepEqual(*got.Tools, []string{"fs"}) ||
+			got.Skills == nil || len(*got.Skills) != 0 {
+			t.Fatalf("reconstructed user preset = %+v", got)
+		}
+	})
+
+	t.Run("legacy builtin agent reconstructs preset_id", func(t *testing.T) {
+		b, err := EncodeRunConfig(domain.RunConfig{
+			Source:     domain.PresetRef{Kind: domain.RefBuiltin, ID: domain.BuiltinPrefix + "agent", Version: 1},
+			Model:      "m1",
+			Mode:       domain.ModeAgent,
+			ToolGroups: []string{"web"},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := SelectionFromSnapshot(b)
+		if err != nil || got == nil || got.PresetID != domain.BuiltinPrefix+"agent" || got.Inline != nil {
+			t.Fatalf("reconstructed builtin agent = %+v, %v", got, err)
+		}
+	})
+
+	t.Run("legacy inline reconstructs skills from legacy pins", func(t *testing.T) {
+		const legacy = `{"v":1,"source":{"kind":"inline","id":"","version":0},"instructions":"be brief","model":"m1",` +
+			`"thinking":"","mode":"agent","tool_groups":["fs"],` +
+			`"skills":[{"name":"pdf","description":"d","source":"user","hash":"abc"}]}`
+		got, err := SelectionFromSnapshot([]byte(legacy))
+		if err != nil || got == nil || got.Inline == nil {
+			t.Fatalf("reconstructed inline = %+v, %v", got, err)
+		}
+		if got.Inline.Instructions != "be brief" || !reflect.DeepEqual(got.Inline.Tools, []string{"fs"}) ||
+			!reflect.DeepEqual(got.Inline.Skills, []string{"pdf"}) {
+			t.Fatalf("reconstructed inline fields = %+v", got.Inline)
+		}
+	})
+
+	t.Run("legacy chat with and without instructions", func(t *testing.T) {
+		bare, err := EncodeRunConfig(domain.RunConfig{Model: "m1", Mode: domain.ModeChat}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotBare, err := SelectionFromSnapshot(bare)
+		if err != nil || gotBare == nil || gotBare.PresetID != domain.BuiltinPrefix+"chat" || gotBare.SystemPrompt != "" {
+			t.Fatalf("legacy bare chat = %+v, %v", gotBare, err)
+		}
+		prompted, err := EncodeRunConfig(domain.RunConfig{Model: "m1", Mode: domain.ModeChat, Instructions: "reply briefly"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotPrompted, err := SelectionFromSnapshot(prompted)
+		if err != nil || gotPrompted == nil || gotPrompted.PresetID != "" || gotPrompted.SystemPrompt != "reply briefly" {
+			t.Fatalf("legacy prompted chat = %+v, %v", gotPrompted, err)
+		}
+	})
+
+	t.Run("hidden and unmodeled snapshots return nil", func(t *testing.T) {
+		hidden, err := EncodeRunConfigWithSelection(domain.RunConfig{
+			Model: "m1", Mode: domain.ModeAgent, Hidden: true,
+		}, nil, &RunSelection{PresetID: "p1", Model: "m1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := SelectionFromSnapshot(hidden); err != nil || got != nil {
+			t.Fatalf("hidden snapshot = %+v, %v; want nil", got, err)
+		}
+		unmodeled, err := EncodeRunConfig(domain.RunConfig{Instructions: "cfg", Mode: domain.ModeAgent}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := SelectionFromSnapshot(unmodeled); err != nil || got != nil {
+			t.Fatalf("unmodeled snapshot = %+v, %v; want nil", got, err)
+		}
+	})
+}

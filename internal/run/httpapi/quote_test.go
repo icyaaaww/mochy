@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"testing"
 
+	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/resourceuri"
@@ -159,9 +160,17 @@ func TestQuotePartRules(t *testing.T) {
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, false)
 		seedQuotes(t, s.w)
+		// Conversational text-only model accepts quoted images (projected as text notes).
 		got := s.do(t, "POST", "/branches/bq/messages", "o1", `{"key":"text-only","message":`+quoting(quote("q1", 0))+`}`)
-		if got.Code != http.StatusBadRequest || got.Body["code"] != "model_image_unsupported" {
-			t.Fatalf("quote to a text-only model = %d %v, want 400 model_image_unsupported", got.Code, got.Body)
+		if got.Code != http.StatusAccepted {
+			t.Fatalf("quote to a text-only conversational model = %d %v, want 202", got.Code, got.Body)
+		}
+		// Pure-image T2I model still refuses quoted images with 400 model_image_unsupported.
+		s.cfg.mode = agentdomain.ModeChat
+		s.cfg.model = pureImageModel
+		refused := s.do(t, "POST", "/branches/bq/messages", "o1", `{"key":"t2i-quote","message":`+quoting(quote("q1", 0))+`,"agent":{"model":"`+pureImageModel+`"}}`)
+		if refused.Code != http.StatusBadRequest || refused.Body["code"] != "model_image_unsupported" {
+			t.Fatalf("quote to a T2I model = %d %v, want 400 model_image_unsupported", refused.Code, refused.Body)
 		}
 	})
 }

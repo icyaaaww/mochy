@@ -1056,6 +1056,9 @@ export function useChat() {
         {
           onAccepted: (accepted) => {
             adopt(accepted)
+            if (!accepted.queued && accepted.branch && accepted.run) {
+              agentStore.recordAcceptedRun(accepted.branch, accepted.run)
+            }
             // The hook's contract: the server took a run carrying this machine.
             if (!accepted.queued && runInput.machineId !== undefined)
               machineMountHooks()?.markSynced(streamConversationId, runInput.machineId)

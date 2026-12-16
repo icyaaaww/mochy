@@ -397,6 +397,7 @@ export interface AdmittedTurn {
   tree: string
   branch: string
   queued: boolean
+  run?: string
 }
 
 export const streamChatMessage = async (
@@ -444,7 +445,12 @@ export const streamChatMessage = async (
     // What the server named, else what the request named.
     const tree = accepted?.tree || request.threadId || ''
     const branch = accepted?.branch || request.sessionId || request.threadId || ''
-    callbacks.onAccepted?.({ tree, branch, queued: !!accepted?.queued })
+    callbacks.onAccepted?.({
+      tree,
+      branch,
+      queued: !!accepted?.queued,
+      ...(accepted?.run ? { run: accepted.run } : {}),
+    })
 
     if (accepted?.queued) {
       callbacks.onQueued?.({ ...normalizeInboxItem(accepted), threadId: tree, sessionId: branch })

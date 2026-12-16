@@ -125,6 +125,11 @@ export async function installAgentApi(page: Page, models?: { id: string }[]) {
   }
   let nextId = 10
   const selections = new Map<string, { version: number; selection: unknown }>()
+  const committedSelections = new Map<
+    string,
+    { run_id: string; selection: unknown; mode: 'agent' | 'chat' }
+  >()
+  const lastAgentSelections = new Map<string, unknown>()
   const pendingRuns = new Map<string, string>()
   const histories = new Map<string, NativeMessageRow[]>(
     ['tree-a', 'tree-b'].map((id) => {
@@ -369,6 +374,11 @@ export async function installAgentApi(page: Page, models?: { id: string }[]) {
           : preset?.spec.model || undefined
       const runId = typeof body.key === 'string' && body.key ? body.key : `run-test-${nextId++}`
       const execId = `exec-${nextId++}`
+      if (body.agent) {
+        const selPath = `/branches/${id}/agent-selection`
+        committedSelections.set(selPath, { run_id: runId, selection: body.agent, mode })
+        if (mode === 'agent') lastAgentSelections.set(selPath, body.agent)
+      }
 
       // Each conversation is a tree with one branch under the conversation's id.
       if (state.chatFail) {
@@ -459,10 +469,22 @@ export async function installAgentApi(page: Page, models?: { id: string }[]) {
 
     if (/^\/branches\/[^/]+\/agent-selection$/.test(path)) {
       const saved = selections.get(path)
-      if (req.method() === 'GET')
-        return route.fulfill({
-          json: saved ? { from: 'branch', ...saved } : { from: 'legacy', version: 0 },
-        })
+      if (req.method() === 'GET') {
+        const committed = committedSelections.get(path)
+        if (committed) {
+          const inactive = committed.mode === 'chat' ? lastAgentSelections.get(path) : undefined
+          return route.fulfill({
+            json: {
+              from: 'run',
+              version: 0,
+              run_id: committed.run_id,
+              selection: committed.selection,
+              ...(inactive ? { inactive_agent: inactive } : {}),
+            },
+          })
+        }
+        return route.fulfill({ json: { from: 'legacy', version: 0 } })
+      }
       if (req.method() === 'PUT') {
         const { selection, expected_version } = req.postDataJSON()
         if (expected_version !== (saved?.version ?? 0)) return route.fulfill({ status: 409 })

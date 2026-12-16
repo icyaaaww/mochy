@@ -295,50 +295,60 @@ func TestProjectVisionChatDedupsByOriginalBlob(t *testing.T) {
 		wire.Text{Text: "what color is the hat?"},
 	}}
 
-	t.Run("inspection copy replaces its original", func(t *testing.T) {
+	t.Run("inspection copy folds causally behind active original", func(t *testing.T) {
 		nodes := []wire.Node{gen, insp, ask}
 		res := projectVision(nodes)
-		if !res.Entries[0].Modified || !strings.Contains(textOf(res.Entries[0].Node), "attachment:/a_gen/0") ||
-			len(imagePartsOf(projectedNode(nodes, res.Entries[1]))) != 1 {
-			t.Fatalf("original should fold behind its newer inspection copy: %+v", res.Entries)
+		if res.Entries[0].Modified {
+			t.Fatalf("original must remain untouched for cache stability: %+v", res.Entries[0])
+		}
+		if r, ok := res.Entries[1].Node.Result(); !ok || len(imagePartsOf(res.Entries[1].Node)) != 0 ||
+			!strings.Contains(r.Content, "copy of attachment:/a_gen/0") {
+			t.Fatalf("later inspection copy should fold to copy-of note: %+v", res.Entries[1])
 		}
 		if got := sentImageCount(nodes, res); got != 1 {
 			t.Fatalf("sent %d images, want 1", got)
 		}
 	})
 
-	t.Run("re-attached historical image sends only the current pixels", func(t *testing.T) {
+	t.Run("re-attached historical image folds causally with same-image-as note", func(t *testing.T) {
 		nodes := []wire.Node{gen, reattach}
 		res := projectVision(nodes)
-		if !res.Entries[0].Modified || !strings.Contains(textOf(res.Entries[0].Node), "attachment:/a_gen/0") {
-			t.Fatalf("historical copy should fold to its ref: %+v", res.Entries[0])
+		if res.Entries[0].Modified {
+			t.Fatalf("original must remain untouched for cache stability: %+v", res.Entries[0])
 		}
-		if len(imagePartsOf(projectedNode(nodes, res.Entries[1]))) != 1 || sentImageCount(nodes, res) != 1 {
-			t.Fatalf("current turn should carry the only pixels: %+v", res.Entries[1])
-		}
-	})
-
-	t.Run("original, inspection copy and re-attachment send one copy", func(t *testing.T) {
-		nodes := []wire.Node{gen, insp, reattach}
-		res := projectVision(nodes)
-		if !res.Entries[0].Modified || !res.Entries[1].Modified || len(imagePartsOf(projectedNode(nodes, res.Entries[2]))) != 1 {
-			t.Fatalf("both historical copies should fold behind the current re-attachment: %+v", res.Entries)
+		if got := textOf(res.Entries[1].Node); len(imagePartsOf(res.Entries[1].Node)) != 0 ||
+			!strings.Contains(got, "same image as attachment:/a_gen/0") {
+			t.Fatalf("later re-attachment should fold with eternal identity note: %q", got)
 		}
 		if got := sentImageCount(nodes, res); got != 1 {
 			t.Fatalf("sent %d images, want 1", got)
 		}
 	})
 
-	t.Run("current turn keeps a repeated attachment as sent", func(t *testing.T) {
+	t.Run("original, inspection copy and re-attachment send one copy at original", func(t *testing.T) {
+		nodes := []wire.Node{gen, insp, reattach}
+		res := projectVision(nodes)
+		if res.Entries[0].Modified || len(imagePartsOf(res.Entries[1].Node)) != 0 || len(imagePartsOf(res.Entries[2].Node)) != 0 {
+			t.Fatalf("later copies should fold causally behind original: %+v", res.Entries)
+		}
+		if got := sentImageCount(nodes, res); got != 1 {
+			t.Fatalf("sent %d images, want 1", got)
+		}
+	})
+
+	t.Run("same message repeated attachment sends first pixels and labels repeat", func(t *testing.T) {
 		twice := wire.Node{ID: "u_twice", Role: wire.RoleUser, Origin: wire.Origin{Run: "r_cur"}, Parts: wire.Parts{
 			wire.Image{Key: "u/o1/gen.png", Mime: "image/png"},
 			wire.Text{Text: "before and after"},
 			wire.Image{Key: "u/o1/gen.png", Mime: "image/png"},
 		}}
-		nodes := []wire.Node{gen, twice}
+		nodes := []wire.Node{twice}
 		res := projectVision(nodes)
-		if !res.Entries[0].Modified || len(imagePartsOf(projectedNode(nodes, res.Entries[1]))) != 2 || sentImageCount(nodes, res) != 2 {
-			t.Fatalf("history should fold and the current turn stay as sent: %+v", res.Entries)
+		if got := sentImageCount(nodes, res); got != 1 {
+			t.Fatalf("sent %d images, want 1", got)
+		}
+		if got := textOf(res.Entries[0].Node); !strings.Contains(got, "same image as attachment:/u_twice/0") {
+			t.Fatalf("second identical attachment lacks same-image-as note: %q", got)
 		}
 	})
 
@@ -422,15 +432,17 @@ func TestProjectVisionChatBudgetFoldsOnlyHistory(t *testing.T) {
 		curRaw     int64
 		wantFolded int
 	}{
-		// 18 + 2 images exceed VisionMaxImages; one batch brings it to 12.
-		{"image count", 18, 100 << 10, 2, 100 << 10, VisionBatchFold},
-		// 5 x 3 MiB is 20 MiB of base64, over the payload budget.
-		{"history payload", 5, 3 << 20, 0, 0, 5},
-		// Three 5 MiB inline photos (fitted to 3.5 MiB each, ~14 MiB base64)
-		// leave room for the newest 4 of 12 300 KiB images.
-		{"shared payload", 12, 300 << 10, 3, 5 << 20, VisionBatchFold},
+		// 58 + 2 = 60 stays at high watermark with zero folding.
+		{"at high watermark 60", 58, 100 << 10, 2, 100 << 10, 0},
+		// 59 + 2 = 61 crosses VisionMaxImages (60): drops to VisionRetainImages (20), folding oldest 41.
+		{"image count high to low watermark", 59, 100 << 10, 2, 100 << 10, 41},
+		// 5 x 3 MiB is 20 MiB of base64 (> 16 MiB): drops to <= 16 MiB / 3 (~5.33 MiB), retaining newest 1 (4 MiB).
+		{"history payload watermark", 5, 3 << 20, 0, 0, 4},
+		// Three 5 MiB inline photos (fitted to 3.5 MiB each, ~14 MiB base64) + 12 x 300 KiB (~4.8 MiB)
+		// crosses 16 MiB; current turn alone (~14 MiB) exceeds low watermark (5.33 MiB) so all 12 historical fold.
+		{"shared payload", 12, 300 << 10, 3, 5 << 20, 12},
 		// Four 5 MiB inline photos (~18.7 MiB base64 after fitting) exceed the
-		// budget alone: every batch folds and the round still goes out with all four.
+		// budget alone: all historical fold and the round still goes out with all four.
 		{"current turn alone over payload", 10, 100 << 10, 4, 5 << 20, 10},
 		// A 21.8 MiB historical image on an inline channel is estimated at
 		// b64(min(raw, 3.5 MiB)) (~4.67 MiB) and stays within the 16 MiB budget.
@@ -459,6 +471,170 @@ func TestProjectVisionChatBudgetFoldsOnlyHistory(t *testing.T) {
 				t.Fatalf("current turn sent %d images, want all %d", got, c.cur)
 			}
 		})
+	}
+}
+
+func TestVisionPoolMultiOverflowCacheStability(t *testing.T) {
+	t.Parallel()
+	var nodes []wire.Node
+	sizes := make(map[string]int64)
+	addTurn := func(i int, key string) {
+		sizes[key] = 50 << 10
+		nodes = append(nodes, wire.Node{
+			ID:     kernel.NodeID(fmt.Sprintf("u%d", i)),
+			Role:   wire.RoleUser,
+			Origin: wire.Origin{Run: kernel.RunID(fmt.Sprintf("r%d", i))},
+			Parts:  wire.Parts{wire.Image{Key: key, Mime: "image/png"}},
+		})
+	}
+	// Build 60 distinct turns: zero prefix drift from turn 1 through 60.
+	for i := range VisionMaxImages {
+		addTurn(i, fmt.Sprintf("u/o1/img-%d.png", i))
+	}
+	r60 := ProjectContextImages(ImageProjectionInput{
+		Mode: ProjectVisionChat, CurrentRun: "r59", Entries: timeline(nodes...), Body: shownOf(nodes), ImageSizes: sizes,
+	})
+	if sentImageCount(nodes, r60) != VisionMaxImages {
+		t.Fatalf("turn 60 sent %d images, want %d", sentImageCount(nodes, r60), VisionMaxImages)
+	}
+	// Cross-run stability: identical deliverable nodes under a different CurrentRun produce identical projection.
+	r60OtherRun := ProjectContextImages(ImageProjectionInput{
+		Mode: ProjectVisionChat, CurrentRun: "r_later", Entries: timeline(nodes...), Body: shownOf(nodes), ImageSizes: sizes,
+	})
+	for i := range nodes {
+		if !slices.Equal(partsOf(nodes, r60.Entries[i]), partsOf(nodes, r60OtherRun.Entries[i])) {
+			t.Fatalf("entry %d depended on CurrentRun", i)
+		}
+	}
+
+	// Turn 61 triggers overflow #1: oldest 41 fold (0..40), retaining 20 (41..60).
+	addTurn(60, "u/o1/img-60.png")
+	r61 := ProjectContextImages(ImageProjectionInput{
+		Mode: ProjectVisionChat, CurrentRun: "r60", Entries: timeline(nodes...), Body: shownOf(nodes), ImageSizes: sizes,
+	})
+	if sentImageCount(nodes, r61) != VisionRetainImages {
+		t.Fatalf("turn 61 sent %d images, want %d", sentImageCount(nodes, r61), VisionRetainImages)
+	}
+	prefixAfterCut1 := make([][]string, 41)
+	for i := range 41 {
+		prefixAfterCut1[i] = partsOf(nodes, r61.Entries[i])
+	}
+
+	// Turns 62..100 (40 more images) stay under 60: zero prefix drift on 0..60.
+	for i := 61; i < 100; i++ {
+		addTurn(i, fmt.Sprintf("u/o1/img-%d.png", i))
+	}
+	r100 := ProjectContextImages(ImageProjectionInput{
+		Mode: ProjectVisionChat, CurrentRun: "r99", Entries: timeline(nodes...), Body: shownOf(nodes), ImageSizes: sizes,
+	})
+	if sentImageCount(nodes, r100) != VisionMaxImages-1 {
+		t.Fatalf("turn 100 sent %d images, want %d", sentImageCount(nodes, r100), VisionMaxImages-1)
+	}
+	for i := range 61 {
+		if !slices.Equal(partsOf(nodes, r61.Entries[i]), partsOf(nodes, r100.Entries[i])) {
+			t.Fatalf("entry %d drifted between turn 61 and turn 100", i)
+		}
+	}
+
+	// Turn 102 crosses 60 again (20 + 41 = 61): overflow #2 leaves 0..40 byte-for-byte identical.
+	addTurn(100, "u/o1/img-100.png")
+	addTurn(101, "u/o1/img-101.png")
+	r102 := ProjectContextImages(ImageProjectionInput{
+		Mode: ProjectVisionChat, CurrentRun: "r101", Entries: timeline(nodes...), Body: shownOf(nodes), ImageSizes: sizes,
+	})
+	if sentImageCount(nodes, r102) != VisionRetainImages {
+		t.Fatalf("turn 102 sent %d images, want %d", sentImageCount(nodes, r102), VisionRetainImages)
+	}
+	for i := range 41 {
+		if !slices.Equal(prefixAfterCut1[i], partsOf(nodes, r102.Entries[i])) {
+			t.Fatalf("already-folded entry %d changed on second overflow: %q vs %q", i, partsOf(nodes, r102.Entries[i]), prefixAfterCut1[i])
+		}
+	}
+}
+
+func TestVisionPoolRecencyByLastOccurrence(t *testing.T) {
+	t.Parallel()
+	// Upload img-0 at turn 0, 54 distinct images (1..54), re-upload img-0 at turn 55,
+	// then 6 more distinct images (56..61) -> 61 distinct images triggers overflow!
+	// Turn 55 carries img-0 inside the retained 20-image suffix, so turn 55 is
+	// promoted to pixel bearer with eternal "same image as attachment:/u0/0" label
+	// while turn 0 is folded to a plain note.
+	var nodes []wire.Node
+	sizes := make(map[string]int64)
+	add := func(i int, key string) {
+		sizes[key] = 50 << 10
+		nodes = append(nodes, wire.Node{
+			ID:     kernel.NodeID(fmt.Sprintf("u%d", i)),
+			Role:   wire.RoleUser,
+			Origin: wire.Origin{Run: kernel.RunID(fmt.Sprintf("r%d", i))},
+			Parts:  wire.Parts{wire.Image{Key: key, Mime: "image/png"}},
+		})
+	}
+	for i := range 55 {
+		add(i, fmt.Sprintf("u/o1/img-%d.png", i))
+	}
+	add(55, "u/o1/img-0.png")
+	for i := 56; i < 62; i++ {
+		add(i, fmt.Sprintf("u/o1/img-%d.png", i))
+	}
+	res := ProjectContextImages(ImageProjectionInput{
+		Mode: ProjectVisionChat, CurrentRun: "r61", Entries: timeline(nodes...), Body: shownOf(nodes), ImageSizes: sizes,
+	})
+	if len(imagePartsOf(res.Entries[0].Node)) != 0 {
+		t.Fatalf("turn 0 should be evicted: %+v", res.Entries[0])
+	}
+	if imgs := imagePartsOf(res.Entries[55].Node); len(imgs) != 1 || imgs[0].Key != "u/o1/img-0.png" {
+		t.Fatalf("turn 55 re-upload should survive overflow as pixel bearer: %+v", res.Entries[55])
+	}
+	if got := textOf(res.Entries[55].Node); !strings.Contains(got, "same image as attachment:/u0/0") {
+		t.Fatalf("promoted turn 55 label = %q, want eternal same-image-as link to u0/0", got)
+	}
+	if sentImageCount(nodes, res) != VisionRetainImages {
+		t.Fatalf("sent %d images, want %d", sentImageCount(nodes, res), VisionRetainImages)
+	}
+}
+
+func TestAgentLazyReadEnforcesVisionPoolWatermark(t *testing.T) {
+	t.Parallel()
+	var nodes []wire.Node
+	sizes := make(map[string]int64)
+	for i := range 61 {
+		key := fmt.Sprintf("u/o1/aimg-%d.png", i)
+		sizes[key] = 50 << 10
+		if i%2 == 0 {
+			nodes = append(nodes, wire.Node{
+				ID:     kernel.NodeID(fmt.Sprintf("u%d", i)),
+				Role:   wire.RoleUser,
+				Origin: wire.Origin{Run: kernel.RunID(fmt.Sprintf("r%d", i))},
+				Parts:  wire.Parts{wire.Image{Key: key, Mime: "image/png"}},
+			})
+		} else {
+			nodes = append(nodes, wire.Node{
+				ID:     kernel.NodeID(fmt.Sprintf("t%d", i)),
+				Role:   wire.RoleTool,
+				Origin: wire.Origin{Run: kernel.RunID(fmt.Sprintf("r%d", i))},
+				Parts: wire.Parts{
+					wire.ToolResult{CallID: fmt.Sprintf("c%d", i), Name: toolsdomain.ToolRead, Content: "loaded", Status: wire.ToolOK},
+					wire.Image{Key: key, Mime: "image/png"},
+				},
+			})
+		}
+	}
+	res := ProjectContextImages(ImageProjectionInput{
+		Mode: ProjectAgentLazyRead, CurrentRun: "r60", Entries: timeline(nodes...), Body: shownOf(nodes), ImageSizes: sizes,
+	})
+	if sentImageCount(nodes, res) != VisionRetainImages {
+		t.Fatalf("ProjectAgentLazyRead 61 images sent %d, want %d", sentImageCount(nodes, res), VisionRetainImages)
+	}
+	for i := range 41 {
+		if len(imagePartsOf(projectedNode(nodes, res.Entries[i]))) != 0 {
+			t.Fatalf("entry %d should be folded below cutPos", i)
+		}
+	}
+	for i := 41; i < 61; i++ {
+		if len(imagePartsOf(projectedNode(nodes, res.Entries[i]))) != 1 {
+			t.Fatalf("entry %d should retain pixels above cutPos", i)
+		}
 	}
 }
 

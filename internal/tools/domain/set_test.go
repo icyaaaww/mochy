@@ -117,8 +117,8 @@ func TestModelOrder(t *testing.T) {
 	}
 }
 
-// An EveryRun tool is in every set: chat mode, no groups, a group of its
-// own not selected, a mode it does not list.
+// An EveryRun tool is in every non-chat set: empty mode, no groups, a group of
+// its own not selected, a mode it does not list. Chat mode selects no tools.
 func TestEveryRun(t *testing.T) {
 	r := NewRegistry[string]()
 	for _, e := range []struct {
@@ -137,10 +137,16 @@ func TestEveryRun(t *testing.T) {
 	}
 	r.Freeze()
 	every := []string{"AgentOnly", "NeedsWorld", "Stop"}
-	for _, sel := range []tool.Selection{{}, {Mode: "chat"}, {Mode: "agent", Groups: []string{"web"}}} {
+	for _, sel := range []tool.Selection{{}, {Mode: "agent", Groups: []string{"web"}}} {
 		if got := names(Select(r, sel)); !slices.Equal(got, every) {
 			t.Errorf("Select(%+v) = %v, want %v", sel, got, every)
 		}
+	}
+	if got := names(Select(r, tool.Selection{Mode: "chat"})); len(got) != 0 {
+		t.Errorf("Select(chat) = %v, want empty", got)
+	}
+	if got := names(Select(r, tool.Selection{Mode: "chat", Groups: []string{"fs", "shell"}})); len(got) != 0 {
+		t.Errorf("Select(chat with groups) = %v, want empty", got)
 	}
 	if got := names(Select(r, tool.Selection{Mode: "agent", Groups: []string{"fs"}})); !slices.Equal(got, []string{"Read", "AgentOnly", "NeedsWorld", "Stop"}) {
 		t.Errorf("with fs: %v", got)

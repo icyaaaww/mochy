@@ -320,9 +320,9 @@ func TestMonitorListShowsItsOwnTree(t *testing.T) {
 		create("o2", "t3", "b3", `{"description":"d","prompt":"p","interval_ms":600000}`)
 		f.end(b, domain.EndExpired)
 
-		chat := f.scope("o1", "t1", "b1")
-		chat.Selection = tool.Selection{Mode: "chat", Groups: []string{}}
-		got := ok(t, f.exec(chat, toolsdomain.ToolMonitorList, ""))
+		agent := f.scope("o1", "t1", "b1")
+		agent.Selection = tool.Selection{Mode: "agent", Groups: []string{}}
+		got := ok(t, f.exec(agent, toolsdomain.ToolMonitorList, ""))
 		want := `{"monitors":[` +
 			`{"task_id":"` + a + `","description":"a","schedule":"every 10m","has_command":false,"status":"active","fires":0,` +
 			`"next_fire_at":"2026-12-04T09:10:00Z","expires_at":"2026-12-11T09:00:00Z","last_error":""},` +
@@ -330,6 +330,11 @@ func TestMonitorListShowsItsOwnTree(t *testing.T) {
 			`"next_fire_at":"2026-12-04T10:00:00Z","expires_at":"2026-12-11T09:00:00Z","last_error":""}]}`
 		if got != want {
 			t.Fatalf("MonitorList = %s\nwant %s", got, want)
+		}
+		chat := f.scope("o1", "t1", "b1")
+		chat.Selection = tool.Selection{Mode: "chat", Groups: []string{}}
+		if res := f.exec(chat, toolsdomain.ToolMonitorList, "{}"); res.Err == nil {
+			t.Fatalf("chat mode unexpectedly allowed MonitorList: %+v", res)
 		}
 		if got := ok(t, f.exec(f.scope("o1", "t4", "b4"), toolsdomain.ToolMonitorList, "{}")); got != `{"monitors":[]}` {
 			t.Fatalf("MonitorList of a tree without monitors = %s", got)

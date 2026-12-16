@@ -17,16 +17,17 @@ import (
 //     reference cap when a model declares no MaxInputImageBytes.
 //   - MaxDecodePixels (64M): max pixel count decoded into memory to block
 //     decompression bombs.
-//   - MaxInlineSide (8000): max width or height for inline model delivery.
-//   - InlineTargetArea (3072*3072): target pixel area when downscaling an
-//     image for inline model delivery.
+//   - MaxInlineSide (2000): max width or height for conversational model image
+//     delivery (inline and fitted model URLs alike).
+//   - InlineTargetArea (2000*2000): target pixel area when downscaling an
+//     image for conversational model delivery.
 const (
 	MaxFitSourceBytes = 32 << 20
 	MaxInlineFitBytes = 7 << 19
 	MaxInlineBytes    = 10 << 20
 	MaxDecodePixels   = 64_000_000
-	MaxInlineSide     = 8000
-	InlineTargetArea  = 3072 * 3072
+	MaxInlineSide     = 2000
+	InlineTargetArea  = MaxInlineSide * MaxInlineSide
 )
 
 // ImageTooLargeError wraps ErrTooLarge with the observed size and enforced limit.

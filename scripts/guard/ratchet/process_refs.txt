@@ -146,7 +146,6 @@ internal/model/domain/order_test.go 3
 internal/model/domain/reset_test.go 1
 internal/model/domain/route.go 1
 internal/run/app/attempt.go 1
-internal/run/app/config.go 1
 internal/run/app/deletebranch.go 2
 internal/run/app/listing_test.go 2
 internal/run/app/listing.go 1

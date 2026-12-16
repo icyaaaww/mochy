@@ -1,4 +1,4 @@
-import { onScopeDispose, ref } from 'vue'
+import { onScopeDispose, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 import { onRuntimeApiOriginChange } from '@/shared/api/base'
 import { onAccountReset } from '@/shared/lib/accountReset'
@@ -19,19 +19,12 @@ export const useAgentStore = defineStore('agent', () => {
   const defaultConfig = ref<AgentConfiguration | null>(null)
   const registryTools = ref<string[]>([])
   const registrySkills = ref<SkillCatalogEntry[]>([])
-  const branchSelectionHintSeq = ref<Record<string, number>>({})
-  const branchSelectionWildcardSeq = ref(0)
+  const acceptedRun = shallowRef<{ seq: number; branch: string; runId: string } | null>(null)
+  let acceptedRunSeq = 0
 
-  const notifyBranchSelectionChanged = (branchId: string) => {
-    if (branchId === '*') {
-      branchSelectionWildcardSeq.value++
-      return
-    }
-    if (!branchId) return
-    branchSelectionHintSeq.value = {
-      ...branchSelectionHintSeq.value,
-      [branchId]: (branchSelectionHintSeq.value[branchId] ?? 0) + 1,
-    }
+  const recordAcceptedRun = (branch: string, runId: string) => {
+    if (!branch || !runId) return
+    acceptedRun.value = { seq: ++acceptedRunSeq, branch, runId }
   }
 
   // Chat and settings share the registry. Only a newer successful load supersedes an older one.
@@ -213,8 +206,7 @@ export const useAgentStore = defineStore('agent', () => {
     agents.value = []
     defaultConfig.value = null
     loaded.value = false
-    branchSelectionHintSeq.value = {}
-    branchSelectionWildcardSeq.value = 0
+    acceptedRun.value = null
     resetSeq.value++
   }
 
@@ -234,9 +226,8 @@ export const useAgentStore = defineStore('agent', () => {
     defaultConfig,
     registryTools,
     registrySkills,
-    branchSelectionHintSeq,
-    branchSelectionWildcardSeq,
-    notifyBranchSelectionChanged,
+    acceptedRun,
+    recordAcceptedRun,
     loadAgents,
     loadRegistry,
     refreshInBackground,

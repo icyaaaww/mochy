@@ -30,6 +30,7 @@ type imageNote struct {
 	attach  int
 	img     wire.Image
 	ordinal int
+	sameAs  string
 }
 
 // isQuoted reports an image the user quoted from the conversation, as
@@ -94,6 +95,9 @@ func (r imageNote) text(readHint bool) string {
 		if img.Mime != "" {
 			fields = append(fields, img.Mime)
 		}
+	}
+	if r.sameAs != "" && r.sameAs != r.ref() && !isQuoted(img) && img.SourceRef.IsZero() {
+		fields = append(fields, "same image as "+r.sameAs)
 	}
 	return strings.Join(fields, " | ") + "]"
 }
@@ -189,27 +193,28 @@ func singleLine(s string, maxRunes int) string {
 	return string(runes[:maxRunes-1]) + "…"
 }
 
-// applyImageActions rewrites n's images by actions (absent: keep): one
+// applyImageActions rewrites n's images by plans (absent: keep): one
 // that stays keeps its pixels, behind its note when n is labelled; one
 // that folds becomes its note. readHint is imageNote.text's.
-func applyImageActions(n wire.Node, actions map[int]imageAction, readHint, pullHint bool) wire.Node {
+func applyImageActions(n wire.Node, plans map[int]partPlan, readHint, pullHint bool) wire.Node {
 	if n.Role == wire.RoleTool {
-		return applyToolImageActions(n, actions, pullHint)
+		return applyToolImageActions(n, plans, pullHint)
 	}
 	attach := wire.AttachmentIndices(n.Parts)
 	ordinals := imageOrdinals(n)
-	parts := make(wire.Parts, 0, len(n.Parts)+len(actions))
+	parts := make(wire.Parts, 0, len(n.Parts)+len(plans))
 	for pIdx, p := range n.Parts {
 		img, ok := p.(wire.Image)
 		if !ok {
 			parts = append(parts, p)
 			continue
 		}
-		note := imageNote{node: n, attach: attach[pIdx], img: img}
+		plan := plans[pIdx]
+		note := imageNote{node: n, attach: attach[pIdx], img: img, sameAs: plan.sameAs}
 		if ordinals != nil {
 			note.ordinal = ordinals[pIdx]
 		}
-		switch actions[pIdx] {
+		switch plan.action {
 		case imgKeep:
 			if labelled(n.Role) {
 				parts = append(parts, wire.Text{Text: note.text(false)})
@@ -235,7 +240,7 @@ func applyImageActions(n wire.Node, actions map[int]imageAction, readHint, pullH
 // applyToolImageActions puts the notes of a tool result's images in its
 // text, unless the receipt already names the image; the images that stay
 // keep their pixels.
-func applyToolImageActions(n wire.Node, actions map[int]imageAction, pullHint bool) wire.Node {
+func applyToolImageActions(n wire.Node, plans map[int]partPlan, pullHint bool) wire.Node {
 	res, ok := n.Result()
 	if !ok {
 		return n
@@ -250,8 +255,9 @@ func applyToolImageActions(n wire.Node, actions map[int]imageAction, pullHint bo
 			parts = append(parts, p)
 			continue
 		}
-		note := imageNote{node: n, attach: attach[pIdx], img: img}
-		switch act := actions[pIdx]; act {
+		plan := plans[pIdx]
+		note := imageNote{node: n, attach: attach[pIdx], img: img, sameAs: plan.sameAs}
+		switch act := plan.action; act {
 		case imgKeep, imgFoldRef:
 			if !strings.Contains(res.Content, note.ref()) {
 				notes = append(notes, note.text(false))

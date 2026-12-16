@@ -214,8 +214,8 @@ describe('Agent chat configuration ownership', () => {
     expect(w.findComponent(ComposerResponder).props('modified')).toBe(true)
     thinking().vm.$emit('update:modelValue', 'off')
     await flushPromises()
-    expect(putBranchAgentSelection).toHaveBeenCalledWith('tree_2', expect.anything(), 0)
-    // Bound-branch edits do not overwrite the global new-conversation default in localStorage.
+    expect(putBranchAgentSelection).not.toHaveBeenCalled()
+    // Bound-branch edits stay local to the branch and do not overwrite the global new-conversation default.
     await w.setProps({ configurationActive: false })
     expect(controls.props('draft').thinking).toBe('low')
     w.unmount()

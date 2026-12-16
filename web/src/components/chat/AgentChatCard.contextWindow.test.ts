@@ -40,6 +40,7 @@ vi.mock('@/features/agent/composables/useAgentSession', () => ({
     newSession: vi.fn(),
     resume: vi.fn(),
     bindBranch: vi.fn(),
+    beginCommit: vi.fn(),
     settings: () => ({ kind: 'temporary', chat: false, model: draft.value.model }),
     load: vi.fn(),
   }),

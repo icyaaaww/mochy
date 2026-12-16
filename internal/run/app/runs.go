@@ -39,6 +39,10 @@ func (s *Runs) Last(ctx context.Context, b kernel.BranchID) (*domain.Record, err
 	return optRecord(s.exec.LastRun(ctx, b))
 }
 
+func (s *Runs) LastAgent(ctx context.Context, tree kernel.TreeID, b kernel.BranchID) (*domain.Record, error) {
+	return optRecord(s.exec.LastAgentRun(ctx, tree, b))
+}
+
 func (s *Runs) ByAdmitKey(ctx context.Context, o kernel.OwnerID, k domain.AdmitKey) (*domain.Record, error) {
 	return optRecord(s.exec.RunByKey(ctx, o, string(k)))
 }

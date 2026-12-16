@@ -201,10 +201,21 @@ func TestConfigWithoutFactsReadsTheCatalog(t *testing.T) {
 			t.Fatalf("agent run = %v", err)
 		}
 		reads := cat.read()
-		_, err = a.Send(ctx, p1, runapp.SendInput{Branch: out.Branch, Key: "k2",
+		if _, err := a.Send(ctx, p1, runapp.SendInput{Branch: out.Branch, Key: "k2",
+			Message: withImages(keyImage("u/" + string(owner) + "/images/uploaded/a.png"))}); err != nil || cat.read()-reads != 1 {
+			t.Fatalf("image to conversational text-input model = %v after %d catalog reads, want admitted after 1", err, cat.read()-reads)
+		}
+		// An older pure-image T2I config still refuses image input after 1 catalog read.
+		r.config.Body = older("m-t2i", "chat")
+		outT2I, err := a.AdmitRun(ctx, p1, runapp.AdmitRunInput{Target: domain.NewTree(), Key: "k-t2i", Message: text("draw")})
+		if err != nil {
+			t.Fatalf("t2i run = %v", err)
+		}
+		reads = cat.read()
+		_, err = a.Send(ctx, p1, runapp.SendInput{Branch: outT2I.Branch, Key: "k-t2i-img",
 			Message: withImages(keyImage("u/" + string(owner) + "/images/uploaded/a.png"))})
 		if n := cat.read() - reads; !errors.Is(err, domain.ErrModelImageUnsupported) || n != 1 {
-			t.Fatalf("image to a model declaring text input = %v after %d catalog reads, want refused after 1", err, n)
+			t.Fatalf("image to an older T2I model = %v after %d catalog reads, want refused after 1", err, n)
 		}
 
 		var got []loop.DriveInput
@@ -255,8 +266,11 @@ func TestImageOnReusedConfigCheckedAgainstCatalogNow(t *testing.T) {
 			c.set("m-i2i", modelapp.Capabilities{In: textImageIn, Out: imageOut, Image: &modeldomain.ImageCapabilities{MaxInputImages: 1}})
 		}, two, domain.ErrImageTooMany, 1},
 		{"entry gone", "m-i2i", func(c *catalogStub) { c.drop("m-i2i") }, one, nil, 1},
-		{"image input added after freezing", "m-text", func(c *catalogStub) {
+		{"conversational text-only accepts image", "m-text", func(c *catalogStub) {
 			c.set("m-text", modelapp.Capabilities{In: textImageIn, Out: textIn, SupportsTools: true})
+		}, one, nil, 1},
+		{"pure-image input added after freezing", "m-t2i", func(c *catalogStub) {
+			c.set("m-t2i", modelapp.Capabilities{In: textImageIn, Out: imageOut})
 		}, one, domain.ErrModelImageUnsupported, 0},
 	}
 	for _, tc := range cases {

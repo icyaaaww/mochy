@@ -18,14 +18,16 @@ type putBranchSelectionJSON struct {
 }
 
 type branchSelectionJSON struct {
-	Selection *app.AgentSelection `json:"selection,omitempty"`
-	Version   int64               `json:"version"`
-	From      string              `json:"from"`
+	Selection     *app.AgentSelection `json:"selection,omitempty"`
+	InactiveAgent *app.AgentSelection `json:"inactive_agent,omitempty"`
+	RunID         kernel.RunID        `json:"run_id,omitempty"`
+	Version       int64               `json:"version"`
+	From          string              `json:"from"`
 }
 
 // getBranchSelection serves GET /branches/{id}/agent-selection: returns the
-// branch's effective RunSelection (from stored branch row, last run, or legacy)
-// and the branch row's CAS version without duplicating preset merging.
+// branch's committed RunSelection (and last agent selection when currently in
+// chat mode) without duplicating preset merging.
 func (h *handler) getBranchSelection(w http.ResponseWriter, r *http.Request) {
 	p, ok := principal(w, r)
 	if !ok {
@@ -46,9 +48,11 @@ func (h *handler) getBranchSelection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, branchSelectionJSON{
-		Selection: view.Selection,
-		Version:   view.Version,
-		From:      view.From,
+		Selection:     view.Selection,
+		InactiveAgent: view.InactiveAgent,
+		RunID:         view.RunID,
+		Version:       view.Version,
+		From:          view.From,
 	})
 }
 

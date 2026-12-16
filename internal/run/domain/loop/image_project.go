@@ -10,14 +10,15 @@ import (
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
-// Vision Chat read-time projection safety budgets. They only ever fold or
-// degrade historical images: current-turn attachments go out as the user sent
-// them, and an oversized or broken one is handled by the model layer's own
-// media fitting and error reporting.
+// Vision pool read-time projection high/low watermarks. When the active pixel
+// window exceeds VisionMaxImages or VisionMaxPayloadBytes, the cut advances to
+// retain at most VisionRetainImages (1/3) and VisionRetainPayloadBytes (1/3)
+// so prompt prefixes stay cache-stable for long stretches between evictions.
 const (
-	VisionMaxImages       = 16
-	VisionMaxPayloadBytes = 16 << 20
-	VisionBatchFold       = 8
+	VisionMaxImages          = 60
+	VisionMaxPayloadBytes    = 16 << 20
+	VisionRetainImages       = VisionMaxImages / 3
+	VisionRetainPayloadBytes = VisionMaxPayloadBytes / 3
 )
 
 // ErrMissingPureImageTurn reports that a pure-image run has no admitted user
@@ -30,9 +31,10 @@ var ErrMissingPureImageTurn = errors.New("loop: pure-image run has no admitted u
 type ImageProjectionMode int
 
 const (
-	// ProjectVisionChat sends images as pixels: every occurrence in the
-	// current turn, one copy of each historical picture (its newest), up to
-	// the Vision Chat safety budget, batch-folding the oldest excess to notes.
+	// ProjectVisionChat sends images as pixels through the unified causal
+	// high/low-watermark pool (60 -> 20 images, 16 MiB -> 16 MiB / 3): the
+	// earliest occurrence in the active window keeps pixels and later
+	// duplicates fold causally without mutating earlier turns.
 	ProjectVisionChat ImageProjectionMode = iota
 	// ProjectPureImage drops all prior history and sends only the admitted
 	// user turn as the user sent it: its text and its images in order, no
@@ -41,14 +43,10 @@ const (
 	// ProjectTextOnly folds every image to a note naming it.
 	ProjectTextOnly
 	// ProjectAgentLazyRead is for a run whose model sees images and can Read
-	// attachment references. It decides per image: the model's own images
-	// fold to notes, the display-only pixels of generate_image results drop
-	// (their receipts name them) and Read copies stay; an image the user
-	// quoted folds to a note naming the original and how to Read it (unless
-	// the original exceeds MaxFitSourceBytes or is missing), the user's other
-	// images stay, unless they were input to an earlier pure-image run or are
-	// historical images that are missing, or over MaxFitSourceBytes when they
-	// must be inlined.
+	// attachment references. The model's own images and user-quoted images
+	// fold to notes (with Read hints for quotes), display-only generate_image
+	// pixels drop, and all remaining user uploads and Read copies share the
+	// same 60 -> 20 causal watermark pool as ProjectVisionChat.
 	ProjectAgentLazyRead
 )
 
@@ -104,17 +102,17 @@ const (
 	imgQuotedMissing
 )
 
+type partPlan struct {
+	action imageAction
+	sameAs string
+}
+
 type imgOcc struct {
-	bodyIdx       int
-	partIdx       int
-	identity      string
-	rawBytes      int64
-	wireBytes     int64
-	isCurrentTurn bool
-	mustInline    bool
-	missing       bool
-	stored        bool
-	displayOnly   bool
+	bodyIdx   int
+	partIdx   int
+	identity  string
+	wireBytes int64
+	sameAs    string
 }
 
 // ProjectContextImages applies Stage 1 stateless read-time image projection over
@@ -130,9 +128,9 @@ func ProjectContextImages(in ImageProjectionInput) ImageProjectionResult {
 	case ProjectTextOnly:
 		return projectTextOnly(in)
 	case ProjectAgentLazyRead:
-		return projectAgentLazyRead(in)
+		return projectVisionPool(in, true)
 	default:
-		return projectVisionChat(in)
+		return projectVisionPool(in, false)
 	}
 }
 
@@ -168,13 +166,13 @@ func projectTextOnly(in ImageProjectionInput) ImageProjectionResult {
 		if isDisplayOnlyToolNode(n) {
 			fold = imgDropDisplayOnly
 		}
-		actions := make(map[int]imageAction)
+		plans := make(map[int]partPlan)
 		for pIdx, p := range n.Parts {
 			if _, ok := p.(wire.Image); ok {
-				actions[pIdx] = fold
+				plans[pIdx] = partPlan{action: fold}
 			}
 		}
-		entries[i] = projectNode(s, n, actions, false, false)
+		entries[i] = projectNode(s, n, plans, false, false)
 	}
 	return ImageProjectionResult{Entries: entries}
 }
@@ -201,71 +199,6 @@ func isCurrentUserNode(in ImageProjectionInput, bodyIdx, lastUserIdx int, n wire
 		return n.Origin.Run == in.CurrentRun
 	}
 	return bodyIdx == lastUserIdx
-}
-
-func projectAgentLazyRead(in ImageProjectionInput) ImageProjectionResult {
-	lastUserIdx := lastUserBodyIndex(in)
-	pureRuns := collectPureImageRuns(in.Entries)
-	entries := make([]ProjectedEntry, len(in.Body))
-	oversized := 0
-	for i, s := range in.Body {
-		n, ok := imageNodeOf(in, s)
-		if !ok {
-			entries[i] = ProjectedEntry{Shown: s}
-			continue
-		}
-		isCurrent := isCurrentUserNode(in, i, lastUserIdx, n)
-		pureInput := n.Role == wire.RoleUser && n.Origin.Run != "" && n.Origin.Run != in.CurrentRun && pureRuns[n.Origin.Run]
-		actions := make(map[int]imageAction)
-		pullHint := in.HasCloudPull && !in.DisableReadHint
-		for pIdx, p := range n.Parts {
-			img, ok := p.(wire.Image)
-			if !ok {
-				continue
-			}
-			raw := imageRawBytes(img, in.ImageSizes)
-			mustInline := in.mustInline(n.Role, img.Key)
-			missing := in.missing(img, i, lastUserIdx, mustInline)
-			act := agentImageAction(n, img, pureInput, isCurrent, mustInline, raw, missing)
-			if act == imgDegradeOversized && (!pullHint || img.Key == "") {
-				oversized++
-			}
-			actions[pIdx] = act
-		}
-		entries[i] = projectNode(s, n, actions, !in.DisableReadHint, pullHint)
-	}
-	return ImageProjectionResult{Entries: entries, OversizedCount: oversized}
-}
-
-// agentImageAction is what ProjectAgentLazyRead does with img of n;
-// pureInput is n being the user turn of an earlier pure-image run.
-func agentImageAction(n wire.Node, img wire.Image, pureInput, isCurrent, mustInline bool, raw int64, missing bool) imageAction {
-	switch n.Role {
-	case wire.RoleAssistant:
-		return imgFoldRef
-	case wire.RoleTool:
-		if isDisplayOnlyToolNode(n) {
-			return imgDropDisplayOnly
-		}
-		return degradeAction(missing, mustInline, raw)
-	case wire.RoleUser:
-		if isQuoted(img) {
-			if missing {
-				return imgQuotedMissing
-			}
-			if raw > filesdomain.MaxFitSourceBytes {
-				return imgQuotedOversized
-			}
-			return imgFoldRef
-		}
-		if pureInput {
-			return imgFoldRef
-		}
-		if !isCurrent {
-			return degradeAction(missing, mustInline, raw)
-		}
-	}
-	return imgKeep
 }
 
 func (in ImageProjectionInput) mustInline(role wire.Role, key string) bool {
@@ -296,160 +229,224 @@ func degradeAction(missing, mustInline bool, raw int64) imageAction {
 	return imgKeep
 }
 
-func projectVisionChat(in ImageProjectionInput) ImageProjectionResult {
+// projectVisionPool implements the unified causal forward watermark pool for
+// ProjectVisionChat (agentLazy=false) and ProjectAgentLazyRead (agentLazy=true).
+func projectVisionPool(in ImageProjectionInput, agentLazy bool) ImageProjectionResult {
 	lastUserIdx := lastUserBodyIndex(in)
-
+	pureRuns := collectPureImageRuns(in.Entries)
 	originKey := wire.OriginLookup(in.Entries)
-	var occs []imgOcc
-	for bodyIdx, s := range in.Body {
-		if s.Kind != ShowNode {
-			continue
+	pullHint := in.HasCloudPull && !in.DisableReadHint
+	quoteHint := agentLazy && !in.DisableReadHint
+
+	byBody := make(map[int]map[int]partPlan)
+	rootRef := make(map[string]string)
+	var poolNodes []poolNode
+	oversized := 0
+
+	setPlan := func(bodyIdx, partIdx int, plan partPlan) {
+		m := byBody[bodyIdx]
+		if m == nil {
+			m = make(map[int]partPlan)
+			byBody[bodyIdx] = m
 		}
-		n, ok := in.Entries[s.Index].Entry.(wire.Node)
-		if !ok || !hasWireImage(n.Parts) {
+		m[partIdx] = plan
+	}
+
+	for bodyIdx, s := range in.Body {
+		n, ok := imageNodeOf(in, s)
+		if !ok {
 			continue
 		}
 		isCurrent := isCurrentUserNode(in, bodyIdx, lastUserIdx, n)
+		pureInput := n.Role == wire.RoleUser && n.Origin.Run != "" && n.Origin.Run != in.CurrentRun && pureRuns[n.Origin.Run]
 		displayOnly := isDisplayOnlyToolNode(n)
 		attach := wire.AttachmentIndices(n.Parts)
+		var nodeOccs []imgOcc
+
 		for pIdx, p := range n.Parts {
 			img, ok := p.(wire.Image)
 			if !ok {
 				continue
 			}
-			mustInline := in.mustInline(n.Role, img.Key)
 			raw, wireSz := imageByteSizes(img, in.ImageSizes)
-			occs = append(occs, imgOcc{
-				bodyIdx:       bodyIdx,
-				partIdx:       pIdx,
-				identity:      wire.ImageOriginKey(n.ID, attach[pIdx], img, originKey),
-				rawBytes:      raw,
-				wireBytes:     wireSz,
-				isCurrentTurn: isCurrent,
-				mustInline:    mustInline,
-				missing:       in.missing(img, bodyIdx, lastUserIdx, mustInline),
-				stored:        img.Key != "",
-				displayOnly:   displayOnly,
+			mustInline := in.mustInline(n.Role, img.Key)
+			missing := in.missing(img, bodyIdx, lastUserIdx, mustInline)
+
+			if pre, handled := prePoolAction(n, img, agentLazy, displayOnly, pureInput, isCurrent, mustInline, raw, missing); handled {
+				if pre == imgDegradeOversized && (!pullHint || img.Key == "") {
+					oversized++
+				}
+				setPlan(bodyIdx, pIdx, partPlan{action: pre})
+				continue
+			}
+
+			identity := wire.ImageOriginKey(n.ID, attach[pIdx], img, originKey)
+			ref := (imageNote{node: n, attach: attach[pIdx], img: img}).ref()
+			sameAs := ""
+			if prev, exists := rootRef[identity]; exists {
+				sameAs = prev
+			} else if ref != unaddressableImage {
+				rootRef[identity] = ref
+			}
+			nodeOccs = append(nodeOccs, imgOcc{
+				bodyIdx:   bodyIdx,
+				partIdx:   pIdx,
+				identity:  identity,
+				wireBytes: wireSz,
+				sameAs:    sameAs,
 			})
 		}
-	}
-
-	pullHint := in.HasCloudPull && !in.DisableReadHint
-	actions := make([]imageAction, len(occs))
-	oversized := 0
-
-	// Step A: a historical image that is missing on Stat, or must be
-	// inlined and exceeds MaxFitSourceBytes (32 MiB), degrades to an
-	// explanatory text note so deleted or oversized history images do not
-	// block subsequent turns. Only size-cap degradation counts toward
-	// OversizedCount so missing attachments are not misreported as oversized.
-	for i, o := range occs {
-		if o.isCurrentTurn {
-			continue
-		}
-		actions[i] = degradeAction(o.missing, o.mustInline, o.rawBytes)
-		if actions[i] == imgDegradeOversized && (!pullHint || !o.stored) {
-			oversized++
+		if len(nodeOccs) > 0 {
+			poolNodes = append(poolNodes, poolNode{bodyIdx: bodyIdx, occs: nodeOccs})
 		}
 	}
 
-	// Step B: one pixel copy per logical image. Every current-turn occurrence
-	// is kept and claims its image; otherwise the newest historical one wins.
-	claimed := make(map[string]bool, len(occs))
-	for _, o := range occs {
-		if o.isCurrentTurn {
-			claimed[o.identity] = true
+	// Simulate node-by-node forward arrivals independent of CurrentRun so
+	// prefix evictions occur only when crossing high watermarks (60 images /
+	// 16 MiB) and drop directly to the 1/3 low watermark (20 images / 16 MiB / 3).
+	cutPos := computeWatermarkCut(poolNodes)
+
+	seenActive := make(map[string]bool)
+	for _, nd := range poolNodes {
+		for _, o := range nd.occs {
+			act := imgFoldRef
+			if o.bodyIdx >= cutPos && !seenActive[o.identity] {
+				seenActive[o.identity] = true
+				act = imgKeep
+			}
+			setPlan(o.bodyIdx, o.partIdx, partPlan{action: act, sameAs: o.sameAs})
 		}
-	}
-	for i := len(occs) - 1; i >= 0; i-- {
-		o := occs[i]
-		if o.isCurrentTurn || actions[i] != imgKeep {
-			continue
-		}
-		if claimed[o.identity] {
-			actions[i] = foldAction(o)
-			continue
-		}
-		claimed[o.identity] = true
 	}
 
-	// Step C: enforce the image count and payload budget (base64 4/3 overhead;
-	// inline-fitted images are capped at MaxInlineFitBytes) by batch-folding
-	// the oldest historical images. Current-turn images count against the
-	// budget but never fold, so when they alone exceed it every historical
-	// image folds and the request still goes out.
-	var curCount int
-	var curBytes int64
-	var histIdxs []int
-	var histBytes int64
-	for i, o := range occs {
-		if actions[i] != imgKeep {
-			continue
-		}
-		if o.isCurrentTurn {
-			curCount++
-			curBytes += o.wireBytes
-		} else {
-			histIdxs = append(histIdxs, i)
-			histBytes += o.wireBytes
-		}
-	}
-	for len(histIdxs) > 0 && (curCount+len(histIdxs) > VisionMaxImages || curBytes+histBytes > VisionMaxPayloadBytes) {
-		batch := min(VisionBatchFold, len(histIdxs))
-		for j := range batch {
-			idx := histIdxs[j]
-			histBytes -= occs[idx].wireBytes
-			actions[idx] = foldAction(occs[idx])
-		}
-		histIdxs = histIdxs[batch:]
-	}
-
-	// Step D: rebuild the Body entries holding images (projectNode).
-	byBody := make(map[int]map[int]imageAction)
-	for i, o := range occs {
-		m := byBody[o.bodyIdx]
-		if m == nil {
-			m = make(map[int]imageAction)
-			byBody[o.bodyIdx] = m
-		}
-		m[o.partIdx] = actions[i]
-	}
 	entries := make([]ProjectedEntry, len(in.Body))
 	for i, s := range in.Body {
-		m, ok := byBody[i]
+		plans, ok := byBody[i]
 		if !ok {
 			entries[i] = ProjectedEntry{Shown: s}
 			continue
 		}
 		n, _ := in.Entries[s.Index].Entry.(wire.Node)
-		entries[i] = projectNode(s, n, m, false, pullHint)
+		entries[i] = projectNode(s, n, plans, quoteHint, pullHint)
 	}
 	return ImageProjectionResult{Entries: entries, OversizedCount: oversized}
 }
 
-func foldAction(o imgOcc) imageAction {
-	if o.displayOnly {
-		return imgDropDisplayOnly
+func prePoolAction(n wire.Node, img wire.Image, agentLazy, displayOnly, pureInput, isCurrent, mustInline bool, raw int64, missing bool) (imageAction, bool) {
+	if displayOnly {
+		return imgDropDisplayOnly, true
 	}
-	return imgFoldRef
+	if pureInput {
+		return imgFoldRef, true
+	}
+	if agentLazy && n.Role == wire.RoleAssistant {
+		return imgFoldRef, true
+	}
+	if agentLazy && n.Role == wire.RoleUser && isQuoted(img) {
+		switch {
+		case missing:
+			return imgQuotedMissing, true
+		case raw > filesdomain.MaxFitSourceBytes:
+			return imgQuotedOversized, true
+		default:
+			return imgFoldRef, true
+		}
+	}
+	if !isCurrent {
+		if deg := degradeAction(missing, mustInline, raw); deg != imgKeep {
+			return deg, true
+		}
+	}
+	return imgKeep, false
+}
+
+type poolNode struct {
+	bodyIdx int
+	occs    []imgOcc
+}
+
+func computeWatermarkCut(nodes []poolNode) int {
+	if len(nodes) == 0 {
+		return 0
+	}
+	left := 0
+	active := make(map[string]int64)
+	var activeBytes int64
+
+	for i, nd := range nodes {
+		for _, o := range nd.occs {
+			if _, ok := active[o.identity]; !ok {
+				active[o.identity] = o.wireBytes
+				activeBytes += o.wireBytes
+			}
+		}
+		if len(active) <= VisionMaxImages && activeBytes <= VisionMaxPayloadBytes {
+			continue
+		}
+		// Advance left to retain the largest contiguous suffix ending at node i
+		// within the 1/3 low watermark (always keeping node i itself).
+		kept := make(map[string]int64, VisionRetainImages)
+		var keptBytes int64
+		for _, o := range nd.occs {
+			if _, ok := kept[o.identity]; !ok {
+				kept[o.identity] = o.wireBytes
+				keptBytes += o.wireBytes
+			}
+		}
+		bestLeft := i
+		for j := i - 1; j > left; j-- {
+			nextCount := len(kept)
+			nextBytes := keptBytes
+			var seenInNode map[string]int64
+			for _, o := range nodes[j].occs {
+				if _, dup := seenInNode[o.identity]; dup {
+					continue
+				}
+				if seenInNode == nil {
+					seenInNode = make(map[string]int64, len(nodes[j].occs))
+				}
+				seenInNode[o.identity] = o.wireBytes
+				if prev, exists := kept[o.identity]; exists {
+					nextBytes += o.wireBytes - prev
+				} else {
+					nextCount++
+					nextBytes += o.wireBytes
+				}
+			}
+			if nextCount > VisionRetainImages || nextBytes > VisionRetainPayloadBytes {
+				break
+			}
+			for id, sz := range seenInNode {
+				kept[id] = sz
+			}
+			keptBytes = nextBytes
+			bestLeft = j
+		}
+		left = bestLeft
+		active = kept
+		activeBytes = keptBytes
+	}
+	if left == 0 {
+		return 0
+	}
+	return nodes[left].bodyIdx
 }
 
 // projectNode is the entry of n, the node Body entry s shows, its images
-// rewritten by actions (absent: keep). The model's own reply whose images
+// rewritten by plans (absent: keep). The model's own reply whose images
 // all stay goes out untouched: its provider Extras are bound to those
 // parts. A user or tool node is rewritten even then, to label the images
 // it keeps (labelled). quoteHint says, in the note of a quoted image that
 // folds, how to Read it; pullHint directs oversized stored/quoted images to
 // cloud_pull when active.
-func projectNode(s Shown, n wire.Node, actions map[int]imageAction, quoteHint, pullHint bool) ProjectedEntry {
+func projectNode(s Shown, n wire.Node, plans map[int]partPlan, quoteHint, pullHint bool) ProjectedEntry {
 	changed := labelled(n.Role)
-	for _, a := range actions {
-		changed = changed || a != imgKeep
+	for _, p := range plans {
+		changed = changed || p.action != imgKeep
 	}
 	if !changed {
 		return ProjectedEntry{Shown: s}
 	}
-	return ProjectedEntry{Shown: s, Modified: true, Node: applyImageActions(n, actions, quoteHint, pullHint)}
+	return ProjectedEntry{Shown: s, Modified: true, Node: applyImageActions(n, plans, quoteHint, pullHint)}
 }
 
 // imageNodeOf is the node s shows when it holds an image.
@@ -462,16 +459,6 @@ func imageNodeOf(in ImageProjectionInput, s Shown) (wire.Node, bool) {
 		return wire.Node{}, false
 	}
 	return n, hasWireImage(n.Parts)
-}
-
-func imageRawBytes(img wire.Image, sizes map[string]int64) int64 {
-	if img.Key == "" && img.Data != "" {
-		return kernel.Base64DecodedLen(img.Data)
-	}
-	if img.Key != "" && sizes != nil {
-		return sizes[img.Key]
-	}
-	return 0
 }
 
 func imageByteSizes(img wire.Image, sizes map[string]int64) (raw, wireBytes int64) {

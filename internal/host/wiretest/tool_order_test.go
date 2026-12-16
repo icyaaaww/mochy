@@ -24,13 +24,10 @@ import (
 // order the groups are named in does not change it. Web without runner
 // still brings Read and Grep, after its own tools; an agent whose model
 // sees images gets Read in that same place for its attachment references,
-// with no file tools. TaskStop, write_stdin
-// and AskUserQuestion are in every run, without the shell or interaction
-// group and in chat mode, which has no other tool and no skill (old
-// biz/chat_usecase.go buildAgent: configureBackgroundTools and
-// configureAskUser after the selected tools, whatever the mode).
-// MonitorList and MonitorOutput are in every run too, and Monitor comes
-// with the shell group; none has a place of its own in the order, so they
+// with no file tools. TaskStop, write_stdin, AskUserQuestion, MonitorList and
+// MonitorOutput are in every agent run without needing their groups, whereas
+// chat mode sends zero tools and no system-reminder tool preamble. Monitor
+// comes with the shell group; none has a place of its own in the order, so they
 // follow the rest.
 func TestRunToolOrder(t *testing.T) {
 	t.Parallel()
@@ -40,7 +37,6 @@ func TestRunToolOrder(t *testing.T) {
 			"Read", "Edit", "Write", "Delete", "Glob", "Grep", "TodoWrite", "cloud_pull", "cloud_push", "cloud_tree", "WebSearch", "WebFetch",
 			"activate_skill", "TaskStop", "write_stdin", "AskUserQuestion", "Monitor", "MonitorList", "MonitorOutput"}
 		withS3 := slices.Insert(slices.Clone(full), slices.Index(full, "WebSearch"), "get_download_url", "get_object_info")
-		every := []string{"TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "MonitorOutput"}
 		everyAgent := []string{"Read", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "MonitorOutput"}
 		pdf := []string{"pdf"}
 		for i, tc := range []struct {
@@ -64,17 +60,90 @@ func TestRunToolOrder(t *testing.T) {
 			{tool.Selection{Mode: "agent", Groups: []string{"image"}},
 				[]string{"Read", "generate_image", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "MonitorOutput"}},
 			{tool.Selection{Mode: "agent", Groups: []string{}}, everyAgent},
-			{tool.Selection{Mode: "chat", Groups: []string{}}, every},
+			{tool.Selection{Mode: "chat", Groups: []string{}}, nil},
 		} {
 			p.send(toolSelectionChat(fmt.Sprintf("tools-%d", i), tc.sel))
+			req := upRequests(t, up)[i]
 			var got []string
-			for _, tool := range upRequests(t, up)[i].Tools {
+			for _, tool := range req.Tools {
 				got = append(got, tool.Function.Name)
 			}
 
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("%+v: got %v, want %v", tc.sel, got, tc.want)
 			}
+			if tc.sel.Mode == "chat" && req.has("<system-reminder>") {
+				t.Fatalf("chat mode emitted unexpected reminder message: %+v", req.Messages)
+			}
+		}
+	})
+}
+
+// Switching an existing Agent conversation to Chat mode keeps the frozen
+// tool declarations for protocol validity, marks every previously active tool
+// (including EveryRun tools) disabled via context_delta, rejects a hallucinated
+// call to an EveryRun tool, and re-enables them when switching back to Agent.
+func TestModeSwitchDisablesAndReenablesEveryRunTools(t *testing.T) {
+	t.Parallel()
+	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
+		up := fakeoai.New(t,
+			fakeoai.Text("agent turn"),
+			fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_hallucinated", Name: "MonitorList", Arguments: "{}"}}},
+			fakeoai.Text("chat turn"),
+			fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_ok", Name: "MonitorList", Arguments: "{}"}}},
+			fakeoai.Text("agent back"),
+		)
+		p := newCompatProcWith(t, db, wire.Options{Deploy: upDeploy(up)})
+		p.start()
+
+		first := p.send(toolSelectionChat("switch-1", tool.Selection{Mode: "agent", Groups: []string{}}))
+		session := first.session
+		if session == "" {
+			t.Fatal("missing session id")
+		}
+
+		chatBody := toolSelectionChat("switch-2", tool.Selection{Mode: "chat", Groups: []string{}})
+		chatBody["sessionId"] = session
+		p.send(chatBody)
+
+		backBody := toolSelectionChat("switch-3", tool.Selection{Mode: "agent", Groups: []string{}})
+		backBody["sessionId"] = session
+		p.send(backBody)
+
+		reqs := upRequests(t, up)
+		if len(reqs) != 5 {
+			t.Fatalf("upstream requests = %d, want 5", len(reqs))
+		}
+		// Tool declaration list remains frozen across the epoch.
+		wantTools := []string{"Read", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "MonitorOutput"}
+		for idx, r := range reqs {
+			var got []string
+			for _, tl := range r.Tools {
+				got = append(got, tl.Function.Name)
+			}
+			if !slices.Equal(got, wantTools) {
+				t.Fatalf("req[%d] tools = %v, want %v", idx, got, wantTools)
+			}
+		}
+		// Turn 2 (Chat) must disable every active tool including EveryRun tools.
+		for _, name := range wantTools {
+			if !reqs[1].has(name) {
+				t.Errorf("chat switch request missing disabled tool %q", name)
+			}
+		}
+		if !reqs[1].has("disabled or unavailable") {
+			t.Errorf("chat switch request missing disable notice")
+		}
+		// Hallucinated MonitorList call in Chat mode must be rejected, not executed.
+		if res := reqs[2].toolResult(); res == "" || res == `{"monitors":[]}` {
+			t.Fatalf("chat mode executed disabled MonitorList instead of rejecting it: %q", res)
+		}
+		// Turn 3 (back to Agent) re-enables tools and MonitorList succeeds.
+		if !reqs[3].has("enabled and available again") {
+			t.Errorf("agent switch-back request missing re-enable notice")
+		}
+		if res := reqs[4].toolResult(); res != `{"monitors":[]}` {
+			t.Fatalf("agent switch-back MonitorList result = %q, want empty monitors list", res)
 		}
 	})
 }

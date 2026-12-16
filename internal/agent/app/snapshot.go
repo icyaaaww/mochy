@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -175,18 +176,14 @@ func upcastSnapshot(snapshot []byte) ([]byte, error) {
 	}
 }
 
-// DecodeRunConfig reads back what EncodeRunConfig writes; the skill pins
-// it also writes for older servers are ignored here. A snapshot of an older
-// version is upcast to snapshotVersion first, and a legacy v1 snapshot
-// carrying only frozen "skills" pins takes its skill names from them.
-func DecodeRunConfig(snapshot []byte) (domain.RunConfig, error) {
+func decodeSnapshot(snapshot []byte) (domain.RunConfig, *RunSelection, error) {
 	var err error
 	if snapshot, err = upcastSnapshot(snapshot); err != nil {
-		return domain.RunConfig{}, err
+		return domain.RunConfig{}, nil, err
 	}
 	var w snapshotWire
 	if err := json.Unmarshal(snapshot, &w); err != nil {
-		return domain.RunConfig{}, fmt.Errorf("%w: %w", ErrInvalidSnapshot, err)
+		return domain.RunConfig{}, nil, fmt.Errorf("%w: %w", ErrInvalidSnapshot, err)
 	}
 	var imgParams *domain.ImageParams
 	if w.ImageParams != nil && !w.ImageParams.IsZero() {
@@ -216,27 +213,87 @@ func DecodeRunConfig(snapshot []byte) (domain.RunConfig, error) {
 			}
 		}
 	}
-	return c, nil
+	var sel *RunSelection
+	if w.Selection != nil {
+		cp := w.Selection.Clone()
+		sel = &cp
+	}
+	return c, sel, nil
+}
+
+// DecodeRunConfig reads back what EncodeRunConfig writes; the skill pins
+// it also writes for older servers are ignored here. A snapshot of an older
+// version is upcast to snapshotVersion first, and a legacy v1 snapshot
+// carrying only frozen "skills" pins takes its skill names from them.
+func DecodeRunConfig(snapshot []byte) (domain.RunConfig, error) {
+	c, _, err := decodeSnapshot(snapshot)
+	return c, err
 }
 
 // DecodeRunSelection extracts the RunSelection recorded on a snapshot, or nil
 // when the snapshot predates selection recording.
 func DecodeRunSelection(snapshot []byte) (*RunSelection, error) {
-	var err error
-	if snapshot, err = upcastSnapshot(snapshot); err != nil {
+	_, sel, err := decodeSnapshot(snapshot)
+	return sel, err
+}
+
+// SelectionFromSnapshot extracts the user-facing RunSelection represented by a
+// committed run snapshot. Hidden runs (such as internal memory maintenance)
+// return nil. Snapshots with a recorded Selection return a clone of it; older
+// v1 snapshots reconstruct an equivalent RunSelection from their decoded RunConfig.
+func SelectionFromSnapshot(snapshot []byte) (*RunSelection, error) {
+	c, sel, err := decodeSnapshot(snapshot)
+	if err != nil || c.Hidden {
 		return nil, err
 	}
-	var w struct {
-		Selection *RunSelection `json:"selection,omitempty"`
+	if sel != nil {
+		return sel, nil
 	}
-	if err := json.Unmarshal(snapshot, &w); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidSnapshot, err)
-	}
-	if w.Selection == nil {
+	if c.Model == "" {
 		return nil, nil
 	}
-	cp := w.Selection.Clone()
-	return &cp, nil
+	out := RunSelection{Model: string(c.Model)}
+	if c.Thinking != "" {
+		th := c.Thinking
+		out.Thinking = &th
+	}
+	if c.ImageParams != nil {
+		cp := *c.ImageParams
+		out.ImageParams = &cp
+	}
+	if c.Mode == domain.ModeChat {
+		if strings.TrimSpace(c.Instructions) != "" {
+			out.SystemPrompt = c.Instructions
+		} else {
+			out.PresetID = domain.BuiltinPrefix + string(domain.ModeChat)
+		}
+		return &out, nil
+	}
+	skills := make([]string, len(c.SkillNames))
+	for i, n := range c.SkillNames {
+		skills[i] = string(n)
+	}
+	tools := slices.Clone(c.ToolGroups)
+	if tools == nil {
+		tools = []string{}
+	}
+	if (c.Source.Kind == domain.RefUser || c.Source.Kind == domain.RefBuiltin) && c.Source.ID != "" {
+		out.PresetID = string(c.Source.ID)
+		out.Tools = &tools
+		out.Skills = &skills
+		if c.ImageModel != "" {
+			im := string(c.ImageModel)
+			out.ImageModel = &im
+		}
+		return &out, nil
+	}
+	out.Inline = &InlineAgent{
+		Instructions: c.Instructions,
+		ImageModel:   string(c.ImageModel),
+		Tools:        tools,
+		Skills:       skills,
+	}
+	return &out, nil
 }
 
 // SelectionOf maps the tool-facing part of a RunConfig into tool.Selection,

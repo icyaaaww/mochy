@@ -44,6 +44,21 @@ func (r RunReader) Last(ctx context.Context, b kernel.BranchID) (row *app.RunRow
 	return row, err
 }
 
+// LastAgent is the most recently admitted top-level agent-mode run of b,
+// falling back to the tree's root branch when b is a fork with no agent run of
+// its own yet.
+func (r RunReader) LastAgent(ctx context.Context, tree kernel.TreeID, b kernel.BranchID) (row *app.RunRow, err error) {
+	err = r.read(ctx, func(q query.Q) error {
+		row, err = optRun(q, ` WHERE e.branch = ? AND e.kind = 'run' AND e.parent IS NULL AND r.mode = 'agent' ORDER BY r.seq DESC LIMIT 1`, string(b))
+		if err != nil || row != nil || tree == "" {
+			return err
+		}
+		row, err = optRun(q, ` WHERE r.tree = ? AND e.kind = 'run' AND e.parent IS NULL AND e.branch = r.root_branch AND r.mode = 'agent' ORDER BY r.seq DESC LIMIT 1`, string(tree))
+		return err
+	})
+	return row, err
+}
+
 func (r RunReader) ByKey(ctx context.Context, o kernel.OwnerID, key string) (row *app.RunRow, err error) {
 	err = r.read(ctx, func(q query.Q) error {
 		row, err = optRun(q, ` WHERE r.owner = ? AND r.admit_key = ?`, string(o), key)

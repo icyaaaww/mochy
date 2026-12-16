@@ -104,7 +104,6 @@ func TestCompatChatRequestConfig(t *testing.T) {
 		dep.Agent = DeployAgent{Instructions: "house rules", Thinking: "high"}
 		p := newCompatProcWith(t, db, Options{Deploy: dep, SkillsDirs: skillsDir(t, map[string]string{"demo": "Demo skill."})})
 		p.start()
-		every := []string{"TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "MonitorOutput"}
 		everyAgent := []string{"Read", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "MonitorOutput"}
 		cases := []struct {
 			name   string
@@ -115,8 +114,8 @@ func TestCompatChatRequestConfig(t *testing.T) {
 			{"agent config", map[string]any{"mode": "agent", "system_prompt": "ignored",
 				"agent_config": map[string]any{"system_prompt": "S", "tools": []any{}, "skills": []any{}}},
 				"S", everyAgent},
-			{"chat prompt", map[string]any{"mode": "chat", "system_prompt": "C"}, "C", every},
-			{"nothing", nil, "", every},
+			{"chat prompt", map[string]any{"mode": "chat", "system_prompt": "C"}, "C", nil},
+			{"nothing", nil, "", nil},
 			{"empty prompt", map[string]any{"mode": "agent", "agent_config": map[string]any{"system_prompt": "",
 				"tools": []any{}, "skills": []any{}}}, "", everyAgent},
 			{"agent mode alone", map[string]any{"mode": "agent", "system_prompt": "P"}, "P", everyAgent},

@@ -287,8 +287,10 @@ func checkInlineHistory(t *testing.T, p *compatProc, session, key string, want [
 }
 
 // A binary part is stored by key before admission and reaches the model
-// inline; on a text-only model an image is model_image_unsupported 400;
-// an undecodable binary is binary_decode_failed.
+// inline; on a text-only conversational model an image is admitted and folded
+// to an addressable text note (zero image_url parts); on a pure-image T2I
+// model an image is model_image_unsupported 400; an undecodable binary is
+// binary_decode_failed.
 func TestCompatBinaryImages(t *testing.T) {
 	t.Parallel()
 	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
@@ -314,14 +316,44 @@ func TestCompatBinaryImages(t *testing.T) {
 		}
 	})
 	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
+		up := fakeoai.New(t, fakeoai.Reply{Content: []string{"noted"}})
 		p := newCompatProc(t, db)
 		p.start()
-		p.configure(fakeoai.New(t, fakeoai.Reply{Content: []string{"x"}}))
+		p.configure(up)
 		key := p.upload("a.png", "image/png", testPNG(t, 1)).S3Key
+		fs := p.open(p.request(http.MethodPost, "/api/v1/chat", p.imageChat("run-text", "x", s3Part(key)))).rest()
+		if end := fs[len(fs)-1]; end.typ() != "RUN_FINISHED" {
+			t.Fatalf("text-only conversational image ended %v (%v)", end.ev, types(fs))
+		}
+		if urls := dataURLs(t, up); len(urls) != 0 {
+			t.Fatalf("text-only model received %d image URLs, want 0 (folded to text note)", len(urls))
+		}
+		if reqs := up.ChatRequests(); len(reqs) == 0 || !strings.Contains(string(reqs[0].Body), "attachment:/") {
+			t.Fatalf("text-only model request lacks folded attachment note: %d reqs", len(reqs))
+		}
+		// Pure-image T2I model (in: ["text"], out: ["image"]) still rejects images with 400 model_image_unsupported.
+		var ch, m struct {
+			ID      string `json:"id"`
+			Version int    `json:"version"`
+		}
+		p.call(http.MethodPost, "/api/channels", map[string]any{"name": "fake-t2i", "base_url": up.URL(), "format": "openai",
+			"location": map[string]any{"kind": "server"}, "key": map[string]any{"plain": "sk-t2i"}}, http.StatusCreated, &ch)
+		p.call(http.MethodPost, "/api/catalog", map[string]any{"name": "T2I", "capabilities": map[string]any{
+			"in": []string{"text"}, "out": []string{"image"}}}, http.StatusCreated, &m)
+		var t2iModel struct {
+			ID string `json:"id"`
+		}
+		p.call(http.MethodPost, "/api/catalog/"+m.ID+"/bind", map[string]any{"version": m.Version, "channel": ch.ID,
+			"upstream": "t2i-upstream"}, http.StatusOK, &t2iModel)
+		p.call(http.MethodPost, "/api/agents", map[string]any{"id": "t2i-agent", "spec": map[string]any{"name": "t2i",
+			"instructions": "", "model": t2iModel.ID, "mode": "chat", "tool_groups": []string{}, "skills": []string{}}},
+			http.StatusCreated, nil)
+		p.agent = "t2i-agent"
+		body := p.imageChat("run-t2i", "draw", s3Part(key))
 		var out map[string]string
-		p.call(http.MethodPost, "/api/v1/chat", p.imageChat("run-text", "x", s3Part(key)), http.StatusBadRequest, &out)
+		p.call(http.MethodPost, "/api/v1/chat", body, http.StatusBadRequest, &out)
 		if out["code"] != "model_image_unsupported" || !strings.HasSuffix(out["error"], "does not support image input") {
-			t.Fatalf("image on a text model = %v", out)
+			t.Fatalf("image on a pure-image T2I model = %v", out)
 		}
 	})
 }

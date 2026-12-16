@@ -153,10 +153,21 @@ func TestCompatInboxContract(t *testing.T) {
 		} else {
 			assertSignedInboxImage("GET", items[0].(map[string]any))
 		}
-		// Removing image input must reach the same admission check and reject it.
-		_, err = r.s.Model.Models.UpdateCapabilities(t.Context(), scope, model.ID, model.Version, modeldomain.Capabilities{
+		// Switching the model to text-only conversational still admits images (folded at projection),
+		// while switching to a reference-less pure-image T2I model rejects them.
+		mvText, err := r.s.Model.Models.UpdateCapabilities(t.Context(), scope, model.ID, model.Version, modeldomain.Capabilities{
 			Limits:     modeldomain.Limits{ContextWindow: 128000, MaxOutput: 8192},
 			Modalities: modeldomain.Modalities{In: []modeldomain.Modality{modeldomain.ModalityText}, Out: []modeldomain.Modality{modeldomain.ModalityText}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, admitted := api(t, http.MethodPost, base, strings.Replace(imgBody, "sub-img", "sub-text-only", 1)); code != http.StatusCreated {
+			t.Fatalf("text-only conversational image admission = %d %v, want 201", code, admitted)
+		}
+		_, err = r.s.Model.Models.UpdateCapabilities(t.Context(), scope, mvText.ID, mvText.Version, modeldomain.Capabilities{
+			Limits:     modeldomain.Limits{ContextWindow: 128000, MaxOutput: 8192},
+			Modalities: modeldomain.Modalities{In: []modeldomain.Modality{modeldomain.ModalityText}, Out: []modeldomain.Modality{modeldomain.ModalityImage}},
 		})
 		if err != nil {
 			t.Fatal(err)

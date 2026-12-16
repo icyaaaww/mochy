@@ -92,8 +92,9 @@ func TestMonitorWakesOnlyOnOutput(t *testing.T) {
 
 // A one-time monitor without a check command, due while the desktop is
 // closed, fires once after the next start: the conversation is woken with
-// its notice and the panel lists it done. A branch edit saved without
-// sending another message must take effect in that wake.
+// its notice and the panel lists it done. A saved preset edit takes effect in
+// that wake, while an uncommitted branch selection PUT (switching to chat)
+// must not alter the background wake.
 func TestMonitorMissedWhileClosedFiresAfterRestart(t *testing.T) {
 	t.Parallel()
 	if !supported() {
@@ -118,9 +119,22 @@ func TestMonitorMissedWhileClosedFiresAfterRestart(t *testing.T) {
 	if slices.Contains(wireToolNames(t, first), "generate_image") {
 		t.Fatal("image generation already enabled before the branch edit")
 	}
+	var cur struct {
+		Version int            `json:"version"`
+		Spec    map[string]any `json:"spec"`
+	}
+	d.call(http.MethodGet, "/api/agents/"+preset, nil, http.StatusOK, &cur)
+	cur.Spec["tool_groups"] = []string{"shell", "image"}
+	cur.Spec["image_model"] = "branch-image"
+	d.call(http.MethodPut, "/api/agents/"+preset, map[string]any{
+		"version": cur.Version,
+		"spec":    cur.Spec,
+	}, http.StatusOK, nil)
+	// An uncommitted composer draft switching to builtin:chat must not strip tools from the wake.
 	d.call(http.MethodPut, "/api/branches/"+adm.Branch+"/agent-selection", map[string]any{
 		"expected_version": 0, "selection": map[string]any{
-			"preset_id": preset, "tools": []string{"shell", "image"}, "image_model": "branch-image",
+			"preset_id": "builtin:chat",
+			"model":     cur.Spec["model"],
 		},
 	}, http.StatusOK, nil)
 

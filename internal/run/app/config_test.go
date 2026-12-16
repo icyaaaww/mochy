@@ -40,6 +40,9 @@ type lastRun struct {
 }
 
 func (l lastRun) Last(context.Context, kernel.BranchID) (*rundomain.Record, error) { return l.r, l.err }
+func (l lastRun) LastAgent(context.Context, kernel.TreeID, kernel.BranchID) (*rundomain.Record, error) {
+	return nil, l.err
+}
 
 // capsFake makes every model visible with thinking off only.
 type capsFake struct{}

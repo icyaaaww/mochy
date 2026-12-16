@@ -15,7 +15,7 @@ import (
 
 // Select ignores the world: tools needing one are included too, and repeated
 // calls give the same order and snapshot hashes. The background tools are in
-// every set, whatever the groups.
+// every non-chat set, whatever the groups; chat mode selects no tools.
 func TestSelect(t *testing.T) {
 	e := newEnv(t, allTools(fakeSearcher{}))
 	want := []string{"exec_command", "Read", "Edit", "Write", "Delete", "Glob", "Grep",
@@ -30,7 +30,7 @@ func TestSelect(t *testing.T) {
 		{"web only", tool.Selection{Groups: []string{app.GroupWeb}}, []string{"WebSearch", "WebFetch", "Read", "Grep", "TaskStop", "write_stdin"}},
 		{"no match", tool.Selection{Groups: []string{"nothing"}}, background},
 		{"empty", tool.Selection{}, background},
-		{"chat", tool.Selection{Mode: "chat"}, background},
+		{"chat", tool.Selection{Mode: "chat"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var prevHashes []string

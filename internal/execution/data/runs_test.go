@@ -36,6 +36,7 @@ func TestRunsMatrix(t *testing.T) {
 		{"PhaseIsTheRoot", testRunPhaseIsTheRoot},
 		{"ForegroundRuns", testForegroundRuns},
 		{"SubagentWork", testSubagentWork},
+		{"LastAgent", testRunLastAgent},
 	}
 	matrix.Run(t, []store.Migrations{executiondata.Migrations()}, func(t *testing.T, db store.DB) {
 		for _, c := range cases {
@@ -365,4 +366,49 @@ func testSubagentWork(t *testing.T, f *runFx) {
 	check(first, first.ID, true, first.Branch, child.Branch, leaf.Branch)
 	check(first, leaf.ID, false, first.Branch, child.Branch, leaf.Branch)
 	check(other, other.ID, false, other.Branch)
+}
+
+func testRunLastAgent(t *testing.T, f *runFx) {
+	ctx := t.Context()
+	// Chat-only branch has no agent run.
+	chatOnly := f.row("o", "chat-only", "k-chat-only")
+	chatOnly.Mode = "chat"
+	f.end(f.admit(chatOnly))
+	if got, err := f.st.Runs().LastAgent(ctx, chatOnly.Tree, chatOnly.Branch); err != nil || got != nil {
+		t.Fatalf("LastAgent(chat-only) = %+v, %v; want nil", got, err)
+	}
+
+	// Root branch with agent run, delegated child (excluded), then chat run returns root agent1.
+	agent1 := f.admit(f.row("o", "root", "k-agent-1"))
+	child := f.row("o", "child-only", "k-child")
+	child.Parent, child.Root, child.Kind = agent1.ID, agent1.ID, "delegated"
+	child.RootBranch = agent1.Branch
+	f.end(f.admit(child))
+	f.end(agent1)
+	if got, err := f.st.Runs().LastAgent(ctx, "", child.Branch); err != nil || got != nil {
+		t.Fatalf("LastAgent(delegated child without tree fallback) = %+v, %v; want nil", got, err)
+	}
+	chat1 := f.row("o", "root", "k-chat-1")
+	chat1.Mode = "chat"
+	f.end(f.admit(chat1))
+	if got, err := f.st.Runs().LastAgent(ctx, agent1.Tree, agent1.Branch); err != nil || got == nil || got.ID != agent1.ID {
+		t.Fatalf("LastAgent(root) = %+v, %v; want %s", got, err, agent1.ID)
+	}
+
+	// Forked branch with only a chat run falls back to tree's root_branch agent run.
+	forkChat := f.row("o", "fork", "k-fork-chat")
+	forkChat.Mode = "chat"
+	forkChat.RootBranch = agent1.Branch
+	f.end(f.admit(forkChat))
+	if got, err := f.st.Runs().LastAgent(ctx, forkChat.Tree, forkChat.Branch); err != nil || got == nil || got.ID != agent1.ID {
+		t.Fatalf("LastAgent(fork chat fallback) = %+v, %v; want %s", got, err, agent1.ID)
+	}
+
+	// Once the forked branch runs its own top-level agent run, it wins over root_branch.
+	forkAgent := f.row("o", "fork", "k-fork-agent")
+	forkAgent.RootBranch = agent1.Branch
+	f.end(f.admit(forkAgent))
+	if got, err := f.st.Runs().LastAgent(ctx, forkAgent.Tree, forkAgent.Branch); err != nil || got == nil || got.ID != forkAgent.ID {
+		t.Fatalf("LastAgent(fork own agent) = %+v, %v; want %s", got, err, forkAgent.ID)
+	}
 }

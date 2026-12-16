@@ -266,7 +266,15 @@ type userMedia struct {
 // Only the outgoing copy receives the projection. Record its kind so a
 // refusal can switch representations without losing other attachments.
 func (u *userMedia) link(ctx context.Context, p *schema.MessagePartCommon, key string, kind linkKinds) error {
-	url, err := u.c.r.images.ModelURL(ctx, u.c.spec.Owner, key)
+	var (
+		url string
+		err error
+	)
+	if kind == imageLinks && !u.pureImage {
+		url, err = u.c.r.images.ModelImageURL(ctx, u.c.spec.Owner, key)
+	} else {
+		url, err = u.c.r.images.ModelURL(ctx, u.c.spec.Owner, key)
+	}
 	if err != nil {
 		return err
 	}

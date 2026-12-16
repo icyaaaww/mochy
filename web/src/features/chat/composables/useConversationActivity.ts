@@ -109,11 +109,7 @@ export function useConversationActivity() {
           if (disposed || controller !== current || current.signal.aborted) return
           void agents.refreshInBackground()
         },
-        store.activityStreamParams(),
-        (branchId) => {
-          if (disposed || controller !== current || current.signal.aborted) return
-          agents.notifyBranchSelectionChanged(branchId)
-        }
+        store.activityStreamParams()
       )
     } catch (error) {
       failed = !current.signal.aborted

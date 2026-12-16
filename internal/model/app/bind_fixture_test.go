@@ -243,3 +243,7 @@ func (f *fakeImages) ModelURL(_ context.Context, o kernel.OwnerID, key string) (
 	}
 	return "https://files.example/" + key + "?sig=1", nil
 }
+
+func (f *fakeImages) ModelImageURL(ctx context.Context, o kernel.OwnerID, key string) (string, error) {
+	return f.ModelURL(ctx, o, key)
+}

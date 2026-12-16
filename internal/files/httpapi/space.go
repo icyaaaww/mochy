@@ -329,6 +329,10 @@ func (d *deps) readError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusConflict, "file_changed", errChanged.Error())
 	case errors.Is(err, domain.ErrNotFound):
 		writeError(w, http.StatusNotFound, "file_not_found", "file not found")
+	case errors.Is(err, domain.ErrTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, "file_too_large", "file exceeds size limit")
+	case domain.IsFitLimitError(err), errors.Is(err, domain.ErrImageDecode):
+		writeError(w, http.StatusUnprocessableEntity, "invalid_image", "image cannot be fitted for delivery")
 	default:
 		d.log.ErrorContext(r.Context(), "files/httpapi: read content", "err", err)
 		writeError(w, http.StatusInternalServerError, "storage_error", "failed to read file")

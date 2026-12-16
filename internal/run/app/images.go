@@ -254,13 +254,20 @@ func (a *Admission) checkImageInput(ctx context.Context, owner kernel.OwnerID, r
 	return imagesFit(run.cfg, n)
 }
 
-// imagesFit refuses n images to cfg's model when its facts take no image,
-// or fewer than n (modeldomain.Capabilities.InputImageLimit), within the
-// admission cap.
+// imagesFit refuses n images to cfg's model when it is a reference-less
+// pure-image model (InputImageLimit == 0 && IsPureImage), or when n exceeds
+// the model's declared input image cap within the admission cap. Text-only
+// conversational models admit up to domain.MaxImages so attachments fold to
+// addressable notes (and can still be passed to tools or seen after switching
+// models).
 func imagesFit(cfg agentdomain.RunConfig, n int) error {
-	limit := cfg.ModelFacts.Capabilities().InputImageLimit()
+	caps := cfg.ModelFacts.Capabilities()
+	limit := caps.InputImageLimit()
 	if limit == 0 {
-		return fmt.Errorf("%w: model %s does not support image input", domain.ErrModelImageUnsupported, cfg.ModelName())
+		if caps.IsPureImage() {
+			return fmt.Errorf("%w: model %s does not support image input", domain.ErrModelImageUnsupported, cfg.ModelName())
+		}
+		limit = domain.MaxImages
 	}
 	limit = min(limit, domain.MaxImages)
 	if n > limit {

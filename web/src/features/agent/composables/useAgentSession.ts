@@ -40,13 +40,10 @@ import {
   type ModelCapabilityLike,
 } from '@/shared/models/imageCapabilities'
 import type { NativeAgentSelection, WireAgentSelection } from '@/shared/types'
-import { sessionFromSelection } from '../selectionCodec'
+import { encodeAgentSelection } from '@/features/chat/api/chatApi'
+import { BUILTIN_AGENT_PRESET_ID, BUILTIN_CHAT_PRESET_ID, sessionFromSelection } from '../selectionCodec'
 import { readThinking } from '../thinking'
 import { useBranchSelectionSync, type BindBranchOptions } from './useBranchSelectionSync'
-
-export interface UseAgentSessionOptions {
-  onBranchSyncError?: (message: string) => void
-}
 
 export const TEMPORARY_ID = 'temporary'
 
@@ -83,8 +80,7 @@ function setMapEntry<T>(target: Ref<Record<string, T>>, key: string, value: T | 
  */
 export function useAgentSession(
   models: Readonly<Ref<(Model & { catalogId?: string })[]>>,
-  firstUsable: () => string,
-  options: UseAgentSessionOptions = {}
+  firstUsable: () => string
 ) {
   const management = useAgentManagement()
   const store = useAgentStore()
@@ -105,6 +101,7 @@ export function useAgentSession(
   const overrides = ref<Record<string, PresetOverride>>({})
   const inFlightPatches = new Set<{ id: string; edits: Map<SessionOverrideKey, unknown> }>()
   let temporaryUntouched = true
+  let lastSessionAgentModelId: string | undefined
   let sawAgents = store.loaded || store.agents.length > 0
   let lastResetSeq = store.resetSeq
 
@@ -114,7 +111,7 @@ export function useAgentSession(
   const findModel = (id: string) => models.value.find((m) => m.id === id)
 
   const findAgentModel = (): Model | undefined => {
-    for (const id of [remembered.lastAgentModelId, firstUsable()]) {
+    for (const id of [lastSessionAgentModelId, remembered.lastAgentModelId, firstUsable()]) {
       if (!id) continue
       const hit = findModel(id)
       if (hit && supportsAgentTools(hit)) return hit
@@ -281,26 +278,107 @@ export function useAgentSession(
   }
 
   let pendingServerWire: WireAgentSelection | undefined
+  let pendingInactiveWire: WireAgentSelection | undefined
   let legacyFallbackCb: (() => void) | undefined
+
+  function resolveImageModelCandidate(candidate: string): string {
+    if (!candidate) return ''
+    if (models.value.length === 0) return candidate
+    const resolved = findModelByRef(models.value, candidate)
+    return resolved && outputsImage(resolved) ? resolved.id : ''
+  }
+
+  function resolveTempImageModel(draftImageModel: string): string {
+    const candidate =
+      temporaryOverride.value.imageModel === ''
+        ? ''
+        : draftImageModel || rememberedImageModel.value || ''
+    return resolveImageModelCandidate(candidate)
+  }
+
+  function sanitizedImageParams(
+    modelId: string,
+    activeModel: Model | undefined
+  ): ImageParams | undefined {
+    return outputsImage(activeModel)
+      ? sanitizeImageParams(imageParamsByModel.value[modelId], getImageCapabilities(activeModel))
+      : undefined
+  }
+
+  function presetSelection(saved: Agent): NativeAgentSelection {
+    const config = savedDraft(saved)
+    const activeModel = findModel(config.model)
+    const pureImage = isPureImageModel(activeModel)
+    const imageParams = sanitizedImageParams(config.model, activeModel)
+    const ov = pruneOverrideAgainstBase(overrides.value[saved.id], savedBase(saved))
+    const wireOverrides = buildPresetWireOverrides(config, ov, {
+      pureImage,
+      hasImageTool: config.tools.includes('image'),
+    })
+    return {
+      kind: 'preset',
+      presetId: saved.id,
+      chat: false,
+      overrides: wireOverrides,
+      ...(imageParams ? { imageParams } : {}),
+    }
+  }
+
+  function readInactiveAgentWire(): WireAgentSelection | undefined {
+    if (mode.value !== 'chat') return undefined
+    const saved = selectedSaved.value
+    if (saved) return encodeAgentSelection(presetSelection(saved), false)
+    const tempOv = store.defaultConfig
+      ? pruneOverrideAgainstBase(temporaryOverride.value, temporaryBase())
+      : temporaryOverride.value
+    const hasAgentField =
+      tempOv?.tools !== undefined ||
+      tempOv?.skills !== undefined ||
+      tempOv?.imageModel !== undefined ||
+      !!rememberedImageModel.value ||
+      (!!lastSessionAgentModelId && lastSessionAgentModelId !== temporaryModel.value)
+    if (!hasAgentField) return undefined
+    const tempDraft = resolveDraft(temporaryBase(), temporaryOverride.value)
+    const agentModel = lastSessionAgentModelId || temporaryModel.value
+    const effectiveTempImg = resolveTempImageModel(tempDraft.imageModel)
+    return encodeAgentSelection(
+      {
+        kind: 'temporary',
+        chat: false,
+        ...(agentModel ? { model: agentModel } : {}),
+        inline: {
+          instructions: store.defaultConfig?.system_prompt ?? '',
+          tools: [...tempDraft.tools],
+          skills: [...tempDraft.skills],
+        },
+        ...(tempDraft.tools.includes('image') && effectiveTempImg
+          ? { imageModel: effectiveTempImg }
+          : {}),
+      },
+      false
+    )
+  }
 
   const branchSync = useBranchSelectionSync({
     getSessionVersion: () => sessionVersion,
     isTouched: () => touched,
     isReady: () => ready.value,
     readSettings: () => settings(),
-    readInactiveSkills: () => {
-      if (mode.value !== 'chat') return
-      const saved = selectedSaved.value
-      const skills = saved ? overrides.value[saved.id]?.skills : temporaryOverride.value.skills
-      if (skills || saved?.skills?.length) return { presetId: saved?.id, skills }
-    },
-    applyServerWire: (wire) => applyServerWire(wire),
+    readInactiveAgentWire,
+    applyServerWire: (wire, inactiveWire) => applyServerWire(wire, inactiveWire),
     onLegacyFallback: () => legacyFallbackCb?.(),
-    onError: options.onBranchSyncError,
   })
 
+  watch(
+    () => store.acceptedRun,
+    (ev) => {
+      if (ev) branchSync.commitAccepted(ev.branch, ev.runId)
+    },
+    { flush: 'sync' }
+  )
+
   function persistCurrentSelection() {
-    if (branchSync.isBound()) branchSync.scheduleSave()
+    if (branchSync.isBound()) branchSync.saveDraft()
     else remember()
   }
 
@@ -309,6 +387,11 @@ export function useAgentSession(
     touched = true
     pendingModel = undefined
     pendingServerWire = undefined
+    pendingInactiveWire = undefined
+    if (mode.value === 'agent') {
+      const m = findModel(currentDraft().model)
+      if (m && supportsAgentTools(m)) lastSessionAgentModelId = m.id
+    }
     persistCurrentSelection()
   }
 
@@ -370,17 +453,11 @@ export function useAgentSession(
     }
   }
 
-  const effectiveImageModel = computed(() => {
-    const candidate = activeSaved.value
-      ? draft.value.imageModel
-      : temporaryOverride.value.imageModel === ''
-        ? ''
-        : draft.value.imageModel || rememberedImageModel.value || ''
-    if (!candidate) return ''
-    if (models.value.length === 0) return candidate
-    const resolved = findModelByRef(models.value, candidate)
-    return resolved && outputsImage(resolved) ? resolved.id : ''
-  })
+  const effectiveImageModel = computed(() =>
+    activeSaved.value
+      ? resolveImageModelCandidate(draft.value.imageModel)
+      : resolveTempImageModel(draft.value.imageModel)
+  )
 
   function setImageModel(modelId: string) {
     if (!activeSaved.value) rememberedImageModel.value = modelId
@@ -436,33 +513,93 @@ export function useAgentSession(
   // A resumed conversation's model (key or catalogId) may wait for the catalog to load.
   let pendingModel: string | undefined
 
-  function applyServerWire(wire: WireAgentSelection) {
-    const decoded = sessionFromSelection(wire, {
+  function filterKnownSkills(names: readonly string[]): string[] {
+    if (store.registrySkills.length === 0 && !ready.value) return [...names]
+    return names.filter((name) => store.registrySkills.some((s) => s.name === name))
+  }
+
+  function hasUnresolvedModelRef(w: WireAgentSelection | undefined): boolean {
+    if (!w) return false
+    if (w.model && !resolveModelKey(w.model)) return true
+    if (w.image_model && !resolveModelKey(w.image_model)) return true
+    return false
+  }
+
+  function applyServerWire(wire: WireAgentSelection, inactiveWire?: WireAgentSelection) {
+    const decodeCtx = {
       savedAgents: store.agents,
       agentsLoaded: store.loaded || store.agents.length > 0,
       defaultConfig: store.defaultConfig,
       resolveModelKey,
       firstUsable,
-    })
-    const inactive = decoded.mode === 'chat' && branchSync.inactiveSkills()
-    if (inactive) {
-      const saved = inactive.presetId && findSaved(inactive.presetId)
-      const skills = inactive.skills?.filter((name) =>
-        store.registrySkills.some((s) => s.name === name)
-      )
-      if (saved) {
-        decoded.activeId = saved.id
-        decoded.presetOverride = {
-          id: saved.id,
-          override: skills && setOverrideField(undefined, savedBase(saved), 'skills', skills),
+    }
+    const decoded = sessionFromSelection(wire, decodeCtx)
+    let inactivePending = false
+    if (decoded.mode === 'chat' && inactiveWire) {
+      const namedPreset =
+        inactiveWire.preset_id &&
+        inactiveWire.preset_id !== BUILTIN_CHAT_PRESET_ID &&
+        inactiveWire.preset_id !== BUILTIN_AGENT_PRESET_ID
+          ? inactiveWire.preset_id
+          : undefined
+      if (namedPreset && decodeCtx.agentsLoaded && !findSaved(namedPreset)) {
+        // The stashed preset was deleted: drop it cleanly rather than leaking its overrides onto temporary.
+      } else {
+        const inact = sessionFromSelection(inactiveWire, decodeCtx)
+        if (inact.pendingAgent) {
+          decoded.pendingAgent = inact.pendingAgent
+          inactivePending = true
+        } else if (inact.activeId !== TEMPORARY_ID) {
+          decoded.activeId = inact.activeId
+          const saved = findSaved(inact.activeId)
+          let ov = inact.presetOverride?.override
+          if (saved && ov?.skills !== undefined) {
+            ov = setOverrideField(ov, savedBase(saved), 'skills', filterKnownSkills(ov.skills))
+          }
+          decoded.presetOverride = { id: inact.activeId, override: ov }
+        } else if (inact.mode === 'agent') {
+          let mergedTemp: PresetOverride | undefined = decoded.temporaryOverride
+          if (inact.temporaryOverride.tools !== undefined) {
+            mergedTemp = setOverrideField(
+              mergedTemp,
+              temporaryBase(),
+              'tools',
+              inact.temporaryOverride.tools
+            )
+          }
+          if (inact.temporaryOverride.skills !== undefined) {
+            mergedTemp = setOverrideField(
+              mergedTemp,
+              temporaryBase(),
+              'skills',
+              filterKnownSkills(inact.temporaryOverride.skills)
+            )
+          }
+          if (inact.temporaryOverride.imageModel !== undefined) {
+            mergedTemp = setOverrideField(
+              mergedTemp,
+              temporaryBase(),
+              'imageModel',
+              inact.temporaryOverride.imageModel
+            )
+          }
+          decoded.temporaryOverride = mergedTemp ?? {}
+          if (inact.rememberedImageModel) decoded.rememberedImageModel = inact.rememberedImageModel
+          const inactModel = inact.temporaryModel && findModel(inact.temporaryModel)
+          if (inactModel && supportsAgentTools(inactModel)) {
+            lastSessionAgentModelId = inactModel.id
+          }
         }
-      } else if (!inactive.presetId && skills) {
-        decoded.temporaryOverride =
-          setOverrideField(decoded.temporaryOverride, temporaryBase(), 'skills', skills) ?? {}
       }
     }
     touched = false
-    pendingServerWire = decoded.pendingAgent ? wire : undefined
+    const needsPendingReplay =
+      !!decoded.pendingAgent ||
+      inactivePending ||
+      hasUnresolvedModelRef(wire) ||
+      hasUnresolvedModelRef(inactiveWire)
+    pendingServerWire = needsPendingReplay ? wire : undefined
+    pendingInactiveWire = needsPendingReplay ? inactiveWire : undefined
     pendingAgent = decoded.pendingAgent
     pendingModel = decoded.pendingModel
     quietly(() => {
@@ -479,6 +616,10 @@ export function useAgentSession(
       imageParamsByModel.value = decoded.imageParams
         ? { [decoded.imageParams.modelId]: decoded.imageParams.params }
         : {}
+      if (decoded.mode === 'agent') {
+        const activeM = findModel(currentDraft().model)
+        if (activeM && supportsAgentTools(activeM)) lastSessionAgentModelId = activeM.id
+      }
     })
   }
 
@@ -490,9 +631,17 @@ export function useAgentSession(
     branchSync.bind(branchId, opts)
   }
 
+  function beginCommit() {
+    branchSync.beginCommit()
+  }
+
+  function commitAccepted(branch: string, runId: string) {
+    branchSync.commitAccepted(branch, runId)
+  }
+
   function applyPending() {
     if (pendingServerWire && !touched) {
-      applyServerWire(pendingServerWire)
+      applyServerWire(pendingServerWire, pendingInactiveWire)
       return
     }
     const id = pendingAgent
@@ -580,6 +729,9 @@ export function useAgentSession(
           temporaryOverride.value = prunedTemp
         }
       }
+      if (models.value.length > 0 && pendingServerWire && !touched) {
+        applyServerWire(pendingServerWire, pendingInactiveWire)
+      }
       applyPendingModel()
     },
     { deep: true }
@@ -612,6 +764,8 @@ export function useAgentSession(
     branchSync.reset()
     legacyFallbackCb = undefined
     pendingServerWire = undefined
+    pendingInactiveWire = undefined
+    lastSessionAgentModelId = undefined
     remembered = readRememberedSelection()
     imageParamsByModel.value = { ...(remembered.imageParamsByModel ?? {}) }
     rememberedImageModel.value = remembered.imageModelId ?? ''
@@ -776,31 +930,13 @@ export function useAgentSession(
   }
 
   function settings(): NativeAgentSelection {
+    const saved = activeSaved.value
+    if (saved) return presetSelection(saved)
+
     const config = draft.value
     const activeModel = findModel(config.model)
     const pureImage = isPureImageModel(activeModel)
-    const imageParams = outputsImage(activeModel)
-      ? sanitizeImageParams(
-          imageParamsByModel.value[config.model],
-          getImageCapabilities(activeModel)
-        )
-      : undefined
-    const saved = activeSaved.value
-
-    if (saved) {
-      const ov = pruneOverrideAgainstBase(overrides.value[saved.id], savedBase(saved))
-      const wireOverrides = buildPresetWireOverrides(config, ov, {
-        pureImage,
-        hasImageTool: config.tools.includes('image'),
-      })
-      return {
-        kind: 'preset',
-        presetId: saved.id,
-        chat: false,
-        overrides: wireOverrides,
-        ...(imageParams ? { imageParams } : {}),
-      }
-    }
+    const imageParams = sanitizedImageParams(config.model, activeModel)
 
     const isChat = mode.value === 'chat'
     const instruction = effectiveInstruction.value
@@ -866,6 +1002,8 @@ export function useAgentSession(
     newSession,
     resume,
     bindBranch,
+    beginCommit,
+    commitAccepted,
     settings,
     currentName: computed(() => activeSaved.value?.name || '临时 Agent'),
     skills: computed(() => store.registrySkills),
