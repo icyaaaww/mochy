@@ -38,7 +38,7 @@ func TestRunWithoutInputAppendsReminderInPlace(t *testing.T) {
 		h.contrib = []inject.Contributor{c}
 		h.mustDrive(app.Ended)
 		got := render(h.model.input(0))
-		if want := []string{"user:hello", "user:reminder r1"}; !slices.Equal(got, want) {
+		if want := []string{"user:hello", "developer:reminder r1"}; !slices.Equal(got, want) {
 			t.Fatalf("first request = %v, want %v", got, want)
 		}
 		if n := c.firsts.Load(); n != 1 {
@@ -107,7 +107,7 @@ func TestInjectorsCalledOncePerRun(t *testing.T) {
 				if reminders != 1 {
 					t.Fatalf("first request %v holds %d reminders, want 1", render(h.model.input(0)), reminders)
 				}
-				if got := render(h.model.input(0)); got[len(got)-1] != "user:reminder r1" {
+				if got := render(h.model.input(0)); got[len(got)-1] != "developer:reminder r1" {
 					t.Fatalf("first request = %v, want the reminder appended in place at the tail", got)
 				}
 			})

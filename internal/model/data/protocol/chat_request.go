@@ -81,7 +81,7 @@ func (m *chatModel) chatMessageParam(msg *schema.Message) (openai.ChatCompletion
 	if len(msg.UserInputMultiContent) > 0 && len(msg.AssistantGenMultiContent) > 0 {
 		return none, errors.New("protocol: a message carries both input and output parts")
 	}
-	if len(msg.UserInputMultiContent) > 0 && msg.Role != schema.User && msg.Role != schema.Tool {
+	if len(msg.UserInputMultiContent) > 0 && msg.Role != schema.User && msg.Role != roleDeveloper && msg.Role != schema.Tool {
 		return none, fmt.Errorf("protocol: input parts on a %s message", msg.Role)
 	}
 	if len(msg.AssistantGenMultiContent) > 0 && msg.Role != schema.Assistant {
@@ -97,7 +97,7 @@ func (m *chatModel) chatMessageParam(msg *schema.Message) (openai.ChatCompletion
 			p.Content.OfString = param.NewOpt(msg.Content)
 		}
 		return openai.ChatCompletionMessageParamUnion{OfSystem: p}, nil
-	case schema.User:
+	case schema.User, roleDeveloper:
 		p := &openai.ChatCompletionUserMessageParam{}
 		if len(msg.UserInputMultiContent) > 0 {
 			parts, err := chatInputParts(msg.UserInputMultiContent)
@@ -172,8 +172,8 @@ func (m *chatModel) assistantParam(msg *schema.Message) (openai.ChatCompletionMe
 		p.ToolCalls = append(p.ToolCalls, openai.ChatCompletionMessageToolCallUnionParam{OfFunction: call})
 	}
 	extra := map[string]any{}
-	if msg.ReasoningContent != "" {
-		extra["reasoning_content"] = msg.ReasoningContent
+	if r := assistantReasoning(msg); r != "" {
+		extra["reasoning_content"] = r
 	}
 	if m.dialect.openRouter {
 		if d, ok := msg.Extra[openRouterDetails].(json.RawMessage); ok && detailsToSend(d) {

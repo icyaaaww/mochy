@@ -76,7 +76,7 @@ func TestRebuildSendsTheSameRequest(t *testing.T) {
 			t.Fatalf("rebuilt request\n  %s\nwant\n  %s", gj, wj)
 		}
 		r := render(got)
-		if len(r) < 5 || r[0] != "system:be brief" || r[1] != baseEpochUser() || r[2] != "user:hello" || r[3] != "user:go" || r[4] != "user:reminder r1" {
+		if len(r) < 5 || r[0] != "system:be brief" || r[1] != baseEpochDeveloper() || r[2] != "user:hello" || r[3] != "user:go" || r[4] != "developer:reminder r1" {
 			t.Fatalf("request does not keep the run's reminder in place: %v", r)
 		}
 		notices := 0
@@ -105,7 +105,7 @@ func TestRemindersStayInPlaceAcrossRuns(t *testing.T) {
 		if _, err := h.driveRun(context.Background(), "r2", false); err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"user:hello", "user:go", "user:reminder r1", "assistant:one", "user:again", "user:reminder r2"}
+		want := []string{"user:hello", "user:go", "developer:reminder r1", "assistant:one", "user:again", "developer:reminder r2"}
 		if got := render(h.model.input(1)); !slices.Equal(got, want) {
 			t.Fatalf("second run's request %v, want %v", got, want)
 		}
@@ -210,8 +210,8 @@ func baseEpochText() string {
 	return domain.WrapSystemReminder(untrustedNote + "\n\n" + ambientNote)
 }
 
-func baseEpochUser() string {
-	return "user:" + baseEpochText()
+func baseEpochDeveloper() string {
+	return "developer:" + baseEpochText()
 }
 
 // epochMemories is an EpochContributor's static fragments, counting its calls.
@@ -242,7 +242,7 @@ func TestEpochFragmentsLeadEveryRequestPinned(t *testing.T) {
 		h.mustDrive(app.Ended)
 		for i := range h.model.calls() {
 			r := render(h.model.input(i))
-			want := "user:" + domain.WrapSystemReminder("memory one\n\nmemory two\n\n"+ambientNote)
+			want := "developer:" + domain.WrapSystemReminder("memory one\n\nmemory two\n\n"+ambientNote)
 			if len(r) < 3 || r[0] != "system:be brief" || r[1] != want || r[2] != "user:hello" {
 				t.Fatalf("request %d: %v", i, r)
 			}

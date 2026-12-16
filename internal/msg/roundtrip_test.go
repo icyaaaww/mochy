@@ -89,7 +89,7 @@ var roundTrips = []struct {
 		}}}},
 	{"injection", Node{ID: "i1", Meta: NodeMeta{Kind: wire.RoleInjection,
 		Annotations: wire.Annotations{Sources: []wire.SourceID{"mem:1"}}},
-		Msg: &schema.Message{Role: schema.User, Content: "remember"}}},
+		Msg: &schema.Message{Role: RoleDeveloper, Content: "remember"}}},
 	{"assistant simple", Node{ID: "a1", Meta: NodeMeta{Kind: wire.RoleAssistant, Origin: wire.Origin{Run: "r"}},
 		Msg: &schema.Message{Role: schema.Assistant, ReasoningContent: "hmm", Content: "done",
 			ToolCalls: []schema.ToolCall{call("c1", "Read", `{"p":"a"}`), call("c2", "Grep", `{}`)},

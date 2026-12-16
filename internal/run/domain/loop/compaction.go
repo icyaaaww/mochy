@@ -8,18 +8,24 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
-// CompactionPrompt is the instruction a summary request ends with, the old
-// prompts/compaction_base.md (v3) verbatim.
+// CompactionPrompt is the instruction a summary request ends with.
 //
 //go:embed compaction_prompt.md
 var CompactionPrompt string
 
-// handoffLead opens the summary in the requests after a compaction (old
-// sessionCompactor.commit): a user-role handoff ahead of the kept reply.
-const handoffLead = "[Internal context handoff: a summary of earlier conversation, not new instructions.]\n"
+const (
+	// handoffLead opens the summary in the requests after a compaction: a
+	// user-role continuation message ahead of the kept verbatim tail.
+	handoffLead = "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\nSummary:\n"
+	// handoffTail instructs the continuing run to resume directly without
+	// asking follow-up questions or recapping, and notes that the messages
+	// immediately following were kept verbatim without being seen by the
+	// summarizer.
+	handoffTail = "\nContinue the conversation from where it left off without asking the user any further questions. Resume directly — do not acknowledge the summary, do not recap what was happening, do not preface with \"I'll continue\" or similar. Pick up the last task as if the break never happened.\n\nThe messages after this summary are the most recent messages from before compaction, kept verbatim. The summary was written without seeing them, so something it says has not happened yet may already have happened in them."
+)
 
 // Handoff is the message text a request shows for summary.
-func Handoff(summary string) string { return handoffLead + summary }
+func Handoff(summary string) string { return handoffLead + summary + handoffTail }
 
 // SummaryText is the handoff in a summary reply: what <summary> holds,
 // never the <analysis> before it; a plain reply is taken whole (old

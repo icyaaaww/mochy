@@ -214,16 +214,19 @@ func TestLegacyLayout1OutboundHeaderInvariantAcrossProtocols(t *testing.T) {
 					t.Fatalf("gemini snapshot/handoff contents[0..1] changed")
 				}
 			case modeldomain.FormatOpenAIResponses:
-				if !reflect.DeepEqual(before["instructions"], after["instructions"]) {
-					t.Fatalf("responses instructions changed")
+				if before["instructions"] != nil || after["instructions"] != nil {
+					t.Fatalf("responses unexpectedly set top-level instructions: before=%v after=%v", before["instructions"], after["instructions"])
 				}
 				if !reflect.DeepEqual(before["tools"], after["tools"]) {
 					t.Fatalf("responses tools changed")
 				}
 				bIn := before["input"].([]any)
 				aIn := after["input"].([]any)
-				if len(aIn) != len(bIn)+1 || !reflect.DeepEqual(bIn[0], aIn[0]) || !reflect.DeepEqual(bIn[1], aIn[1]) {
-					t.Fatalf("responses snapshot/handoff input[0..1] changed")
+				if len(aIn) != len(bIn)+1 || !reflect.DeepEqual(bIn[0], aIn[0]) || !reflect.DeepEqual(bIn[1], aIn[1]) || !reflect.DeepEqual(bIn[2], aIn[2]) {
+					t.Fatalf("responses instructions/snapshot/handoff input[0..2] changed")
+				}
+				if tail, _ := aIn[len(aIn)-1].(map[string]any); tail["role"] != "developer" {
+					t.Fatalf("responses delta role = %v, want developer", tail["role"])
 				}
 			case modeldomain.FormatOpenAI:
 				if !reflect.DeepEqual(before["tools"], after["tools"]) {

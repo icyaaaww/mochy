@@ -194,7 +194,7 @@ func geminiContent(msg *schema.Message) (*genai.Content, error) {
 			return nil, errors.New("input parts on an assistant message")
 		}
 		return geminiAssistant(msg)
-	case schema.User, schema.System:
+	case schema.User, roleDeveloper, schema.System:
 		if len(msg.AssistantGenMultiContent) > 0 {
 			return nil, fmt.Errorf("output parts on a %s message", msg.Role)
 		}
@@ -210,7 +210,7 @@ func geminiContent(msg *schema.Message) (*genai.Content, error) {
 			}
 			return c, nil
 		}
-		if msg.Role != schema.User {
+		if msg.Role != schema.User && msg.Role != roleDeveloper {
 			return nil, fmt.Errorf("input parts on a %s message", msg.Role)
 		}
 		for _, p := range msg.UserInputMultiContent {
@@ -308,14 +308,56 @@ func inputCommon(p schema.MessageInputPart) (common *schema.MessagePartCommon, k
 }
 
 // geminiAssistant is a reply as the model content it came from: its
-// reasoning first, as a thought; then its output parts, or else its text;
-// then its calls. Each signature goes back to the part it came on, as the
+// reasoning first, as a thought; then its output parts, interleaved cross-origin
+// parts, or text+calls. Multi-part plaintext reasoning from another channel
+// is preserved as a leading thought only when the reply produces non-reasoning
+// parts or calls. Each signature goes back to the part it came on, as the
 // reply kept it (geminiSignature); a first call without one goes with
 // geminiSkipSignature, and the calls after it keep what they have.
 func geminiAssistant(msg *schema.Message) (*genai.Content, error) {
-	c := &genai.Content{Role: "model"}
-	if msg.ReasoningContent != "" {
-		c.Parts = append(c.Parts, &genai.Part{Text: msg.ReasoningContent, Thought: true})
+	body, err := geminiAssistantBody(msg)
+	if err != nil {
+		return nil, err
+	}
+	thought := msg.ReasoningContent
+	if thought == "" && len(body) > 0 {
+		if kept, _ := msg.Extra[geminiPartSignatures].([][]byte); len(kept) == 0 {
+			thought = assistantReasoning(msg)
+		}
+	}
+	var parts []*genai.Part
+	if thought != "" {
+		parts = append(parts, &genai.Part{Text: thought, Thought: true})
+	}
+	parts = append(parts, body...)
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	return &genai.Content{Role: "model", Parts: parts}, nil
+}
+
+func geminiAssistantBody(msg *schema.Message) ([]*genai.Part, error) {
+	sigList, hasList := msg.Extra[geminiCallSigList].([][]byte)
+	callSigs, _ := msg.Extra[geminiCallSignatures].(map[string][]byte)
+	hasCallSigs := (hasList && len(sigList) > 0) || len(callSigs) > 0
+	var out []*genai.Part
+	if len(msg.AssistantGenMultiContent) == 0 && geminiFlatSig(msg) == nil && !hasCallSigs {
+		if parts, ok := interleavedParts(msg); ok {
+			callOrd := 0
+			for _, p := range parts {
+				if p.call < 0 {
+					out = append(out, &genai.Part{Text: p.text})
+					continue
+				}
+				part, err := geminiCallPart(msg.ToolCalls[p.call], callOrd, sigList, hasList, callSigs)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, part)
+				callOrd++
+			}
+			return out, nil
+		}
 	}
 	if len(msg.AssistantGenMultiContent) > 0 {
 		sigs := geminiPartSigs(msg)
@@ -326,7 +368,7 @@ func geminiAssistant(msg *schema.Message) (*genai.Content, error) {
 			}
 			if part != nil {
 				part.ThoughtSignature = sigs[i]
-				c.Parts = append(c.Parts, part)
+				out = append(out, part)
 			}
 		}
 	} else if msg.Content != "" {
@@ -336,33 +378,36 @@ func geminiAssistant(msg *schema.Message) (*genai.Content, error) {
 		if len(msg.ToolCalls) == 0 {
 			text.ThoughtSignature = geminiFlatSig(msg)
 		}
-		c.Parts = append(c.Parts, text)
+		out = append(out, text)
 	}
-	sigList, hasList := msg.Extra[geminiCallSigList].([][]byte)
-	callSigs, _ := msg.Extra[geminiCallSignatures].(map[string][]byte)
 	for i, tc := range msg.ToolCalls {
-		args, err := geminiArgs(tc.Function.Arguments)
+		part, err := geminiCallPart(tc, i, sigList, hasList, callSigs)
 		if err != nil {
-			return nil, fmt.Errorf("call %s arguments: %w", tc.Function.Name, err)
+			return nil, err
 		}
-		var sig []byte
-		if hasList {
-			if i < len(sigList) {
-				sig = nonEmpty(sigList[i])
-			}
-		} else {
-			sig = nonEmpty(callSigs[tc.ID])
-		}
-		if i == 0 && sig == nil {
-			sig = []byte(geminiSkipSignature)
-		}
-		c.Parts = append(c.Parts, &genai.Part{FunctionCall: &genai.FunctionCall{Name: tc.Function.Name, Args: args},
-			ThoughtSignature: sig})
+		out = append(out, part)
 	}
-	if len(c.Parts) == 0 {
-		return nil, nil
+	return out, nil
+}
+
+func geminiCallPart(tc schema.ToolCall, idx int, sigList [][]byte, hasList bool, callSigs map[string][]byte) (*genai.Part, error) {
+	args, err := geminiArgs(tc.Function.Arguments)
+	if err != nil {
+		return nil, fmt.Errorf("call %s arguments: %w", tc.Function.Name, err)
 	}
-	return c, nil
+	var sig []byte
+	if hasList {
+		if idx < len(sigList) {
+			sig = nonEmpty(sigList[idx])
+		}
+	} else {
+		sig = nonEmpty(callSigs[tc.ID])
+	}
+	if idx == 0 && sig == nil {
+		sig = []byte(geminiSkipSignature)
+	}
+	return &genai.Part{FunctionCall: &genai.FunctionCall{Name: tc.Function.Name, Args: args},
+		ThoughtSignature: sig}, nil
 }
 
 // geminiSkipSignature is the placeholder signature a reply's first call goes

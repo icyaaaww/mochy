@@ -34,9 +34,9 @@ type (
 )
 
 // NodeMeta is what history knows about a message beyond its content. Kind
-// is the wire role; it may be left empty for user, assistant and tool
-// messages and is required for injections, which the model sees as user
-// messages. IsError, Status, Spill and File apply to tool results only;
+// is the wire role; it may be left empty for user, developer (stored as
+// injection), assistant and tool messages. IsError, Status, Spill and File
+// apply to tool results only;
 // Status is set only for a settlement IsError cannot say (interrupted,
 // cancelled), and IsError is then true; File is
 // the file state the call observed, kept with the node so a later run can
@@ -239,16 +239,27 @@ func clearBlobKeyExtra(extra map[string]any) map[string]any {
 	return out
 }
 
-// inputNoticeKey marks a user-role message carrying a system notice or hidden
-// injection so downstream model media handling knows it is not the user's
-// newest real turn. ClearInputNotice strips it before upstream serialization.
+// RoleDeveloper is the vendor-neutral in-memory role for harness-authored
+// context snapshots, deltas, and reminders (stored as wire.RoleInjection).
+// Protocol adapters project it to each wire format's native role (developer
+// where supported across all positions and modalities, user elsewhere).
+const RoleDeveloper RoleType = "developer"
+
+// DeveloperMessage constructs a plain-text harness-authored message.
+func DeveloperMessage(content string) *schema.Message {
+	return &schema.Message{Role: RoleDeveloper, Content: content}
+}
+
+// inputNoticeKey marks a user-role message carrying a system notice so
+// downstream model media handling knows it is not the user's newest real turn.
+// ClearInputNotice strips it before upstream serialization.
 const inputNoticeKey = "mochy.input_notice"
 
-// MarkInputNotice returns a shallow copy of m tagged as a notice/injection
-// message without mutating m or its Extra map.
+// MarkInputNotice returns a shallow copy of m tagged as a notice message
+// without mutating m or its Extra map.
 func MarkInputNotice(m *schema.Message) *schema.Message {
-	if m == nil {
-		return nil
+	if m == nil || IsInputNotice(m) {
+		return m
 	}
 	c := *m
 	c.Extra = maps.Clone(m.Extra)

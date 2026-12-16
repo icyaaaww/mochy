@@ -120,7 +120,18 @@ func TestSummaryText(t *testing.T) {
 			}
 		})
 	}
-	if !strings.HasPrefix(CompactionPrompt, "[Context compaction request]") {
+	if !strings.HasPrefix(CompactionPrompt, "CRITICAL: Respond with TEXT ONLY.") {
 		t.Fatalf("prompt starts %q", CompactionPrompt[:40])
+	}
+	h := Handoff("body")
+	for _, want := range []string{
+		"This session is being continued from a previous conversation",
+		"\n\nSummary:\nbody\n",
+		"Continue the conversation from where it left off without asking the user any further questions.",
+		"The messages after this summary are the most recent messages from before compaction, kept verbatim.",
+	} {
+		if !strings.Contains(h, want) {
+			t.Fatalf("Handoff missing %q: %s", want, h)
+		}
 	}
 }

@@ -468,7 +468,7 @@ func (u *userMedia) projectFiles(ctx context.Context, input []*schema.Message, t
 			// Mixed user messages use the parts as their source of truth.
 			// A cached text summary must not hide an omission after all
 			// remaining parts become text.
-			if n.Role == schema.User && !hasNonText(parts) {
+			if isInputRole(n.Role) && !hasNonText(parts) {
 				n.Content = ""
 			}
 			out[i] = &n
@@ -478,7 +478,7 @@ func (u *userMedia) projectFiles(ctx context.Context, input []*schema.Message, t
 }
 
 func (u *userMedia) filePart(ctx context.Context, role schema.RoleType, p schema.MessageInputPart, traits domain.FormatTraits) (schema.MessageInputPart, error) {
-	if role != schema.User || p.Type != schema.ChatMessagePartTypeFileURL || p.File == nil || p.Image != nil {
+	if !isInputRole(role) || p.Type != schema.ChatMessagePartTypeFileURL || p.File == nil || p.Image != nil {
 		return p, ErrFileUndeliverable
 	}
 	key, stored := msg.InputBlobKey(p)
@@ -632,7 +632,7 @@ func needsMedia(m *schema.Message) bool {
 func rewrite(ctx context.Context, m *schema.Message, u *userMedia) (*schema.Message, error) {
 	c := *m
 	if len(m.UserInputMultiContent) > 0 {
-		allowUserNotes := m.Role == schema.User
+		allowUserNotes := isInputRole(m.Role)
 		parts := make([]schema.MessageInputPart, 0, len(m.UserInputMultiContent))
 		imgIdx := 0
 		for _, orig := range m.UserInputMultiContent {

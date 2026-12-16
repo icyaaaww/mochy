@@ -396,11 +396,11 @@ func TestSeededNativeContextEntriesContinueAndTakeover(t *testing.T) {
 		}
 		wantReq0 := []string{
 			"system:native sys",
-			"user:" + epochText,
+			"developer:" + epochText,
 			"user:hello",
 			"assistant:first answer",
 			"user:follow up",
-			"user:" + deltaText,
+			"developer:" + deltaText,
 		}
 		if got := render(h.model.input(0)); !slices.Equal(got, wantReq0) {
 			t.Fatalf("continue request = %v\nwant             = %v", got, wantReq0)
@@ -687,9 +687,9 @@ func TestDelegateForkAtNativeLastClosed(t *testing.T) {
 					t.Fatalf("child context counts after unchanged-state run = %+v, want %+v (ReconcileNoop)", got, beforeCounts)
 				}
 				childReq := render(h.model.input(1))
-				wantReq := []string{"system:fork sys", "user:" + epochText, "user:hello"}
+				wantReq := []string{"system:fork sys", "developer:" + epochText, "user:hello"}
 				if tc.withDelta {
-					wantReq = append(wantReq, "user:"+deltaText)
+					wantReq = append(wantReq, "developer:"+deltaText)
 				}
 				wantReq = append(wantReq, "user:inspect")
 				if !slices.Equal(childReq, wantReq) {

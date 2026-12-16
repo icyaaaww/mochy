@@ -148,8 +148,8 @@ func Extract(f domain.Format, rawBody []byte) (Snapshot, error) {
 		rawMsgs, _ = body["contents"].([]any)
 	case domain.FormatOpenAIResponses:
 		rawTools, _ = body["tools"].([]any)
-		rawSys = body["instructions"]
-		rawMsgs, _ = body["input"].([]any)
+		allMsgs, _ := body["input"].([]any)
+		rawSys, rawMsgs = splitChatSystem(allMsgs)
 	case domain.FormatOpenAI, domain.FormatDeepSeek, domain.FormatOllama, domain.FormatNewAPI, domain.FormatOpenRouter:
 		rawTools, _ = body["tools"].([]any)
 		allMsgs, _ := body["messages"].([]any)
@@ -224,7 +224,8 @@ func extractGeminiTools(v any) []any {
 }
 
 // splitChatSystem separates leading system/developer messages from the
-// conversation turn messages in Chat Completions / OpenRouter wire bodies.
+// conversation turn messages in Chat Completions, OpenRouter, and Responses
+// wire bodies.
 func splitChatSystem(msgs []any) (sys []any, rest []any) {
 	cut := 0
 	for cut < len(msgs) {

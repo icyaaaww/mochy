@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
@@ -98,4 +99,80 @@ func lookup(f domain.Format) (format, error) {
 		return format{}, fmt.Errorf("%w: %q is not registered in protocol", domain.ErrUnsupportedFormat, f)
 	}
 	return row, nil
+}
+
+// assistantReasoning returns m's plaintext reasoning: ReasoningContent when set,
+// else non-empty reasoning parts from AssistantGenMultiContent joined.
+func assistantReasoning(m *schema.Message) string {
+	if m.ReasoningContent != "" {
+		return m.ReasoningContent
+	}
+	var parts []string
+	for _, p := range m.AssistantGenMultiContent {
+		if p.Type == schema.ChatMessagePartTypeReasoning && p.Reasoning != nil && p.Reasoning.Text != "" {
+			parts = append(parts, p.Reasoning.Text)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// interleavedOrderKey is a transient Extra key written by originModel.strip
+// holding []assistantPart extracted from a foreign non-Responses skeleton so
+// protocol encoders preserve text/tool order without overloading claudeBlocksKey.
+const interleavedOrderKey = "mochy.interleaved_order"
+
+// assistantPart is one ordered non-thinking piece of a prior assistant reply:
+// either non-empty text (call < 0) or a tool call index into m.ToolCalls.
+type assistantPart struct {
+	text string
+	call int
+}
+
+// interleavedParts extracts non-thinking text and tool-call order from a stored
+// Responses skeleton or scrubbed foreign order so cross-origin and cross-protocol
+// replays preserve alternating text and tool-call order uniformly.
+func interleavedParts(m *schema.Message) ([]assistantPart, bool) {
+	if len(m.AssistantGenMultiContent) > 0 {
+		return nil, false
+	}
+	var out []assistantPart
+	if items, ok := storedItems(m); ok {
+		for _, it := range items {
+			switch it.Type {
+			case itemMessage:
+				var text string
+				for _, c := range it.Content {
+					text += c.Text
+				}
+				if text != "" {
+					out = append(out, assistantPart{text: text, call: -1})
+				}
+			case itemFunctionCall:
+				if it.Call == nil {
+					return nil, false
+				}
+				out = append(out, assistantPart{call: *it.Call})
+			}
+		}
+	} else if parts, ok := m.Extra[interleavedOrderKey].([]assistantPart); ok && len(parts) > 0 {
+		out = parts
+	} else {
+		return nil, false
+	}
+	used := make([]bool, len(m.ToolCalls))
+	calls := 0
+	for _, p := range out {
+		if p.call < 0 {
+			continue
+		}
+		if p.call >= len(used) || used[p.call] {
+			return nil, false
+		}
+		used[p.call] = true
+		calls++
+	}
+	if calls != len(m.ToolCalls) || len(out) == 0 {
+		return nil, false
+	}
+	return out, true
 }

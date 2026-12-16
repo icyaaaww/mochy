@@ -542,3 +542,122 @@ func TestClaudeToolChoices(t *testing.T) {
 		})
 	}
 }
+
+// Interleaved text/tool order survives switching between Claude channels (and
+// does not invalidate later same-origin thinking) as well as Responses->Claude.
+func TestClaudePreservesInterleavedOrderAcrossChannelsAndResponses(t *testing.T) {
+	interleaved := claudeEvents(claudeStart,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"p1","signature":"s1"}}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":"step 1"}}`,
+		`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"t1","name":"get_weather","input":{"city":"Paris"}}}`,
+		`{"type":"content_block_start","index":3,"content_block":{"type":"thinking","thinking":"p2","signature":"s2"}}`,
+		`{"type":"content_block_start","index":4,"content_block":{"type":"text","text":"step 2"}}`,
+		`{"type":"content_block_start","index":5,"content_block":{"type":"tool_use","id":"t2","name":"get_weather","input":{"city":"Rome"}}}`,
+		`{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}`,
+		`{"type":"message_stop"}`)
+	cfgA := claudeCfg("claude-opus-5-5", "", false)
+	cfgA.Origin = "ch-a/claude-opus-5-5"
+	cfgB := claudeCfg("claude-opus-5-5", "", false)
+	cfgB.Origin = "ch-b/claude-opus-5-5"
+
+	n := newNative(t, interleaved, claudeText("ok"))
+	first, err := call(t, n.attempt(domain.FormatAnthropic, cfgA), true, hi())
+	if err != nil {
+		t.Fatal(err)
+	}
+	backA := committed(t, first)
+	histAB := []*schema.Message{
+		schema.UserMessage("1"),
+		backA,
+		&schema.Message{Role: schema.Tool, ToolCallID: "t1", Content: "18C"},
+		&schema.Message{Role: schema.Tool, ToolCallID: "t2", Content: "21C"},
+	}
+	// Send on cfgB first (interleaved ch-a reply without signatures).
+	if _, err := call(t, n.attempt(domain.FormatAnthropic, cfgB), true, histAB); err != nil {
+		t.Fatal(err)
+	}
+	blocksB := sentBlocks(t, n, 1, 1)
+	if got := blockTypes(blocksB); got != "text,tool_use,text,tool_use" {
+		t.Fatalf("cross-channel blocks = %s, want text,tool_use,text,tool_use", got)
+	}
+	if blocksB[0]["text"] != "step 1" || blocksB[1]["id"] != "t1" || blocksB[2]["text"] != "step 2" || blocksB[3]["id"] != "t2" {
+		t.Fatalf("cross-channel block payloads = %v", blocksB)
+	}
+	if raw := string(n.requests()[1].Raw); strings.Contains(raw, "s1") || strings.Contains(raw, "s2") {
+		t.Fatalf("foreign signatures leaked: %s", raw)
+	}
+
+	// Send A -> B -> A: verify foreign non-thinking skeleton from cfgB neither
+	// invalidates earlier same-origin thinking nor triggers claudeLost.
+	nABA := newNative(t, claudeSigned("early", "s-early", "ok1"), interleaved, claudeSigned("later", "s-later", "done"), claudeText("ok"))
+	signedA1, err := call(t, nABA.attempt(domain.FormatAnthropic, cfgA), true, []*schema.Message{schema.UserMessage("1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cA1 := committed(t, signedA1)
+	replyB, err := call(t, nABA.attempt(domain.FormatAnthropic, cfgB), true, []*schema.Message{schema.UserMessage("1"), cA1, schema.UserMessage("2")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cB := committed(t, replyB)
+	histBackToA := []*schema.Message{
+		schema.UserMessage("1"),
+		cA1,
+		schema.UserMessage("2"),
+		cB,
+		&schema.Message{Role: schema.Tool, ToolCallID: "t1", Content: "18C"},
+		&schema.Message{Role: schema.Tool, ToolCallID: "t2", Content: "21C"},
+	}
+	signedA2, err := call(t, nABA.attempt(domain.FormatAnthropic, cfgA), true, histBackToA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := blockTypes(sentBlocks(t, nABA, 2, 1)); got != "thinking,text" {
+		t.Fatalf("earlier same-origin reply lost thinking: %s", got)
+	}
+	if got := blockTypes(sentBlocks(t, nABA, 2, 3)); got != "text,tool_use,text,tool_use" {
+		t.Fatalf("foreign skeleton blocks = %s", got)
+	}
+	histFinal := append(append([]*schema.Message(nil), histBackToA...), committed(t, signedA2), schema.UserMessage("final"))
+	if _, err := call(t, nABA.attempt(domain.FormatAnthropic, cfgA), true, histFinal); err != nil {
+		t.Fatal(err)
+	}
+	if got := blockTypes(sentBlocks(t, nABA, 3, 1)); got != "thinking,text" {
+		t.Fatalf("earlier same-origin reply lost thinking on next turn: %s", got)
+	}
+	if got := blockTypes(sentBlocks(t, nABA, 3, 5)); got != "thinking,text" {
+		t.Fatalf("newer same-origin reply lost thinking because of foreign skeleton: %s", got)
+	}
+
+	// Responses interleaved reply -> Claude preserves text/tool_use order and drops encrypted reasoning.
+	r1 := `{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"think"}],"encrypted_content":"ENC-R"}`
+	m1 := `{"type":"message","id":"msg_1","status":"completed","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"checking","annotations":[]}]}`
+	fc := `{"type":"function_call","id":"fc_1","call_id":"call_r1","name":"get_weather","arguments":"{\"city\":\"Berlin\"}","status":"completed"}`
+	m2 := `{"type":"message","id":"msg_2","status":"completed","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"retrying","annotations":[]}]}`
+	fc2 := `{"type":"function_call","id":"fc_2","call_id":"call_r2","name":"get_weather","arguments":"{\"city\":\"Tokyo\"}","status":"completed"}`
+	respUp := newNative(t, respEvents(respDone(r1+","+m1+","+fc+","+m2+","+fc2)))
+	respOut, err := call(t, respUp.attempt(domain.FormatOpenAIResponses, app.ModelConfig{Origin: "ch-r/gpt"}), true, hi())
+	if err != nil {
+		t.Fatal(err)
+	}
+	nResp := newNative(t, claudeText("ok"))
+	respHist := []*schema.Message{
+		schema.UserMessage("1"),
+		committed(t, respOut),
+		&schema.Message{Role: schema.Tool, ToolCallID: "call_r1", Content: "15C"},
+		&schema.Message{Role: schema.Tool, ToolCallID: "call_r2", Content: "22C"},
+	}
+	if _, err := call(t, nResp.attempt(domain.FormatAnthropic, cfgA), true, respHist); err != nil {
+		t.Fatal(err)
+	}
+	if raw := string(nResp.requests()[0].Raw); strings.Contains(raw, "ENC-R") || strings.Contains(raw, "rs_1") {
+		t.Fatalf("Responses private fields leaked to Claude: %s", raw)
+	}
+	blocksR := sentBlocks(t, nResp, 0, 1)
+	if got := blockTypes(blocksR); got != "text,tool_use,text,tool_use" {
+		t.Fatalf("Responses->Claude blocks = %s, want text,tool_use,text,tool_use", got)
+	}
+	if blocksR[0]["text"] != "checking" || blocksR[1]["id"] != "call_r1" || blocksR[2]["text"] != "retrying" || blocksR[3]["id"] != "call_r2" {
+		t.Fatalf("Responses->Claude block payloads = %v", blocksR)
+	}
+}

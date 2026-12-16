@@ -239,14 +239,14 @@ func TestRetryAfterCompactionSendsCompactedInput(t *testing.T) {
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 		for _, switched := range []bool{false, true} {
 			t.Run(fmt.Sprintf("switched=%v", switched), func(t *testing.T) {
-				big := strings.Repeat("u", 1000)
+				big := strings.Repeat("u", 1600)
 				h := newHarness(t)
 				seedPath(h, "u:"+big, "a:ok", "u:"+strings.Repeat("v", 1000))
-				first := &windowModel{window: 1500, replies: []turn{{err: fmt.Errorf("502 Bad Gateway: upstream unavailable")}}}
+				first := &windowModel{window: 2000, replies: []turn{{err: fmt.Errorf("502 Bad Gateway: upstream unavailable")}}}
 				var next *windowModel
 				if switched {
 					first.fail = fmt.Errorf("502 Bad Gateway: upstream unavailable")
-					next = &windowModel{window: 1500}
+					next = &windowModel{window: 2000}
 				}
 				var purposes []string
 				windowed(h, first, next, &purposes)

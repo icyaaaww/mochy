@@ -249,8 +249,15 @@
 
 - 事实：`store:false` 时服务端不留回复，下一轮引用不到上一轮的推理条目；要续上推理，得在请求里带 `include: ["reasoning.encrypted_content"]`，再把每个推理条目连同它的 id、摘要和密文原样发回。流式时，完整的密文只在 `response.output_item.done` 里，`output_item.added` 里的可能不全。一次回复可以有多条推理和多条正文（正文带 `phase`：commentary、final_answer），回放要按原顺序。只给档位不给 `reasoning.effort` 时，上游按模型默认档思考；要关思考得显式发 `"none"`。
 - 后果：只回放可见正文，模型每轮都从零思考；把多条推理并成一条或丢掉 phase，回放就和原回复对不上（旧系统事故 #177）。
-- 我们的处理：Responses 行每轮发完整历史、`store:false`，从不发 `previous_response_id`。回复的条目按顺序存进 runtime-only 的消息级 Extra（`openai_responses_items`），同 origin、同端点时原样回放；没有它的旧回复只回放可见正文和工具调用。思考门控按“非推理模型不发、解析为 none 发 none、未设或 auto 不发档位但要摘要和密文、具体档位全发”。
+- 我们的处理：Responses 行每轮发完整历史、`store:false`，从不发 `previous_response_id`。回复的条目按顺序存进 runtime-only 的消息级 Extra（`openai_responses_items`），同 origin、同端点时原样回放；跨 origin 或换端点切换时，剥离加密推理和上游私有 `id`/`status`，但保留每条正文原有的 `phase`（`commentary`/`final_answer`）与工具调用的穿插顺序；同样地，Claude 的块骨架（`claude_blocks`）在跨渠道切换时剥离思考签名与加密思考块后，也保留正文与工具调用的穿插顺序，经由共用的非思考穿插序列提取在 Claude、Responses 与 Gemini 之间互切时按同一顺序投影（Gemini 无该 reply 自身签名时同步保持交替 `text` 与 `functionCall`，仅首个调用补占位签名）；跨到 Chat 系与 Gemini 时，多部件输出里的明文思考也会提取保留（Gemini 仅在有非思考体且无逐块签名绑定时带入前导思考）。没有对应 Extra 的旧回复只回放可见正文和工具调用。思考门控按“非推理模型不发、解析为 none 发 none、未设或 auto 不发档位但要摘要和密文、具体档位全发”。
 - 适用：2026-11 官方文档与 SDK v3.91。
+
+### Responses 的系统指令与注入消息走 `developer` 角色
+
+- 事实：GPT-6.2 及之后型号走 Responses API 时，顶层 `instructions` 是与有状态续接配套的单轮临时指令槽，服务端拼在 `input` 之后，因此会错过前缀缓存，每轮按未缓存全价计费。同时 Responses 的 `input` 原生支持在任意位置发送 `role: "developer"`（含多模态内容），而 Chat Completions 渠道背后常挂着不认 `developer` 或拒收中途系统消息的第三方模型与网关。
+- 后果：把系统提示词放在顶层 `instructions`，每轮都会重复按未缓存输入计费；把所有注入统一切成 `developer`，会弄坏 Chat Completions 兼容通道。
+- 我们的处理：Mochy 的内部消息模型保持厂商中立，在内存里原生以 `msg.RoleDeveloper` 表达由系统/harness 自身发出的注入节点与指令（对应存储层的 `wire.RoleInjection`，包括上下文快照、变更增量、文件变更提醒、待办提醒以及压缩总结请求指令 `CompactionPrompt` 等），由各协议出口各自投影：Responses 行从不设置顶层 `instructions`（并在 `responsesManaged` 保留该字段拒绝渠道参数覆写），把系统提示词（`schema.System`）与 `msg.RoleDeveloper` 在 `input[]` 中原位投影为 `role: "developer"`；Chat Completions、Claude、Gemini 等无全位置/多模态 `developer` 语义的协议在协议出口投影为 `user`。带 `content="data" trust="untrusted"` 的后台任务/监控通知和压缩摘要交接（`Handoff`）在源头上就是用户/交接类消息，全协议保持 `role: "user"`，避免外部不可信数据获得 `developer` 指令权重。
+- 适用：2026-12 实测、OpenAI Responses API 官方文档与前缀缓存机制核对。
 
 ### Responses 的函数工具默认严格
 

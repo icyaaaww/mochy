@@ -270,3 +270,38 @@ func TestUserInputCarriesQuotes(t *testing.T) {
 		t.Fatalf("FromWire carried quote %v", got)
 	}
 }
+
+func TestDeveloperRoleRoundTripAndNoticeIsolation(t *testing.T) {
+	r := newRegistry(t)
+	dev := DeveloperMessage("env")
+	w, err := ToWire(r, Node{ID: "d1", Msg: dev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.Role != wire.RoleInjection {
+		t.Fatalf("ToWire RoleDeveloper -> %q, want %q", w.Role, wire.RoleInjection)
+	}
+	back, err := FromWire(r, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.Msg.Role != RoleDeveloper || back.Msg.Extra != nil || back.Meta.Kind != wire.RoleInjection {
+		t.Fatalf("FromWire RoleInjection = %+v, extra=%v", back.Msg, back.Msg.Extra)
+	}
+
+	// Legacy callers writing Meta.Kind=RoleInjection with schema.User still encode to RoleInjection.
+	legacyW, err := ToWire(r, Node{ID: "d2", Meta: NodeMeta{Kind: wire.RoleInjection}, Msg: schema.UserMessage("legacy")})
+	if err != nil || legacyW.Role != wire.RoleInjection {
+		t.Fatalf("legacy injection ToWire = %+v, err=%v", legacyW, err)
+	}
+	legacyBack, err := FromWire(r, legacyW)
+	if err != nil || legacyBack.Msg.Role != RoleDeveloper {
+		t.Fatalf("legacy injection FromWire = %+v, err=%v", legacyBack.Msg, err)
+	}
+
+	// MarkInputNotice / ClearInputNotice are cleanly independent of RoleDeveloper.
+	noticed := MarkInputNotice(schema.UserMessage("task"))
+	if !IsInputNotice(noticed) || ClearInputNotice(noticed).Extra != nil {
+		t.Fatalf("notice helpers broke: noticed=%v cleared=%v", IsInputNotice(noticed), ClearInputNotice(noticed).Extra)
+	}
+}

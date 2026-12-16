@@ -77,11 +77,11 @@ func TestBuiltNodesStoreAsTheirMessages(t *testing.T) {
 			Msg: &schema.Message{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{
 				{Type: schema.ChatMessagePartTypeText, Text: "later"}, img("u/o/k1", "image/png")}}}},
 		{"context", ContextNode("ctx", "parent is b0"),
-			msg.Node{ID: "ctx", Meta: msg.NodeMeta{Kind: wire.RoleInjection}, Msg: schema.UserMessage("parent is b0")}},
+			msg.Node{ID: "ctx", Meta: msg.NodeMeta{Kind: wire.RoleInjection}, Msg: msg.DeveloperMessage("parent is b0")}},
 		{"notice", wire.Node{ID: "n1", Role: wire.RoleInjection, Origin: wire.Origin{Run: "r1"}, Notices: notices,
 			Parts: textParts(domain.WrapSystemReminder(FileNoticeHeading + "\nchanged"))},
 			msg.Node{ID: "n1", Meta: msg.NodeMeta{Kind: wire.RoleInjection, Origin: wire.Origin{Run: "r1"}, Notices: notices},
-				Msg: schema.UserMessage(domain.WrapSystemReminder(FileNoticeHeading + "\nchanged"))}},
+				Msg: msg.DeveloperMessage(domain.WrapSystemReminder(FileNoticeHeading + "\nchanged"))}},
 		{"result", ResultNode("t0", "r1", "c0", "Bash", "ok", false),
 			msg.Node{ID: "t0", Meta: msg.NodeMeta{Kind: wire.RoleTool, Origin: wire.Origin{Run: "r1"}},
 				Msg: schema.ToolMessage("ok", "c0", schema.WithToolName("Bash"))}},

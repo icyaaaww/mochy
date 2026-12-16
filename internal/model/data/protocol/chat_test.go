@@ -341,3 +341,28 @@ func sameJSON(t *testing.T, got json.RawMessage, want string) bool {
 	}
 	return reflect.DeepEqual(g, w)
 }
+
+func TestChatPreservesMultiPartReasoning(t *testing.T) {
+	multi := &schema.Message{
+		Role: schema.Assistant,
+		AssistantGenMultiContent: []schema.MessageOutputPart{
+			{Type: schema.ChatMessagePartTypeReasoning, Reasoning: &schema.MessageOutputReasoning{Text: "step 1"}},
+			{Type: schema.ChatMessagePartTypeReasoning, Reasoning: &schema.MessageOutputReasoning{Text: "step 2"}},
+			{Type: schema.ChatMessagePartTypeText, Text: "final text"},
+		},
+	}
+	for _, f := range chatFormats {
+		t.Run(string(f), func(t *testing.T) {
+			up := newNative(t, chatJSON(chatOK))
+			if _, err := call(t, up.attempt(f, app.ModelConfig{Origin: "ch/chat"}), false,
+				[]*schema.Message{schema.UserMessage("hi"), multi, schema.UserMessage("more")}); err != nil {
+				t.Fatal(err)
+			}
+			msgs := up.requests()[0].Body["messages"].([]any)
+			asst := msgs[1].(map[string]any)
+			if asst["reasoning_content"] != "step 1\n\nstep 2" {
+				t.Fatalf("reasoning_content = %v, want %q", asst["reasoning_content"], "step 1\n\nstep 2")
+			}
+		})
+	}
+}

@@ -110,7 +110,7 @@ func TestMidRunUserTurnAsksContributorsOnce(t *testing.T) {
 			t.Fatalf("mid-run ask saw latest user turn %q, want %q", got, "late")
 		}
 		second := render(h.model.input(1))
-		if tail := second[len(second)-2:]; !slices.Equal(tail, []string{"user:late", "user:turn note 2"}) {
+		if tail := second[len(second)-2:]; !slices.Equal(tail, []string{"user:late", "developer:turn note 2"}) {
 			t.Fatalf("second request = %v, want the new turn followed by its note at the tail", second)
 		}
 		for i := 1; i < 3; i++ {
@@ -166,7 +166,7 @@ func TestEachBoundaryWithNewUserTurnsAsksOnce(t *testing.T) {
 			t.Fatalf("third ask saw latest user turn %q, want %q", got, "c")
 		}
 		last := render(h.model.input(2))
-		if tail := last[len(last)-2:]; !slices.Equal(tail, []string{"user:c", "user:turn note 3"}) {
+		if tail := last[len(last)-2:]; !slices.Equal(tail, []string{"user:c", "developer:turn note 3"}) {
 			t.Fatalf("third request = %v, want the new turn followed by its note at the tail", last)
 		}
 	})
@@ -248,7 +248,7 @@ func TestResumedAttemptAsksOnlyForNewUserTurns(t *testing.T) {
 			t.Fatalf("resumed request %v holds the earlier turn note %d times, want 1", render(resumed), n)
 		}
 		last := render(h.model.input(3))
-		if tail := last[len(last)-2:]; !slices.Equal(tail, []string{"user:later", "user:turn note 3"}) {
+		if tail := last[len(last)-2:]; !slices.Equal(tail, []string{"user:later", "developer:turn note 3"}) {
 			t.Fatalf("last request = %v, want the new turn followed by its note at the tail", last)
 		}
 	})

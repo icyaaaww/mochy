@@ -152,3 +152,93 @@ func TestEndpointPrintFollowsConfiguration(t *testing.T) {
 		t.Errorf("print %q is not a fixed-size digest", base)
 	}
 }
+
+func TestStripForeignPreservesPublicSkeletons(t *testing.T) {
+	callIdx := 0
+	foreignResp := &schema.Message{
+		Role:    schema.Assistant,
+		Content: "checking\n\nfinal",
+		Extra: map[string]any{
+			originKey:   "ch-2/m",
+			endpointKey: "p2",
+			"sig":       "s2",
+			responsesItemsKey: responsesItems{Items: []responsesItem{
+				{Type: itemReasoning, ID: "rs_1", Summary: []string{"plan"}, Encrypted: "ENC1"},
+				{Type: itemMessage, ID: "msg_empty", Status: "completed", Content: []responsesContent{{Type: contentText, Text: ""}}},
+				{Type: itemMessage, ID: "msg_1", Status: "completed", Phase: "commentary", Content: []responsesContent{{Type: contentText, Text: "checking"}}},
+				{Type: itemFunctionCall, ID: "fc_1", Call: &callIdx},
+				{Type: itemMessage, ID: "msg_2", Status: "completed", Phase: "final_answer", Content: []responsesContent{{Type: contentText, Text: "final"}}},
+			}},
+		},
+	}
+	reasoningOnly := &schema.Message{
+		Role: schema.Assistant,
+		Extra: map[string]any{
+			originKey:         "ch-2/m",
+			responsesItemsKey: responsesItems{Items: []responsesItem{{Type: itemReasoning, ID: "rs_only", Encrypted: "ENC2"}}},
+		},
+	}
+	foreignClaude := &schema.Message{
+		Role:    schema.Assistant,
+		Content: "step 1\n\nstep 2",
+		Extra: map[string]any{
+			originKey:       "ch-2/claude",
+			claudePrefixKey: "pref-1",
+			claudeBlocksKey: claudeBlocks{Blocks: []claudeBlock{
+				{Type: claudeKindThinking, Text: "secret", Signature: "sig-1"},
+				{Type: claudeKindRedacted, Data: "redacted"},
+				{Type: claudeKindText, Text: "step 1"},
+				{Type: claudeKindToolUse, Call: &callIdx, CallID: "orig_id"},
+				{Type: claudeKindText, Text: "step 2"},
+			}},
+		},
+	}
+	lostClaude := &schema.Message{
+		Role: schema.Assistant,
+		Extra: map[string]any{
+			originKey:       "ch-2/claude",
+			claudeBlocksKey: claudeBlocks{Lost: true},
+		},
+	}
+
+	e := &echo{}
+	m := &originModel{inner: e, origin: "ch-1/m", endpoint: "p1"}
+	if _, err := m.Generate(context.Background(), []*schema.Message{foreignResp, reasoningOnly, foreignClaude, lostClaude}); err != nil {
+		t.Fatal(err)
+	}
+
+	gotItems, ok := e.got[0].Extra[responsesItemsKey].(responsesItems)
+	if !ok || len(gotItems.Items) != 3 {
+		t.Fatalf("got[0] responsesItems = %#v", e.got[0].Extra)
+	}
+	if _, hasOrigin := e.got[0].Extra[originKey]; hasOrigin {
+		t.Fatalf("foreign origin survived: %v", e.got[0].Extra)
+	}
+	if _, hasEP := e.got[0].Extra[endpointKey]; hasEP {
+		t.Fatalf("foreign endpoint survived: %v", e.got[0].Extra)
+	}
+	if gotItems.Items[0].Type != itemMessage || gotItems.Items[0].ID != "" || gotItems.Items[0].Status != "" || gotItems.Items[0].Phase != "commentary" {
+		t.Fatalf("item[0] = %+v, want ID/Status cleared and Phase commentary kept", gotItems.Items[0])
+	}
+	if gotItems.Items[1].Type != itemFunctionCall || gotItems.Items[1].ID != "" || gotItems.Items[1].Call == nil || *gotItems.Items[1].Call != 0 {
+		t.Fatalf("item[1] = %+v, want call index preserved and ID cleared", gotItems.Items[1])
+	}
+	if gotItems.Items[2].Type != itemMessage || gotItems.Items[2].Phase != "final_answer" || gotItems.Items[2].ID != "" {
+		t.Fatalf("item[2] = %+v, want final_answer preserved and ID cleared", gotItems.Items[2])
+	}
+	if e.got[1].Extra != nil {
+		t.Fatalf("reasoning-only foreign Extra = %v, want nil", e.got[1].Extra)
+	}
+	gotOrder, ok := e.got[2].Extra[interleavedOrderKey].([]assistantPart)
+	if !ok || len(gotOrder) != 3 || e.got[2].Extra[claudeBlocksKey] != nil {
+		t.Fatalf("got[2] Extra = %#v", e.got[2].Extra)
+	}
+	if gotOrder[0] != (assistantPart{text: "step 1", call: -1}) ||
+		gotOrder[1] != (assistantPart{call: 0}) ||
+		gotOrder[2] != (assistantPart{text: "step 2", call: -1}) {
+		t.Fatalf("got[2] scrubbed order = %+v", gotOrder)
+	}
+	if e.got[3].Extra != nil {
+		t.Fatalf("lostClaude foreign Extra = %v, want nil", e.got[3].Extra)
+	}
+}

@@ -115,7 +115,9 @@ func layoutOf(t *testing.T, f modeldomain.Format, raw []byte) wireLayout {
 			l.Turns = append(l.Turns, wireTurn{m.Role, text})
 		}
 	case modeldomain.FormatOpenAIResponses:
-		l.System = req.Instructions
+		if req.Instructions != nil {
+			t.Fatalf("responses sent top-level instructions %q", *req.Instructions)
+		}
 		for _, m := range req.Input {
 			l.Turns = append(l.Turns, wireTurn{m.Role, m.Content})
 		}
@@ -203,15 +205,124 @@ func TestSnapshotLeadsTheConversationOnEveryProtocol(t *testing.T) {
 			for _, ad := range protocolAdapters() {
 				got := layoutOf(t, ad.format, sendThrough(t, ad, msgs))
 				turns := tc.turns
-				if ad.format == modeldomain.FormatGoogle {
+				sys := tc.system
+				switch ad.format {
+				case modeldomain.FormatGoogle:
 					turns = geminiRoles(turns)
+				case modeldomain.FormatOpenAIResponses:
+					turns = responsesLayoutTurns(sys, turns)
+					sys = nil
 				}
-				want := wireLayout{System: tc.system, Turns: turns, FirstCached: ad.format == modeldomain.FormatAnthropic}
+				want := wireLayout{System: sys, Turns: turns, FirstCached: ad.format == modeldomain.FormatAnthropic}
 				if !reflect.DeepEqual(got, want) {
 					t.Errorf("%s request =\n  %s\nwant\n  %s", ad.name, describe(got), describe(want))
 				}
 			}
 		})
+	}
+}
+
+// responsesLayoutTurns projects leading system instructions and leading
+// injection snapshot to role "developer", leaving handoffs and user turns as
+// "user".
+func responsesLayoutTurns(system *string, turns []wireTurn) []wireTurn {
+	out := make([]wireTurn, 0, len(turns)+1)
+	if system != nil {
+		out = append(out, wireTurn{"developer", *system})
+	}
+	for i, tr := range turns {
+		if i == 0 && tr.Role == "user" {
+			tr.Role = "developer"
+		}
+		out = append(out, tr)
+	}
+	return out
+}
+
+// Harness-authored instructions, initial context snapshot, ContextDeltaEntry,
+// and RoleInjection nodes (file notices, todo reminders) project to developer
+// on Responses and user elsewhere, while real user turns, untrusted task
+// notices, and compaction handoffs stay user across every protocol.
+func TestDeveloperProjectionAndTrustBoundaryAcrossProtocols(t *testing.T) {
+	ref := func(seq kernel.Seq) wire.NodeRef { return wire.NodeRef{Branch: "b1", Seq: seq} }
+	snapshot := domain.WrapSystemReminder("environment\n\nUser prefers short replies.\n\n" + ambientNote)
+	deltaText := "<system-reminder>\n[Context update] web month updated\n</system-reminder>"
+	fileNoticeText := "<system-reminder>\nNote: main.go changed outside this run\n</system-reminder>"
+	taskNoticeText := "<system-reminder kind=\"task_notification\" content=\"data\" trust=\"untrusted\">\ntask output\n</system-reminder>"
+	handoffText := domain.Handoff("earlier summary")
+	prompt := "Be concise."
+	seg := &convdomain.SegmentView{ID: "s1", UpTo: ref(2), Summary: "earlier summary"}
+
+	entries := []wire.Entry{
+		wire.Node{ID: "u0", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "old"}}},
+		wire.ContextEpochEntry{
+			ContextEpoch: wire.ContextEpoch{
+				SegmentID: "s1", Instructions: prompt, InstructionsHash: wire.InstructionsHash(prompt),
+				MemoryFragments: []string{"User prefers short replies."}, Layout: domain.ContextLayout,
+			},
+			Text: domain.WrapSystemReminder("environment\n\n" + ambientNote),
+		},
+		wire.Node{ID: "u1", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "check files"}}},
+		wire.Node{ID: "f1", Role: wire.RoleInjection, Parts: wire.Parts{wire.Text{Text: fileNoticeText}}},
+		wire.Node{ID: "a1", Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "checking"}}},
+		wire.ContextDeltaEntry{ContextDelta: wire.ContextDelta{WebMonth: "December 2026"}, Text: deltaText},
+		wire.Node{ID: "tn1", Role: wire.RoleUser, Display: json.RawMessage(`{"system_reminder":{"type":"task"}}`), Parts: wire.Parts{wire.Text{Text: taskNoticeText}}},
+		wire.Node{ID: "u2", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "summarize"}}},
+	}
+
+	a := &attempt{d: &Driver{registry: wire.NewRegistry()}, snapshots: map[string]wire.ToolSnapshot{},
+		calls: map[domain.CallKey]callInfo{}, byWire: map[string]domain.CallKey{}, segment: seg}
+	for i, e := range entries {
+		if err := a.apply(ref(kernel.Seq(i+2)), int64(i+1), e, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := domain.CompileContext(domain.CompileInput{Entries: a.timeline(), Segment: seg, Snapshots: a.snapshots})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs, _, err := a.materialize(&plan, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	baseTurns := []wireTurn{
+		{"user", snapshot},
+		{"user", handoffText},
+		{"user", "check files"},
+		{"user", fileNoticeText},
+		{"assistant", "checking"},
+		{"user", deltaText},
+		{"user", taskNoticeText},
+		{"user", "summarize"},
+	}
+	responsesTurns := []wireTurn{
+		{"developer", prompt},
+		{"developer", snapshot},
+		{"user", handoffText},
+		{"user", "check files"},
+		{"developer", fileNoticeText},
+		{"assistant", "checking"},
+		{"developer", deltaText},
+		{"user", taskNoticeText},
+		{"user", "summarize"},
+	}
+
+	for _, ad := range protocolAdapters() {
+		got := layoutOf(t, ad.format, sendThrough(t, ad, msgs))
+		sys := &prompt
+		turns := baseTurns
+		switch ad.format {
+		case modeldomain.FormatGoogle:
+			turns = geminiRoles(baseTurns)
+		case modeldomain.FormatOpenAIResponses:
+			sys = nil
+			turns = responsesTurns
+		}
+		want := wireLayout{System: sys, Turns: turns, FirstCached: ad.format == modeldomain.FormatAnthropic}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s request =\n  %s\nwant\n  %s", ad.name, describe(got), describe(want))
+		}
 	}
 }
 

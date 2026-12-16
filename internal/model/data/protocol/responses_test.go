@@ -65,7 +65,7 @@ func inputOf(t *testing.T, req wireReq) []map[string]any {
 }
 
 // Every request is stateless: nothing stored, nothing chained, the whole
-// history sent, the leading system messages as instructions.
+// history sent, with system messages emitted in place as developer messages.
 func TestResponsesRequestIsStateless(t *testing.T) {
 	up := newNative(t, respText("ok"))
 	a := up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{})
@@ -86,16 +86,13 @@ func TestResponsesRequestIsStateless(t *testing.T) {
 	if req.Path != "/responses" || req.Body["store"] != false || req.Body["stream"] != true || req.Body["model"] != "gpt-test" {
 		t.Fatalf("request %s %v", req.Path, req.Body)
 	}
-	for _, k := range []string{"previous_response_id", "conversation", "background", "reasoning", "include"} {
+	for _, k := range []string{"previous_response_id", "conversation", "background", "reasoning", "include", "instructions"} {
 		if _, ok := req.Body[k]; ok {
 			t.Fatalf("stateless request sent %q", k)
 		}
 	}
-	if req.Body["instructions"] != "be brief\n\nbe kind" {
-		t.Fatalf("instructions %q", req.Body["instructions"])
-	}
 	in := inputOf(t, req)
-	want := []string{"user", "assistant", "function_call", "function_call_output", "developer", "user"}
+	want := []string{"developer", "developer", "user", "assistant", "function_call", "function_call_output", "developer", "user"}
 	if len(in) != len(want) {
 		t.Fatalf("input %v", in)
 	}
@@ -108,11 +105,14 @@ func TestResponsesRequestIsStateless(t *testing.T) {
 			t.Fatalf("input %d is %v, want %s", i, in[i], w)
 		}
 	}
-	if in[1]["id"] != nil || in[1]["status"] != nil || in[1]["content"] != "let me look" {
-		t.Fatalf("visible assistant text %v", in[1])
+	if in[0]["content"] != "be brief" || in[1]["content"] != "be kind" {
+		t.Fatalf("leading developer prompts %v %v", in[0], in[1])
 	}
-	if in[2]["call_id"] != "call_1" || in[2]["name"] != "read" || in[2]["arguments"] != `{"p":1}` || in[3]["call_id"] != "call_1" || in[3]["output"] != "file body" {
-		t.Fatalf("call %v output %v", in[2], in[3])
+	if in[3]["id"] != nil || in[3]["status"] != nil || in[3]["content"] != "let me look" {
+		t.Fatalf("visible assistant text %v", in[3])
+	}
+	if in[4]["call_id"] != "call_1" || in[4]["name"] != "read" || in[4]["arguments"] != `{"p":1}` || in[5]["call_id"] != "call_1" || in[5]["output"] != "file body" {
+		t.Fatalf("call %v output %v", in[4], in[5])
 	}
 }
 
@@ -175,8 +175,8 @@ func TestResponsesReplaysItsItemsThroughHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 		in = inputOf(t, up.requests()[2])
-		if in[1]["role"] != "assistant" || in[1]["content"] != "checking" || in[2]["type"] != "function_call" {
-			t.Fatalf("stream=%v another endpoint got the stored items: %v", stream, in)
+		if len(in) != 5 || in[1]["role"] != "assistant" || in[1]["content"] != "checking" || in[1]["phase"] != "commentary" || in[1]["id"] != nil || in[1]["status"] != nil || in[2]["type"] != "function_call" || in[2]["id"] != nil {
+			t.Fatalf("stream=%v another endpoint replay = %v", stream, in)
 		}
 	}
 }
@@ -225,7 +225,7 @@ func TestResponsesReasoningFields(t *testing.T) {
 // A channel param that sets a field the row manages fails the client, so
 // the attempt moves on; any other param reaches the request.
 func TestResponsesChannelParams(t *testing.T) {
-	for _, k := range []string{"store", "previous_response_id", "background", "tools.0.name", "include"} {
+	for _, k := range []string{"store", "previous_response_id", "background", "tools.0.name", "include", "instructions"} {
 		_, err := protocol.Models{}.New(context.Background(), domain.FormatOpenAIResponses,
 			app.ModelConfig{Upstream: "m", Params: domain.DialectParams{k: "x"}}, nil)
 		if err == nil || !strings.Contains(err.Error(), k) {
@@ -589,13 +589,13 @@ func TestResponsesSystemAndToolContentShapes(t *testing.T) {
 	}
 	body := up.requests()[0].Body
 	in := inputOf(t, up.requests()[0])
-	if body["instructions"] != "A" || in[0]["role"] != "developer" || in[1]["role"] != "developer" || in[1]["content"] != "B" {
-		t.Fatalf("instructions %q input %v", body["instructions"], in)
+	if _, hasInstr := body["instructions"]; hasInstr || in[0]["role"] != "developer" || in[0]["content"] != "A" || in[1]["role"] != "developer" || in[2]["role"] != "developer" || in[2]["content"] != "B" {
+		t.Fatalf("instructions %v input %v", body["instructions"], in)
 	}
-	if parts, _ := in[0]["content"].([]any); len(parts) != 2 {
-		t.Fatalf("the system image was dropped: %v", in[0])
+	if parts, _ := in[1]["content"].([]any); len(parts) != 2 {
+		t.Fatalf("the system image was dropped: %v", in[1])
 	}
-	if out := in[4]["output"]; out != "one\n\ntwo" {
+	if out := in[5]["output"]; out != "one\n\ntwo" {
 		t.Fatalf("text-only tool output %v", out)
 	}
 }
@@ -723,5 +723,126 @@ func TestResponsesPromptCacheKey(t *testing.T) {
 	}
 	if k5 != "custom-key" {
 		t.Fatalf("channel param override prompt_cache_key = %q, want custom-key", k5)
+	}
+}
+
+// Cross-origin and cross-endpoint failover strips encrypted reasoning and
+// upstream IDs/status while preserving interleaved message phase labels and
+// tool-call order, and harness injection messages project to developer role.
+func TestResponsesFailoverPreservesPhaseAndInjectionDeveloper(t *testing.T) {
+	r1 := `{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"think"}],"encrypted_content":"ENC1"}`
+	m1 := `{"type":"message","id":"msg_1","status":"completed","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"running check","annotations":[]}]}`
+	fc := `{"type":"function_call","id":"fc_1","call_id":"call_1","name":"bash","arguments":"{}","status":"completed"}`
+	r2 := `{"type":"reasoning","id":"rs_2","summary":[{"type":"summary_text","text":"wrap"}],"encrypted_content":"ENC2"}`
+	m2 := `{"type":"message","id":"msg_2","status":"completed","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"all green","annotations":[]}]}`
+
+	up := newNative(t, respEvents(respDone(r1+","+m1+","+fc)), respEvents(respDone(r2+","+m2)), respText("done"))
+	a := up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{Origin: "ch-a/gpt"})
+	first, err := call(t, a, true, hi())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := call(t, up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{Origin: "ch-a/gpt"}), true, []*schema.Message{schema.UserMessage("hi"), storedAgain(t, first), schema.ToolMessage("ok", "call_1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	png := "aW1n"
+	injText := &schema.Message{Role: "developer", Content: "<system-reminder>env</system-reminder>"}
+	injMulti := &schema.Message{
+		Role: "developer",
+		UserInputMultiContent: []schema.MessageInputPart{
+			{Type: schema.ChatMessagePartTypeText, Text: "snap"},
+			{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{Base64Data: &png, MIMEType: "image/png"}}},
+		},
+	}
+	failover := up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{Origin: "ch-b/gpt"})
+	history := []*schema.Message{
+		schema.SystemMessage("be fast"),
+		injText,
+		schema.UserMessage("hi"),
+		storedAgain(t, first),
+		schema.ToolMessage("ok", "call_1"),
+		storedAgain(t, second),
+		injMulti,
+		schema.UserMessage("next"),
+	}
+	if _, err := call(t, failover, true, history); err != nil {
+		t.Fatal(err)
+	}
+	req := up.requests()[2]
+	if _, hasInstr := req.Body["instructions"]; hasInstr {
+		t.Fatalf("unexpected instructions: %v", req.Body["instructions"])
+	}
+	for _, secret := range []string{"ENC1", "ENC2", "rs_1", "rs_2", "msg_1", "msg_2", "fc_1"} {
+		if strings.Contains(string(req.Raw), secret) {
+			t.Fatalf("private origin field %q leaked on failover: %s", secret, req.Raw)
+		}
+	}
+	in := inputOf(t, req)
+	if len(in) != 9 {
+		t.Fatalf("len(input) = %d, want 9: %v", len(in), in)
+	}
+	if in[0]["role"] != "developer" || in[0]["content"] != "be fast" || in[1]["role"] != "developer" || in[2]["role"] != "user" {
+		t.Fatalf("header roles mismatch: %v %v %v", in[0], in[1], in[2])
+	}
+	if in[3]["role"] != "assistant" || in[3]["phase"] != "commentary" || in[3]["content"] != "running check" {
+		t.Fatalf("commentary phase lost on failover: %v", in[3])
+	}
+	if in[4]["type"] != "function_call" || in[4]["call_id"] != "call_1" || in[5]["type"] != "function_call_output" {
+		t.Fatalf("tool call/output mismatch: %v %v", in[4], in[5])
+	}
+	if in[6]["role"] != "assistant" || in[6]["phase"] != "final_answer" || in[6]["content"] != "all green" {
+		t.Fatalf("final_answer phase lost on failover: %v", in[6])
+	}
+	if in[7]["role"] != "developer" || in[8]["role"] != "user" {
+		t.Fatalf("injection / final user roles = %v %v", in[7]["role"], in[8]["role"])
+	}
+	if parts, _ := in[7]["content"].([]any); len(parts) != 2 {
+		t.Fatalf("multimodal injection parts lost: %v", in[7])
+	}
+}
+
+// A Claude interleaved [thinking, text, tool_use, text, tool_use] turn sent to
+// Responses strips Claude's thinking and signatures while keeping the
+// interleaved assistant text and function_call order without fabricating phase.
+func TestResponsesPreservesClaudeInterleavedOrder(t *testing.T) {
+	interleaved := claudeEvents(claudeStart,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"secret plan","signature":"claude-sig-1"}}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":"step 1"}}`,
+		`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"t1","name":"read","input":{"p":"a"}}}`,
+		`{"type":"content_block_start","index":3,"content_block":{"type":"text","text":"step 2"}}`,
+		`{"type":"content_block_start","index":4,"content_block":{"type":"tool_use","id":"t2","name":"read","input":{"p":"b"}}}`,
+		`{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}`,
+		`{"type":"message_stop"}`)
+	claudeUp := newNative(t, interleaved)
+	claudeOut, err := call(t, claudeUp.attempt(domain.FormatAnthropic, claudeCfg("claude-opus-5-5", "", false)), true, hi())
+	if err != nil {
+		t.Fatal(err)
+	}
+	respUp := newNative(t, respText("ok"))
+	history := []*schema.Message{
+		schema.UserMessage("hi"),
+		storedAgain(t, claudeOut),
+		schema.ToolMessage("A", "t1"),
+		schema.ToolMessage("B", "t2"),
+		schema.UserMessage("go"),
+	}
+	if _, err := call(t, respUp.attempt(domain.FormatOpenAIResponses, app.ModelConfig{Origin: "ch-r/gpt"}), true, history); err != nil {
+		t.Fatal(err)
+	}
+	req := respUp.requests()[0]
+	if strings.Contains(string(req.Raw), "claude-sig-1") || strings.Contains(string(req.Raw), "secret plan") {
+		t.Fatalf("Claude thinking/signature leaked into Responses request: %s", req.Raw)
+	}
+	in := inputOf(t, req)
+	if len(in) != 8 {
+		t.Fatalf("len(input) = %d, want 8: %v", len(in), in)
+	}
+	if in[1]["role"] != "assistant" || in[1]["content"] != "step 1" || in[1]["phase"] != nil ||
+		in[2]["type"] != "function_call" || in[2]["call_id"] != "t1" ||
+		in[3]["role"] != "assistant" || in[3]["content"] != "step 2" || in[3]["phase"] != nil ||
+		in[4]["type"] != "function_call" || in[4]["call_id"] != "t2" {
+		t.Fatalf("interleaved Claude order not preserved on Responses: %v", in[1:5])
 	}
 }

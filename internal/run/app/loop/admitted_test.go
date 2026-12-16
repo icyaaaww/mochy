@@ -103,7 +103,7 @@ func TestAdmittedMessageStillLeads(t *testing.T) {
 		if n := c.firsts.Load(); n != 1 {
 			t.Fatalf("injectors called %d times, want 1", n)
 		}
-		if got := render(h.model.input(0)); !slices.Contains(got, "user:reminder r1") || !slices.Contains(got, "user:mine") {
+		if got := render(h.model.input(0)); !slices.Contains(got, "developer:reminder r1") || !slices.Contains(got, "user:mine") {
 			t.Fatalf("first request = %v, want the reminder and the own message", got)
 		}
 		if got := h.delivered(); len(got) != 0 {

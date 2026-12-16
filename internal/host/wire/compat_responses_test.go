@@ -197,7 +197,7 @@ func TestCompatResponsesCompaction(t *testing.T) {
 		if len(turns) != 4 {
 			t.Fatalf("upstream saw %d requests, want 4 (turn, overflow, summary, retry)", len(turns))
 		}
-		if summary := fmt.Sprint(turns[2]["input"]); turns[2]["store"] != false || !strings.Contains(summary, "Context compaction request") {
+		if summary := fmt.Sprint(turns[2]["input"]); turns[2]["store"] != false || !strings.Contains(summary, "CRITICAL: Respond with TEXT ONLY.") {
 			t.Fatalf("summary request %v", turns[2])
 		}
 		// The summary replaces the path before the latest reply, which stays

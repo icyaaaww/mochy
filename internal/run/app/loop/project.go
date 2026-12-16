@@ -191,7 +191,7 @@ func (a *attempt) renderProjected(entries []domain.ProjectedEntry, headerCut int
 				m = converted.Msg
 			}
 		}
-		if hasNode && (node.Role == wire.RoleInjection || wire.IsNotice(node.Display)) {
+		if hasNode && wire.IsNotice(node.Display) {
 			m = msg.MarkInputNotice(m)
 		}
 		out = append(out, m)

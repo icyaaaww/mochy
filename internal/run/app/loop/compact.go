@@ -11,6 +11,7 @@ import (
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/runevent"
@@ -172,7 +173,7 @@ func (a *attempt) summarize(ctx context.Context, cut int) (string, error) {
 	var base []*schema.Message
 	base, _, err = a.materializeWith(&plan, b.LinksImages, true)
 	if err == nil {
-		msgs = append(base, schema.UserMessage(domain.CompactionPrompt))
+		msgs = append(base, msg.DeveloperMessage(domain.CompactionPrompt))
 	}
 	budget := a.view.Budget()
 	a.mu.Unlock()

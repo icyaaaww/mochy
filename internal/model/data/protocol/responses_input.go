@@ -9,48 +9,41 @@ import (
 	"github.com/openai/openai-go/v3/responses"
 )
 
-// responsesInput is the request's instructions and input items for a
-// history: the leading run of system messages joins into the instructions,
-// a later system message stays in place as a developer message, and every
-// other message becomes the items the Responses API takes for it.
-func responsesInput(in []*schema.Message) (string, responses.ResponseInputParam, error) {
-	var lead []string
-	i := 0
-	for ; i < len(in) && in[i] != nil && in[i].Role == schema.System && textOnly(in[i]); i++ {
-		if t := plainText(in[i]); t != "" {
-			lead = append(lead, t)
-		}
-	}
+// responsesInput converts history into the Responses API input list. System
+// messages and vendor-neutral roleDeveloper injections become developer
+// messages in place rather than top-level instructions so the entire prompt
+// prefix stays cache-eligible across turns.
+func responsesInput(in []*schema.Message) (responses.ResponseInputParam, error) {
 	var items responses.ResponseInputParam
-	for _, m := range in[i:] {
+	for _, m := range in {
 		if m == nil {
+			continue
+		}
+		if m.Role == schema.System && textOnly(m) && plainText(m) == "" {
 			continue
 		}
 		got, err := inputItems(m)
 		if err != nil {
-			return "", nil, err
+			return nil, err
 		}
 		items = append(items, got...)
 	}
-	return strings.Join(lead, "\n\n"), items, nil
+	return items, nil
 }
 
 func inputItems(m *schema.Message) ([]responses.ResponseInputItemUnionParam, error) {
 	switch m.Role {
-	case schema.System:
+	case schema.System, roleDeveloper, schema.User:
 		content, err := inputContent(m)
 		if err != nil {
 			return nil, err
 		}
-		return []responses.ResponseInputItemUnionParam{{OfMessage: &responses.EasyInputMessageParam{
-			Role: responses.EasyInputMessageRoleDeveloper, Content: content}}}, nil
-	case schema.User:
-		content, err := inputContent(m)
-		if err != nil {
-			return nil, err
+		role := responses.EasyInputMessageRoleUser
+		if m.Role == schema.System || m.Role == roleDeveloper {
+			role = responses.EasyInputMessageRoleDeveloper
 		}
 		return []responses.ResponseInputItemUnionParam{{OfMessage: &responses.EasyInputMessageParam{
-			Role: responses.EasyInputMessageRoleUser, Content: content}}}, nil
+			Role: role, Content: content}}}, nil
 	case schema.Assistant:
 		return assistantItems(m), nil
 	case schema.Tool:

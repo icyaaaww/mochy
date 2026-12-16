@@ -1,6 +1,8 @@
 package protocol
 
 import (
+	"slices"
+
 	"github.com/cloudwego/eino/schema"
 	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/responses"
@@ -48,9 +50,49 @@ const (
 	contentText      = "output_text"
 )
 
+// publicResponsesItems returns the subset of v's items safe to replay across
+// origins or endpoints: assistant message items keeping phase and content
+// (without upstream ID or status) and function call order (without upstream
+// ID). Endpoint-bound reasoning items and their encrypted state are dropped.
+func publicResponsesItems(v any) (responsesItems, bool) {
+	ri, ok := v.(responsesItems)
+	if !ok || len(ri.Items) == 0 {
+		return responsesItems{}, false
+	}
+	var kept []responsesItem
+	for _, it := range ri.Items {
+		switch it.Type {
+		case itemMessage:
+			hasText := false
+			for _, c := range it.Content {
+				if c.Text != "" {
+					hasText = true
+					break
+				}
+			}
+			if hasText {
+				kept = append(kept, responsesItem{
+					Type:    itemMessage,
+					Phase:   it.Phase,
+					Content: slices.Clone(it.Content),
+				})
+			}
+		case itemFunctionCall:
+			kept = append(kept, responsesItem{
+				Type: itemFunctionCall,
+				Call: it.Call,
+			})
+		}
+	}
+	if len(kept) == 0 {
+		return responsesItems{}, false
+	}
+	return responsesItems{Items: kept}, true
+}
+
 // storedItems is the skeleton an assistant message carries, if any. The
 // value is what the row set on a fresh reply or what history decoded; a
-// message from another endpoint arrives without it (originModel).
+// message from another endpoint arrives without reasoning items or upstream IDs.
 func storedItems(m *schema.Message) ([]responsesItem, bool) {
 	v, ok := m.Extra[responsesItemsKey].(responsesItems)
 	return v.Items, ok && len(v.Items) > 0
@@ -78,6 +120,15 @@ func assistantItems(m *schema.Message) []responses.ResponseInputItemUnionParam {
 					out = append(out, callItem(m.ToolCalls[*it.Call], it.ID))
 				}
 			}
+		}
+	} else if parts, ok := interleavedParts(m); ok {
+		for _, p := range parts {
+			if p.call < 0 {
+				out = append(out, easyMessage(responses.EasyInputMessageRoleAssistant, p.text, ""))
+				continue
+			}
+			used[p.call] = true
+			out = append(out, callItem(m.ToolCalls[p.call], ""))
 		}
 	} else if text := plainText(m); text != "" {
 		out = append(out, easyMessage(responses.EasyInputMessageRoleAssistant, text, ""))

@@ -170,6 +170,10 @@ func TestHistoricalFileProjectionPreservesOrExplains(t *testing.T) {
 				if _, _, err := c.prepareMedia(t.Context(), cand, current); !errors.Is(err, ErrFileUndeliverable) {
 					t.Fatalf("current file lost: %v", err)
 				}
+				currentInj := []*schema.Message{original, msg.DeveloperMessage("inj")}
+				if _, _, err := c.prepareMedia(t.Context(), cand, currentInj); !errors.Is(err, ErrFileUndeliverable) {
+					t.Fatalf("current file after injection lost: %v", err)
+				}
 			} else {
 				parts := out[0].UserInputMultiContent
 				if len(parts) != 3 || parts[1].File == nil {

@@ -431,3 +431,94 @@ func TestGeminiPlaceholderLeavesTheReplyAlone(t *testing.T) {
 		t.Fatalf("model content %s", n.requests()[0].Raw)
 	}
 }
+
+// Multi-part AssistantGenMultiContent plaintext reasoning (from another channel
+// without part signatures) is preserved as a leading thought part.
+func TestGeminiMultiPartPlaintextReasoningPreserved(t *testing.T) {
+	reply := &schema.Message{
+		Role: schema.Assistant,
+		AssistantGenMultiContent: []schema.MessageOutputPart{
+			{Type: schema.ChatMessagePartTypeReasoning, Reasoning: &schema.MessageOutputReasoning{Text: "first step"}},
+			{Type: schema.ChatMessagePartTypeReasoning, Reasoning: &schema.MessageOutputReasoning{Text: "second step"}},
+			{Type: schema.ChatMessagePartTypeText, Text: "answer"},
+		},
+	}
+	n := newNative(t, geminiJSON(geminiOK))
+	cfg := geminiCfg("gemini-3.8-flash", "", false)
+	cfg.Origin = "ch-1/gemini-3.8-flash"
+	if _, err := call(t, n.attempt(domain.FormatGoogle, cfg), false, []*schema.Message{schema.UserMessage("q"), reply, schema.UserMessage("next")}); err != nil {
+		t.Fatal(err)
+	}
+	parts := modelTurns(t, n, 0)[0]
+	if len(parts) != 2 || parts[0]["thought"] != true || parts[0]["text"] != "first step\n\nsecond step" || parts[1]["text"] != "answer" {
+		t.Fatalf("multi-part reasoning not preserved: %v", parts)
+	}
+}
+
+// Responses and Claude interleaved [text, call, text, call] replies switched
+// to Gemini keep alternating text and functionCall parts, dropping foreign
+// thinking/encrypted state and signing only the first functionCall with the
+// placeholder signature.
+func TestGeminiPreservesInterleavedOrderFromResponsesAndClaude(t *testing.T) {
+	r1 := `{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"think"}],"encrypted_content":"ENC"}`
+	m1 := `{"type":"message","id":"msg_1","status":"completed","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"checking","annotations":[]}]}`
+	fc1 := `{"type":"function_call","id":"fc_1","call_id":"call_r1","name":"Read","arguments":"{\"p\":\"a\"}","status":"completed"}`
+	m2 := `{"type":"message","id":"msg_2","status":"completed","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"retrying","annotations":[]}]}`
+	fc2 := `{"type":"function_call","id":"fc_2","call_id":"call_r2","name":"Read","arguments":"{\"p\":\"b\"}","status":"completed"}`
+	respUp := newNative(t, respEvents(respDone(r1+","+m1+","+fc1+","+m2+","+fc2)))
+	respMsg, err := call(t, respUp.attempt(domain.FormatOpenAIResponses, app.ModelConfig{Origin: "ch-r/gpt"}), true, hi())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	interleaved := claudeEvents(claudeStart,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"p1","signature":"s1"}}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":"step 1"}}`,
+		`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"c1","name":"Read","input":{"p":"c"}}}`,
+		`{"type":"content_block_start","index":3,"content_block":{"type":"thinking","thinking":"p2","signature":"s2"}}`,
+		`{"type":"content_block_start","index":4,"content_block":{"type":"text","text":"step 2"}}`,
+		`{"type":"content_block_start","index":5,"content_block":{"type":"tool_use","id":"c2","name":"Read","input":{"p":"d"}}}`,
+		`{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}`,
+		`{"type":"message_stop"}`)
+	claudeCfgA := claudeCfg("claude-opus-5-5", "", false)
+	claudeCfgA.Origin = "ch-c/claude-opus-5-5"
+	claudeUp := newNative(t, interleaved)
+	claudeMsg, err := call(t, claudeUp.attempt(domain.FormatAnthropic, claudeCfgA), true, hi())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gCfg := geminiCfg("gemini-3.8-flash", "", false)
+	gCfg.Origin = "ch-g/gemini-3.8-flash"
+	for _, tc := range []struct {
+		name    string
+		reply   *schema.Message
+		thought string
+		t1      string
+		t2      string
+	}{
+		{"responses", storedAgain(t, respMsg), "think", "checking", "retrying"},
+		{"claude", storedAgain(t, claudeMsg), "p1\n\np2", "step 1", "step 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newNative(t, geminiJSON(geminiOK))
+			hist := append(append(hi(), tc.reply), results(tc.reply, "A", "B")...)
+			if _, err := call(t, n.attempt(domain.FormatGoogle, gCfg), false, hist); err != nil {
+				t.Fatal(err)
+			}
+			parts := modelTurns(t, n, 0)[0]
+			if len(parts) != 5 ||
+				parts[0]["text"] != tc.thought || parts[0]["thought"] != true ||
+				parts[1]["text"] != tc.t1 || parts[1]["thought"] != nil ||
+				parts[2]["functionCall"] == nil || parts[2]["thoughtSignature"] != skipSignature ||
+				parts[3]["text"] != tc.t2 || parts[3]["thought"] != nil ||
+				parts[4]["functionCall"] == nil || parts[4]["thoughtSignature"] != nil {
+				t.Fatalf("gemini interleaved parts = %v", parts)
+			}
+			raw := string(n.requests()[0].Raw)
+			if strings.Contains(raw, "ENC") || strings.Contains(raw, "s1") || strings.Contains(raw, "s2") {
+				t.Fatalf("foreign private state leaked to gemini: %s", raw)
+			}
+		})
+	}
+}

@@ -20,10 +20,11 @@ import (
 	"github.com/mochyai/mochy/internal/model/app"
 )
 
-// responsesManaged are the request fields the Responses row owns: the
-// stateless contract (no stored or chained responses, no background
-// mode), the input, the tools and the search budget. A channel's dialect
-// params may set any other field, never one of these.
+// responsesManaged are the request fields the Responses row owns or reserves:
+// the stateless contract (no stored or chained responses, no background
+// mode), the input, instructions (omitted so system instructions travel as
+// leading developer items in input), the tools and the search budget. A
+// channel's dialect params may set any other field, never one of these.
 var responsesManaged = map[string]bool{
 	"model": true, "input": true, "instructions": true, "stream": true, "store": true,
 	"previous_response_id": true, "conversation": true, "background": true,
@@ -85,7 +86,7 @@ func (m *responsesModel) build(in []*schema.Message, o *einomodel.Options, conf 
 	if len(o.Stop) > 0 {
 		return responses.ResponseNewParams{}, errResponsesStop
 	}
-	instructions, input, err := responsesInput(in)
+	input, err := responsesInput(in)
 	if err != nil {
 		return responses.ResponseNewParams{}, err
 	}
@@ -93,9 +94,6 @@ func (m *responsesModel) build(in []*schema.Message, o *einomodel.Options, conf 
 		Model: shared.ResponsesModel(m.cfg.Upstream),
 		Input: responses.ResponseNewParamsInputUnion{OfInputItemList: input},
 		Store: param.NewOpt(false),
-	}
-	if instructions != "" {
-		p.Instructions = param.NewOpt(instructions)
 	}
 	if m.cfg.UserID != "" {
 		p.PromptCacheKey = param.NewOpt(responsesPromptCacheKey(m.cfg.UserID))

@@ -18,6 +18,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/logicalclock"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
+	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loop "github.com/mochyai/mochy/internal/run/app/loop"
@@ -270,7 +271,7 @@ func TestDelegateForkFromNativeContextEntry(t *testing.T) {
 					}
 					var sawDeltaMsg bool
 					for _, m := range model.seen[0] {
-						if m.Role == schema.User && strings.Contains(m.Content, nextTime.Format("January 2006")) {
+						if m.Role == msg.RoleDeveloper && strings.Contains(m.Content, nextTime.Format("January 2006")) {
 							sawDeltaMsg = true
 						}
 					}

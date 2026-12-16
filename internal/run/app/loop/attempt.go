@@ -152,7 +152,7 @@ func (a *attempt) apply(ref wire.NodeRef, no int64, e wire.Entry, shown *schema.
 	}
 	if !isNode {
 		if text := wire.ContextText(e); text != "" {
-			shown = schema.UserMessage(text)
+			shown = msg.DeveloperMessage(text)
 		}
 	}
 	v, err := a.view.Apply(e)

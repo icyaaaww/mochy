@@ -220,7 +220,7 @@ func claudeMessages(in []*schema.Message, tools []anthropic.ToolUnionParam, para
 	if first == len(in) {
 		return nil, nil, "", errors.New("only system message in input, require at least 1 user message")
 	}
-	if in[first].Role != schema.User {
+	if in[first].Role != schema.User && in[first].Role != roleDeveloper {
 		return nil, nil, "", errors.New("first non-system message should be user message")
 	}
 	var system []anthropic.TextBlockParam
@@ -253,6 +253,9 @@ func claudeMessages(in []*schema.Message, tools []anthropic.ToolUnionParam, para
 			plain: append(content, claudeCalls(m.ToolCalls)...),
 		}
 		if m.Role == schema.Assistant {
+			if ordered, ok := claudeOrderedParts(m); ok {
+				pm.plain = ordered
+			}
 			pm.skeleton, pm.hasSkeleton = assistantBlocks(m)
 		}
 		prep = append(prep, pm)
@@ -392,7 +395,7 @@ func claudeContent(m *schema.Message) ([]anthropic.ContentBlockParamUnion, error
 		switch m.Role {
 		case schema.Tool:
 			return claudeToolResult(m.ToolCallID, m.UserInputMultiContent)
-		case schema.User:
+		case schema.User, roleDeveloper:
 			return claudeInputParts(m.UserInputMultiContent)
 		}
 		return nil, fmt.Errorf("user input multi content only support user role, got %s", m.Role)

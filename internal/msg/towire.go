@@ -55,7 +55,7 @@ func ToWire(r *wire.Registry, n Node) (wire.Node, error) {
 // kindOf checks that Meta.Kind agrees with the message role and returns the
 // wire role.
 func kindOf(n Node) (wire.Role, error) {
-	want := map[schema.RoleType]wire.Role{schema.User: wire.RoleUser,
+	want := map[schema.RoleType]wire.Role{schema.User: wire.RoleUser, RoleDeveloper: wire.RoleInjection,
 		schema.Assistant: wire.RoleAssistant, schema.Tool: wire.RoleTool}[n.Msg.Role]
 	kind := n.Meta.Kind
 	if kind == "" {
@@ -77,7 +77,7 @@ func kindOf(n Node) (wire.Role, error) {
 func encodeExtras(r *wire.Registry, origin string, extra map[string]any, callIDs []string) (wire.Extras, error) {
 	values := make(map[string]any, len(extra))
 	for k, v := range extra {
-		if k != OriginKey {
+		if k != OriginKey && k != inputNoticeKey {
 			values[k] = v
 		}
 	}

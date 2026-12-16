@@ -209,6 +209,48 @@ func claudeIntact(b claudeBlocks, m *schema.Message) bool {
 	return thought && calls == len(m.ToolCalls)
 }
 
+// publicInterleavedOrder extracts plain text and tool call order from a
+// foreign claudeBlocks value without keeping signatures, thinking, or Lost.
+func publicInterleavedOrder(v any) ([]assistantPart, bool) {
+	b, ok := v.(claudeBlocks)
+	if !ok || b.Lost || len(b.Blocks) == 0 {
+		return nil, false
+	}
+	var out []assistantPart
+	for _, blk := range b.Blocks {
+		switch blk.Type {
+		case claudeKindText:
+			if blk.Text != "" {
+				out = append(out, assistantPart{text: blk.Text, call: -1})
+			}
+		case claudeKindToolUse:
+			if blk.Call != nil {
+				out = append(out, assistantPart{call: *blk.Call})
+			}
+		}
+	}
+	return out, len(out) > 0
+}
+
+// claudeOrderedParts builds non-thinking content blocks preserving interleaved
+// text and tool_use order via interleavedParts. Same-origin replies stay in
+// plain text-then-calls order on thinking fallback so prefix hashes stay exact.
+func claudeOrderedParts(m *schema.Message) ([]anthropic.ContentBlockParamUnion, bool) {
+	parts, ok := interleavedParts(m)
+	if !ok {
+		return nil, false
+	}
+	out := make([]anthropic.ContentBlockParamUnion, 0, len(parts))
+	for _, p := range parts {
+		if p.call < 0 {
+			out = append(out, anthropic.NewTextBlock(p.text))
+			continue
+		}
+		out = append(out, claudeCall(m.ToolCalls[p.call]))
+	}
+	return out, true
+}
+
 // claudeLost reports a reply of this endpoint that thought but cannot send
 // its thinking back: marked so when it was written, or with a skeleton
 // that no longer holds.

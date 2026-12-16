@@ -16,6 +16,11 @@ import (
 // not import msg (05-layout), so the value is repeated here.
 const originKey = "mochy.origin"
 
+// roleDeveloper is the vendor-neutral role for harness-authored context and
+// reminder messages; it must equal msg.RoleDeveloper (protocol may not import
+// msg, 05-layout).
+const roleDeveloper schema.RoleType = "developer"
+
 // endpointKey is the Extra key holding the endpoint print of the address a
 // reply came from (endpointPrint). Origin names the channel and model, not
 // the address, so a channel edited in place to another address would
@@ -118,6 +123,9 @@ func (m *originModel) markSplit(out *schema.Message) {
 
 // strip returns input with foreign Extras removed, copying only the
 // messages it changes; the caller's slice and messages are not modified.
+// Public message/tool-call skeletons (stripped of upstream IDs, status,
+// thinking signatures, and encrypted reasoning) survive cross-origin and
+// cross-endpoint switches.
 func (m *originModel) strip(input []*schema.Message) []*schema.Message {
 	var out []*schema.Message
 	for i, msg := range input {
@@ -128,11 +136,27 @@ func (m *originModel) strip(input []*schema.Message) []*schema.Message {
 			out = append([]*schema.Message(nil), input...)
 		}
 		c := *msg
-		c.Extra = nil
+		c.Extra = publicExtra(msg.Extra)
 		out[i] = &c
 	}
 	if out == nil {
 		return input
+	}
+	return out
+}
+
+func publicExtra(extra map[string]any) map[string]any {
+	items, hasItems := publicResponsesItems(extra[responsesItemsKey])
+	order, hasOrder := publicInterleavedOrder(extra[claudeBlocksKey])
+	if !hasItems && !hasOrder {
+		return nil
+	}
+	out := make(map[string]any, 2)
+	if hasItems {
+		out[responsesItemsKey] = items
+	}
+	if hasOrder {
+		out[interleavedOrderKey] = order
 	}
 	return out
 }

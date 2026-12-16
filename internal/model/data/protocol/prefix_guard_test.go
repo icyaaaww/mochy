@@ -419,6 +419,58 @@ func TestWirePrefixThinkingSignaturesAndOriginGrouping(t *testing.T) {
 			t.Fatalf("origin B should have stripped foreign thinking signature: %s", snapB1.Messages[1])
 		}
 	})
+
+	t.Run("responses_phase_preserved_across_origin_switch", func(t *testing.T) {
+		r1 := `{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"think"}],"encrypted_content":"enc-secret"}`
+		m1 := `{"type":"message","id":"msg_1","status":"completed","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"checking","annotations":[]}]}`
+		fc := `{"type":"function_call","id":"fc_1","call_id":"call_1","name":"Read","arguments":"{}","status":"completed"}`
+		n := newNative(t, respEvents(respDone(r1+","+m1+","+fc)), respReply(false, "ok"))
+		guard := prefixtest.NewGuard()
+
+		cfgA := app.ModelConfig{Upstream: "gpt-test", Origin: "ch-a/gpt-test"}
+		reply, err := call(t, n.attempt(domain.FormatOpenAIResponses, cfgA), true, hi())
+		if err != nil {
+			t.Fatal(err)
+		}
+		back := committed(t, reply)
+		h1 := []*schema.Message{schema.SystemMessage("sys"), schema.UserMessage("hi"), back, schema.ToolMessage("{}", "call_1"), schema.UserMessage("go on")}
+
+		keyA := prefixtest.Key{Format: domain.FormatOpenAIResponses, Origin: cfgA.Origin}
+		rawA2 := sendWithTools(t, n, domain.FormatOpenAIResponses, cfgA, nil, h1)
+		snapA2, err := guard.Record(keyA, rawA2, prefixtest.Allow{})
+		if err != nil {
+			t.Fatalf("origin A turn 2: %v", err)
+		}
+		if !strings.Contains(strings.Join(snapA2.Messages, "\n"), `"encrypted_content":"enc-secret"`) {
+			t.Fatalf("expected encrypted_content on origin A: %v", snapA2.Messages)
+		}
+
+		rawA3 := sendWithTools(t, n, domain.FormatOpenAIResponses, cfgA, nil, append(h1, schema.AssistantMessage("ok", nil), schema.UserMessage("more")))
+		if _, err := guard.Record(keyA, rawA3, prefixtest.Allow{}); err != nil {
+			t.Fatalf("origin A turn 3: %v", err)
+		}
+
+		cfgB := app.ModelConfig{Upstream: "gpt-test", Origin: "ch-b/gpt-test"}
+		keyB := prefixtest.Key{Format: domain.FormatOpenAIResponses, Origin: cfgB.Origin}
+		hB := append(h1, schema.AssistantMessage("ok", nil), schema.UserMessage("more"))
+		rawB1 := sendWithTools(t, n, domain.FormatOpenAIResponses, cfgB, nil, hB)
+		snapB1, err := guard.Record(keyB, rawB1, prefixtest.Allow{})
+		if err != nil {
+			t.Fatalf("origin B turn 1: %v", err)
+		}
+		joinedB1 := strings.Join(snapB1.Messages, "\n")
+		if strings.Contains(joinedB1, `"encrypted_content"`) || strings.Contains(joinedB1, `"rs_1"`) || strings.Contains(joinedB1, `"msg_1"`) {
+			t.Fatalf("origin B leaked private state: %v", snapB1.Messages)
+		}
+		if !strings.Contains(joinedB1, `"phase":"commentary"`) {
+			t.Fatalf("origin B lost commentary phase: %v", snapB1.Messages)
+		}
+
+		rawB2 := sendWithTools(t, n, domain.FormatOpenAIResponses, cfgB, nil, append(hB, schema.AssistantMessage("next", nil), schema.UserMessage("again")))
+		if _, err := guard.Record(keyB, rawB2, prefixtest.Allow{}); err != nil {
+			t.Fatalf("origin B turn 2: %v", err)
+		}
+	})
 }
 
 // TestWirePrefixInlineImagesModeGrouping verifies that falling back from URL

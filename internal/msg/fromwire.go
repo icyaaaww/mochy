@@ -26,8 +26,10 @@ func FromWire(r *wire.Registry, n wire.Node) (Node, error) {
 		FinishReason: n.FinishReason, ReasoningMs: n.ReasoningMs, Timing: n.Timing, Display: n.Display}}
 	var m *schema.Message
 	switch n.Role {
-	case wire.RoleUser, wire.RoleInjection:
+	case wire.RoleUser:
 		m, err = inputMessage(schema.User, n.Parts)
+	case wire.RoleInjection:
+		m, err = inputMessage(RoleDeveloper, n.Parts)
 	case wire.RoleAssistant:
 		m, err = assistantMessage(n.Parts)
 	case wire.RoleTool:

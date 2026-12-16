@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/cloudwego/eino/schema"
+
+	"github.com/mochyai/mochy/internal/msg"
 )
 
 // shapeForModel gives every message the one shape it is sent in: a user
@@ -38,7 +40,7 @@ func shapeMessage(m *schema.Message) (*schema.Message, bool) {
 	switch {
 	case m.Role == schema.Tool:
 		return m, false
-	case m.Role == schema.User && len(m.UserInputMultiContent) > 0:
+	case isInputRole(m.Role) && len(m.UserInputMultiContent) > 0:
 		c := *m
 		if hasNonText(m.UserInputMultiContent) {
 			c.Content = ""
@@ -46,7 +48,7 @@ func shapeMessage(m *schema.Message) (*schema.Message, bool) {
 		}
 		c.Content, c.UserInputMultiContent = joinInput(m), nil
 		return &c, true
-	case m.Role != schema.User && len(m.UserInputMultiContent) > 0:
+	case !isInputRole(m.Role) && len(m.UserInputMultiContent) > 0:
 		c := *m
 		c.Content, c.UserInputMultiContent = joinInput(m), nil
 		return &c, true
@@ -71,6 +73,10 @@ func shapeMessage(m *schema.Message) (*schema.Message, bool) {
 
 func hasNonText(ps []schema.MessageInputPart) bool {
 	return slices.ContainsFunc(ps, func(p schema.MessageInputPart) bool { return p.Type != schema.ChatMessagePartTypeText })
+}
+
+func isInputRole(r schema.RoleType) bool {
+	return r == schema.User || r == msg.RoleDeveloper
 }
 
 // joinInput is Content when set, else the text parts joined.
