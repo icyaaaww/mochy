@@ -119,6 +119,14 @@
 - 代码：`src/features/chat/questionRecoveryStorage.ts` 的 `forgetSettledQuestion`
 - 测试：`src/features/chat/composables/useAskUserCard.test.ts`「keeps a restored answer while unconfirmed and clears it when the server settled first」
 
+### 「其他」输入框回车提交，输入法组合中的回车不提交
+
+全部题目填好后，在「其他」输入框按 Enter 提交；输入法组合态判定同 [composer.md](composer.md) 第 1 节，任一为真时 Enter 只确认候选词，不拦截默认行为也不提交。
+
+- 为什么：框里已有文字时继续敲中文，确认候选词也是 Enter，直接拦截提交会把还没上屏的后半句丢掉。
+- 代码：`src/components/chat/toolCall/ToolCallAskUserView.vue` 的 `onOtherKeydown`、`onOtherCompositionStart`、`onOtherCompositionEnd`
+- 测试：`src/components/chat/toolCall/ToolCallAskUserView.test.ts`「ignores Enter while composing in "其他" and submits once composition ends」
+
 ## 7. 运行中发送：收件箱
 
 ### 在跑时发送进收件箱；按 submission_id 对账；断网不打扰

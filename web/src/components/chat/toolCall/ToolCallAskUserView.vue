@@ -113,6 +113,24 @@ const setOther = (qi: number, on: boolean) => {
   engage()
 }
 
+// 输入法组合态：按当前输入框维护 compositionstart/end，作为 keyCode 229 / isComposing 之外的兜底
+let composingTarget: EventTarget | null = null
+
+const onOtherCompositionStart = (e: CompositionEvent) => {
+  composingTarget = e.currentTarget
+}
+
+const onOtherCompositionEnd = (e: CompositionEvent) => {
+  if (composingTarget === e.currentTarget) composingTarget = null
+}
+
+const onOtherKeydown = (e: KeyboardEvent) => {
+  if (e.key !== 'Enter') return
+  if (e.isComposing || e.keyCode === 229 || composingTarget === e.currentTarget) return
+  e.preventDefault()
+  submit()
+}
+
 // Settled view reads from the server's answers; live view from the local draft.
 const isSelected = (qi: number, label: string) =>
   settled.value
@@ -242,7 +260,9 @@ const statusText = computed(() => STATUS_TEXT[lifecycle.value])
             :aria-label="`${q.question} 的其他回答`"
             placeholder="其他，输入你的回答"
             @input="setOther(qi, true)"
-            @keydown.enter.prevent="submit"
+            @keydown="onOtherKeydown"
+            @compositionstart="onOtherCompositionStart"
+            @compositionend="onOtherCompositionEnd"
           />
           <span v-else class="min-w-0 flex-1">
             <span class="ask-user-label">其他</span>

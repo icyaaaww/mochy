@@ -223,6 +223,40 @@ describe('ToolCallAskUserView', () => {
       expect(ctx.answer).toHaveBeenCalledWith('call_1', [{ selected: [], other: 'SQLite' }])
     })
 
+    it('ignores Enter while composing in "其他" and submits once composition ends', async () => {
+      const { wrapper, ctx } = setup(single, pending())
+      const input = wrapper.get('[aria-label="Which DB? 的其他回答"]')
+      const pressEnter = (init: KeyboardEventInit = {}) => {
+        const event = new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        })
+        input.element.dispatchEvent(event)
+        return event
+      }
+
+      await input.setValue('Postgres')
+
+      expect(pressEnter({ isComposing: true }).defaultPrevented).toBe(false)
+      expect(ctx.answer).not.toHaveBeenCalled()
+
+      expect(pressEnter({ keyCode: 229 }).defaultPrevented).toBe(false)
+      expect(ctx.answer).not.toHaveBeenCalled()
+
+      await input.trigger('compositionstart')
+      expect(pressEnter({ keyCode: 13 }).defaultPrevented).toBe(false)
+      expect(ctx.answer).not.toHaveBeenCalled()
+
+      await input.trigger('compositionend')
+      await input.setValue('Postgres 17')
+      expect(pressEnter({ keyCode: 13 }).defaultPrevented).toBe(true)
+      await flushPromises()
+      expect(ctx.answer).toHaveBeenCalledOnce()
+      expect(ctx.answer).toHaveBeenCalledWith('call_1', [{ selected: [], other: 'Postgres 17' }])
+    })
+
     it('picks "其他" on typing, replacing a single-select pick', async () => {
       const { wrapper, ctx } = setup(single, pending())
       await option(wrapper, 0, 'MySQL').setValue()
