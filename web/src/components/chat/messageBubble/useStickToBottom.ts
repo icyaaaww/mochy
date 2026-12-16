@@ -87,8 +87,9 @@ export interface UseStickToBottomResult {
   /**
    * Before a synchronous layout change: returns the restore to call once it has
    * rendered; `follow: false` when the caller moves the content itself.
+   * Returns `true` iff the viewport was pinned to the bottom.
    */
-  captureBottomAnchor: () => (follow?: boolean) => void
+  captureBottomAnchor: () => (follow?: boolean) => boolean
 }
 
 const DESKTOP_THRESHOLD = 200
@@ -414,12 +415,13 @@ export function useStickToBottom(opts: UseStickToBottomOptions): UseStickToBotto
         // Keep the existing pin if the user has not moved since our last write.
         (lastPinnedPosition !== null && Math.abs(viewport.scrollTop - lastPinnedPosition.top) <= 1))
     return (follow = true) => {
-      if (!pinned || scrollRef.value !== viewport || !gateOpen(false)) return
+      if (!pinned || scrollRef.value !== viewport || !gateOpen(false)) return false
       writeToBottom(viewport, follow)
       // The temporary native clamp can queue a scroll event even if the final
       // position equals the original. Acknowledge that event as our own write.
       programmaticTarget = viewport.scrollTop
       atBottom.value = true
+      return true
     }
   }
   provide(captureBottomAnchorKey, captureBottomAnchor)

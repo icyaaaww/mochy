@@ -17,7 +17,8 @@ export function useHeldScrollOffset(scrollRef: Ref<HTMLElement | null>) {
   let idleTimer: ReturnType<typeof setTimeout> | undefined
   let touching = false
   // Handed over, not yet written: the spacer regrows in the next patch, scrollTop after it.
-  let inFlight = 0
+  // Reactive so callers reading viewTop (the virtualizer) recompute when a patch settles.
+  const inFlight = ref(0)
   // The offset before that patch: one that shrinks the list clamps it on the way.
   let from = 0
 
@@ -25,13 +26,13 @@ export function useHeldScrollOffset(scrollRef: Ref<HTMLElement | null>) {
   // Hand-overs before one patch add up into one write.
   const handOver = async (amount: number) => {
     const el = scrollRef.value
-    if (!inFlight) from = el?.scrollTop ?? 0
+    if (!inFlight.value) from = el?.scrollTop ?? 0
     held.value -= amount
-    inFlight += amount
+    inFlight.value += amount
     await nextTick()
-    if (!inFlight) return
-    const total = inFlight
-    inFlight = 0
+    if (!inFlight.value) return
+    const total = inFlight.value
+    inFlight.value = 0
     if (el) el.scrollTop = from + total
   }
   const scheduleRelease = () => {
@@ -56,13 +57,20 @@ export function useHeldScrollOffset(scrollRef: Ref<HTMLElement | null>) {
     if (held.value > limit) void handOver(held.value - limit)
   }
 
+  /** Another writer placed scrollTop against the patched layout; the hand-over is done. */
+  const settle = () => {
+    inFlight.value = 0
+  }
+
   /** The reader's scrollTop, counting a hand-over the current patch is completing. */
-  const viewTop = (el: HTMLElement) => el.scrollTop + inFlight
+  const viewTop = (el: HTMLElement) =>
+    inFlight.value ? Math.max(0, from + inFlight.value) : el.scrollTop
 
   /** Another conversation: nothing to hand over. */
   const reset = () => {
     clearTimeout(idleTimer)
     held.value = 0
+    inFlight.value = 0
   }
 
   const onTouchStart = () => {
@@ -90,5 +98,5 @@ export function useHeldScrollOffset(scrollRef: Ref<HTMLElement | null>) {
     for (const type of ['touchend', 'touchcancel']) el.removeEventListener(type, onTouchEnd)
   })
 
-  return { held, hold, clamp, viewTop, reset, start }
+  return { held, inFlight, hold, clamp, settle, viewTop, reset, start }
 }

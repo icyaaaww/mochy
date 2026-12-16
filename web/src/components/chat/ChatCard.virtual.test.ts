@@ -17,6 +17,11 @@ vi.mock('@/features/agent', () => ({
 vi.mock('@/shared/composables/useTheme', () => ({
   useTheme: () => ({ isDark: ref(false) }),
 }))
+// jsdom has no Web Animations; stub followLayout so live message entrance completes cleanly.
+vi.mock('@/shared/motion/followLayout', () => ({
+  followLayout: vi.fn(),
+  holdFollow: () => undefined,
+}))
 
 const message = (index: number, extra: Partial<Message> = {}): Message => ({
   id: `m${index}`,
@@ -223,6 +228,158 @@ describe('virtualized message list', () => {
     await nextTick()
     await scrollTo(wrapper, 0)
     expect(folded()).toBe(true)
+    wrapper.unmount()
+  })
+
+  const bindVirtualScroller = (scroller: HTMLElement, { viewport = 800, paddingTop = 0 } = {}) => {
+    if (paddingTop) scroller.style.paddingTop = `${paddingTop}px`
+    let scrollTop = 0
+    const scrollHeight = () => {
+      const content = scroller.querySelector<HTMLElement>('[data-keyboard-content]')
+      if (!content) return 0
+      const list = content.querySelector<HTMLElement>('div[style]')
+      const gaps = [
+        ...content.querySelectorAll<HTMLElement>('[aria-hidden="true"][data-flow-enter="false"]'),
+      ].reduce((sum, gap) => sum + (parseFloat(gap.style.height) || 0), 0)
+      const rows = [...content.querySelectorAll<HTMLElement>('[data-message-id]')].reduce(
+        (sum, row) => sum + (parseFloat(getComputedStyle(row).height) || row.offsetHeight),
+        0
+      )
+      const minHeight = parseFloat(list?.style.minHeight ?? '') || 0
+      return (
+        (parseFloat(getComputedStyle(scroller).paddingTop) || 0) + Math.max(minHeight, gaps + rows)
+      )
+    }
+    Object.defineProperty(scroller, 'clientHeight', { value: viewport, configurable: true })
+    Object.defineProperty(scroller, 'scrollHeight', { get: scrollHeight, configurable: true })
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = Math.max(0, Math.min(value, Math.max(0, scrollHeight() - viewport)))
+      },
+      configurable: true,
+    })
+    return { scrollHeight }
+  }
+
+  it('mounts the rows above a viewport-filling last message when history hydrates after mount', async () => {
+    setChatLayout({ viewport: 800, row: 900 })
+    const wrapper = mount(ChatCard, {
+      props: { messages: [], historyLoading: true, isStreaming: false, conversationId: 'c' },
+      attachTo: document.body,
+      global: {
+        plugins: [createPinia()],
+        stubs: { ChatInput: true, ModelAvatar: true, MdPreview: true, MessageBubble: BubbleStub },
+      },
+    })
+    const scroller = wrapper.get('[data-keyboard-scroll]').element as HTMLElement
+    bindVirtualScroller(scroller, { viewport: 800 })
+    // Empty mount on a laid-out scroller zeroes scrollOffset (as native overflow clamp does).
+    scroller.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+
+    // Each row exceeds the 800px viewport so (startIndex, endIndex) stays (29, 29) at the bottom.
+    await wrapper.setProps({
+      messages: [
+        ...history(29),
+        message(29, { content: Array.from({ length: 40 }, () => 'tall final reply').join('\n') }),
+      ],
+      historyLoading: false,
+    })
+    await afterFirstFrame()
+    await flushPromises()
+
+    const ids = mountedIds(wrapper)
+    expect(ids).toContain('m29')
+    expect(ids).toContain('m28')
+    expect(ids).toContain('m27')
+    expect(ids).not.toContain('m0')
+    wrapper.unmount()
+  })
+
+  it('keeps preceding rows mounted when a new message pins to the bottom during a spacer hand-over', async () => {
+    vi.useFakeTimers()
+    try {
+      setChatLayout({ viewport: 800, row: 400 })
+      const wrapper = mountList(history(30))
+      const scroller = wrapper.get('[data-keyboard-scroll]').element as HTMLElement
+      const { scrollHeight } = bindVirtualScroller(scroller, { viewport: 800 })
+
+      await flushPromises()
+      // Enable overscanViewports (rAF -> 0ms timeout).
+      vi.advanceTimersByTime(50)
+      await flushPromises()
+
+      // Detach upward through taller-than-estimate history so held offset accumulates, then return to bottom.
+      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -400 }))
+      scroller.scrollTop = 2000
+      scroller.dispatchEvent(new Event('scroll'))
+      await flushPromises()
+      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: 1200 }))
+      scroller.scrollTop = scrollHeight() - 800
+      scroller.dispatchEvent(new Event('scroll'))
+      await flushPromises()
+
+      // Queue the new message patch and trigger the 150ms hand-over before the patch flushes.
+      const patch = wrapper.setProps({
+        messages: [...history(30), message(30, { role: 'user', content: 'new bubble at bottom' })],
+      })
+      vi.advanceTimersByTime(150)
+      await patch
+      await flushPromises()
+
+      const ids = mountedIds(wrapper)
+      expect(ids).toContain('m30')
+      expect(ids).toContain('m29')
+      expect(ids).toContain('m28')
+      expect(scroller.scrollTop).toBe(scrollHeight() - 800)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ignores active follow transforms on the content wrapper when measuring contentOffset', async () => {
+    setChatLayout({ viewport: 800, row: 200 })
+    const wrapper = mount(ChatCard, {
+      props: {
+        messages: history(30),
+        fullBleed: false,
+        historyLoading: false,
+        isStreaming: false,
+        conversationId: 'c',
+      },
+      attachTo: document.body,
+      global: {
+        plugins: [createPinia()],
+        stubs: { ChatInput: true, ModelAvatar: true, MdPreview: true, MessageBubble: BubbleStub },
+      },
+    })
+    const scroller = wrapper.get('[data-keyboard-scroll]').element as HTMLElement
+    const content = wrapper.get('[data-keyboard-content]').element as HTMLElement
+    const { scrollHeight } = bindVirtualScroller(scroller, { viewport: 800, paddingTop: 72 })
+    scroller.getBoundingClientRect = () => DOMRect.fromRect({ x: 0, y: 0, width: 400, height: 800 })
+    content.style.transform = 'matrix(1, 0, 0, 1, 0, 1800)'
+    content.getBoundingClientRect = () =>
+      DOMRect.fromRect({
+        x: 0,
+        y: 72 - scroller.scrollTop + 1800,
+        width: 400,
+        height: scrollHeight(),
+      })
+    await flushPromises()
+
+    await wrapper.setProps({
+      fullBleed: true,
+      messages: [...history(30), message(30, { role: 'user', content: 'new bubble' })],
+    })
+    await afterFirstFrame()
+    await flushPromises()
+
+    const ids = mountedIds(wrapper)
+    expect(ids).toContain('m30')
+    expect(ids).toContain('m29')
+    expect(ids).toContain('m28')
     wrapper.unmount()
   })
 })

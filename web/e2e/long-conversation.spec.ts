@@ -366,3 +366,191 @@ test.describe('on an iPhone', () => {
     await remountStreamedReply(page, async () => {})
   })
 })
+
+// A new bubble arriving while the list is pinned or finishing a spacer hand-over must
+// keep all preceding history bubbles mounted above it, never stranded behind a giant gap.
+const keepsPrecedingBubblesAcrossNewBubble = async (
+  page: Page,
+  scrollUpPartway: () => Promise<void>
+) => {
+  const windowErrors = await recordWindowErrors(page)
+  const { installAgentApi } = await import('./fixtures/agent-api')
+  await installAgentApi(page)
+  const history: NativeMessageRow[] = Array.from({ length: 100 }, (_, i) =>
+    i % 2
+      ? nativeAssistantRow(
+          'tree-a',
+          1000 + i,
+          Array.from({ length: i === 99 ? 18 : 12 }, (_, k) => `Paragraph ${k} of answer ${i}`).join(
+            '\n\n'
+          ),
+          {
+            parentNo: 1000 + i - 1,
+            model: 'model-a',
+            mode: 'agent',
+            createdAt: '2026-10-11T00:00:00Z',
+          }
+        )
+      : nativeUserRow('tree-a', 1000 + i, `question ${i}`, {
+          parentNo: i === 0 ? 0 : 1000 + i - 1,
+          createdAt: '2026-10-11T00:00:00Z',
+        })
+  )
+
+  await page.route(/\/api\/branches\/tree-a\/messages(?:\?|$)/, (route) => {
+    if (route.request().method() === 'POST') {
+      return route.fulfill({
+        status: 202,
+        json: {
+          run: 'run-gap',
+          exec: 'exec-gap',
+          tree: 'tree_tree-a',
+          branch: 'tree-a',
+          queued: false,
+        },
+      })
+    }
+    return route.fulfill({ json: branchMessages('tree-a', 'tree_tree-a', history) })
+  })
+
+  await page.addInitScript(() => {
+    const origFetch = window.fetch.bind(window)
+    window.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.includes('/api/branches/tree-a/events') && url.includes('run=run-gap')) {
+        const enc = new TextEncoder()
+        const stream = new ReadableStream({
+          start(controller) {
+            ;(window as unknown as { __ssePush: (e: unknown) => void }).__ssePush = (e) => {
+              controller.enqueue(enc.encode(`data: ${JSON.stringify(e)}\n\n`))
+            }
+            controller.enqueue(
+              enc.encode(
+                `data: ${JSON.stringify({ type: 'RUN_STARTED', threadId: 'tree_tree-a', sessionId: 'tree-a', runId: 'run-gap' })}\n\n`
+              )
+            )
+          },
+        })
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      }
+      return origFetch(input, init)
+    }
+  })
+
+  await page.goto('/chat/c/tree-a')
+  const scroller = page.locator('[data-keyboard-scroll]')
+  await scroller.waitFor()
+  await page.waitForTimeout(500)
+
+  // Hydrating with a tall (18-paragraph) bottom message must still keep the preceding turn mounted.
+  const onOpen = await page.evaluate(() => {
+    const el = document.querySelector<HTMLElement>('[data-keyboard-scroll]')!
+    return [...el.querySelectorAll<HTMLElement>('[data-message-id]')].map((r) =>
+      Number(r.dataset.index)
+    )
+  })
+  expect(onOpen).toContain(98)
+  expect(onOpen).toContain(99)
+
+  await scrollUpPartway()
+  await page.getByRole('textbox', { name: '消息', exact: true }).fill('new user turn')
+  await page.getByRole('button', { name: '回到底部' }).click()
+  await page.waitForFunction(() => {
+    const s = document.querySelector<HTMLElement>('[data-keyboard-scroll]')
+    return !!s && s.scrollHeight - s.clientHeight - s.scrollTop <= 2
+  })
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+  await page.getByRole('button', { name: '发送消息' }).click()
+  await page.locator('[data-message-id][data-index="100"]').waitFor()
+
+  const sampleFrames = (durationMs: number, expectedLatest: number) =>
+    page.evaluate(
+      async ({ ms, latest }) => {
+        const s = document.querySelector<HTMLElement>('[data-keyboard-scroll]')!
+        const readVisible = () => {
+          const vRect = s.getBoundingClientRect()
+          return [...s.querySelectorAll<HTMLElement>('[data-message-id]')]
+            .filter((r) => {
+              const rect = r.getBoundingClientRect()
+              return rect.bottom > vRect.top + 4 && rect.top < vRect.bottom - 4
+            })
+            .map((r) => Number(r.dataset.index))
+        }
+        const framesMissingPreceding: number[][] = []
+        const start = performance.now()
+        while (performance.now() - start < ms) {
+          const visible = readVisible()
+          if (visible.includes(latest) && !visible.includes(latest - 1)) {
+            framesMissingPreceding.push(visible)
+          }
+          await new Promise((r) => requestAnimationFrame(r))
+        }
+        return {
+          visibleIndexes: readVisible(),
+          mountedCount: s.querySelectorAll('[data-message-id]').length,
+          framesMissingPreceding,
+        }
+      },
+      { ms: durationMs, latest: expectedLatest }
+    )
+
+  const afterUserSend = await sampleFrames(320, 100)
+  expect(afterUserSend.framesMissingPreceding).toEqual([])
+  expect(afterUserSend.visibleIndexes).toContain(100)
+  expect(afterUserSend.visibleIndexes).toContain(99)
+  expect(afterUserSend.mountedCount).toBeGreaterThan(2)
+
+  await page.evaluate(() => {
+    const push = (window as unknown as { __ssePush: (e: unknown) => void }).__ssePush
+    push({ type: 'TEXT_MESSAGE_START', messageId: 'a-gap-1', role: 'assistant' })
+    push({
+      type: 'TEXT_MESSAGE_CONTENT',
+      messageId: 'a-gap-1',
+      delta: Array.from({ length: 6 }, (_, i) => `Assistant line ${i + 1}`).join('\n\n'),
+    })
+    push({ type: 'TEXT_MESSAGE_END', messageId: 'a-gap-1' })
+    push({ type: 'TEXT_MESSAGE_START', messageId: 'a-gap-2', role: 'assistant' })
+    push({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'a-gap-2', delta: 'Latest bubble at bottom' })
+    push({ type: 'TEXT_MESSAGE_END', messageId: 'a-gap-2' })
+  })
+  await page.locator('[data-message-id][data-index="102"]').waitFor()
+
+  const afterAssistantBurst = await sampleFrames(450, 102)
+  expect(afterAssistantBurst.framesMissingPreceding).toEqual([])
+  expect(afterAssistantBurst.visibleIndexes).toContain(102)
+  expect(afterAssistantBurst.visibleIndexes).toContain(101)
+  expect(afterAssistantBurst.mountedCount).toBeGreaterThan(3)
+  expect(await windowErrors()).toEqual([])
+}
+
+test('keeps preceding bubbles mounted when a new bubble arrives at the bottom', async ({
+  page,
+}) => {
+  await keepsPrecedingBubblesAcrossNewBubble(page, async () => {
+    await page.locator('[data-keyboard-scroll]').hover()
+    for (let i = 0; i < 16; i++) {
+      await page.mouse.wheel(0, -600)
+      await page.waitForTimeout(16)
+    }
+  })
+})
+
+test.describe('on an iPhone', () => {
+  test.use(iPhone)
+  test('keeps preceding bubbles mounted when a new bubble arrives at the bottom', async ({
+    page,
+  }) => {
+    await keepsPrecedingBubblesAcrossNewBubble(page, async () => {
+      await page.evaluate(async () => {
+        const scroller = document.querySelector<HTMLElement>('[data-keyboard-scroll]')!
+        for (let i = 0; i < 8; i++) {
+          scroller.scrollTop = Math.max(0, scroller.scrollTop - 800)
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+        }
+      })
+    })
+  })
+})

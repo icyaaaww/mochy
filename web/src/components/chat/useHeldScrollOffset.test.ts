@@ -131,14 +131,64 @@ describe('useHeldScrollOffset', () => {
     wrapper.unmount()
   })
 
-  it('drops what it holds for another conversation', async () => {
-    const { api, top, wrapper } = setup()
+  it('drops what it holds for another conversation, including an in-flight hand-over', async () => {
+    const { api, el, fire, top, wrapper } = setup()
+    fire('scroll')
     api.hold(300)
+    api.clamp(100)
+    expect(api.inFlight.value).toBe(200)
     api.reset()
     vi.advanceTimersByTime(500)
     await nextTick()
     expect(api.held.value).toBe(0)
+    expect(api.inFlight.value).toBe(0)
+    expect(api.viewTop(el)).toBe(1000)
     expect(top()).toBe(1000)
+    wrapper.unmount()
+  })
+
+  it('settles an in-flight hand-over when another writer places scrollTop on the patched layout', async () => {
+    const { api, el, fire, top, wrapper } = setup()
+    fire('scroll')
+    api.hold(400)
+    api.clamp(100) // hands 300 over while from=1000
+    expect(api.viewTop(el)).toBe(1300)
+
+    el.scrollTop = 1800
+    api.settle()
+    expect(api.inFlight.value).toBe(0)
+    expect(api.viewTop(el)).toBe(1800)
+
+    await nextTick()
+    expect(top()).toBe(1800)
+    wrapper.unmount()
+  })
+
+  it('reports viewTop from the pre-patch offset while a shrink hand-over is in flight', async () => {
+    const el = document.createElement('div')
+    let top = 1000
+    let api!: ReturnType<typeof useHeldScrollOffset>
+    const max = () => 1000 - 200 - api.held.value
+    Object.defineProperty(el, 'scrollTop', {
+      get: () => Math.min(top, max()),
+      set: (v: number) => (top = Math.min(v, max())),
+    })
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          api = useHeldScrollOffset(ref(el))
+          return () => null
+        },
+      })
+    )
+    api.hold(-200)
+    vi.advanceTimersByTime(150)
+    // Browser clamped el.scrollTop to 800, yet the view stays at from + (-200) = 800.
+    expect(el.scrollTop).toBe(800)
+    expect(api.viewTop(el)).toBe(800)
+    await nextTick()
+    expect(api.inFlight.value).toBe(0)
+    expect(api.viewTop(el)).toBe(800)
     wrapper.unmount()
   })
 })

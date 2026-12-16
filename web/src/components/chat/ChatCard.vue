@@ -463,6 +463,20 @@ const staggerEntrance = (entering: ReadonlySet<Message>) => {
 let previousLength = 0
 let previousFirst: Message | undefined = props.messages[0] ? toRaw(props.messages[0]) : undefined
 let wasHydratingHistory = !!props.historyLoading
+// True until forceToBottom places scrollTop on an opening or switched conversation,
+// so the first render mounts the latest rows instead of reading a stale scrollTop.
+const openingBottom = ref(true)
+let openToken = 0
+const queueOpenAtBottom = () => {
+  cancelSmooth()
+  openingBottom.value = true
+  const token = ++openToken
+  void nextTick(() => {
+    if (token !== openToken) return
+    forceToBottom()
+    openingBottom.value = false
+  })
+}
 
 watch(
   // 复合信号：显示的内容（切换）+ 条数（push 追加）。两者任一变化都触发。
@@ -486,10 +500,7 @@ watch(
       stallPill.release()
       const entering = isInitialLoad.value || oldLen === 0 || previousScope.value !== currentScope
       previousScope.value = currentScope
-      if (entering) {
-        cancelSmooth()
-        nextTick(() => forceToBottom())
-      }
+      if (entering) queueOpenAtBottom()
       return
     }
 
@@ -499,13 +510,12 @@ watch(
 
     // 如果是切换对话，不触发动画
     if (isSwitchingConversation) {
-      cancelSmooth()
       newMessages.value.clear()
       awaitingEntry.clear()
       liveSources.clear()
       compaction.reset()
       stallPill.release()
-      nextTick(() => forceToBottom()) // 落底并跟随到内容布局稳定
+      queueOpenAtBottom() // 落底并跟随到内容布局稳定
       return
     }
 
@@ -560,6 +570,7 @@ onMounted(() => {
   previousLength = props.messages.length // 基线：避免首次 append 误判全部为新消息
   // 先同步落底再 start()：start 立即测量，若此时仍在顶部，首帧会渲染出"回到底部"按钮再淡出。
   forceToBottom() // 落底并跟随到内容布局稳定
+  openingBottom.value = false
   start() // 内部挂载 scroll 监听
   heldOffset.start()
   // 监听内容尺寸变化（mermaid/图片延迟渲染、非流式时块展开）以重新黏底。
@@ -897,18 +908,20 @@ useUpwardHistoryPagination({
 })
 type ChatVirtualizer = Virtualizer<HTMLDivElement, Element>
 const viewportHeight = (instance: ChatVirtualizer) =>
-  (instance.scrollRect ?? instance.options.initialRect).height
+  scrollAreaRef.value?.clientHeight || (instance.scrollRect ?? instance.options.initialRect).height
 // The reader's position, read from the scroller: the virtualizer hears it only from
 // scroll events, and does not know a hand-over the current patch is completing. A
 // range computed from either stale offset mounts the wrong rows. Until the scroller
-// lays out, the virtualizer's opening offset (the far end) stands in.
+// lays out, or while opening at the bottom, the virtualizer's opening offset stands in.
 const viewportTop = (instance: ChatVirtualizer) => {
   const scroller = scrollAreaRef.value
-  if (scroller?.clientHeight) return heldOffset.viewTop(scroller)
-  return Math.min(
-    instance.scrollOffset ?? 0,
-    Math.max(0, instance.getTotalSize() + instance.options.scrollMargin - viewportHeight(instance))
+  const end = Math.max(
+    0,
+    instance.getTotalSize() + instance.options.scrollMargin - viewportHeight(instance)
   )
+  if (openingBottom.value) return end
+  if (scroller?.clientHeight) return heldOffset.viewTop(scroller)
+  return Math.min(instance.scrollOffset ?? 0, end)
 }
 // Rows this far beyond the viewport stay mounted, so scrolling meets measured rows.
 // Not in the first frame: nobody scrolls before it shows, and the rows it would add
@@ -921,10 +934,8 @@ onMounted(() => requestAnimationFrame(() => setTimeout(() => (overscanViewports.
 const contentOffset = ref(0)
 const measureContentOffset = () => {
   const scroller = scrollAreaRef.value
-  const content = contentRef.value
-  if (!scroller || !content) return
-  contentOffset.value =
-    content.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop
+  if (!scroller) return
+  contentOffset.value = parseFloat(getComputedStyle(scroller).paddingTop) || 0
 }
 // Keep what the reader sees in place when a row above it changes size. A row's
 // first measurement replaces an estimate nobody saw: hold it whenever the row starts
@@ -957,7 +968,10 @@ const holdBottomAcrossPatch = () => {
 const takeBottomHold = () => {
   const restore = bottomAnchorRestore
   bottomAnchorRestore = undefined
-  return restore
+  if (!restore) return undefined
+  return (follow?: boolean) => {
+    if (restore(follow)) heldOffset.settle()
+  }
 }
 // The one place a row is measured: by its ResizeObserver, and once at mount below.
 const measureRowSize = (el: Element, _entry: unknown, instance: ChatVirtualizer) => {
@@ -980,6 +994,7 @@ const virtualizer = useVirtualizer(
   computed(() => {
     // Read here: a new range extractor is what makes the virtualizer recompute.
     const overscan = overscanViewports.value
+    void [heldOffset.inFlight.value, openingBottom.value]
     return {
       count: displayMessages.value.length,
       getScrollElement: () => scrollAreaRef.value,
@@ -1095,11 +1110,7 @@ const autoExpandedToolIds = computed(() =>
 // Header expand panel
 const showSharePreview = ref(false)
 // The rows' offset in the scroller moves with these; re-measure after they render.
-watch(
-  () => [props.messages.length === 0, showSharePreview.value, headerClear.value],
-  () => nextTick(measureContentOffset),
-  { flush: 'post' }
-)
+watch([showSharePreview, headerClear], () => nextTick(measureContentOffset), { flush: 'post' })
 // The host may already hold the conversation's tasks (its session panel lists them).
 const backgroundTasks =
   inject(backgroundTasksKey, undefined) ?? useBackgroundTasks(toRef(props, 'conversationId'))
