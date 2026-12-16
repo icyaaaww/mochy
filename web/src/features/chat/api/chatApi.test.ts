@@ -124,6 +124,7 @@ describe('streamChatMessage', () => {
       tree: 't1',
       branch: 'b1',
       queued: false,
+      run: 'r1',
     })
 
     expect(chatApiClient.post).toHaveBeenCalledWith(

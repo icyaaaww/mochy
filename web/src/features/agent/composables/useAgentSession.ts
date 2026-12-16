@@ -41,7 +41,11 @@ import {
 } from '@/shared/models/imageCapabilities'
 import type { NativeAgentSelection, WireAgentSelection } from '@/shared/types'
 import { encodeAgentSelection } from '@/features/chat/api/chatApi'
-import { BUILTIN_AGENT_PRESET_ID, BUILTIN_CHAT_PRESET_ID, sessionFromSelection } from '../selectionCodec'
+import {
+  BUILTIN_AGENT_PRESET_ID,
+  BUILTIN_CHAT_PRESET_ID,
+  sessionFromSelection,
+} from '../selectionCodec'
 import { readThinking } from '../thinking'
 import { useBranchSelectionSync, type BindBranchOptions } from './useBranchSelectionSync'
 

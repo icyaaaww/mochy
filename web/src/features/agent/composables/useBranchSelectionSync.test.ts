@@ -95,9 +95,7 @@ describe('branch selection sync in useAgentSession', () => {
     }
     const models = ref(initialModels)
     const scope = effectScope()
-    const session = scope.run(() =>
-      useAgentSession(models, () => models.value[0]?.id ?? '')
-    )!
+    const session = scope.run(() => useAgentSession(models, () => models.value[0]?.id ?? ''))!
     session.ready.value = true
     return { store, session, scope, models }
   }
@@ -246,7 +244,12 @@ describe('branch selection sync in useAgentSession', () => {
 
     store.agents = [{ ...savedPreset, skills: ['new'] }]
     session.newSession()
-    mockGet.mockResolvedValueOnce({ from: 'run', version: 0, run_id: 'run-chat-inherit', selection: chat })
+    mockGet.mockResolvedValueOnce({
+      from: 'run',
+      version: 0,
+      run_id: 'run-chat-inherit',
+      selection: chat,
+    })
     session.bindBranch('a')
     await flushMicrotasks()
     expect(session.mode.value).toBe('chat')

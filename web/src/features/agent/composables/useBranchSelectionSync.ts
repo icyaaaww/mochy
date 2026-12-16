@@ -62,7 +62,9 @@ export function useBranchSelectionSync(deps: BranchSelectionSyncDeps) {
   }
 
   function writeDraftFor(targetBranch: string, baseRunId: string) {
-    const selection = deps.isTouched() ? encodeAgentSelection(deps.readSettings(), false) : undefined
+    const selection = deps.isTouched()
+      ? encodeAgentSelection(deps.readSettings(), false)
+      : undefined
     const inactiveWire = deps.readInactiveAgentWire()
     branchAgentDraft(targetBranch).write(
       selection || inactiveWire
@@ -187,7 +189,8 @@ export function useBranchSelectionSync(deps: BranchSelectionSyncDeps) {
     if (sameBranch && (!shouldHydrate || hydratedBranch === nextBranchId || hydrating)) {
       return
     }
-    const matchedAccept = !shouldHydrate && acceptedBind?.branch === nextBranchId ? acceptedBind : undefined
+    const matchedAccept =
+      !shouldHydrate && acceptedBind?.branch === nextBranchId ? acceptedBind : undefined
     const carriedInFlight = !shouldHydrate ? inFlight : undefined
     if (!sameBranch) {
       resetState()
@@ -206,7 +209,10 @@ export function useBranchSelectionSync(deps: BranchSelectionSyncDeps) {
       } else {
         const inactive = deps.readInactiveAgentWire()
         if (inactive) {
-          branchAgentDraft(nextBranchId).write({ baseRunId: lastServerRunId, inactiveAgent: inactive })
+          branchAgentDraft(nextBranchId).write({
+            baseRunId: lastServerRunId,
+            inactiveAgent: inactive,
+          })
         }
       }
     }
