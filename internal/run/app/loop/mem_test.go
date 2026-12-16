@@ -72,7 +72,11 @@ func newMemOf(t *testing.T, e store.Engine) *mem {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	})
 	return newMemOn(t, db)
 }
 

@@ -112,3 +112,33 @@ func TestRunEndedSucceededReflectsOutcome(t *testing.T) {
 		})
 	}
 }
+
+// A delegated child ends even with a versionless snapshot. Only that
+// child should report an unreadable config to run-ended reactions.
+func TestDelegatedRunConfigAtEnd(t *testing.T) {
+	t.Parallel()
+	both(t, func(t *testing.T, d fx) {
+		for _, tc := range []struct {
+			name       string
+			unreadable bool
+		}{{"valid", false}, {"versionless", true}} {
+			w, in := claimed(t, d, "parent-"+tc.name, time.Minute)
+			child := delegate(t, d, &level{w: w, in: in}, tc.name)
+			p := endPlan(t, d, child.w.Ref.Run, child.in.Lease, rundomain.Completed())
+			if tc.unreadable {
+				p.Run.Config.Body = []byte("{}")
+			}
+			var got rundomain.RunEnded
+			d.RunEnded = []runapp.OnRunEnded{func(_ context.Context, tx store.Tx, e rundomain.RunEnded) error {
+				tx.OnCommit(func() { got = e })
+				return nil
+			}}
+			if err := d.EndRun(t.Context(), p); err != nil {
+				t.Fatal(err)
+			}
+			if got.Run != child.w.Ref.Run || !got.Succeeded || got.ConfigUnreadable != tc.unreadable {
+				t.Fatalf("%s child end: %+v", tc.name, got)
+			}
+		}
+	})
+}

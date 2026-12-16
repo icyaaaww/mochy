@@ -95,6 +95,7 @@ func withoutKeptPartials(t *testing.T, h []entry) []entry {
 // reply and nothing of the holders that died. The stopped holder, resumed after the last one had
 // finished, is refused: history does not change (S4, S12).
 func TestTakeoverChainResume(t *testing.T) {
+	t.Parallel()
 	const ttl = 5 * time.Second
 	flags := []string{"--lease-ttl", ttl.String(), "--drain-grace", "2s", "--drain-probe-delay", "0s"}
 	dsn, dir := pgEngine.dsn(t), t.TempDir()
@@ -126,9 +127,7 @@ func TestTakeoverChainResume(t *testing.T) {
 	reached(t, gates[1])
 	st.close()
 	p1.signal(syscall.SIGTERM)
-	if code := exitCode(t, p1, bootTimeout); code != 1 {
-		t.Fatalf("P1 exited %d after SIGTERM past the drain budget, want 1\n%s", code, p1.logs())
-	}
+	requireDeadlineExit(t, p1, bootTimeout)
 
 	// P2 takes it over and is frozen with the call in flight.
 	p2 := boot(2)

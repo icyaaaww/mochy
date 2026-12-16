@@ -55,7 +55,7 @@ func TestRollbackCompat(t *testing.T) {
 	old.preAPI = isPreAPI(old)
 	preset := old.configure(up)
 	first := old.newTree(preset, "hi")
-	old.follow(first, "").toEnd(t)
+	requireReply(t, old.follow(first, "").toEnd(t), "one")
 	oldPC := pairComputer(t, old)
 	old.terminate()
 
@@ -63,7 +63,7 @@ func TestRollbackCompat(t *testing.T) {
 	if got := texts(cur.history(first.Branch)); got != "hi|one" {
 		t.Fatalf("this build reads the previous release's history as %q", got)
 	}
-	cur.follow(cur.send(first.Branch, preset, "again"), "").toEnd(t)
+	requireReply(t, cur.follow(cur.send(first.Branch, preset, "again"), "").toEnd(t), "two")
 	curPC := pairComputer(t, cur)
 	if got := machineIDs(cur); !slices.Contains(got, oldPC.id) || !slices.Contains(got, curPC.id) {
 		t.Fatalf("this build lists the machines %v, want %s and %s", got, oldPC.id, curPC.id)
@@ -109,7 +109,7 @@ func TestRollbackCompat(t *testing.T) {
 	salvagePreset := cur.configureAt(salvageUp, "e2e-salvage", "todo", "interaction")
 
 	salvagedDone := cur.newTree(salvagePreset, "run-salvage")
-	cur.follow(salvagedDone, "").toEnd(t)
+	cur.follow(salvagedDone, "").requireSuccess(t)
 	if got := texts(cur.history(salvagedDone.Branch)); !strings.Contains(got, "kept") || !strings.Contains(got, "after-salvage") {
 		t.Fatalf("this build salvaged history = %q, want kept and after-salvage", got)
 	}
@@ -168,15 +168,15 @@ func TestRollbackCompat(t *testing.T) {
 	ctxPresetB, _ := createPreset(cur.client, "rb-ctx-b", ctxModel, "CtxB", "", rbInstrB, "chat", nil, nil)
 
 	nativeCtx := cur.newTree(ctxPresetA, "native turn 1")
-	cur.follow(nativeCtx, "").toEnd(t)
-	cur.follow(cur.send(nativeCtx.Branch, ctxPresetB, "native turn 2"), "").toEnd(t)
+	cur.follow(nativeCtx, "").requireSuccess(t)
+	cur.follow(cur.send(nativeCtx.Branch, ctxPresetB, "native turn 2"), "").requireSuccess(t)
 	checkNativeEpochAndDelta(t, cur.client, nativeCtx.Branch, wantHashB, true)
 	nativeMsgsBefore := branchMessages(t, cur.client, nativeCtx.Branch, wantHashB)
 
 	compactCtx := cur.newTree(ctxPresetA, "compact turn 1")
-	cur.follow(compactCtx, "").toEnd(t)
-	cur.follow(cur.send(compactCtx.Branch, ctxPresetB, "compact turn 2"), "").toEnd(t)
-	cur.follow(cur.send(compactCtx.Branch, ctxPresetB, "compact turn 3"), "").toEnd(t)
+	cur.follow(compactCtx, "").requireSuccess(t)
+	cur.follow(cur.send(compactCtx.Branch, ctxPresetB, "compact turn 2"), "").requireSuccess(t)
+	cur.follow(cur.send(compactCtx.Branch, ctxPresetB, "compact turn 3"), "").requireSuccess(t)
 	compactDeltaRef := checkCompactionUpToNativeDelta(t, cur.client, compactCtx.Branch, wantHashB)
 	compactMsgsBefore := branchMessages(t, cur.client, compactCtx.Branch, wantHashB)
 	if compactMsgsBefore.ContextStart == nil || compactMsgsBefore.ContextStart.No == 0 {
@@ -184,7 +184,7 @@ func TestRollbackCompat(t *testing.T) {
 	}
 
 	forkParent := cur.newTree(ctxPresetA, "fork parent turn 1")
-	cur.follow(forkParent, "").toEnd(t)
+	cur.follow(forkParent, "").requireSuccess(t)
 	forkParentEpochRef, forkChildBranch := checkDelegateForkAtNativeEpoch(t, cur.client, forkParent.Tree, forkParent.Branch, wantHashA)
 	forkParentMsgsBefore := branchMessages(t, cur.client, forkParent.Branch, wantHashA)
 	forkChildMsgsBefore := branchMessages(t, cur.client, forkChildBranch, wantHashA)
@@ -198,12 +198,12 @@ func TestRollbackCompat(t *testing.T) {
 	if got := machineIDs(back); !slices.Contains(got, oldPC.id) || !slices.Contains(got, curPC.id) {
 		t.Fatalf("after the rollback the machines read %v, want %s and %s", got, oldPC.id, curPC.id)
 	}
-	back.follow(back.send(first.Branch, preset, "back"), "").toEnd(t)
+	requireReply(t, back.follow(back.send(first.Branch, preset, "back"), "").toEnd(t), "three")
 	if got := texts(back.history(first.Branch)); got != "hi|one|again|two|back|three" {
 		t.Fatalf("after the rollback's turn the history reads %q", got)
 	}
 	tree := back.newTree(preset, "new")
-	back.follow(tree, "").toEnd(t)
+	requireReply(t, back.follow(tree, "").toEnd(t), "four")
 	if got := texts(back.history(tree.Branch)); got != "new|four" {
 		t.Fatalf("a tree started after the rollback reads %q", got)
 	}
@@ -227,7 +227,7 @@ func TestRollbackCompat(t *testing.T) {
 		if !strings.Contains(got, "kept") || !strings.Contains(got, "after-salvage") {
 			t.Fatalf("after rollback salvaged branch history = %q, want kept and after-salvage", got)
 		}
-		back.follow(back.send(salvagedDone.Branch, salvagePreset, "post-rollback"), "").toEnd(t)
+		back.follow(back.send(salvagedDone.Branch, salvagePreset, "post-rollback"), "").requireSuccess(t)
 		gotAfter := texts(back.history(salvagedDone.Branch))
 		if !strings.Contains(gotAfter, "post-rollback") || !strings.Contains(gotAfter, "rollback-continued") {
 			t.Fatalf("after rollback continuation history = %q, want post-rollback and rollback-continued", gotAfter)
@@ -241,7 +241,7 @@ func TestRollbackCompat(t *testing.T) {
 		}
 		st := back.follow(salvagedOpen, "")
 		answerAsk(t, salvagedOpen.Branch, "call_ask_open")
-		st.toEnd(t)
+		st.requireSuccess(t)
 		if got := texts(back.history(salvagedOpen.Branch)); !strings.Contains(got, "kept-open") || !strings.Contains(got, "old-took-over") {
 			t.Fatalf("after rollback open-Keep takeover history = %q", got)
 		}
@@ -251,7 +251,7 @@ func TestRollbackCompat(t *testing.T) {
 		salvageUp.Enqueue(fakeoai.Text("rollback-stop-resumed"))
 		st := back.follow(salvagedStop, "")
 		answerAsk(t, salvagedStop.Branch, "call_ask_stop")
-		st.toEnd(t)
+		st.requireSuccess(t)
 		if got := texts(back.history(salvagedStop.Branch)); !strings.Contains(got, "kept-stop") || !strings.Contains(got, "rollback-stop-resumed") {
 			t.Fatalf("after rollback deferred-stop takeover history = %q", got)
 		}
@@ -267,7 +267,7 @@ func TestRollbackCompat(t *testing.T) {
 		}
 		before := len(ctxUp.ChatRequests())
 		ctxUp.Enqueue(fakeoai.Text("back-native-3"))
-		back.follow(back.send(nativeCtx.Branch, ctxPresetB, "native turn 3"), "").toEnd(t)
+		back.follow(back.send(nativeCtx.Branch, ctxPresetB, "native turn 3"), "").requireSuccess(t)
 		reqs := ctxUp.ChatRequests()[before:]
 		if len(reqs) != 1 {
 			t.Fatalf("native epoch+delta continuation requests = %d, want 1", len(reqs))
@@ -301,7 +301,7 @@ func TestRollbackCompat(t *testing.T) {
 		}
 		before := len(ctxUp.ChatRequests())
 		ctxUp.Enqueue(fakeoai.Text("back-compact-4"))
-		back.follow(back.send(compactCtx.Branch, ctxPresetB, "compact turn 4"), "").toEnd(t)
+		back.follow(back.send(compactCtx.Branch, ctxPresetB, "compact turn 4"), "").requireSuccess(t)
 		reqs := ctxUp.ChatRequests()[before:]
 		if len(reqs) != 1 {
 			t.Fatalf("compacted continuation requests = %d, want 1", len(reqs))
@@ -338,21 +338,23 @@ func TestRollbackCompat(t *testing.T) {
 		}
 		beforeParent := len(ctxUp.ChatRequests())
 		ctxUp.Enqueue(fakeoai.Text("back-fork-parent-2"))
-		back.follow(back.send(forkParent.Branch, ctxPresetA, "parent follow-up"), "").toEnd(t)
+		back.follow(back.send(forkParent.Branch, ctxPresetA, "parent follow-up"), "").requireSuccess(t)
 		parentReqs := ctxUp.ChatRequests()[beforeParent:]
-		if len(parentReqs) != 1 || wireSystemText(t, parentReqs[0].Body) != rbInstrA {
-			t.Fatalf("fork parent continuation reqs = %d, system = %q, want 1 / %q",
-				len(parentReqs), wireSystemText(t, parentReqs[0].Body), rbInstrA)
+		if len(parentReqs) != 1 {
+			t.Fatalf("fork parent continuation requests = %d, want 1", len(parentReqs))
+		}
+		if gotSys := wireSystemText(t, parentReqs[0].Body); gotSys != rbInstrA {
+			t.Fatalf("fork parent continuation system = %q, want %q", gotSys, rbInstrA)
 		}
 		if got := texts(back.history(forkParent.Branch)); !strings.Contains(got, "parent follow-up|back-fork-parent-2") {
 			t.Fatalf("after rollback fork parent continuation = %q", got)
 		}
 		beforeChild := len(ctxUp.ChatRequests())
 		ctxUp.Enqueue(fakeoai.Text("back-fork-child-2"), fakeoai.Text("back-fork-parent-notified"))
-		back.follow(back.send(forkChildBranch, ctxPresetA, "child follow-up"), "").toEnd(t)
+		back.follow(back.send(forkChildBranch, ctxPresetA, "child follow-up"), "").requireSuccess(t)
 		eventually(t, "fork parent notified and idle after child continuation", func() bool {
 			return strings.Contains(texts(back.history(forkParent.Branch)), "back-fork-parent-notified") &&
-				!back.activity()[forkParent.Branch].Running
+				back.activity()[forkParent.Branch].idleWith("succeeded")
 		})
 		childReqs := ctxUp.ChatRequests()[beforeChild:]
 		if len(childReqs) < 2 {
@@ -778,6 +780,7 @@ func machineIDs(p *proc) []string {
 // that migrated) logs it, stays ready and lists the component in /readyz's
 // schema_ahead; on a level database the list is empty.
 func TestSchemaAheadStaysReady(t *testing.T) {
+	t.Parallel()
 	dsn := pgEngine.dsn(t)
 	dir := t.TempDir()
 	first := startServer(t, "first", dsn, filepath.Join(dir, "first"))
@@ -785,6 +788,10 @@ func TestSchemaAheadStaysReady(t *testing.T) {
 		t.Fatalf("level database: schema_ahead %v", got)
 	}
 	first.terminate()
+	const warning = "database schema is newer than this binary"
+	if strings.Contains(first.logs(), warning) {
+		t.Errorf("unexpected schema warning on a level database:\n%s", first.logs())
+	}
 
 	top := injectSchemaAhead(t, dsn, "work")
 
@@ -794,6 +801,9 @@ func TestSchemaAheadStaysReady(t *testing.T) {
 		t.Fatalf("schema_ahead %+v, want work at %d over %d", got, top+1, top)
 	}
 	back.terminate()
+	if !strings.Contains(back.logs(), warning) {
+		t.Errorf("missing schema warning on a newer database:\n%s", back.logs())
+	}
 }
 
 // schemaAhead reads /readyz, which must answer 200.

@@ -12,6 +12,8 @@ import (
 	monitordata "github.com/mochyai/mochy/internal/monitor/data"
 	"github.com/mochyai/mochy/internal/monitor/domain"
 	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/storetest"
+	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
 
@@ -88,45 +90,75 @@ func TestPurgeDeletesAMonitorADayAfterItEnded(t *testing.T) {
 
 // A backlog larger than one Tx's batch is worked through in one Purge.
 func TestPurgeWorksThroughABacklog(t *testing.T) {
+	var meter storetest.Meter
 	both(t, func(t *testing.T, f *fx) {
 		const n = 501
-		cmd := "true"
-		ids := make([]domain.ID, 0, n)
+		cut := start.Add(time.Millisecond)
+		// Seed the backlog already ended to avoid an UPDATE and a full
+		// read per row. End the extra monitor exactly at the cutoff.
+		req := every(everyTenMin, "true")
+		monitors := make([]domain.Monitor, n+1)
+		for i := range monitors {
+			o := domain.Origin{Owner: owner, Branch: branch, Tree: tree, RootBranch: branch, RootTree: tree,
+				Exec: kernel.ExecID(fmt.Sprintf("bulk-%d", i))}
+			m, err := domain.Admit(req, o, start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i < n {
+				m.EndReason, m.EndedAt = domain.EndExpired, start
+			}
+			monitors[i] = m
+		}
+		atCut := monitors[n].ID
 		err := f.db.InTx(f.ctx(), func(_ context.Context, tx store.Tx) error {
-			ids = ids[:0]
 			r := monitordata.Bind(tx)
-			for i := range n {
-				o := domain.Origin{Owner: owner, Branch: branch, Tree: tree, RootBranch: branch, RootTree: tree,
-					Exec: kernel.ExecID(fmt.Sprintf("bulk-%d", i))}
-				m, err := domain.Admit(domain.Request{Description: "watch", Prompt: "look", IntervalMS: &everyTenMin,
-					Command: &cmd}, o, start)
-				if err != nil {
-					return err
-				}
+			for _, m := range monitors {
 				if err := r.Insert(m); err != nil {
 					return err
 				}
-				if _, _, err := r.End(m.ID, domain.EndExpired, start); err != nil {
-					return err
+				if m.ID == atCut {
+					if _, _, err := r.End(atCut, domain.EndExpired, cut); err != nil {
+						return err
+					}
 				}
 				if err := r.MarkClosed(m.ID); err != nil {
 					return err
 				}
-				ids = append(ids, m.ID)
 			}
 			return nil
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.to(start.Add(domain.ListEndedWithin + time.Millisecond))
-		f.purge()
-		for _, id := range ids {
-			if !f.purged(id) {
-				t.Fatalf("%s kept after a purge of the backlog", id)
-			}
+		f.to(cut.Add(domain.ListEndedWithin))
+		before := meter.Counts()
+		if err := f.svc.Purge(meter.Watch(f.ctx())); err != nil {
+			t.Fatal(err)
 		}
-	})
+		if got := meter.Counts().Sub(before).Txs; got < 2 {
+			t.Fatalf("purged %d rows in %d transactions, want more than one batch", n, got)
+		}
+		err = f.db.Read(f.ctx(), func(_ context.Context, h store.Snapshot) error {
+			r := monitordata.ReadBind(h)
+			for _, m := range monitors[:n] {
+				if _, err := r.Get(m.ID); !errors.Is(err, store.ErrNotFound) {
+					return fmt.Errorf("after purge Get(%s) = %v, want not found", m.ID, err)
+				}
+			}
+			kept, err := r.Get(atCut)
+			if err != nil {
+				return fmt.Errorf("monitor at cutoff: %w", err)
+			}
+			if !kept.Closed || !kept.EndedAt.Equal(cut) {
+				return fmt.Errorf("monitor at cutoff: closed=%v ended=%v", kept.Closed, kept.EndedAt)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}, matrix.Wrap(meter.Wrap))
 }
 
 // A monitor whose close has not run yet stays however long ago it ended:

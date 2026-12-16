@@ -45,13 +45,17 @@ func (r RunReader) Origin(ctx context.Context, b kernel.BranchID) (o *app.Subage
 func (r runRepo) SubagentWork(_ context.Context, b kernel.BranchID, ending kernel.ExecID) ([]kernel.BranchID, bool, error) {
 	return subagentWork(query.Of(r.u.tx), b, ending)
 }
+
 func subagentWork(q query.Q, b kernel.BranchID, ending kernel.ExecID) ([]kernel.BranchID, bool, error) {
+	// Keep the child kind check inside CASE. A separate kind filter can
+	// make the planner scan every run and look up its origin before joining
+	// on parent, especially before the first statistics update.
 	rows, err := q.Query(`WITH RECURSIVE branches(branch) AS (
  SELECT ? UNION
  SELECT d.branch FROM branches b
  JOIN execution_executions p ON p.branch = b.branch AND p.kind = 'run'
- JOIN execution_executions d ON d.parent = p.id AND d.kind = 'run'
- WHERE d.id = (`+firstDelegation("d.branch")+`)
+ JOIN execution_executions d ON d.parent = p.id
+ WHERE d.id = CASE WHEN d.kind = 'run' THEN (`+firstDelegation("d.branch")+`) END
  ) SELECT b.branch, EXISTS(SELECT 1 FROM execution_executions e WHERE e.branch = b.branch
  AND e.id <> ? AND e.state IN ('live', 'stopping') AND e.delivery = 'background')
  FROM branches b`, string(b), string(ending))

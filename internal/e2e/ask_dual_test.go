@@ -115,9 +115,6 @@ func TestAskAnsweredOnBothInstances(t *testing.T) {
 	}
 
 	es := st.toEnd(t)
-	if end := es[len(es)-1]; end.Type != "RUN_FINISHED" || text(es) != "noted" {
-		t.Fatalf("run ended with %s after %s, text %q", end.Raw, types(es), text(es))
-	}
 	esB := onB.toEnd(t)
 	results, metadata := resultsOf(t, esB, ask.ToolCallID)
 	if len(results) != 1 || metadata != 0 {
@@ -143,11 +140,12 @@ func TestAskAnsweredOnBothInstances(t *testing.T) {
 		strings.Contains(tool, other) || strings.Contains(tool, otherFeature) {
 		t.Fatalf("the model read %q, want the answer of racer %d (%s, %s) once", tool, winner, db, feature)
 	}
-	for _, p := range []*proc{a, b} {
+	for p, events := range map[*proc][]event{a: es, b: esB} {
+		h := p.checkCompleted(adm, events, "noted")
 		if n := pendingQuestions(t, p, adm.Branch); n != 0 {
 			t.Fatalf("%s still lists %d pending", p.name, n)
 		}
-		if got := cardStatus(t, p, adm.Branch); got != "answered" {
+		if got := cardStatus(t, h); got != "answered" {
 			t.Fatalf("%s: history card %q, want answered", p.name, got)
 		}
 	}
@@ -169,7 +167,7 @@ func TestLateAnswerAfterRestart(t *testing.T) {
 
 			b := startServer(t, "B", dsn, filepath.Join(dir, "b"), answerFlags...)
 			eventually(t, "the question still pending on B", func() bool { return pendingQuestions(t, b, adm.Branch) == 1 })
-			if got := cardStatus(t, b, adm.Branch); got == "answered" {
+			if got := cardStatus(t, b.history(adm.Branch)); got == "answered" {
 				t.Fatalf("the card is %q before the answer", got)
 			}
 			path := "/api/v1/sessions/" + adm.Branch + "/questions/" + ask.ToolCallID + "/answer"
@@ -183,9 +181,7 @@ func TestLateAnswerAfterRestart(t *testing.T) {
 			}
 
 			es := b.follow(adm, "").toEnd(t)
-			if end := es[len(es)-1]; end.Type != "RUN_FINISHED" || text(es) != "noted" {
-				t.Fatalf("run ended with %s after %s, text %q", end.Raw, types(es), text(es))
-			}
+			h := b.checkCompleted(adm, es, "noted")
 			asks := askStatuses(t, es)
 			if len(asks) == 0 || asks[len(asks)-1].Status != "answered" {
 				t.Fatalf("question events %+v, want answered last", asks)
@@ -203,7 +199,7 @@ func TestLateAnswerAfterRestart(t *testing.T) {
 					t.Fatalf("the model read %q, lacks %s", tool, want)
 				}
 			}
-			if got := cardStatus(t, b, adm.Branch); got != "answered" {
+			if got := cardStatus(t, h); got != "answered" {
 				t.Fatalf("history card %q, want answered", got)
 			}
 			if n := pendingQuestions(t, b, adm.Branch); n != 0 {

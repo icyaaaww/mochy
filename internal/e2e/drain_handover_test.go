@@ -91,11 +91,7 @@ func TestDrainMidSessionHandsOver(t *testing.T) {
 	b := startServer(t, "B", dsn, filepath.Join(dir, "b"), flags...)
 	pc.proxy.online(b.addr())
 	a.signal(syscall.SIGTERM)
-	select {
-	case <-a.exited:
-	case <-time.After(bootTimeout):
-		t.Fatalf("A did not exit after SIGTERM\n%s", a.logs())
-	}
+	requireDeadlineExit(t, a, bootTimeout)
 	eventually(t, "the computer on B", func() bool { return b.holds(pc.id) })
 
 	// The foreground child's round is retried on B; its end wakes the

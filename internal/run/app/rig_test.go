@@ -198,6 +198,15 @@ func (r *rig) lease(t *testing.T, run kernel.RunID) kernel.LeaseRef {
 
 func text(s string) *msg.Message { return &msg.Message{Role: "user", Content: s} }
 
+func chatConfig(t *testing.T) rundomain.ConfigSnapshot {
+	t.Helper()
+	body, err := agentapp.EncodeRunConfig(agentdomain.RunConfig{Mode: agentdomain.ModeChat}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rundomain.ConfigSnapshot{Body: body, Mode: agentdomain.ModeChat}
+}
+
 // snapshot is a run config snapshot whose instructions are name, so tests
 // tell configs apart by their bytes.
 func snapshot(name string) []byte {

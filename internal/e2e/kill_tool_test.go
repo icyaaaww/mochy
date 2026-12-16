@@ -20,6 +20,7 @@ import (
 // run ends. Authority: the order of a tool's side effect and its result
 // (execution design), the dedup key of a started command.
 func TestKillAtToolBoundary(t *testing.T) {
+	t.Parallel()
 	const ttl = 5 * time.Second
 	r := newMachineRig(t, "--lease-ttl", ttl.String())
 	r.bootB()

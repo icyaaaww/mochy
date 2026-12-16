@@ -318,10 +318,10 @@ func (b *Batcher) Settled(ctx context.Context) error {
 }
 
 // Run flushes the due streams every Period until ctx ends, then every
-// stream once more. After a failed
+// stream once more and returns that final flush error. After a failed
 // flush it waits longer, doubling from 50ms up to a second (old
 // eventWriter), so a database in trouble is not retried every Period.
-func (b *Batcher) Run(ctx context.Context) {
+func (b *Batcher) Run(ctx context.Context) error {
 	t := time.NewTimer(b.o.Period)
 	defer t.Stop()
 	var backoff time.Duration
@@ -329,9 +329,9 @@ func (b *Batcher) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			_ = b.Flush(fctx)
+			err := b.Flush(fctx)
 			cancel()
-			return
+			return err
 		case <-t.C:
 			backoff = nextBackoff(backoff, b.flush(ctx, true))
 			t.Reset(max(b.o.Period, backoff))

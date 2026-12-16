@@ -126,6 +126,15 @@ export class FakeUpstream {
     return `http://127.0.0.1:${this.port}/v1`
   }
 
+  // Let the browser check both chunks before completion can trigger a history reload.
+  enqueueSplitReply(first: string, last: string) {
+    let finish!: () => void
+    const beforeFinish = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    return { ...this.enqueue({ chunks: [first, last], holdAfterChunk: 0, beforeFinish }), finish }
+  }
+
   enqueue(script: UpstreamScript): ScriptHandle {
     let markReached!: () => void
     const reached = new Promise<void>((resolve) => {

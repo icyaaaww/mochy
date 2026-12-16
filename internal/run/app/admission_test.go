@@ -94,7 +94,7 @@ func dup(t *testing.T, first runapp.AdmissionPlan) runapp.AdmissionPlan {
 	t.Helper()
 	p := plan(t, "2", rundomain.NewTree(), "t-2", "b-2")
 	r, err := rundomain.Admit(rundomain.AdmitRequest{Owner: owner, Target: p.Target, AdmitKey: first.Key,
-		Kind: rundomain.KindUser, Config: rundomain.ConfigSnapshot{Body: []byte("{}"), Mode: agentdomain.ModeChat}},
+		Kind: rundomain.KindUser, Config: chatConfig(t)},
 		rundomain.Placement{Exec: "r-2", Tree: "t-2", Branch: "b-2"}, nil,
 		convdomain.BranchStatus{Tree: "t-2"}, time.Now())
 	if err != nil {

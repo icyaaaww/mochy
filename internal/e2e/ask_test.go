@@ -90,9 +90,9 @@ func lastToolMessage(t *testing.T, body []byte) string {
 
 // cardStatus is the ask_user_question card on the history's result of
 // call, "" when there is none.
-func cardStatus(t *testing.T, s *proc, branch string) string {
+func cardStatus(t *testing.T, history []entry) string {
 	t.Helper()
-	for _, e := range s.history(branch) {
+	for _, e := range history {
 		if e.Body.Role != "tool" {
 			continue
 		}
@@ -146,9 +146,7 @@ func TestAskUserAnswerResumesModel(t *testing.T) {
 				t.Fatalf("second answer = %d, want 409", code)
 			}
 			es := st.toEnd(t)
-			if end := es[len(es)-1]; end.Type != "RUN_FINISHED" {
-				t.Fatalf("run ended with %s", end.Raw)
-			}
+			h := s.checkCompleted(adm, es, "noted")
 			// A reader may see the pending frame again when the stream is
 			// reread; the statuses go pending, then answered, and end there.
 			asks := askStatuses(t, es)
@@ -170,7 +168,7 @@ func TestAskUserAnswerResumesModel(t *testing.T) {
 					t.Fatalf("second request's tool message %q lacks %s", tool, want)
 				}
 			}
-			if got := cardStatus(t, s, adm.Branch); got != "answered" {
+			if got := cardStatus(t, h); got != "answered" {
 				t.Fatalf("history card %q, want answered", got)
 			}
 			s.call(http.MethodGet, base, nil, http.StatusOK, &pending)
@@ -201,9 +199,18 @@ func TestAskUserAwayTimesOut(t *testing.T) {
 			if !strings.Contains(tool, "No response: the user was away") || strings.Contains(tool, "User has answered") {
 				t.Fatalf("timed-out tool message %q", tool)
 			}
-			if got := cardStatus(t, s, adm.Branch); got != "timed_out" {
-				t.Fatalf("history card %q, want timed_out", got)
-			}
+			checkTimeoutReply(t, s, adm, es)
 		})
+	}
+}
+
+func checkTimeoutReply(t *testing.T, s *proc, adm admission, es []event) {
+	t.Helper()
+	h := s.checkCompleted(adm, es, "noted")
+	if got := cardStatus(t, h); got != "timed_out" {
+		t.Fatalf("history card %q, want timed_out", got)
+	}
+	if n := pendingQuestions(t, s, adm.Branch); n != 0 {
+		t.Fatalf("%d questions still pending after timeout", n)
 	}
 }

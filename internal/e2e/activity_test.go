@@ -77,21 +77,42 @@ func (c *client) checkReply(branch, want, outcome string) []entry {
 		last.Body.Incomplete != (outcome == "stopped") || last.text() != want {
 		c.t.Fatalf("last message on %s = %s, want %s reply %q", branch, last.Raw, outcome, want)
 	}
+	c.checkRun(branch, id, outcome, "")
+	return h
+}
+
+// checkRun checks the same committed result through both public views.
+func (c *client) checkRun(branch, id, outcome, failure string) {
+	c.t.Helper()
 	var run struct {
 		ID, Branch, Status string
 		AdmitKey           string `json:"admit_key"`
-		Outcome            struct{ Kind string }
+		Outcome            struct{ Kind, Failure string }
 	}
 	c.call(http.MethodGet, "/api/runs/"+id, nil, http.StatusOK, &run)
-	if run.ID != id || run.Branch != branch || run.Status != "ended" || run.Outcome.Kind != outcome {
-		c.t.Fatalf("run %s on %s = %+v, want ended/%s", id, branch, run, outcome)
+	if run.ID != id || run.Branch != branch || run.Status != "ended" || run.Outcome.Kind != outcome || run.Outcome.Failure != failure {
+		c.t.Fatalf("run %s on %s = %+v, want ended/%s (failure %q)", id, branch, run, outcome, failure)
 	}
 	status := "succeeded"
-	if outcome == "stopped" {
+	switch outcome {
+	case "stopped":
 		status = "cancelled"
+	case "failed":
+		status = "failed"
 	}
 	if b := c.activity()[branch]; !b.idleWith(status) || b.LatestRun.ID != cmp.Or(run.AdmitKey, id) {
 		c.t.Fatalf("activity on %s = %+v, latest %+v, want idle after %+v", branch, b, b.LatestRun, run)
+	}
+}
+
+// checkCompleted compares the stream and the committed reply with the
+// scripted answer. A later run on the same branch cannot satisfy this check.
+func (c *client) checkCompleted(adm admission, es []event, want string) []entry {
+	c.t.Helper()
+	requireReply(c.t, es, want)
+	h := c.checkReply(adm.Branch, want, "completed")
+	if got := h[len(h)-1].Body.Origin.Run; got != adm.Run {
+		c.t.Fatalf("reply from %s, want %s", got, adm.Run)
 	}
 	return h
 }

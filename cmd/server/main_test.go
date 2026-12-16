@@ -31,11 +31,13 @@ func TestMain(m *testing.M) {
 }
 
 func TestSmokeSQLite(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	smoke(t, "sqlite:"+filepath.Join(dir, "db"), dir, smokeRun{})
 }
 
 func TestSmokePostgres(t *testing.T) {
+	t.Parallel()
 	smoke(t, matrix.PGDatabase(t), t.TempDir(), smokeRun{})
 }
 
@@ -51,6 +53,7 @@ type smokeRun struct {
 // TestSmokeSearchCapability: a configured search backend is advertised to
 // the frontend as web_search, not only registered as a tool.
 func TestSmokeSearchCapability(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	smoke(t, "sqlite:"+filepath.Join(dir, "db"), dir, smokeRun{
 		env:           []string{"MOCHY_SEARCH_BACKEND=firecrawl", "MOCHY_SEARCH_API_KEY=test"},
@@ -60,6 +63,7 @@ func TestSmokeSearchCapability(t *testing.T) {
 
 // Enable each service on its own so a swapped or shared switch fails.
 func TestSmokeMemoryAndPairing(t *testing.T) {
+	t.Parallel()
 	t.Run("memory", func(t *testing.T) {
 		dir := t.TempDir()
 		conf := writeFile(t, "memories:\n  enabled: true\n")
@@ -108,7 +112,9 @@ func smoke(t *testing.T, dsn, dir string, sr smokeRun) {
 	logPath := filepath.Join(dir, "server.log")
 	cmd := exec.Command(os.Args[0], append([]string{"--dsn", dsn, "--state-dir", filepath.Join(dir, "state"), "--listen", "127.0.0.1:0",
 		"--frontend-dir", web, "--log-file", logPath}, sr.args...)...)
-	cmd.Env = append(append(os.Environ(), childEnv+"=1"), sr.env...)
+	// Exercise the default probe window regardless of local drain settings.
+	cmd.Env = append(os.Environ(), childEnv+"=1", "MOCHY_DRAIN_GRACE=", "SERVER_SHUTDOWN_BUDGET=", "MOCHY_DRAIN_PROBE_DELAY=")
+	cmd.Env = append(cmd.Env, sr.env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.StdoutPipe()
@@ -163,6 +169,7 @@ func smoke(t *testing.T, dsn, dir string, sr smokeRun) {
 		sr.step(t, "http://"+a.Addr, a.LaunchToken)
 	}
 
+	sent := time.Now()
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
@@ -175,6 +182,9 @@ func smoke(t *testing.T, dsn, dir string, sr smokeRun) {
 	case <-time.After(60 * time.Second):
 		stop()
 		t.Fatalf("no exit after SIGTERM\n%s", stderr.String())
+	}
+	if elapsed := time.Since(sent); elapsed < 5*time.Second {
+		t.Errorf("server exited %s after SIGTERM, before the default 5s probe window ended", elapsed)
 	}
 	if !strings.Contains(stderr.String(), "server: stopped: drained") {
 		t.Errorf("stderr lacks the drained stop:\n%s", stderr.String())
@@ -220,36 +230,39 @@ func browser(t *testing.T, base string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, _ := io.ReadAll(resp.Body)
+	page, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	cs := resp.Cookies()
-	if resp.StatusCode != http.StatusOK || string(page) != "<html>app</html>" || len(cs) != 1 {
-		t.Fatalf("GET /chat/abc = %d %q cookies %v", resp.StatusCode, page, cs)
+	if err != nil || resp.StatusCode != http.StatusOK || string(page) != "<html>app</html>" || len(cs) != 1 {
+		t.Fatalf("GET /chat/abc = %d %q cookies %v (%v)", resp.StatusCode, page, cs, err)
 	}
 	if code := get(t, base+"/api/v1/nope"); code != http.StatusUnauthorized {
 		t.Fatalf("/api without the cookie = %d, want 401", code)
 	}
-	req, _ := http.NewRequest(http.MethodGet, base+"/api/v1/nope", nil)
+	req, err := http.NewRequest(http.MethodGet, base+"/api/v1/nope", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	req.AddCookie(cs[0])
 	resp, err = testClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var body map[string]string
-	_ = json.NewDecoder(resp.Body).Decode(&body)
+	err = json.NewDecoder(resp.Body).Decode(&body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusNotFound || body["code"] != "NOT_FOUND" {
-		t.Fatalf("/api with the cookie = %d %v, want the JSON 404", resp.StatusCode, body)
+	if err != nil || resp.StatusCode != http.StatusNotFound || body["code"] != "NOT_FOUND" {
+		t.Fatalf("/api with the cookie = %d %v (%v), want the JSON 404", resp.StatusCode, body, err)
 	}
 	resp, err = testClient.Get(base + "/api/health")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var h struct{ Status, Version string }
-	_ = json.NewDecoder(resp.Body).Decode(&h)
+	err = json.NewDecoder(resp.Body).Decode(&h)
 	resp.Body.Close()
-	if h.Status != "healthy" || h.Version != version {
-		t.Fatalf("/api/health %+v, want healthy %q", h, version)
+	if err != nil || resp.StatusCode != http.StatusOK || h.Status != "healthy" || h.Version != version {
+		t.Fatalf("/api/health = %d %+v (%v), want 200 healthy %q", resp.StatusCode, h, err, version)
 	}
 }
 

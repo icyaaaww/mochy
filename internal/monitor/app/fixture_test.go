@@ -84,7 +84,9 @@ type fx struct {
 // both runs fn on SQLite and, with TEST_DATABASE_DSN, PG.
 func both(t *testing.T, fn func(t *testing.T, f *fx), opts ...matrix.Option) {
 	t.Parallel()
-	matrix.Run(t, migrations, func(t *testing.T, db store.DB) { fn(t, newFx(t, db)) }, opts...)
+	matrix.Fresh(t, migrations, func(t *testing.T, fresh func(*testing.T) store.DB) {
+		fn(t, newFx(t, fresh(t)))
+	}, opts...)
 }
 
 func newFx(t *testing.T, db store.DB) *fx {

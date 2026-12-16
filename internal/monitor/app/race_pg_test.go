@@ -14,6 +14,7 @@ import (
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
+	workapp "github.com/mochyai/mochy/internal/work/app"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
 
@@ -244,14 +245,19 @@ func TestStopRacingDeadConvergesPG(t *testing.T) {
 			f.fire()
 		}
 		f.to(f.item(m.ID).Due())
-		in, _ := f.claim()
+		in, ok := f.claim()
+		if !ok || in.No != fireSpecAttempts+1 {
+			t.Fatalf("last claim: ok=%v, attempt %d", ok, in.No)
+		}
 		reg, _ := f.reg.Lookup(domain.KindFire)
 		out := reg.Handler.Handle(f.ctx(), in)
 		g.arm()
-		stopped := make(chan error, 1)
+		var stopped domain.Monitor
+		stopErr := make(chan error, 1)
 		go func() {
-			_, err := f.svc.Stop(f.ctx(), toolReach, m.ID)
-			stopped <- err
+			var err error
+			stopped, err = f.svc.Stop(f.ctx(), toolReach, m.ID)
+			stopErr <- err
 		}()
 		<-g.at
 		spec, _ := f.reg.Spec(domain.KindFire)
@@ -262,7 +268,7 @@ func TestStopRacingDeadConvergesPG(t *testing.T) {
 		}()
 		lw.Await(t, 1)
 		close(g.open)
-		if err := <-stopped; err != nil {
+		if err := <-stopErr; err != nil {
 			t.Fatalf("stop: %v", err)
 		}
 		if err := <-ended; err != nil && !errors.Is(err, workdomain.ErrStaleAttempt) {
@@ -271,6 +277,24 @@ func TestStopRacingDeadConvergesPG(t *testing.T) {
 		r := f.row(m.ID)
 		if r.EndReason != domain.EndCancelled && r.EndReason != domain.EndFailed {
 			t.Fatalf("ended %q", r.EndReason)
+		}
+		notices := len(f.notices(branch))
+		if stopped.EndReason != r.EndReason || !r.Closed || r.Fires != 0 || notices != 0 {
+			t.Fatalf("stop returned %q, stored %q, closed=%v, fires=%d, notices=%d",
+				stopped.EndReason, r.EndReason, r.Closed, r.Fires, notices)
+		}
+		// A transaction redo must not repeat the attempt or lose its end.
+		it, records, err := f.work.Get(f.ctx(), workapp.RefID(in.ItemID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if it.State() != workdomain.Dead || len(records) != fireSpecAttempts+1 {
+			t.Fatalf("item %v with %d records, want Dead after %d attempts", it.State(), len(records), fireSpecAttempts+1)
+		}
+		for _, rec := range records {
+			if rec.Outcome.Kind != workdomain.OutcomeFailed || !rec.Outcome.Retryable {
+				t.Fatalf("attempt %d: %+v, want retryable failure", rec.No, rec.Outcome)
+			}
 		}
 		f.drain()
 		f.noLiveItem(m.ID)

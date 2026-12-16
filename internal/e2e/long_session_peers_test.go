@@ -23,6 +23,7 @@ import (
 // and every reply the run finished with is in the history exactly once,
 // in order, and nothing of the reply that died is a plain entry.
 func TestLongSessionAcrossKillAndPeer(t *testing.T) {
+	t.Parallel()
 	flags := append([]string{"--lease-ttl", "5s"}, answerFlags...)
 	dsn, dir := pgEngine.dsn(t), t.TempDir()
 	up := fakeoai.New(t)

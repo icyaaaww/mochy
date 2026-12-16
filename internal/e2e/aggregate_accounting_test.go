@@ -46,15 +46,19 @@ func TestAggregatePublicBillAndBalance(t *testing.T) {
 			adm := newAggregateRun(s)
 			es := s.follow(adm, "").toEnd(t)
 			sent := []string{"private-a"}
-			input, output, charge, end, status := 7, 2, 11, "RUN_ERROR", "failed"
+			input, output, charge, status := 7, 2, 11, "failed"
 			if tc.recover {
 				sent = append(sent, "private-b")
-				input, output, charge, end, status = 12, 5, 22, "RUN_FINISHED", "completed"
+				input, output, charge, status = 12, 5, 22, "completed"
+				s.checkCompleted(adm, es, "replacement")
+			} else {
+				end := es[len(es)-1]
+				if end.Type != "RUN_ERROR" || end.Code != "credits_exhausted" {
+					t.Fatalf("expected credits_exhausted after spending the balance, got %s", end.Raw)
+				}
+				s.checkRun(adm.Branch, adm.Run, "failed", end.Code)
 			}
 			checkSourceRequests(t, up, sent)
-			if got := es[len(es)-1].Type; got != end {
-				t.Fatalf("terminal event %s, want %s: %s", got, end, types(es))
-			}
 			var officials struct {
 				Channels []struct {
 					ID      string

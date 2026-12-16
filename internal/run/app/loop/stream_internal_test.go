@@ -19,6 +19,7 @@ import (
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
 )
 
@@ -32,7 +33,11 @@ func streamed(t *testing.T, clock kernel.Clock) (a *attempt, events func() []run
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	})
 	kinds := func(workdomain.KindName) (workdomain.KindSpec, error) { return workdomain.KindSpec{}, nil }
 	ws := workdata.New(db, workdata.Options{Kinds: kinds})
 	es, err := executiondata.New(db, executiondata.BatchOptions{})
@@ -44,9 +49,17 @@ func streamed(t *testing.T, clock kernel.Clock) (a *attempt, events func() []run
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go es.Batcher().Run(ctx)
+	// t.Context is canceled before cleanup. Let the final flush finish before closing db.
+	ctx := t.Context()
+	var batch sync.WaitGroup
+	batchErr := make(chan error, 1)
+	batch.Go(func() { batchErr <- es.Batcher().Run(ctx) })
+	t.Cleanup(func() {
+		batch.Wait()
+		if err := <-batchErr; err != nil {
+			t.Errorf("batcher: %v", err)
+		}
+	})
 	const root kernel.ExecID = "rx1"
 	if _, _, err := exec.Start(ctx, execapp.StartCmd{ID: root, Kind: execdomain.KindRun,
 		Delivery: execdomain.Foreground, Work: "item", Owner: "o1", Branch: "b1", RootRun: "r1"}); err != nil {

@@ -117,9 +117,9 @@ SKIPCHECK := $(SKIPCHECKMOD) run . -root ../../.. -env $(SKIP_RUN_ENV)
 # runs with it and is skipped in the race run, which would only repeat it. Both
 # patterns are anchored on the same two names: an unanchored -run would also
 # take TestGuardScripts, which the race run runs, and it would run twice.
-# verify-unit lists ./internal/run/app ahead of ./... so the slowest package
-# starts immediately instead of trailing alone at the end (go test deduplicates
-# the package list). A hung test fails after 15 minutes, inside CI's 30-minute
+# Start the long run/app suite and the otherwise late work/data stress tests
+# early so other packages can run while they finish. go test deduplicates the
+# package list. A hung test fails after 15 minutes, inside CI's 30-minute
 # job, and GOTRACEBACK=all prints every goroutine's stack, not only the test's.
 verify-guard:
 	go test -v -count=1 -timeout 15m -run '^(TestArchitecture|TestGuard)$$' ./internal/archtest
@@ -128,7 +128,7 @@ verify-guard:
 
 verify-unit: export GOTRACEBACK := all
 verify-unit:
-	$(SKIPCHECK) go test -race -count=1 -timeout 15m -p $(P) -skip '^(TestGuard|TestArchitecture)$$' ./internal/run/app ./...
+	$(SKIPCHECK) go test -race -count=1 -timeout 15m -p $(P) -skip '^(TestGuard|TestArchitecture)$$' ./internal/run/app ./internal/work/data ./...
 
 verify-test: verify-guard verify-unit
 

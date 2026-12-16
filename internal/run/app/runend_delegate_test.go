@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
@@ -36,7 +35,7 @@ func delegated(t *testing.T, d fx) (loopapp.Write, workapp.AttemptInput, rundoma
 	target := rundomain.Fork(w.Tree, "a1")
 	at := rundomain.Placement{Exec: "r-c", Tree: w.Tree, Branch: "b-c"}
 	req := rundomain.AdmitRequest{Owner: owner, Target: target, AdmitKey: "k-c", Kind: rundomain.KindDelegated,
-		Config: rundomain.ConfigSnapshot{Body: []byte("{}"), Mode: agentdomain.ModeChat}, Lineage: rundomain.ChildLineage(parent)}
+		Config: chatConfig(t), Lineage: rundomain.ChildLineage(parent)}
 	child, err := rundomain.Admit(req, at, nil, convdomain.BranchStatus{Tree: w.Tree}, time.Now())
 	if err != nil {
 		t.Fatal(err)

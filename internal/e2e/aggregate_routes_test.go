@@ -113,8 +113,9 @@ func TestPublishedModelsChooseTheirOwnSourceProtocol(t *testing.T) {
 		s.call(http.MethodPost, "/api/agents", map[string]any{"id": strings.ToLower(name), "spec": map[string]any{"name": name, "mode": "chat", "model": catalog[at].ID}}, http.StatusCreated, &agent)
 		adm := s.newTree(agent.ID, "hello")
 		events := s.follow(adm, "").toEnd(t)
-		if got := text(events); got != strings.ToLower(name) || calls.Load() != int32(i) || len(modelNotices(t, events)) != 0 {
-			t.Fatalf("model %s: answer %q, messages calls %d, events %s", name, got, calls.Load(), types(events))
+		s.checkCompleted(adm, events, strings.ToLower(name))
+		if calls.Load() != int32(i) || len(modelNotices(t, events)) != 0 {
+			t.Fatalf("model %s: answer %q, messages calls %d, events %s", name, text(events), calls.Load(), types(events))
 		}
 	}
 	checkSourceRequests(t, chat, []string{"private-chat", "private-chat"})

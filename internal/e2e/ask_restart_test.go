@@ -25,17 +25,22 @@ func TestAskAwayClockSurvivesSecondBoot(t *testing.T) {
 	dsn := pgEngine.dsn(t)
 	dir := t.TempDir()
 	flags := []string{"--ask-away-timeout", window.String()}
-	_, _, _, st, _ := askOn(t, "A", dsn, filepath.Join(dir, "a"), flags...)
+	beforeAsk := time.Now()
+	_, _, adm, st, _ := askOn(t, "A", dsn, filepath.Join(dir, "a"), flags...)
 	asked := time.Now()
 	time.Sleep(gap)
-	startServer(t, "B", dsn, filepath.Join(dir, "b"), flags...)
+	b := startServer(t, "B", dsn, filepath.Join(dir, "b"), flags...)
 	if booted := time.Since(asked); booted >= window {
 		t.Fatalf("B booted %s after the question, past its %s window: nothing was checked", booted, window)
 	}
 	st.until(t, timedOut(t))
+	if took := time.Since(beforeAsk); took < window {
+		t.Fatalf("question timed out in %s, before the %s window ended", took, window)
+	}
 	if took := time.Since(asked); took >= window+gap/2 {
 		t.Fatalf("timed out %s after the question asked with a %s window: B's boot restarted it", took, window)
 	}
+	checkTimeoutReply(t, b, adm, st.toEnd(t))
 }
 
 // A process that starts while no other process is alive gives a pending
@@ -44,6 +49,8 @@ func TestAskAwayClockRestartsAfterGap(t *testing.T) {
 	const window = 6 * time.Second
 	for _, eng := range []engine{sqliteEngine, pgEngine} {
 		t.Run(eng.name, func(t *testing.T) {
+			// Only the two independent clocks overlap. Keep other tests out.
+			t.Parallel()
 			dsn := eng.dsn(t)
 			dir := t.TempDir()
 			flags := []string{"--ask-away-timeout", window.String()}
@@ -54,10 +61,12 @@ func TestAskAwayClockRestartsAfterGap(t *testing.T) {
 			time.Sleep(time.Until(asked.Add(window + time.Second)))
 			b := startServer(t, "B", dsn, filepath.Join(dir, "b"), flags...)
 			booted := time.Now()
-			b.follow(adm, "").until(t, timedOut(t))
+			resumed := b.follow(adm, "")
+			resumed.until(t, timedOut(t))
 			if took := time.Since(booted); took < window/2 {
 				t.Fatalf("timed out %s after B booted, inside the fresh %s window", took, window)
 			}
+			checkTimeoutReply(t, b, adm, resumed.toEnd(t))
 		})
 	}
 }

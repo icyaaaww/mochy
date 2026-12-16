@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,6 +30,8 @@ import (
 	"github.com/mochyai/mochy/internal/model/data/protocol"
 	modelsql "github.com/mochyai/mochy/internal/model/data/sql"
 	"github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 	usageapp "github.com/mochyai/mochy/internal/usage/app"
 )
 
@@ -122,10 +125,14 @@ var canaryKinds = []canaryKind{
 // recorded requests, usage rows and the result of reading the channel must
 // keep the useful failure without disclosing the key, in every format.
 func TestKeyCanaryNeverLeaks(t *testing.T) {
-	for _, format := range canaryFormats {
-		for _, kind := range canaryKinds {
-			t.Run(string(format)+"/"+kind.name, func(t *testing.T) {
-				runCompat(t, noDefaults(), func(t *testing.T, e *compatEnv) {
+	matrix.Fresh(t, []store.Migrations{modelsql.Migrations()}, func(t *testing.T, fresh func(*testing.T) store.DB) {
+		// Only the database is shared. Each case creates a new owner and
+		// keeps its own keys, usage recorder, upstream and logs.
+		db := fresh(t)
+		for _, format := range canaryFormats {
+			for _, kind := range canaryKinds {
+				t.Run(string(format)+"/"+kind.name, func(t *testing.T) {
+					e := newCompatEnv(t, db, noDefaults())
 					var logs bytes.Buffer
 					previous := slog.Default()
 					slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
@@ -142,9 +149,9 @@ func TestKeyCanaryNeverLeaks(t *testing.T) {
 						t.Fatalf("log leaks key: %s", logs.String())
 					}
 				})
-			})
+			}
 		}
-	}
+	})
 }
 
 // canaryUpstream answers every request with kind's failure, echoing the key,
@@ -249,8 +256,18 @@ func (r *canaryRun) chat() {
 		}
 	}
 	sender.assertKeyOnlyInAuth(t)
+	for _, id := range r.ids {
+		if !slices.ContainsFunc(sender.requests, func(req egress.Request) bool {
+			return req.Attempt.ChannelID == string(id) && req.Attempt.CatalogModelID == string(r.model.ID)
+		}) {
+			t.Fatalf("no request on channel %s for model %s", id, r.model.ID)
+		}
+	}
 	if len(usage.finishes) != len(sender.requests) {
 		t.Fatalf("sends=%d finishes=%d", len(sender.requests), len(usage.finishes))
+	}
+	if len(notices.errors) == 0 {
+		t.Fatal("no failure notices to check")
 	}
 	for _, notice := range notices.errors {
 		if strings.Contains(notice.Error(), canaryKey) {

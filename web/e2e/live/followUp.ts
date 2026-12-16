@@ -52,15 +52,7 @@ export async function sendImageFollowUp(
   const branch = new URL(url).pathname.split('/').at(-1)
   const path = `/api/branches/${branch}`
   const imageKey = await uploadImage(page)
-  let finish!: () => void
-  const beforeFinish = new Promise<void>((resolve) => {
-    finish = resolve
-  })
-  const handle = stack.upstream.enqueue({
-    chunks: [head + ' ', tail],
-    holdAfterChunk: 0,
-    beforeFinish,
-  })
+  const handle = stack.upstream.enqueueSplitReply(head + ' ', tail)
   await page.getByRole('textbox', { name: '消息' }).fill(question)
   const admitted = page.waitForResponse(
     (res) => res.request().method() === 'POST' && new URL(res.url()).pathname === path + '/messages'
@@ -110,7 +102,7 @@ export async function sendImageFollowUp(
     await expect(rows.locator('[data-message-text]')).toHaveText([...previous, answer])
     await expect(stop).toBeVisible()
   } finally {
-    finish()
+    handle.finish()
   }
   expect((await handle.closed).aborted).toBe(false)
   await expect(stop).toBeHidden()

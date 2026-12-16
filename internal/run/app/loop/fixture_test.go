@@ -2,6 +2,7 @@ package loop_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -90,9 +91,17 @@ func newFx(t *testing.T, db store.DB) fx {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	go es.Batcher().Run(ctx)
+	// t.Context is canceled before cleanup. Let the final flush finish before closing db.
+	ctx := t.Context()
+	var batch sync.WaitGroup
+	batchErr := make(chan error, 1)
+	batch.Go(func() { batchErr <- es.Batcher().Run(ctx) })
+	t.Cleanup(func() {
+		batch.Wait()
+		if err := <-batchErr; err != nil {
+			t.Errorf("batcher: %v", err)
+		}
+	})
 	reg := wire.NewRegistry()
 	conv, inbox := conversationdata.New(db, reg), inboxdata.New(db)
 	runs := runapp.NewRuns(exec)

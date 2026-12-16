@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
-	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
@@ -34,7 +33,7 @@ func asRun(t *testing.T, p runapp.AdmissionPlan, id string) runapp.AdmissionPlan
 	r.Key, r.RequestHash, r.Message, r.QueueIfBusy, r.Stop = p.Key, p.RequestHash, p.Message, false, p.Stop
 	run, err := rundomain.Admit(rundomain.AdmitRequest{Owner: owner, Target: p.Target, AdmitKey: p.Key,
 		RequestHash: p.RequestHash, Kind: rundomain.KindUser,
-		Config: rundomain.ConfigSnapshot{Body: []byte("{}"), Mode: agentdomain.ModeChat}},
+		Config: chatConfig(t)},
 		rundomain.Placement{Exec: kernel.ExecID("r-" + id), Tree: p.Tree, Branch: p.Branch},
 		nil, convdomain.BranchStatus{Tree: p.Tree}, r.Run.AdmittedAt)
 	if err != nil {

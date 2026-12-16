@@ -140,7 +140,7 @@ SKIP 名单已经按同样规则检查，e2e-frontend 的预期错误白名单�
 - **查什么**：一个包里的规则。只用标准库，表驱动，替身手写；不用断言库和 mock 库，archtest 规则 3 会拦。
 - **命令**：`make verify-test`（依次跑 `verify-guard` 和 `verify-unit`，8.1 节）；`make verify-test P=1` 改并行包数，默认 4。
 - **怎样算过**：退出码 0（**已强制**）。
-- **为什么 `-p 4` 及提前 `internal/run/app`**：纯 Go 的 SQLite 驱动在 `-race` 加多包并行时很慢，执行环境的契约用例会逼近单用例 30 秒的预算。我们限制并行包数为 4，不放宽超时，也不减测试负载。`verify-unit` 把最慢的 `./internal/run/app` 写在 `./...` 前面（`go test` 自动去重），让它从一开始就跑起来，避免最后只剩它一个包拖尾；去掉 `-p 4` 能不能稳定通过，没有核实过（待核实）。各主要数据/集成包内已对完全隔离的顶层用例启用 `t.Parallel()`，并接入 `matrix.Main` 复用预迁移模板。
+- **为什么 `-p 4` 及提前 `internal/run/app`、`internal/work/data`**：纯 Go 的 SQLite 驱动在 `-race` 加多包并行时很慢，执行环境的契约用例会逼近单用例 30 秒的预算。我们限制并行包数为 4，不放宽超时，也不减测试负载。`verify-unit` 把耗时长的 `./internal/run/app` 和原本排在末尾的压力测试包 `./internal/work/data` 写在 `./...` 前面（`go test` 自动去重），让它们尽早与其他包并行；去掉 `-p 4` 能不能稳定通过，没有核实过（待核实）。各主要数据/集成包内已对完全隔离的顶层用例启用 `t.Parallel()`，并接入 `matrix.Main` 复用预迁移模板。
 - **已知缺口**：
   - 任何格式的预设地址用例跳过，门禁都会失败（**已强制**）。
   - 带 `e2e` 构建标签的文件，`go vet ./...` 和 `staticcheck ./...` 都看不到。`make verify-static` 另跑一遍带 `-tags "e2e race"` 的 vet 和 staticcheck（**已强制**）。
@@ -292,12 +292,13 @@ Docker 沙箱 `execenv/docker` 的真容器用例也要 docker（D-mp41-2）：
 ### 2.5 e2e
 
 - **查什么**：`TestMain` 用一条多目标 `go build` 命令先把 `cmd/server`、`cmd/desktop` 和 `cmd/mochy` 三个二进制真正编出来（共享同一张构建图，公共依赖只编一次），作为子进程启动，只通过 HTTP 和 SSE 驱动。假上游用 `testkit/fakeoai`。它证明的是跨进程的保证：进程被杀后能被接管、暂停的旧持有者写不进去（围栏）、SIGTERM 时排空、断线续读。
-- **命令**：`make verify-e2e`（8.1 节，可用 `E2E_PARALLEL=2` 调整包内并行上限，默认 2）。文件都带 `//go:build e2e`，直接 `go test` 时不加 `-tags e2e` 就什么都不跑。测试二进制带 `-race` 时，编出来的服务和客户端进程也带 `-race`（`e2e/main_test.go` 的 `build`）。完全隔离的顶层用例标记了 `t.Parallel()`，在 `-parallel $(E2E_PARALLEL)` 上限下并发运行；涉及 `t.Setenv`、短租约/短宽限/推送延迟等墙钟敏感断言、大负载压测、端口重启或独立回滚门禁的用例保留串行，在并行用例前独占机器跑完。
+- **命令**：`make verify-e2e`（包内并行上限默认 2，常规 CI 传 `E2E_PARALLEL=3`，见 8.1 节）。文件都带 `//go:build e2e`，直接 `go test` 时不加 `-tags e2e` 就什么都不跑。测试二进制带 `-race` 时，编出来的服务和客户端进程也带 `-race`（`e2e/main_test.go` 的 `build`）。独立用例用 `t.Parallel()` 在 `-parallel $(E2E_PARALLEL)` 上限下并发运行。短租约只用于触发接管、按结果验收的用例可并发。涉及 `t.Setenv`、排空或推送延迟等墙钟敏感断言、大负载压测、端口重启或独立回滚门禁的用例保留顶层串行。无人在线后重启的计时用例只在组内并行跑 SQLite 和 PG。
 - **用例**：S1 流式回复加续读、S6 并发分支、S12 排空让出后续跑已合并在 `TestS15SameTranscriptOnBothEngines` 中同时验证 SQLite/PG 转录等价（无 PG 时跑 SQLite 主干）；另有 S4 接管与围栏、S10 desktop 本机执行（只在 darwin 和 linux 上跑）、并发准入、提问作答与超时、第二个进程启动不推后离开计时与无人存活时重开、超出宽限退出、排空期间排队、在持有者和非持有者上停止（唤醒走 NOTIFY 和走 Redis 各一遍）、cloud 形态（`TestCloudForm`：PG、S3、OIDC 组装起来，模型请求连不到私网，本机身份或本地 blob 起不来）和回滚兼容（`TestRollbackCompat`，只由 8.3 节的脚本带上一版二进制跑，平时跳过）。
 - **写法**：
   - 存活 TTL、续期间隔、宽限期都是正式启动参数，e2e 传短值，秒级就能跑完。不加测试专用钩子，生产和测试走同一条代码路径。
   - S4 要两种杀法。SIGKILL 只能证明能接管；SIGSTOP 等到存活记录过期、再让它恢复，才能证明过期的持有者写不进去。
   - e2e 只读服务端对外给出的东西，不读库。行数与内部审计断言放在对应包的测试里。
+  - 等待目标事件时，中间帧不重置超时，完整帧的 JSON 解析失败就报错。问答和换源用例把流式回复与同一轮的历史、运行结果和活动列表对照。停止用例在两个实例上都检查取消终帧，再到另一实例核对半截回复。
 - **怎样算过**：带 `TEST_DATABASE_DSN` 全过（**已强制**，前提是跑了）。整轮验证跑一遍；连跑两遍放在手动触发的重复检查里（8.1 节）。
 - **已知缺口**：
   - 没设变量时，PG 部分跳过；设了 `MOCHY_REQUIRE_PG=1` 则失败（同 2.2 节）。
@@ -625,7 +626,7 @@ scripts/guard/ratchet.sh --baseline process_refs  # 打印某条规则的当前�
 |---|---|
 | `verify-static` | gofmt；本模块、singleimpl、skipcheck 的 tidy/vet；Linux、macOS、Windows 的 vet 和 staticcheck；`e2e race` 标签的 vet/staticcheck |
 | `verify-guard` | 单跑 `TestArchitecture` 和 `TestGuard`（`-run` 两个名字都加了锚，不会带上 `TestGuardScripts`）；`singleimpl` 和 `skipcheck` 两个嵌套模块的单测（不依赖数据库或容器） |
-| `verify-unit` | `./internal/run/app ./...` 全部包 `-race -count=1 -timeout 15m -p $(P)`，跳过上面两个检查（`TestGuardScripts` 仍在此处跑），输出过 SKIP 名单 |
+| `verify-unit` | `./internal/run/app ./internal/work/data ./...` 全部包 `-race -count=1 -timeout 15m -p $(P)`，跳过上面两个检查（`TestGuardScripts` 仍在此处跑），输出过 SKIP 名单 |
 | `verify-test` | 依次跑 `verify-guard` 和 `verify-unit`（顶层 `.NOTPARALLEL:` 防止 `make -j` 下 `TestGuard` 的 deadcode 与 `-race` 测试重叠） |
 | `verify-e2e` | 真二进制 `-race -count=1 -timeout 25m -p $(P) -parallel $(E2E_PARALLEL) -tags e2e`，输出过 SKIP 名单（`E2E_PARALLEL` 默认 2） |
 | `verify-fuzz` | 每个 Fuzz 目标跑 `FUZZ_TIME`（默认 20s），任何一个失败就停 |
@@ -645,7 +646,7 @@ Go 缓存经本地 composite action（`.github/actions/setup-go-cache`）拆成�
 Linux 预检按 `backend.yml` 的任务分开执行，避免前一步失败挡住后续独立检查。
 
 - `static` 跑 `make verify-static`、`make verify-guard`，再用 `scripts/guard/hygiene.sh --range "$BASE..$BRANCH_SHA"` 和 `scripts/guard/commitmsg.sh --range "$BASE..$BRANCH_SHA"` 查新增提交（`BASE` 为目标提交，`BRANCH_SHA` 为待推分支头，不含临时合并提交）。
-- `verify` 和 `e2e` 分别跑 `make verify-unit`、`make verify-e2e`。用 PostgreSQL 17，配置 `TEST_DATABASE_DSN`，将 `MOCHY_REQUIRE_PG`、`MOCHY_REQUIRE_REDIS`、`MOCHY_REQUIRE_S3`、`MOCHY_REQUIRE_DOCKER` 都设为 1，保留 SQLite 与 PostgreSQL 矩阵、真实容器、race 和跳过名单检查。
+- `verify` 和 `e2e` 分别跑 `make verify-unit`、`make verify-e2e E2E_PARALLEL=3`。用 PostgreSQL 17，配置 `TEST_DATABASE_DSN`，将 `MOCHY_REQUIRE_PG`、`MOCHY_REQUIRE_REDIS`、`MOCHY_REQUIRE_S3`、`MOCHY_REQUIRE_DOCKER` 都设为 1，保留 SQLite 与 PostgreSQL 矩阵、真实容器、race 和跳过名单检查。
 - `harnesses-and-rollback` 要有完整历史，见 8.2、8.3 节。
 
 真浏览器联调见 `live.yml`。它编出带 `-race` 的真实 `cmd/server` 与生产构建的 `web/dist`，用 `web/playwright.live.config.ts`（`retries: 0`）在无头 Chromium 中跑 `web/e2e/live/`（只假模型上游、禁止 stub 任何后端 API，由前端 `live_e2e_no_stub` 棘轮机械守住），检查服务端日志零 `WARNING: DATA RACE`，并通过 `web/scripts/verify-live-report.mjs` 对 `playwright-report/live/results.json` 与 `summary.json` 核验脚本列出的全部主干场景、0 skip / 0 unexpected / 0 flaky、零重试及真实 `/api/*` 与假上游流量。
@@ -656,7 +657,7 @@ Linux 预检按 `backend.yml` 的任务分开执行，避免前一步失败挡�
 
 1. **`verify-fuzz`**：普通 `go test` 只重放 `f.Add` 的种子和 `testdata/fuzz` 里的输入，这一步才往种子之外搜。go test 一次只能 fuzz 一个包里的一个目标，所以 Makefile 用 `git grep -E '^func Fuzz[A-Za-z0-9_]+\(f \*testing\.F\)' -- '*_test.go'` 从源码实时发现全部 Fuzz 目标并逐个跑 `FUZZ_TIME`（当前数量用同条 `git grep ... | wc -l` 查，不写死数字）；新加的 Fuzz 函数不用登记。历史上在验证机上跑 `FUZZ_TIME=2s` 约两分钟；默认的 20s 没有实测，按每个目标 20 秒加编译开销估计在 10 到 15 分钟。go test 失败时只打印失败输入的文件路径，CI 的检出随任务丢弃，所以 Makefile 在失败后把新生成的输入文件内容打印出来：把它存成 `testdata/fuzz/<目标>/` 下的文件提交，以后普通 go test 就会重放它。
 2. **偶发历史包**：`FLAKE_PKGS` 里的包 `-race -count=20`。
-3. **e2e 连跑两遍**：和 `verify-e2e` 同一条命令，只是 `-count=2`。工作流的 flake 运行不起 `e2e` 任务，所以它在 `verify` 任务里跑：那里同样起了 PG、拉了沙箱镜像、设了四个 `MOCHY_REQUIRE_*`。CI 上两遍约 18 分钟，超时沿用 25m。
+3. **e2e 连跑两遍**：用 `-count=2`，包内并行上限沿用 Makefile 默认值 2。工作流的 flake 运行不起 `e2e` 任务，所以它在 `verify` 任务里跑：那里同样起了 PG、拉了沙箱镜像、设了四个 `MOCHY_REQUIRE_*`。CI 上两遍约 18 分钟，超时沿用 25m。
 4. **全部包**：`-race -count=3 -shuffle=on`，设两个只在这里打开的开关：
    - `MOCHY_MACHINE_SOAK=1`：`machine/app` 的 `TestMachineCallsSoak` 是约两分钟的 PG 负载，每次随 `-count=3` 跑 3 遍。没设时它 SKIP，Makefile 在没设的运行里给 SKIP 名单加 `no-machine-soak` 条件，`skips.txt` 里的那条登记只在这个条件下生效。设了它的运行没有这个条件：该用例若仍然 SKIP，算名单外的 SKIP，失败。Windows 任务写死 `-env no-pg,no-machine-soak`。
    - `MOCHY_IDLE_WINDOW=60s`（Makefile 变量 `IDLE_WINDOW`）：`cmd/server` 的 `TestIdleQueries` 量一个没发过消息的 server 在窗口内开了几个事务、几次读。默认窗口 3 秒，比一个存活续期间隔（TTL 45 秒的三分之一，即 15 秒）还短，窗口里可能一次定时工作都没有；60 秒覆盖多个续期间隔和计划内的 purge 作业。`-count=3` 让每个引擎各等 3 个 60 秒。设这个变量不改变判据，只拉长窗口。在验证机上用 60 秒单跑，sqlite 和 PG 两边都过（两边共 122 秒）。
@@ -670,7 +671,7 @@ CI（`backend.yml` 的 `harnesses-and-rollback` 任务，与工具模块共享�
 
 回滚检查没有覆盖的两块：
 
-- **无换票历史时的身份回滚**：若仓库历史（例如浅克隆）找不到删除 `internal/identity/app/ticket.go` 前的提交，脚本不会跑 `TestRollbackIdentityCompat`，相关列和表的保留仍靠评审（红线 13）。
+- **旧换票版本的身份回滚**：本仓库首次导入时已停用旧换票表，未导入此前的提交。即使完整检出，脚本也找不到删除 `internal/identity/app/ticket.go` 前的版本，因此会报告未运行 `TestRollbackIdentityCompat`。相关列和表的保留仍靠评审（红线 13）。
 - **迁移只扩不缩本身**：没有机械检查拦住一条 `DROP`。上一版还在读写的列和表，靠评审（红线 13）。
 
 怎样算过：退出码是 0。失败时先看日志定位漏跑或失败的用例。若迁移收缩了上一版还在读写的表、列或默认值（红线 13），改成先扩展、下一版再收缩。
@@ -748,7 +749,9 @@ e2e 的 S10 用 `--headless` 跑；票据换 cookie 的 HTTP 跳转（`internal/
 
 后一路增加的是此前缺失的报告、收件箱、父唤醒和活动更新。来源与待处理工作仅在生命周期边界查询，不加入模型请求循环。新建用户会话的准入不查子会话来源，结束时统一查询一次。重新生成另开分支的行为维持原样，不在本次跨轮回报范围内。
 
-查询计划在 SQLite/PG 的生命周期夹具上实测：来源查询使用分支索引定位首次委派，再关联执行主键；SQLite 对首次委派排序使用临时 B-tree，PG 的小样本对 delegated run 使用顺序扫描。递归后台工作查询使用分支或 run 索引，随后检查存活后台执行；任务列表从 owner 索引筛选，并通过来源子查询补齐父树。两引擎均有排序，PG 小样本也选择了部分哈希关联和顺序扫描。本次不新增索引；这些计划记录的是小样本执行策略。
+查询计划在 SQLite/PG 的生命周期夹具上实测：来源查询使用分支索引定位首次委派，再关联执行主键；SQLite 对首次委派排序使用临时 B-tree，PG 的小样本对 delegated run 使用顺序扫描。任务列表从 owner 索引筛选，并通过来源子查询补齐父树。两引擎均有排序，PG 小样本也选择了部分哈希关联和顺序扫描。本次不新增索引；这些计划记录的是小样本执行策略。
+
+递归查询后台工作时，子分支归属由最早一条委派的 `execution_runs.seq` 决定。`TestRunsMatrix` 的 `SubagentWork` 在双库核对跨父续派、独立唤醒后的后代、正在停止的后台任务及当前结束项的排除。含 400 对父子的样本中，两库都用已有的 `parent` 索引查子项，只对运行检查首次委派。
 
 聚合渠道的双层重试由 model/app 的 `TestGroupIsOnePublicAttempt` 验证。真实服务的 `TestDeploymentChannelSwitchesSourcesPrivately` 覆盖部署配置到流式输出，usage/data 的 `TestRequestPagesGroupAttemptsAcrossLateSettlement` 在 SQLite 和 PostgreSQL 上核对逻辑请求分页及迟到结算。
 

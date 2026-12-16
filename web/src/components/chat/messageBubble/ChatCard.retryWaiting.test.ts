@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { createWireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
 import { createPinia } from 'pinia'
+import { createMemoryHistory, createRouter, routerKey } from 'vue-router'
 import { nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatCard from '../ChatCard.vue'
@@ -16,9 +17,8 @@ vi.mock('@/features/agent', () => ({
 
 let wrapper: ReturnType<typeof mount> | undefined
 beforeEach(() => {
-  vi.useFakeTimers({
-    toFake: ['setTimeout', 'clearTimeout', 'Date', 'requestAnimationFrame', 'cancelAnimationFrame'],
-  })
+  // Advance interval ticks and performance.now() on the same clock as animation frames.
+  vi.useFakeTimers()
 })
 afterEach(() => {
   wrapper?.unmount()
@@ -77,6 +77,7 @@ describe('a request retry replaces the waiting dots', () => {
         props: { messages: messagesMap.value.c!, conversationId: 'c', isStreaming: true },
         global: {
           plugins: [pinia],
+          provide: { [routerKey]: createRouter({ history: createMemoryHistory(), routes: [] }) },
           stubs: {
             ChatInput: true,
             ModelAvatar: true,
@@ -114,11 +115,16 @@ describe('a request retry replaces the waiting dots', () => {
       const dots = () => wrapper!.findAll('[data-message-id] [data-waiting-indicator]')
       await advance(2000)
       expect(wrapper.get('[data-run-trouble]').text()).toContain('请求失败，重试中 4/10')
+      expect(wrapper.get('[data-run-trouble]').text()).toContain('request failed')
       expect(dots()).toHaveLength(0)
-      await advance(4000)
+      // Sample between second boundaries so the first render can land on any frame.
+      await advance(500)
+      expect(wrapper.get('[data-run-trouble]').text()).toContain('· 3s')
+      await advance(3500)
       emit({ type: 'TEXT_MESSAGE_START', messageId: 'm3', role: 'assistant' })
       await advance(1000)
       expect(wrapper.get('[data-run-trouble]').text()).toContain('请求失败，重试中 4/10')
+      expect(wrapper.get('[data-run-trouble]').text()).not.toMatch(/· \d+s/)
       expect(dots()).toHaveLength(0)
       emit({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm3', delta: 'recovered reply' })
       emit({ type: 'TEXT_MESSAGE_END', messageId: 'm3' })
@@ -128,6 +134,20 @@ describe('a request retry replaces the waiting dots', () => {
       expect(wrapper.text()).toContain('recovered reply')
       expect(wrapper.get('[data-run-trouble]').text()).toContain('重试后恢复')
       expect(dots()).toHaveLength(0)
+      const toggle = wrapper.find('[data-testid="superseded-toggle"]')
+      expect(toggle.exists()).toBe(preserved)
+      if (preserved) {
+        const partial = wrapper
+          .findAll('[data-message-text]')
+          .find((el) => el.text() === 'partial reply')
+        expect(toggle.attributes('aria-expanded')).toBe('false')
+        expect(partial?.isVisible()).toBe(false)
+        await toggle.trigger('click')
+        expect(toggle.attributes('aria-expanded')).toBe('true')
+        expect(partial?.isVisible()).toBe(true)
+      } else {
+        expect(wrapper.text()).not.toContain('partial reply')
+      }
     }
   )
 })

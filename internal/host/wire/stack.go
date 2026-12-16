@@ -138,7 +138,11 @@ type stack struct {
 func (s *stack) StartDrain() { s.drainOnce.Do(func() { close(s.drain) }) }
 
 // RunBatcher runs execution's stream batcher until ctx ends.
-func (s *stack) RunBatcher(ctx context.Context) { s.ExecStore.Batcher().Run(ctx) }
+func (s *stack) RunBatcher(ctx context.Context) {
+	if err := s.ExecStore.Batcher().Run(ctx); err != nil {
+		slog.ErrorContext(ctx, "execution: final stream flush", "err", err)
+	}
+}
 
 // buildStack constructs the stores and use cases in dependency order.
 // Work's Terminal map is filled last: its consumers are

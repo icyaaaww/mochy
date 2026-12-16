@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 )
 
@@ -24,12 +25,15 @@ type event struct {
 	Name       string                     `json:"name"`
 	Delta      string                     `json:"delta"`
 	Code       string                     `json:"code"`
+	RunID      string                     `json:"runId"`
+	Outcome    *struct{ Type string }     `json:"outcome"`
 	MessageID  string                     `json:"messageId"`
 	ToolCallID string                     `json:"toolCallId"`
 	ParentID   string                     `json:"parentMessageId"`
 	Value      json.RawMessage            `json:"value"`
 	Metadata   map[string]json.RawMessage `json:"metadata"`
 	Raw        string
+	decodeErr  error
 }
 
 // discard reports whether e withdraws a round, and the message whose
@@ -56,6 +60,19 @@ func (e event) lostCursor() bool {
 }
 
 func (e event) terminal() bool { return e.Type == "RUN_FINISHED" || e.Type == "RUN_ERROR" }
+
+// Profile 3 also uses RUN_FINISHED for a user stop. Only success may
+// omit the outcome.
+func (e event) succeeded() bool {
+	return e.Type == "RUN_FINISHED" && (e.Outcome == nil || e.Outcome.Type == "success")
+}
+
+func requireReply(t *testing.T, es []event, want string) {
+	t.Helper()
+	if end := es[len(es)-1]; !end.succeeded() || text(es) != want {
+		t.Fatalf("stream ended with %s, text %q, want success with %q", end.Raw, text(es), want)
+	}
+}
 
 // firstCursor is the id of the first event of es that moves the cursor.
 func firstCursor(es []event) string {
@@ -97,6 +114,7 @@ func (c *client) resume(a admission, lastID string) *stream {
 	c.t.Cleanup(s.close)
 	go func() {
 		defer close(s.events)
+		defer close(s.errc)
 		from, last := "", lastID
 		for ctx.Err() == nil {
 			in, err := c.dial(ctx, a, from, last)
@@ -119,8 +137,10 @@ func (c *client) resume(a admission, lastID string) *stream {
 				select {
 				case s.events <- e:
 				case <-ctx.Done():
+					in.close()
+					return
 				}
-				if e.terminal() {
+				if e.decodeErr != nil || e.terminal() {
 					in.close()
 					return
 				}
@@ -180,10 +200,18 @@ func (c *client) dial(ctx context.Context, a admission, from, lastID string) (*s
 				if len(data) > 0 {
 					raw := strings.Join(data, "\n")
 					e := event{ID: id, Raw: raw}
-					_ = json.Unmarshal([]byte(raw), &e)
+					if err := json.Unmarshal([]byte(raw), &e); err != nil {
+						// A complete bad frame is a protocol error even on a resumable stream.
+						e = event{Raw: raw, decodeErr: err}
+					}
 					e.Name = strings.TrimPrefix(e.Name, "mochy.")
 					if e.Type != "CUSTOM" || e.Name != "replay_end" {
-						s.events <- e
+						select {
+						case s.events <- e:
+						case <-ctx.Done():
+							s.errc <- ctx.Err()
+							return
+						}
 					}
 				}
 				id, data = "", nil
@@ -200,90 +228,73 @@ func (c *client) dial(ctx context.Context, a admission, from, lastID string) (*s
 
 func (s *stream) close() { s.cancel() }
 
-// runTimeout bounds one run end to end.
+// runTimeout bounds each wait for a specific event or the end of a run.
 const runTimeout = 2 * time.Minute
 
-// next returns the next event, or ok=false when the stream ended.
-func (s *stream) next(t interface {
-	Helper()
-	Fatalf(string, ...any)
-}) (event, bool) {
+// requireEOF checks a direct stream after its terminal event.
+func (s *stream) requireEOF(t *testing.T) {
 	t.Helper()
 	select {
 	case e, ok := <-s.events:
-		return e, ok
+		if ok {
+			t.Fatalf("the stream goes on after its end with %s", e.Raw)
+		}
+		if err := <-s.errc; err != nil {
+			t.Fatalf("stream after terminal event: %v", err)
+		}
 	case <-time.After(runTimeout):
-		t.Fatalf("no event within %v", runTimeout)
-		return event{}, false
+		t.Fatalf("stream still open %v after its terminal event", runTimeout)
 	}
 }
 
-// drain reads s until its terminal event (done), or until the stream ends
-// without one, as it does when the server loses its store; it fails t when
-// neither has happened by deadline.
-func (s *stream) drain(t interface {
-	Helper()
-	Fatalf(string, ...any)
-}, deadline time.Time) (es []event, done bool) {
+// untilBy bounds the whole wait, including streams that keep sending
+// unrelated events without reaching the requested one.
+func (s *stream) untilBy(t *testing.T, deadline time.Time, stop func(event) bool) []event {
 	t.Helper()
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
+	var es []event
 	for {
 		select {
 		case e, ok := <-s.events:
 			if !ok {
-				return es, false
+				t.Fatalf("stream ended before the awaited event; got %s: %v", types(es), <-s.errc)
+			}
+			if e.decodeErr != nil {
+				t.Fatalf("invalid SSE frame %.200q: %v", e.Raw, e.decodeErr)
 			}
 			es = append(es, e)
-			if e.terminal() {
-				return es, true
+			if stop(e) {
+				return es
 			}
 		case <-timer.C:
-			t.Fatalf("no terminal event by the deadline; got %s", types(es))
+			t.Fatalf("no awaited event by the deadline; got %s", types(es))
 		}
 	}
 }
 
-// toEndBy is drain for a stream that must reach its terminal event.
-func (s *stream) toEndBy(t interface {
-	Helper()
-	Fatalf(string, ...any)
-}, deadline time.Time) []event {
+func (s *stream) toEndBy(t *testing.T, deadline time.Time) []event {
 	t.Helper()
-	es, done := s.drain(t, deadline)
-	if !done {
-		t.Fatalf("stream ended before the terminal event; got %s", types(es))
-	}
-	return es
+	return s.untilBy(t, deadline, event.terminal)
 }
 
-// until reads events up to and including the first that stop accepts;
-// it fails t when the stream ends first.
-func (s *stream) until(t interface {
-	Helper()
-	Fatalf(string, ...any)
-}, stop func(event) bool) []event {
+// until reads events up to and including the first that stop accepts.
+func (s *stream) until(t *testing.T, stop func(event) bool) []event {
 	t.Helper()
-	var out []event
-	for {
-		e, ok := s.next(t)
-		if !ok {
-			t.Fatalf("stream ended before the awaited event; got %s", types(out))
-		}
-		out = append(out, e)
-		if stop(e) {
-			return out
-		}
-	}
+	return s.untilBy(t, time.Now().Add(runTimeout), stop)
 }
 
-// toEnd reads to the terminal event.
-func (s *stream) toEnd(t interface {
-	Helper()
-	Fatalf(string, ...any)
-}) []event {
+func (s *stream) toEnd(t *testing.T) []event {
 	t.Helper()
 	return s.until(t, event.terminal)
+}
+
+func (s *stream) requireSuccess(t *testing.T) {
+	t.Helper()
+	es := s.toEnd(t)
+	if end := es[len(es)-1]; !end.succeeded() {
+		t.Fatalf("stream ended with %s, want success", end.Raw)
+	}
 }
 
 func types(es []event) string {

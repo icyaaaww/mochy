@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"errors"
-	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
@@ -309,7 +308,7 @@ func TestDeleteCancelsOlderRunBackgroundWorkAndDetachedSubagent(t *testing.T) {
 		subAt := rundomain.Placement{Exec: "r-sub", Tree: "t-sub", Branch: "b-sub"}
 		subReq := rundomain.AdmitRequest{
 			Owner: owner, Target: rundomain.NewTree(), AdmitKey: "k-sub", Kind: rundomain.KindDelegated,
-			Config:  rundomain.ConfigSnapshot{Body: []byte("{}"), Mode: agentdomain.ModeChat},
+			Config:  chatConfig(t),
 			Lineage: rundomain.ChildLineage(parent),
 		}
 		subRun, err := rundomain.Admit(subReq, subAt, nil, convdomain.BranchStatus{Tree: subAt.Tree}, time.Now())

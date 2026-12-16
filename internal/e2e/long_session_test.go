@@ -38,9 +38,7 @@ func (l *longSession) step(name string, fn func()) {
 func (l *longSession) seal(st *stream) []event {
 	l.t.Helper()
 	es := st.toEnd(l.t)
-	if e, ok := st.next(l.t); ok {
-		l.t.Fatalf("the stream goes on after its end with %s", e.Raw)
-	}
+	st.requireEOF(l.t)
 	return es
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
 	"math/rand/v2"
 	"strings"
@@ -93,14 +94,15 @@ func makeModelTestPNG(t *testing.T, w, h int, noisy bool, alpha uint8) []byte {
 		}
 	} else {
 		c := color.RGBA{R: 50, G: 100, B: 150, A: alpha}
-		for y := range h {
-			for x := range w {
-				img.SetRGBA(x, y, c)
-			}
-		}
+		draw.Draw(img, img.Bounds(), image.NewUniform(c), image.Point{}, draw.Src)
 	}
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
+	var enc png.Encoder
+	if noisy {
+		// Random pixels do not compress. FitImage still tries real PNG compression before JPEG.
+		enc.CompressionLevel = png.NoCompression
+	}
+	if err := enc.Encode(&buf, img); err != nil {
 		t.Fatal(err)
 	}
 	return buf.Bytes()

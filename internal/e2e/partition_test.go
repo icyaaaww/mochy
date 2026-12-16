@@ -49,6 +49,7 @@ var leaseFlags = []string{"--lease-ttl", "5s"}
 // same history as the server that finished the run. A cut-off holder
 // is the network form of a frozen one (S4).
 func TestPartitionOneInstanceFromPG(t *testing.T) {
+	t.Parallel()
 	dsn, dir := pgEngine.dsn(t), t.TempDir()
 	link := linkPG(t, dsn)
 	gate := fakeoai.NewGate()

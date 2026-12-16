@@ -84,16 +84,11 @@ func TestSwitchNowOnPeer(t *testing.T) {
 	defer s.close()
 	var out map[string]string
 	b.call(http.MethodPost, "/api/v1/sessions/"+adm.Branch+"/switch-channel", nil, http.StatusOK, &out)
-	ended := make(chan []event, 1)
-	go func() { ended <- s.toEnd(t) }()
-	select {
-	case es := <-ended:
-		if end := es[len(es)-1]; end.Type != "RUN_FINISHED" || out["status"] != "switching" {
-			t.Fatalf("run ended with %s", end.Raw)
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("the switch-now made on B never reached the call on A")
+	es := s.toEndBy(t, time.Now().Add(15*time.Second))
+	if out["status"] != "switching" {
+		t.Fatalf("switch response = %v, want switching", out)
 	}
+	b.checkCompleted(adm, es, "from the second")
 	if n := len(second.Requests()); n != 1 {
 		t.Fatalf("second channel called %d times, want once", n)
 	}

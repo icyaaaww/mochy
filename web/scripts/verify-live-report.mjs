@@ -13,7 +13,7 @@ export const EXPECTED_CASES = [
     project: 'chromium',
     file: 'chat-smoke.live.ts',
     title: 'stops a live stream mid-flight and preserves terminal state across reload',
-    prompts: ['Live stop prompt beta'],
+    prompts: ['Live stop prompt beta', 'Live stop prompt beta'],
   },
   {
     project: 'chromium',

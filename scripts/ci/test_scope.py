@@ -17,6 +17,8 @@ class ScopeTest(unittest.TestCase):
             ([".github/workflows/web.yml"], {"web", "live"}),
             ([".github/workflows/frontend.yml"], {"web", "live"}),
             (["go.mod"], {"backend", "live"}),
+            (["Dockerfile"], {"backend", "live"}),
+            ([".dockerignore"], {"backend", "live"}),
             (["internal/model/httpapi/testdata/web-provider.json"], {"backend", "web", "live"}),
             ([catalog], {"catalog"}),
             ([".github/workflows/model-catalog.yml"], {"catalog"}),
@@ -118,8 +120,10 @@ class ScopeTest(unittest.TestCase):
         event = {"action": "synchronize", "repository": {"id": 7}, "sender": user, "pull_request": pr}
         paths = {"go.mod"}
         self.assertTrue(defer(event, "42", paths))
-        for protected in [".github/workflows/ci.yml", "scripts/ci/scope.py"]:
-            self.assertFalse(defer(event, "42", paths | {protected}))
+        for protected in [".github/workflows/ci.yml", ".github/actions/setup-go-cache/action.yml",
+                          "scripts/ci/scope.py", "scripts/ci/start-services.sh"]:
+            with self.subTest(protected=protected):
+                self.assertFalse(defer(event, "42", paths | {protected}))
         for config in [None, "", "0042", "42.0", "43"]:
             self.assertFalse(defer(event, config, paths))
         other = {"type": "User", "id": 43}

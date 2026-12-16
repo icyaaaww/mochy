@@ -57,6 +57,7 @@ func (u activityUpdate) childTreeOf(parent string) string {
 type activityStream struct {
 	cancel context.CancelFunc
 	frames chan activityUpdate
+	err    error // read after frames closes
 }
 
 func (s *activityStream) close() { s.cancel() }
@@ -93,14 +94,20 @@ func (c *client) activityEvents() *activityStream {
 					continue
 				}
 				var u activityUpdate
-				if json.Unmarshal([]byte(strings.Join(data, "\n")), &u) == nil {
-					s.frames <- u
+				if s.err = json.Unmarshal([]byte(strings.Join(data, "\n")), &u); s.err != nil {
+					return
+				}
+				select {
+				case s.frames <- u:
+				case <-ctx.Done():
+					return
 				}
 				data = nil
 			case strings.HasPrefix(line, "data:"):
 				data = append(data, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
 			}
 		}
+		s.err = sc.Err()
 	}()
 	return s
 }
@@ -113,7 +120,7 @@ func (s *activityStream) until(t *testing.T, what string, timeout time.Duration,
 		select {
 		case u, ok := <-s.frames:
 			if !ok {
-				t.Fatalf("activity stream closed before %s", what)
+				t.Fatalf("activity stream closed before %s: %v", what, s.err)
 			}
 			if stop(u) {
 				return u

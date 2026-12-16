@@ -39,6 +39,14 @@ func exitCode(t *testing.T, p *proc, d time.Duration) int {
 	return -1
 }
 
+// A crash can also exit nonzero and leave work for a peer to take over.
+func requireDeadlineExit(t *testing.T, p *proc, timeout time.Duration) {
+	t.Helper()
+	if code := exitCode(t, p, timeout); code != 1 || !strings.Contains(p.logs(), "stopped: deadline") {
+		t.Fatalf("%s exited %d after SIGTERM, want 1 at the drain deadline\n%s", p.name, code, p.logs())
+	}
+}
+
 // TestShutdownPastBudgetExitsAtBudget (code:platform#34, docs-3#44): the
 // model call never returns, grace is 2s. SIGTERM makes the process exit
 // within grace+1s with code 1 and leave the run running. A second process
@@ -60,14 +68,8 @@ func TestShutdownPastBudgetExitsAtBudget(t *testing.T) {
 	adm := a.newTree(preset, "hello")
 	reached(t, stuck)
 
-	start := time.Now()
 	a.signal(syscall.SIGTERM)
-	if code := exitCode(t, a, grace+time.Second); code != 1 {
-		t.Fatalf("exit code %d after %v, want 1 past the budget\n%s", code, time.Since(start), a.logs())
-	}
-	if !strings.Contains(a.logs(), "stopped: deadline") {
-		t.Fatalf("first did not stop at the deadline:\n%s", a.logs())
-	}
+	requireDeadlineExit(t, a, grace+time.Second)
 
 	b := startServer(t, "second", dsn, state, flags...)
 	after := b.follow(adm, "").toEnd(t)

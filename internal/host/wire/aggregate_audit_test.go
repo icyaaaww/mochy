@@ -152,6 +152,8 @@ func readNativeTerminalType(t *testing.T, p *compatProc, branch, run string, cli
 func TestAggregatePublicBillMatchesSourceAudit(t *testing.T) {
 	t.Parallel()
 	matrix.Fresh(t, Migrations(), func(t *testing.T, fresh func(*testing.T) store.DB) {
+		// Each engine owns its stores and upstreams, so the real timeouts can overlap.
+		t.Parallel()
 		for _, tc := range []struct {
 			name    string
 			grant   float64
@@ -173,6 +175,7 @@ func TestAggregatePublicBillMatchesSourceAudit(t *testing.T) {
 					InjectBefore: 4,
 				}
 				policy := modeldomain.RetryPolicy{MaxRetries: 0}
+				var minWait time.Duration
 				if tc.timeout != "" {
 					gate := fakeoai.NewGate()
 					defer gate.Release()
@@ -182,8 +185,12 @@ func TestAggregatePublicBillMatchesSourceAudit(t *testing.T) {
 						first.Content = nil
 						first.HoldBefore = 3
 						policy.FirstFrameTimeout = 2 * time.Second
+						// Usage ends the receive timeout, but the public route still
+						// waits for actual output until its first-frame deadline.
+						minWait = 120 * time.Second
 					} else {
 						policy.IdleTimeout = 2 * time.Second
+						minWait = policy.IdleTimeout
 					}
 				}
 				ok := fakeoai.Reply{
@@ -228,12 +235,16 @@ func TestAggregatePublicBillMatchesSourceAudit(t *testing.T) {
 					Tree   string `json:"tree"`
 					Branch string `json:"branch"`
 				}
+				started := time.Now()
 				p.call(http.MethodPost, "/api/trees", map[string]any{
 					"key":     "aggregate-audit-key",
 					"message": map[string]any{"content": "hello"},
 					"agent":   map[string]any{"preset_id": ag.ID},
 				}, http.StatusAccepted, &adm)
 				terminal := readNativeTerminalType(t, p, adm.Branch, adm.Run, &http.Client{})
+				if elapsed := time.Since(started); elapsed < minWait {
+					t.Errorf("%s ended after %s, want at least %s", tc.timeout, elapsed, minWait)
+				}
 
 				sent := []string{"private-a"}
 				input, output, charge, end, status := 7, 2, 11.0, "RUN_ERROR", "failed"

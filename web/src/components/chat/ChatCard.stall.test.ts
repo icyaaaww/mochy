@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { createWireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
 import { createPinia } from 'pinia'
+import { createMemoryHistory, createRouter, routerKey } from 'vue-router'
 import { nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatCard from './ChatCard.vue'
@@ -65,6 +66,7 @@ function setup(
     props: { messages, conversationId: CONV, isStreaming: options.isStreaming ?? true },
     global: {
       plugins: [pinia],
+      provide: { [routerKey]: createRouter({ history: createMemoryHistory(), routes: [] }) },
       stubs: {
         ToolCallDetailsTransition: { template: '<div><slot /></div>' },
         ChatInput: true,
@@ -107,9 +109,8 @@ async function untilRow(wrapper: ReturnType<typeof mount>, id: string) {
 
 let wrapper: ReturnType<typeof mount> | undefined
 beforeEach(() => {
-  vi.useFakeTimers({
-    toFake: ['setTimeout', 'clearTimeout', 'Date', 'requestAnimationFrame', 'cancelAnimationFrame'],
-  })
+  // Advance interval ticks and performance.now() on the same clock as animation frames.
+  vi.useFakeTimers()
 })
 afterEach(() => {
   wrapper?.unmount()
@@ -194,6 +195,7 @@ describe('停顿提示：出现', () => {
       await vi.advanceTimersByTimeAsync(4)
       if (wrapper.get('[data-message-id="a1"]').text().includes('more')) typedAt = Date.now()
     }
+    expect(typedAt).toBeGreaterThan(0)
     expect(pills(wrapper)).toHaveLength(0)
     await advance(STREAM_STALL_DELAY - 150)
     expect(pills(wrapper)).toHaveLength(0)

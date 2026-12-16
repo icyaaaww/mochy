@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -34,6 +35,7 @@ func TestRunsMatrix(t *testing.T) {
 		{"ConcurrentAdmission", testRunConcurrentAdmission},
 		{"PhaseIsTheRoot", testRunPhaseIsTheRoot},
 		{"ForegroundRuns", testForegroundRuns},
+		{"SubagentWork", testSubagentWork},
 	}
 	matrix.Run(t, []store.Migrations{executiondata.Migrations()}, func(t *testing.T, db store.DB) {
 		for _, c := range cases {
@@ -327,4 +329,40 @@ func (f *runFx) setTime(id kernel.ExecID, at time.Time) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
+}
+
+// An independent wake can add descendants, but a later delegation to
+// the same branch cannot give that subtree to a different caller.
+func testSubagentWork(t *testing.T, f *runFx) {
+	first := f.admit(f.row("o", "first", "first"))
+	child := f.end(f.delegate(first, "child", "call"))
+	other := f.admit(f.row("o", "other", "other"))
+	later := f.row("o", "child", "later")
+	later.Parent, later.Root, later.Kind = other.ID, other.ID, "delegated"
+	f.end(f.admit(later))
+	wake := f.admit(f.row("o", "child", "wake"))
+	leaf := f.delegate(wake, "leaf", "nested")
+	f.setRoot(leaf.ID, `delivery = 'background', state = 'stopping'`)
+
+	check := func(root app.RunRow, ending kernel.ExecID, live bool, want ...kernel.BranchID) {
+		t.Helper()
+		slices.Sort(want)
+		err := f.db.InTx(t.Context(), func(ctx context.Context, tx store.Tx) error {
+			got, running, err := f.st.Bind(tx).Runs().SubagentWork(ctx, root.Branch, ending)
+			if err != nil {
+				return err
+			}
+			slices.Sort(got)
+			if running != live || !slices.Equal(got, want) {
+				t.Errorf("SubagentWork(%s, %s) = %v, %t; want %v, %t", root.Branch, ending, got, running, want, live)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(first, first.ID, true, first.Branch, child.Branch, leaf.Branch)
+	check(first, leaf.ID, false, first.Branch, child.Branch, leaf.Branch)
+	check(other, other.ID, false, other.Branch)
 }

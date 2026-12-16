@@ -50,6 +50,7 @@ func requireRunning(t *testing.T, p *proc, branch string) {
 // gone work gives the run up: the list says failed, the stream ends with
 // RUN_ERROR, and the branch takes the next message.
 func TestReadsDoNotExpireRunsAndCrashRecovers(t *testing.T) {
+	t.Parallel()
 	const ttl = 5 * time.Second
 	flags := []string{"--lease-ttl", ttl.String()}
 	dsn, dir := pgEngine.dsn(t), t.TempDir()

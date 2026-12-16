@@ -34,15 +34,18 @@ func stopOnce(t *testing.T, up *fakeoai.Server, preset string, holder, peer, via
 	peer.signal(syscall.SIGCONT)
 	content := func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" }
 	streams := []*stream{holder.follow(adm, ""), peer.follow(adm, "")}
-	for _, s := range streams {
-		s.until(t, content)
+	seen := make([][]event, len(streams))
+	for i, s := range streams {
+		seen[i] = s.until(t, content)
 	}
 	via.call(http.MethodPost, "/api/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
 	deadline := time.Now().Add(testkit.Patience)
 	for i, st := range streams {
-		es := st.toEndBy(t, deadline)
-		if end := es[len(es)-1]; end.Type != "RUN_FINISHED" {
-			t.Fatalf("stream %d ended with %s", i, end.Raw)
+		es := append(seen[i], st.toEndBy(t, deadline)...)
+		end := es[len(es)-1]
+		if end.Type != "RUN_FINISHED" || end.Outcome == nil || end.Outcome.Type != "cancelled" ||
+			end.RunID != body["key"] || text(es) != "par" {
+			t.Fatalf("stream %d ended with %s, text %q, want cancelled %s with par", i, end.Raw, text(es), body["key"])
 		}
 	}
 	var run struct {
@@ -53,6 +56,13 @@ func stopOnce(t *testing.T, up *fakeoai.Server, preset string, holder, peer, via
 	holder.call(http.MethodGet, "/api/runs/"+adm.Run, nil, http.StatusOK, &run)
 	if run.Outcome.Kind != "stopped" {
 		t.Fatalf("run outcome %q, want stopped", run.Outcome.Kind)
+	}
+	h := peer.history(adm.Branch)
+	if len(h) != 2 || roles(h) != "user assistant" || texts(h) != "stop me|par" {
+		t.Fatalf("peer history after stopping %s: roles %q, text %q", adm.Run, roles(h), texts(h))
+	}
+	if reply := h[1]; reply.Body.Origin.Run != adm.Run || !reply.Body.Incomplete || reply.Body.Superseded {
+		t.Fatalf("peer history after stopping %s: want the partial reply, got %s", adm.Run, reply.Raw)
 	}
 }
 

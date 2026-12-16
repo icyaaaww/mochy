@@ -52,7 +52,8 @@ func TestDeploymentChannelSwitchesSourcesPrivately(t *testing.T) {
 	s := startServer(t, "server", sqliteEngine.dsn(t), filepath.Join(dir, "state"), "--deploy-config", conf)
 	adm := newAggregateRun(s)
 	events := s.follow(adm, "").toEnd(t)
-	if text(events) != "done" || chatCalls(first) != 1 || chatCalls(second) != 1 || len(modelNotices(t, events)) != 0 {
+	requireReply(t, events, "done")
+	if chatCalls(first) != 1 || chatCalls(second) != 1 || len(modelNotices(t, events)) != 0 {
 		t.Fatalf("stream %s, replies %q, calls %d/%d", types(events), text(events), chatCalls(first), chatCalls(second))
 	}
 	var history struct {
@@ -103,7 +104,8 @@ func testSourceTakeover(t *testing.T, dsn string, disableSecond bool) {
 	}
 	b := startServer(t, "B", dsn, filepath.Join(dir, "b"), flags...)
 	events := b.resume(adm, seen[len(seen)-1].ID).toEnd(t)
-	if text(events) != wantText || chatCalls(first) != wantFirst || chatCalls(second) != wantSecond || len(modelNotices(t, events)) != 0 {
+	b.checkCompleted(adm, events, wantText)
+	if chatCalls(first) != wantFirst || chatCalls(second) != wantSecond || len(modelNotices(t, events)) != 0 {
 		t.Fatalf("resumed stream %s, text %q, calls %d/%d", types(events), text(events), chatCalls(first), chatCalls(second))
 	}
 	gate.Release()
@@ -127,8 +129,9 @@ func TestSourceSwitchAfterPartialOutput(t *testing.T) {
 	s := startServer(t, "server", sqliteEngine.dsn(t), filepath.Join(dir, "state"), "--deploy-config", aggregateDeploy(t, dir, first, second))
 	adm := newAggregateRun(s)
 	es := s.follow(adm, "").toEnd(t)
-	h := s.history(adm.Branch)
-	if es[len(es)-1].Type != "RUN_FINISHED" || len(modelNotices(t, es)) != 0 || len(h) < 3 || h[len(h)-1].text() != "replacement" || !strings.Contains(h[len(h)-2].text(), "partial") {
+	h := s.checkCompleted(adm, es, "replacement")
+	if len(modelNotices(t, es)) != 0 || len(h) < 3 || !strings.Contains(h[len(h)-2].text(), "partial") ||
+		!h[len(h)-2].Body.Superseded || !h[len(h)-2].Body.Incomplete {
 		t.Fatalf("events %s; history %+v", types(es), h)
 	}
 }
@@ -166,7 +169,8 @@ func TestSkipActiveSourceFromPeer(t *testing.T) {
 	b.call(http.MethodPost, "/api/v1/sessions/"+adm.Branch+"/switch-channel", nil, http.StatusOK, nil)
 	es := a.follow(adm, "").toEnd(t)
 	gate.Release()
-	if es[len(es)-1].Type != "RUN_FINISHED" || chatCalls(second) != 0 || chatCalls(direct) != 1 {
+	b.checkCompleted(adm, es, "selected public channel")
+	if chatCalls(second) != 0 || chatCalls(direct) != 1 {
 		t.Fatalf("end %s, calls %d/%d", types(es), chatCalls(second), chatCalls(direct))
 	}
 }
@@ -184,7 +188,8 @@ func TestPartialSourceToolCallIsNeverExecuted(t *testing.T) {
 	s.call(http.MethodPost, "/api/agents", map[string]any{"id": "with-todo", "spec": map[string]any{"name": "With todo", "mode": "agent", "tool_groups": []string{"todo"}}}, http.StatusCreated, &agent)
 	adm := s.newTree(agent.ID, "plan it")
 	events := s.follow(adm, "").toEnd(t)
-	if events[len(events)-1].Type != "RUN_FINISHED" || len(modelNotices(t, events)) != 0 || chatCalls(first) != 1 || chatCalls(second) != 2 {
+	s.checkCompleted(adm, events, "done")
+	if len(modelNotices(t, events)) != 0 || chatCalls(first) != 1 || chatCalls(second) != 2 {
 		t.Fatalf("events %s; calls %d/%d", types(events), chatCalls(first), chatCalls(second))
 	}
 	var toolResults int
@@ -223,8 +228,8 @@ func TestSourceSwitchAfterReasoningAndImage(t *testing.T) {
 	s := startServer(t, "server", sqliteEngine.dsn(t), t.TempDir(), "--deploy-config", cfg)
 	adm := newAggregateRun(s)
 	events := s.follow(adm, "").toEnd(t)
-	h := s.history(adm.Branch)
-	if events[len(events)-1].Type != "RUN_FINISHED" || len(modelNotices(t, events)) != 0 || chatCalls(backup) != 1 || len(h) < 3 {
+	h := s.checkCompleted(adm, events, "replacement")
+	if len(modelNotices(t, events)) != 0 || chatCalls(backup) != 1 || len(h) < 3 {
 		t.Fatalf("events %s; history %s", types(events), texts(h))
 	}
 	partial, last := h[len(h)-2], h[len(h)-1]
@@ -233,7 +238,7 @@ func TestSourceSwitchAfterReasoningAndImage(t *testing.T) {
 		image = image || p.Type == "image"
 		reasoning = reasoning || (p.Type == "reasoning" && p.Text == "draft reasoning")
 	}
-	if !image || !reasoning || len(last.Body.Parts) != 1 || last.text() != "replacement" {
+	if !image || !reasoning || !partial.Body.Superseded || !partial.Body.Incomplete || len(last.Body.Parts) != 1 {
 		t.Fatalf("partial %s; replacement %s", partial.Raw, last.Raw)
 	}
 }

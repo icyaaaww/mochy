@@ -1,7 +1,6 @@
 package app_test
 
 import (
-	"context"
 	activitydata "github.com/mochyai/mochy/internal/activity/data"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	conversationdata "github.com/mochyai/mochy/internal/conversation/data"
@@ -25,6 +24,7 @@ import (
 	workapp "github.com/mochyai/mochy/internal/work/app"
 	workdata "github.com/mochyai/mochy/internal/work/data"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
+	"sync"
 	"testing"
 	"time"
 )
@@ -100,9 +100,17 @@ func newFx(t *testing.T, db store.DB, clk wallclock.Clock, ws *workdata.Store, s
 	if svc != nil {
 		*svc = exec
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	go es.Batcher().Run(ctx)
+	// t.Context is canceled before cleanup. Let the final flush finish before closing db.
+	ctx := t.Context()
+	var batch sync.WaitGroup
+	batchErr := make(chan error, 1)
+	batch.Go(func() { batchErr <- es.Batcher().Run(ctx) })
+	t.Cleanup(func() {
+		batch.Wait()
+		if err := <-batchErr; err != nil {
+			t.Errorf("batcher: %v", err)
+		}
+	})
 	reg := wire.NewRegistry()
 	conv, inbox := conversationdata.New(db, reg), inboxdata.New(db)
 	runs := runapp.NewRuns(exec)
@@ -119,11 +127,16 @@ func both(t *testing.T, fn func(t *testing.T, d fx)) { bothTTL(t, 30*time.Second
 // TEST_DATABASE_DSN is set, SQLite otherwise).
 func one(t *testing.T, fn func(t *testing.T, d fx)) {
 	t.Helper()
-	matrix.One(t, migrations, func(t *testing.T, db store.DB) { fn(t, newDepsTTL(t, db, 30*time.Second)) })
+	matrix.FreshOne(t, migrations, func(t *testing.T, fresh func(*testing.T) store.DB) {
+		fn(t, newDepsTTL(t, fresh(t), 30*time.Second))
+	})
 }
 
 func bothTTL(t *testing.T, ttl time.Duration, fn func(t *testing.T, d fx)) {
-	matrix.Run(t, migrations, func(t *testing.T, db store.DB) { fn(t, newDepsTTL(t, db, ttl)) })
+	// Each case owns its database copy. No second instance is needed inside it.
+	matrix.Fresh(t, migrations, func(t *testing.T, fresh func(*testing.T) store.DB) {
+		fn(t, newDepsTTL(t, fresh(t), ttl))
+	})
 }
 
 // giveUpHook is the run.attempt give-up Terminal hook on d's stores, as
@@ -152,7 +165,11 @@ func pgProcesses(t *testing.T, n int, redos *storetest.Redos) []*rig {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = db.Close() })
+		t.Cleanup(func() {
+			if err := db.Close(); err != nil {
+				t.Errorf("close: %v", err)
+			}
+		})
 		out[i] = newRig(t, newDepsWired(t, db))
 	}
 	return out
