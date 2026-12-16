@@ -73,6 +73,27 @@ const stdinCall = (lines: number): ToolCallState => ({
   result: 'Wall time: 0.01 seconds\nOutput:\nok\n',
 })
 
+const writeCall = (lines: number): ToolCallState => ({
+  id: 'wr-1',
+  name: 'Write',
+  status: 'done',
+  args: JSON.stringify({
+    file_path: '/workspace/out.ts',
+    content: Array.from({ length: lines }, (_, i) => `const line${i + 1} = ${i + 1}`).join('\n'),
+  }),
+  result: 'ok',
+})
+
+const readCall = (lines: number): ToolCallState => ({
+  id: 'rd-1',
+  name: 'Read',
+  status: 'done',
+  args: JSON.stringify({ file_path: '/workspace/in.ts' }),
+  result: Array.from({ length: lines }, (_, i) => `${i + 1}\tconst line${i + 1} = ${i + 1}`).join(
+    '\n'
+  ),
+})
+
 describe('ToolInnerFold across tool views', () => {
   it('folds WebSearch past 4 results, expands all, and collapses again on outer reopen', async () => {
     const wrapper = mountBubble(searchCall(8))
@@ -203,5 +224,25 @@ describe('ToolInnerFold across tool views', () => {
     expect(wrapper.text()).toContain('src/f7.ts')
     expect(wrapper.find('[aria-label="展开全部内容"]').exists()).toBe(false)
     expect(wrapper.find('[aria-label="收起内容"]').exists()).toBe(false)
+  })
+
+  it('pins long Write folds to bottom, Read folds to top, and toggles/resets cleanly', async () => {
+    const writeWrapper = mountBubble(writeCall(8))
+    await disclosure(writeWrapper).trigger('click')
+    expect(writeWrapper.get('[data-fold-pin]').attributes('data-fold-pin')).toBe('bottom')
+    const writeToggle = writeWrapper.get('[aria-label="展开全部内容"]')
+    expect(writeToggle.attributes('aria-expanded')).toBe('false')
+    await writeToggle.trigger('click')
+    expect(writeWrapper.get('[aria-label="收起内容"]').attributes('aria-expanded')).toBe('true')
+    await disclosure(writeWrapper).trigger('click')
+    await disclosure(writeWrapper).trigger('click')
+    expect(writeWrapper.get('[aria-label="展开全部内容"]').attributes('aria-expanded')).toBe(
+      'false'
+    )
+    writeWrapper.unmount()
+
+    const readWrapper = mountBubble(readCall(8))
+    await disclosure(readWrapper).trigger('click')
+    expect(readWrapper.get('[data-fold-pin]').attributes('data-fold-pin')).toBe('top')
   })
 })

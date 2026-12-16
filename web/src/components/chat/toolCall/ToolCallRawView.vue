@@ -4,26 +4,67 @@ import type { ToolCallState } from '@/features/chat/types'
 import type { ToolCallIndicatorStatus } from '@/features/chat/utils/toolCallDisplayStatus'
 import CollapsibleContent from './CollapsibleContent.vue'
 import ToolCallSection from './ToolCallSection.vue'
-import { cachedFormatValue, isCollapsible } from './toolCallFormat'
+import { cachedFormatValue, isCollapsible, isPlainObject } from './toolCallFormat'
 import { provideRetainedScope } from '../retainedState'
+import { useDisplaySequence } from '../messageBubble/useDisplaySequence'
+import { useRawToolStream } from '../toolStream/useRawToolStream'
 
 const props = defineProps<{
   toolCall: ToolCallState
   framed?: boolean
   toolCallCompact: boolean
   status: ToolCallIndicatorStatus
-  parsedArgs: unknown
-  parsedResult: unknown
-  hasArgs: boolean
-  hasResult: boolean
-  blockArgs: Array<[string, unknown]> | null
-  displayInlineArgs: string
-  displayOutput: string
-  argsComplete: boolean
+  parsedArgs?: unknown
+  parsedResult?: unknown
+  hasArgs?: boolean
+  hasResult?: boolean
+  blockArgs?: Array<[string, unknown]> | null
+  displayInlineArgs?: string
+  displayOutput?: string
+  argsComplete?: boolean
+  argsStreaming?: boolean
 }>()
 
 // A group bubble shows one raw view per call: each keeps its own folds.
 provideRetainedScope(`raw:${props.toolCall.id}`)
+
+const sequence = useDisplaySequence()
+const fastForward = () => sequence?.tool(props.toolCall.id).fastForward === true
+const ownStream =
+  props.displayInlineArgs === undefined
+    ? useRawToolStream(() => props.toolCall, { fastForward })
+    : undefined
+
+const resolvedParsedArgs = computed(() =>
+  ownStream ? ownStream.parsedArgs.value : props.parsedArgs
+)
+const resolvedParsedResult = computed(() =>
+  ownStream ? ownStream.parsedResult.value : props.parsedResult
+)
+const resolvedHasArgs = computed(() =>
+  ownStream ? ownStream.hasArgs.value : Boolean(props.hasArgs)
+)
+const resolvedHasResult = computed(() =>
+  ownStream ? ownStream.hasResult.value : Boolean(props.hasResult)
+)
+const resolvedBlockArgs = computed(() =>
+  ownStream ? ownStream.blockArgs.value : (props.blockArgs ?? null)
+)
+const resolvedDisplayInlineArgs = computed(() =>
+  ownStream ? ownStream.displayInlineArgs.value : (props.displayInlineArgs ?? '')
+)
+const resolvedDisplayOutput = computed(() =>
+  ownStream ? ownStream.displayOutput.value : (props.displayOutput ?? '')
+)
+const resolvedArgsComplete = computed(() =>
+  ownStream ? ownStream.argsComplete.value : (props.argsComplete ?? true)
+)
+const resolvedArgsStreaming = computed(() =>
+  ownStream ? ownStream.argsStreaming.value : props.argsStreaming
+)
+
+const isNestedContainer = (val: unknown): boolean =>
+  (isPlainObject(val) && Object.keys(val).length > 0) || (Array.isArray(val) && val.length > 0)
 
 const statusDotClass = computed(() => {
   switch (props.status) {
@@ -60,20 +101,31 @@ const statusDotClass = computed(() => {
              and " · " separators (no margin-only gaps) so the line can break
              BETWEEN args instead of gluing the whole run into one unbreakable
              block. -->
-        <span v-if="displayInlineArgs" class="ml-3.5 text-meta text-ink-3 whitespace-pre-wrap"
-          >{{ displayInlineArgs
-          }}<span v-if="!argsComplete" class="tool-args-cursor" aria-hidden="true"
+        <span
+          v-if="resolvedDisplayInlineArgs"
+          class="ml-3.5 text-meta text-ink-3 whitespace-pre-wrap"
+          >{{ resolvedDisplayInlineArgs
+          }}<span v-if="!resolvedArgsComplete" class="tool-args-cursor" aria-hidden="true"
         /></span>
       </div>
 
       <!-- Complex args: each as a labelled collapsible block under the subtitle -->
-      <div v-if="blockArgs?.length" class="mt-1 ml-[14px] space-y-1">
-        <div v-for="[key, val] in blockArgs" :key="'blk-' + key" class="text-xs">
+      <div v-if="resolvedBlockArgs?.length" class="mt-1 ml-[14px] space-y-1">
+        <div v-for="[key, val] in resolvedBlockArgs" :key="'blk-' + key" class="text-xs">
           <div class="text-meta text-ink-3 mb-0.5">{{ key }}</div>
+          <ToolCallSection
+            v-if="isNestedContainer(val)"
+            nested
+            :retain-prefix="`args:${key}`"
+            :data="val"
+            :streaming="resolvedArgsStreaming"
+          />
           <CollapsibleContent
+            v-else
             :retain-name="`args:${key}`"
             :text="cachedFormatValue(val)"
             :collapsible="isCollapsible(val)"
+            :streaming="resolvedArgsStreaming"
             content-class="text-ink-soft whitespace-pre-wrap [overflow-wrap:anywhere]"
           />
         </div>
@@ -83,11 +135,12 @@ const statusDotClass = computed(() => {
            until the input typewriter is view-complete (argsComplete); then it
            appears and types in via the budget-mode channel (displayOutput). -->
       <CollapsibleContent
-        v-if="hasResult && argsComplete"
+        v-if="resolvedHasResult && resolvedArgsComplete"
         retain-name="result"
         class="mt-1.5 pt-1.5 tool-term-divider"
-        :text="displayOutput"
-        :collapsible="isCollapsible(parsedResult)"
+        :text="resolvedDisplayOutput"
+        :collapsible="isCollapsible(resolvedParsedResult)"
+        :streaming="false"
         content-class="text-xs text-ink-soft whitespace-pre-wrap [overflow-wrap:anywhere]"
       />
     </div>
@@ -99,9 +152,19 @@ const statusDotClass = computed(() => {
       <span :class="['inline-block w-1.5 h-1.5 rounded-full shrink-0', statusDotClass]" />
       <span class="font-mono text-xs text-ink-2">{{ toolCall.name }}</span>
     </div>
-    <div v-if="hasArgs || hasResult" class="space-y-2">
-      <ToolCallSection v-if="hasArgs" label="Input" :data="parsedArgs" />
-      <ToolCallSection v-if="hasResult" label="Output" :data="parsedResult" />
+    <div v-if="resolvedHasArgs || resolvedHasResult" class="space-y-2">
+      <ToolCallSection
+        v-if="resolvedHasArgs"
+        label="Input"
+        :data="resolvedParsedArgs"
+        :streaming="resolvedArgsStreaming"
+      />
+      <ToolCallSection
+        v-if="resolvedHasResult"
+        label="Output"
+        :data="resolvedParsedResult"
+        :streaming="false"
+      />
     </div>
   </template>
 </template>

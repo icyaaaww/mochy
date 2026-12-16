@@ -3,12 +3,13 @@ import { computed, ref } from 'vue'
 import { ChevronDown, ChevronUp } from '@/shared/icons'
 import type { FriendlyCommandView } from './toolCallFriendly'
 import { useHeightFold } from './useHeightFold'
-import { useAppendedFade } from './useAppendedFade'
 import { useInnerFold } from './useToolAutoDisclosure'
+import ToolStreamText from '../toolStream/ToolStreamText.vue'
 
 const props = defineProps<{
   command: FriendlyCommandView
   isRunning?: boolean
+  argsStreaming?: boolean
   flushMode?: 'bubble' | 'term'
 }>()
 
@@ -19,9 +20,6 @@ const outputExpanded = useInnerFold('command:output-expanded')
 const outputContentEl = ref<HTMLElement>()
 const commandFold = useHeightFold(commandContentEl)
 const outputFold = useHeightFold(outputContentEl)
-// The command streaming in and its output growing fade in where they grow.
-const shownCommand = useAppendedFade(() => props.command.command)
-const shownOutput = useAppendedFade(() => props.command.output ?? '')
 
 const commandComment = computed(() => (props.command.workdir ? `# ${props.command.workdir}` : ''))
 // Exit 0 is the quiet default; a running session shows on the background status instead.
@@ -72,8 +70,12 @@ const toggleOutput = () => outputFold.toggle(() => (outputExpanded.value = !outp
       <div
         v-if="commandComment"
         class="mb-1 whitespace-pre-wrap text-ink-3 [overflow-wrap:anywhere]"
-        v-text="commandComment"
-      />
+      >
+        <ToolStreamText
+          :text="commandComment"
+          :streaming="argsStreaming && !command.output && !command.exited"
+        />
+      </div>
       <div :class="[commandCollapsible ? 'relative' : '']">
         <div
           ref="commandContentEl"
@@ -88,11 +90,10 @@ const toggleOutput = () => outputFold.toggle(() => (outputExpanded.value = !outp
             <span
               v-if="command.command"
               :class="['min-w-0 flex-1 whitespace-pre-wrap', commandCollapsible ? 'pr-14' : '']"
-              >{{ shownCommand.base
-              }}<span v-for="run in shownCommand.runs" :key="run.key" class="tool-append-fade">{{
-                run.text
-              }}</span></span
-            >
+              ><ToolStreamText
+                :text="command.command"
+                :streaming="argsStreaming && !command.output && !command.exited"
+            /></span>
             <span v-else class="text-meta text-ink-2">正在读取命令...</span>
           </div>
         </div>
@@ -128,7 +129,9 @@ const toggleOutput = () => outputFold.toggle(() => (outputExpanded.value = !outp
             :class="[
               'shrink-0 whitespace-pre-wrap text-ink-soft',
               outputCollapsible ? 'pr-14' : '',
-            ]">{{ shownOutput.base }}<span v-for="run in shownOutput.runs" :key="run.key" class="tool-append-fade">{{ run.text }}</span></pre>
+            ]"
+          ><ToolStreamText :text="command.output ?? ''" :pace="false"
+          /></pre>
         </div>
         <button
           v-if="outputCollapsible"

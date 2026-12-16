@@ -5,6 +5,7 @@ import ToolCallReadFileView from './ToolCallReadFileView.vue'
 defineProps<{
   read: FriendlyReadView
   isRunning?: boolean
+  argsStreaming?: boolean
   previewDisabled?: boolean
   images?: string[]
   hasImages?: boolean
@@ -15,6 +16,7 @@ defineProps<{
   <ToolCallReadFileView
     :read="read"
     :is-running="isRunning"
+    :args-streaming="argsStreaming"
     :images="images"
     :has-images="hasImages"
     :preview-disabled="previewDisabled"

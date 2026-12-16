@@ -111,40 +111,119 @@ interface Channel {
   ingested: number
   released: number
   /** Per append: release everything up to `upTo` within `remainingMs`. */
-  marks: { upTo: number; remainingMs: number }[]
+  marks: StreamLagMark[]
   /** Reactive: queue non-empty (raw ahead of display). Drives isPending. */
   pending: Ref<boolean>
   /** Reactive: first char released (display went non-empty from a fresh stream). */
   active: Ref<boolean>
 }
 
-// Hard cap on chars released per frame: bounds the worst case (one huge network
-// read) to ~ceil(len / cap) reparses instead of one-per-frame-forever, while
-// keeping each frame's reparse work comparable to a single append.
-const MAX_CHARS_PER_FRAME = 400
+export interface StreamLagMark {
+  upTo: number
+  remainingMs: number
+}
 
-// Clamp per-frame elapsed time fed to the spring. A real frame is ~16ms; one long
-// frame (a busy main thread) must not move the typing by a line at once.
-const DT_CAP = 48
+export interface StreamFollowInput {
+  position: number
+  speed: number
+  ingested: number
+  released: number
+  dt: number
+  elapsed: number
+  need: { speed: number; due: number }
+  budgetMs?: number
+  behindText?: number
+}
 
-// The follow spring trails a steady stream by LAG ms (critically damped: lag = 2/ω):
-// enough to keep typing through the usual gaps between network reads, little enough
-// that a fast-forward has only a short tail left to show at once.
-const LAG = 150
-const RESPONSE = Math.PI * LAG
-// Speed range (codepoints per ms): a tail never crawls, a burst never blurs past
-// ~16 per 60Hz frame.
-const MIN_SPEED = 0.03
-const MAX_SPEED = 1
-// Speeding up is gradual: from rest to MAX_SPEED takes ACCEL_MS (about the layout
-// spring's response). The spring alone pulls harder the larger the backlog, so a
-// burst would reach full speed within two or three frames.
-const ACCEL_MS = 270
-const MAX_ACCEL = MAX_SPEED / ACCEL_MS
+export const STREAM_SPRING = {
+  // Hard cap on chars released per frame: bounds the worst case (one huge network
+  // read) to ~ceil(len / cap) reparses instead of one-per-frame-forever, while
+  // keeping each frame's reparse work comparable to a single append.
+  MAX_CHARS_PER_FRAME: 400,
+  // Clamp per-frame elapsed time fed to the spring. A real frame is ~16ms; one long
+  // frame (a busy main thread) must not move the typing by a line at once.
+  DT_CAP: 48,
+  // The follow spring trails a steady stream by LAG ms (critically damped: lag = 2/ω):
+  // enough to keep typing through the usual gaps between network reads, little enough
+  // that a fast-forward has only a short tail left to show at once.
+  LAG: 150,
+  RESPONSE: Math.PI * 150,
+  // Speed range (codepoints per ms): a tail never crawls, a burst never blurs past
+  // ~16 per 60Hz frame.
+  MIN_SPEED: 0.03,
+  MAX_SPEED: 1,
+  // Speeding up is gradual: from rest to MAX_SPEED takes ACCEL_MS (about the layout
+  // spring's response). The spring alone pulls harder the larger the backlog, so a
+  // burst would reach full speed within two or three frames.
+  ACCEL_MS: 270,
+  MAX_ACCEL: 1 / 270,
+  // Lag bound: no appended text stays hidden longer than this once its channel is
+  // open, whatever the spring would do.
+  MAX_LAG_MS: 800,
+} as const
 
-// Lag bound: no appended text stays hidden longer than this once its channel is
-// open, whatever the spring would do.
-const MAX_LAG_MS = 800
+/**
+ * The speed (units per ms) every append needs to show within its bound: what
+ * is behind it over the time left. Counts wall-clock time (`elapsed`, unclamped),
+ * so the bound holds on slow frames too. `due` is what must show this frame: an
+ * append whose bound ends now.
+ */
+export function lagNeed(
+  marks: readonly StreamLagMark[],
+  position: number,
+  released: number,
+  elapsed: number
+) {
+  let speed = 0
+  let due = 0
+  for (const mark of marks) {
+    mark.remainingMs -= elapsed
+    const behind = mark.upTo - position
+    if (behind <= 0) continue
+    if (mark.remainingMs <= elapsed) due = Math.max(due, mark.upTo - released)
+    else speed = Math.max(speed, behind / mark.remainingMs)
+  }
+  return { speed, due }
+}
+
+/**
+ * Position and speed after this frame. A stream follows the spring, speeding up by
+ * at most MAX_ACCEL, the bound's speed included: it rises gradually as its end
+ * nears. Budget mode (tool output) is not a stream: it paces by its budget alone.
+ */
+export function stepStreamFollow(input: StreamFollowInput): readonly [number, number] {
+  const { position: pos, speed: curSpeed, ingested, released, dt, elapsed, need } = input
+  const behindText = input.behindText ?? 0
+  let speed: number
+  if (input.budgetMs) {
+    speed = Math.max(need.speed, STREAM_SPRING.MIN_SPEED)
+  } else {
+    const spring = followCritically(
+      STREAM_SPRING.RESPONSE,
+      pos,
+      curSpeed,
+      ingested + behindText,
+      dt
+    )[1]
+    const target = Math.max(
+      Math.min(spring, STREAM_SPRING.MAX_SPEED),
+      need.speed,
+      STREAM_SPRING.MIN_SPEED
+    )
+    speed = Math.min(
+      target,
+      Math.max(curSpeed, STREAM_SPRING.MIN_SPEED) + STREAM_SPRING.MAX_ACCEL * dt
+    )
+  }
+  // A frame slower than DT_CAP still moves the bound's share of its wall-clock time.
+  const step = speed * dt + need.speed * Math.max(elapsed - dt, 0)
+  let position = Math.min(pos + step, ingested)
+  // The bound's last frame: whatever is left of an append ending now shows.
+  if (Math.floor(position) - released < need.due) position = released + need.due
+  // The first char of a fresh stream shows on the first frame.
+  if (position < 1 && released === 0) position = 1
+  return [position, speed] as const
+}
 
 const hasRaf = typeof requestAnimationFrame === 'function'
 const codepoints = (value: string) => [...value].length
@@ -223,7 +302,10 @@ export function useStreamingText(opts: UseStreamingTextOptions): UseStreamingTex
         ch.ingested++
       }
       ch.source = raw
-      ch.marks.push({ upTo: ch.ingested, remainingMs: ch.ctrl.budgetMs || MAX_LAG_MS })
+      ch.marks.push({
+        upTo: ch.ingested,
+        remainingMs: ch.ctrl.budgetMs || STREAM_SPRING.MAX_LAG_MS,
+      })
       if (ch.queue.length > 0) setPending(ch, true)
       return ch.queue.length > 0
     }
@@ -232,32 +314,8 @@ export function useStreamingText(opts: UseStreamingTextOptions): UseStreamingTex
     return false
   }
 
-  /**
-   * The speed (codepoints per ms) every append needs to show within its bound: what
-   * is behind it over the time left. Counts wall-clock time (`elapsed`, unclamped),
-   * so the bound holds on slow frames too. `due` is what must show this frame: an
-   * append whose bound ends now.
-   */
-  const lagNeed = (ch: Channel, elapsed: number) => {
-    let speed = 0
-    let due = 0
-    for (const mark of ch.marks) {
-      mark.remainingMs -= elapsed
-      const behind = mark.upTo - ch.position
-      if (behind <= 0) continue
-      if (mark.remainingMs <= elapsed) due = Math.max(due, mark.upTo - ch.released)
-      else speed = Math.max(speed, behind / mark.remainingMs)
-    }
-    return { speed, due }
-  }
-
-  /**
-   * Position and speed after this frame. A stream follows the spring, speeding up by
-   * at most MAX_ACCEL, the bound's speed included: it rises gradually as its end
-   * nears. Budget mode (tool output) is not a stream: it paces by its budget alone.
-   */
   const follow = (ch: Channel, dt: number, elapsed: number) => {
-    const need = lagNeed(ch, elapsed)
+    const need = lagNeed(ch.marks, ch.position, ch.released, elapsed)
     // One stream: reasoning leaves the reply behind it time to show by its deadlines.
     const behindText =
       ch === reasoning && linkedOn() && text.queue.length ? text.ingested - text.released : 0
@@ -267,27 +325,17 @@ export function useStreamingText(opts: UseStreamingTextOptions): UseStreamingTex
         if (mark.remainingMs > elapsed)
           need.speed = Math.max(need.speed, (left + mark.upTo - text.released) / mark.remainingMs)
     }
-    let speed: number
-    if (ch.ctrl.budgetMs) speed = Math.max(need.speed, MIN_SPEED)
-    else {
-      const spring = followCritically(
-        RESPONSE,
-        ch.position,
-        ch.speed,
-        ch.ingested + behindText,
-        dt
-      )[1]
-      const target = Math.max(Math.min(spring, MAX_SPEED), need.speed, MIN_SPEED)
-      speed = Math.min(target, Math.max(ch.speed, MIN_SPEED) + MAX_ACCEL * dt)
-    }
-    // A frame slower than DT_CAP still moves the bound's share of its wall-clock time.
-    const step = speed * dt + need.speed * Math.max(elapsed - dt, 0)
-    let position = Math.min(ch.position + step, ch.ingested)
-    // The bound's last frame: whatever is left of an append ending now shows.
-    if (Math.floor(position) - ch.released < need.due) position = ch.released + need.due
-    // The first char of a fresh stream shows on the first frame.
-    if (position < 1 && ch.released === 0) position = 1
-    return [position, speed] as const
+    return stepStreamFollow({
+      position: ch.position,
+      speed: ch.speed,
+      ingested: ch.ingested,
+      released: ch.released,
+      dt,
+      elapsed,
+      need,
+      budgetMs: ch.ctrl.budgetMs,
+      behindText,
+    })
   }
 
   /** Per-channel: how many chars to release this frame (0 = nothing/gated). */
@@ -307,7 +355,7 @@ export function useStreamingText(opts: UseStreamingTextOptions): UseStreamingTex
       return len
     }
     const [position, speed] = follow(ch, dt, elapsed)
-    const n = Math.min(Math.floor(position) - ch.released, MAX_CHARS_PER_FRAME, len)
+    const n = Math.min(Math.floor(position) - ch.released, STREAM_SPRING.MAX_CHARS_PER_FRAME, len)
     ch.position = Math.min(position, ch.released + n + 1)
     ch.speed = speed
     return n
@@ -317,7 +365,7 @@ export function useStreamingText(opts: UseStreamingTextOptions): UseStreamingTex
     rafId = null
     // The spring steps by clamped time; deadlines count wall-clock time.
     const elapsed = lastTs ? ts - lastTs : 16
-    const dt = Math.min(elapsed, DT_CAP)
+    const dt = Math.min(elapsed, STREAM_SPRING.DT_CAP)
     lastTs = ts
 
     let stillPending = false

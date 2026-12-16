@@ -3,10 +3,12 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowRight, FileText } from '@/shared/icons'
 import { cloudSyncPercent, type FriendlyCloudSyncView } from './toolCallFriendly'
 import { formatBytes } from './toolCallFormat'
+import ToolStreamText from '../toolStream/ToolStreamText.vue'
 
 const props = defineProps<{
   sync: FriendlyCloudSyncView
   isRunning?: boolean
+  argsStreaming?: boolean
 }>()
 
 const MAX_VISIBLE_FILES = 8
@@ -99,11 +101,12 @@ const hiddenFileCount = computed(() =>
   <div class="mt-2 space-y-1.5 text-xs">
     <div class="flex min-w-0 items-center gap-1.5 font-mono text-ink-3">
       <span class="min-w-0 truncate text-ink-soft" :title="sync.source">
-        {{ sync.source || '正在读取路径...' }}
+        <ToolStreamText v-if="sync.source" :text="sync.source" :streaming="argsStreaming" />
+        <template v-else>正在读取路径...</template>
       </span>
       <ArrowRight class="h-3 w-3 shrink-0 text-ink-3" aria-hidden="true" />
       <span class="min-w-0 truncate text-ink-soft" :title="sync.target">
-        {{ sync.target }}
+        <ToolStreamText v-if="sync.target" :text="sync.target" :streaming="argsStreaming" />
       </span>
     </div>
 

@@ -4,16 +4,17 @@ import { FileText } from '@/shared/icons'
 import type { FriendlyGlobView } from './toolCallFriendly'
 import ToolCallFileListTransition from './ToolCallFileListTransition.vue'
 import { useToolCallFileListAnimation } from './useToolCallFileListAnimation'
+import ToolStreamText from '../toolStream/ToolStreamText.vue'
 
 const props = defineProps<{
   glob: FriendlyGlobView
   isRunning?: boolean
+  argsStreaming?: boolean
   animateInitialFileList?: boolean
 }>()
 
 const MAX_VISIBLE_FILES = 8
 
-const searchTarget = computed(() => props.glob.path || '当前工作目录')
 const visibleFiles = computed(() => props.glob.files.slice(0, MAX_VISIBLE_FILES))
 const hiddenFileCount = computed(() =>
   Math.max(0, props.glob.fileCount - visibleFiles.value.length)
@@ -36,11 +37,13 @@ const resultSummary = computed(() => {
   <div class="mt-2 space-y-0.5 text-xs">
     <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ink-2">
       <span class="font-mono text-ink-soft [overflow-wrap:anywhere]">
-        {{ glob.pattern || '正在读取 pattern...' }}
+        <ToolStreamText v-if="glob.pattern" :text="glob.pattern" :streaming="argsStreaming" />
+        <template v-else>正在读取 pattern...</template>
       </span>
       <span class="text-ink-3">in</span>
       <span class="font-mono text-ink-2 [overflow-wrap:anywhere]">
-        {{ searchTarget }}
+        <ToolStreamText v-if="glob.path" :text="glob.path" :streaming="argsStreaming" />
+        <template v-else>当前工作目录</template>
       </span>
     </div>
 

@@ -8,10 +8,12 @@ import type { FriendlyGrepContentMatch, FriendlyGrepView } from './grepTool/grep
 import ToolCallFileListTransition from './ToolCallFileListTransition.vue'
 import { useToolCallFloatingPreview } from './useToolCallFloatingPreview'
 import { useToolCallFileListAnimation } from './useToolCallFileListAnimation'
+import ToolStreamText from '../toolStream/ToolStreamText.vue'
 
 const props = defineProps<{
   grep: FriendlyGrepView
   isRunning?: boolean
+  argsStreaming?: boolean
   animateInitialFileList?: boolean
 }>()
 
@@ -36,8 +38,6 @@ const modeLabel = computed(() => {
       return '文件'
   }
 })
-
-const searchTarget = computed(() => props.grep.path || '当前工作目录')
 
 const filters = computed(() => {
   const items: string[] = []
@@ -124,19 +124,21 @@ function lineLabel(match: FriendlyGrepContentMatch) {
   <div class="mt-2 space-y-0.5 text-xs">
     <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ink-2">
       <span class="font-mono text-ink-soft [overflow-wrap:anywhere]">
-        {{ grep.pattern || '正在读取 pattern...' }}
+        <ToolStreamText v-if="grep.pattern" :text="grep.pattern" :streaming="argsStreaming" />
+        <template v-else>正在读取 pattern...</template>
       </span>
       <span class="text-ink-3">in</span>
       <span class="font-mono text-ink-2 [overflow-wrap:anywhere]">
-        {{ searchTarget }}
+        <ToolStreamText v-if="grep.path" :text="grep.path" :streaming="argsStreaming" />
+        <template v-else>当前工作目录</template>
       </span>
       <span v-if="filters.length" class="inline-flex flex-wrap items-center gap-1">
         <span
-          v-for="filter in filters"
-          :key="filter"
+          v-for="(filter, fi) in filters"
+          :key="fi"
           class="rounded-full bg-fill-1 px-1.5 py-0.5 font-mono text-meta text-ink-3 [overflow-wrap:anywhere]"
         >
-          {{ filter }}
+          <ToolStreamText :text="filter" :streaming="argsStreaming" />
         </span>
       </span>
     </div>

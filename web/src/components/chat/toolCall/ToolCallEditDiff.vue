@@ -1,15 +1,35 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import {
+  computed,
+  effectScope,
+  onScopeDispose,
+  ref,
+  shallowRef,
+  watch,
+  type EffectScope,
+  type ShallowRef,
+} from 'vue'
 import { ChevronDown, ChevronUp } from '@/shared/icons'
-import type { FriendlyEditItem } from './toolCallFriendly'
+import { toEditLines, type FriendlyEditItem } from './toolCallFriendly'
 import {
   planEditFold,
+  splitEditStrings,
   trimEditDiff,
   type EditDiffLine,
+  type InlineSegment,
   type TrimmedEditHunk,
 } from './editDiff/editDiff'
 import { useHeightFold } from './useHeightFold'
 import { useInnerFold, useToolInnerFoldForceOpen } from './useToolAutoDisclosure'
+import { useDisplaySequence } from '../messageBubble/useDisplaySequence'
+import {
+  lineNumberOpacity,
+  sliceStreamRuns,
+  useToolStreamText,
+  type StreamFadeRun,
+  type StreamTextSlice,
+  type UseToolStreamTextResult,
+} from '../toolStream/useToolStreamText'
 
 // Trimmed unified diff shared by the inline file pane (foldable past 4 lines under one
 // toggle) and the hover preview (unfolded inside its scrollable popover).
@@ -31,17 +51,164 @@ type BandKey = 'before' | 'old' | 'new' | 'after'
 
 interface DiffBand {
   key: BandKey
+  hunkIndex: number
   diff: 'context' | 'old' | 'new'
   sign: ' ' | '-' | '+'
   lines: EditDiffLine[]
-  fadeNew: boolean
+  sourceText: string
+  lineOffsets: number[]
   bandClass: string
   signClass: string
   textClass: string
   inlineClass: string
 }
 
-const hunks = computed(() => trimEditDiff(props.edits, { trimSuffix: !props.streaming }))
+interface EditStreamChannel {
+  scope: EffectScope
+  itemRef: ShallowRef<FriendlyEditItem>
+  oldStream: UseToolStreamTextResult
+  newStream: UseToolStreamTextResult
+}
+
+interface SmoothedEditEntry {
+  item: FriendlyEditItem
+  oldText: string
+  newText: string
+  oldOffsets: number[]
+  newOffsets: number[]
+  prefix: number
+}
+
+const sequence = useDisplaySequence()
+const channels = new Map<number, EditStreamChannel>()
+const channelsVersion = shallowRef(0)
+
+const stopAllChannels = () => {
+  for (const channel of channels.values()) {
+    channel.scope.stop()
+  }
+  channels.clear()
+}
+
+watch(
+  () => props.edits,
+  (edits) => {
+    const seen = new Set<number>()
+    let changed = false
+    for (const edit of edits) {
+      seen.add(edit.index)
+      const existing = channels.get(edit.index)
+      if (existing) {
+        existing.itemRef.value = edit
+        continue
+      }
+      const scope = effectScope()
+      const itemRef = shallowRef(edit)
+      const pair = scope.run(() => ({
+        oldStream: useToolStreamText(() => itemRef.value.oldString, {
+          streaming: () => props.streaming,
+          finish: () => sequence?.snapping.value === true,
+        }),
+        newStream: useToolStreamText(() => itemRef.value.newString, {
+          streaming: () => props.streaming,
+          finish: () => sequence?.snapping.value === true,
+        }),
+      }))
+      if (pair) {
+        channels.set(edit.index, {
+          scope,
+          itemRef,
+          oldStream: pair.oldStream,
+          newStream: pair.newStream,
+        })
+        changed = true
+      } else {
+        scope.stop()
+      }
+    }
+    for (const [index, channel] of channels) {
+      if (seen.has(index)) continue
+      channel.scope.stop()
+      channels.delete(index)
+      changed = true
+    }
+    if (changed) channelsVersion.value++
+  },
+  { immediate: true, flush: 'sync' }
+)
+onScopeDispose(stopAllChannels)
+
+const pending = computed(() => {
+  void channelsVersion.value
+  for (const channel of channels.values()) {
+    if (channel.oldStream.pending.value || channel.newStream.pending.value) return true
+  }
+  return false
+})
+defineExpose({ pending })
+
+function computeLineOffsets(source: string, lines: readonly string[]): number[] {
+  const offsets: number[] = []
+  let pos = 0
+  for (const line of lines) {
+    offsets.push(pos)
+    pos += line.length
+    pos += source.slice(pos, pos + 2) === '\r\n' ? 2 : 1
+  }
+  return offsets
+}
+
+const smoothedEntries = computed<SmoothedEditEntry[]>(() => {
+  void channelsVersion.value
+  return props.edits.map((edit) => {
+    const channel = channels.get(edit.index)
+    const oldText = channel ? channel.oldStream.text.value : edit.oldString
+    const newText = channel ? channel.newStream.text.value : edit.newString
+    const hasNew = newText.length > 0 || edit.newLines.length > 0
+    const { oldLines: splitOld, newLines: splitNew } = splitEditStrings(oldText, newText, {
+      hasNew,
+    })
+
+    let prefix = 0
+    const minLen = Math.min(splitOld.length, splitNew.length)
+    while (prefix < minLen && splitOld[prefix] === splitNew[prefix]) {
+      prefix++
+    }
+
+    const oldLines = toEditLines(splitOld, edit.startLine, `${edit.index - 1}-old`)
+    const newLines = toEditLines(splitNew, edit.startLine, `${edit.index - 1}-new`)
+
+    return {
+      item: {
+        ...edit,
+        oldString: oldText,
+        newString: newText,
+        oldLines,
+        newLines,
+      },
+      oldText,
+      newText,
+      oldOffsets: computeLineOffsets(oldText, splitOld),
+      newOffsets: computeLineOffsets(newText, splitNew),
+      prefix,
+    }
+  })
+})
+
+const hunks = computed(() =>
+  trimEditDiff(
+    smoothedEntries.value.map((entry) => entry.item),
+    { trimSuffix: !props.streaming }
+  )
+)
+const metaByHunkIndex = computed(() => {
+  const map = new Map<number, SmoothedEditEntry>()
+  for (const entry of smoothedEntries.value) {
+    map.set(entry.item.index, entry)
+  }
+  return map
+})
+
 const foldPlan = computed(() =>
   props.foldable
     ? planEditFold(hunks.value)
@@ -143,14 +310,17 @@ const bandFoldStyle = (hunkIdx: number, key: BandKey) => {
 }
 
 const bandsOf = (hunk: TrimmedEditHunk): DiffBand[] => {
+  const meta = metaByHunkIndex.value.get(hunk.index)
   const bands: DiffBand[] = []
   if (hunk.beforeContext.length) {
     bands.push({
       key: 'before',
+      hunkIndex: hunk.index,
       diff: 'context',
       sign: ' ',
       lines: hunk.beforeContext,
-      fadeNew: false,
+      sourceText: '',
+      lineOffsets: [],
       bandClass: '',
       signClass: 'text-ink-3',
       textClass: 'text-ink-3',
@@ -160,10 +330,12 @@ const bandsOf = (hunk: TrimmedEditHunk): DiffBand[] => {
   if (hunk.removed.length) {
     bands.push({
       key: 'old',
+      hunkIndex: hunk.index,
       diff: 'old',
       sign: '-',
       lines: hunk.removed,
-      fadeNew: true,
+      sourceText: meta?.oldText ?? '',
+      lineOffsets: meta ? meta.oldOffsets.slice(meta.prefix) : [],
       bandClass: 'bg-danger-soft',
       signClass: 'text-danger-ink',
       textClass: 'text-ink-soft',
@@ -173,10 +345,12 @@ const bandsOf = (hunk: TrimmedEditHunk): DiffBand[] => {
   if (hunk.added.length) {
     bands.push({
       key: 'new',
+      hunkIndex: hunk.index,
       diff: 'new',
       sign: '+',
       lines: hunk.added,
-      fadeNew: true,
+      sourceText: meta?.newText ?? '',
+      lineOffsets: meta ? meta.newOffsets.slice(meta.prefix) : [],
       bandClass: 'bg-ok-soft',
       signClass: 'text-ok-ink',
       textClass: 'text-ink-soft',
@@ -186,10 +360,12 @@ const bandsOf = (hunk: TrimmedEditHunk): DiffBand[] => {
   if (hunk.afterContext.length) {
     bands.push({
       key: 'after',
+      hunkIndex: hunk.index,
       diff: 'context',
       sign: ' ',
       lines: hunk.afterContext,
-      fadeNew: false,
+      sourceText: '',
+      lineOffsets: [],
       bandClass: '',
       signClass: 'text-ink-3',
       textClass: 'text-ink-3',
@@ -205,13 +381,7 @@ const toggleFold = () => {
   })
 }
 
-// Lines that arrive while streaming fade in where they append; lines present at mount do not.
-const mounted = new Set<string>()
 const lineKey = (hunkIndex: number, band: BandKey, index: number) => `${hunkIndex}:${band}:${index}`
-for (const hunk of hunks.value) {
-  hunk.removed.forEach((_, i) => mounted.add(lineKey(hunk.index, 'old', i)))
-  hunk.added.forEach((_, i) => mounted.add(lineKey(hunk.index, 'new', i)))
-}
 
 const rowGridClass = (hasLineNumbers: boolean) =>
   hasLineNumbers
@@ -219,6 +389,48 @@ const rowGridClass = (hasLineNumbers: boolean) =>
     : 'grid min-h-5 grid-cols-[1rem_minmax(0,1fr)] gap-1 pl-1 pr-2 py-0.5'
 
 const hasSegments = (line: EditDiffLine) => !!line.segments && line.segments.length > 0
+
+function runsForBand(band: DiffBand): readonly StreamFadeRun[] {
+  if (band.diff === 'context') return []
+  void channelsVersion.value
+  const channel = channels.get(band.hunkIndex)
+  if (!channel) return []
+  return band.diff === 'old' ? channel.oldStream.runs.value : channel.newStream.runs.value
+}
+
+function gutterStyle(band: DiffBand, lineIdx: number): { opacity: string } | undefined {
+  const runs = runsForBand(band)
+  if (!runs.length) return undefined
+  const lineStart = band.lineOffsets[lineIdx] ?? 0
+  const opacity = lineNumberOpacity(lineStart, runs)
+  return opacity !== undefined ? { opacity: String(opacity) } : undefined
+}
+
+function lineTextSlices(band: DiffBand, lineIdx: number, text: string): StreamTextSlice[] | null {
+  if (!text) return null
+  const runs = runsForBand(band)
+  if (!runs.length) return null
+  const start = band.lineOffsets[lineIdx] ?? 0
+  const end = start + text.length
+  const intersects = runs.some((run) => run.opacity < 1 && run.end > start && run.start < end)
+  if (!intersects) return null
+  return sliceStreamRuns(band.sourceText, runs, start, end)
+}
+
+function segmentSlices(band: DiffBand, lineIdx: number, segments: InlineSegment[]) {
+  const runs = runsForBand(band)
+  let cursor = band.lineOffsets[lineIdx] ?? 0
+  return segments.map((seg) => {
+    const start = cursor
+    const end = start + seg.text.length
+    cursor = end
+    const intersects =
+      seg.text.length > 0 &&
+      runs.some((run) => run.opacity < 1 && run.end > start && run.start < end)
+    const slices = intersects ? sliceStreamRuns(band.sourceText, runs, start, end) : null
+    return { seg, slices }
+  })
+}
 </script>
 
 <template>
@@ -264,21 +476,18 @@ const hasSegments = (line: EditDiffLine) => !!line.segments && line.segments.len
           <div
             v-for="(line, idx) in band.lines"
             :key="lineKey(hunk.index, band.key, idx)"
-            :class="[
-              rowGridClass(hunk.hasLineNumbers),
-              band.fadeNew && !mounted.has(lineKey(hunk.index, band.key, idx))
-                ? 'tool-append-fade'
-                : '',
-            ]"
+            :class="rowGridClass(hunk.hasLineNumbers)"
           >
             <span
               v-if="hunk.hasLineNumbers"
               class="select-none text-right font-mono text-meta leading-4 tabular-nums text-ink-3"
+              :style="gutterStyle(band, idx)"
               >{{ line.lineNumber || ' ' }}</span
             >
             <span
               class="select-none text-center font-mono text-xs leading-4"
               :class="band.signClass"
+              :style="gutterStyle(band, idx)"
               >{{ band.sign }}</span
             >
             <span
@@ -286,13 +495,32 @@ const hasSegments = (line: EditDiffLine) => !!line.segments && line.segments.len
               :class="band.textClass"
               ><template v-if="hasSegments(line)"
                 ><span
-                  v-for="(seg, segIdx) in line.segments"
+                  v-for="(item, segIdx) in segmentSlices(band, idx, line.segments!)"
                   :key="segIdx"
-                  :data-diff-inline="seg.changed ? '' : undefined"
-                  :class="seg.changed ? band.inlineClass : undefined"
-                  >{{ seg.text }}</span
+                  :data-diff-inline="item.seg.changed ? '' : undefined"
+                  :class="item.seg.changed ? band.inlineClass : undefined"
+                  ><template v-if="item.slices === null">{{ item.seg.text }}</template
+                  ><template v-else
+                    ><template v-for="slice in item.slices" :key="slice.start"
+                      ><template v-if="slice.opacity >= 1">{{ slice.text }}</template
+                      ><span v-else data-stream-fade :style="{ opacity: String(slice.opacity) }">{{
+                        slice.text
+                      }}</span></template
+                    ></template
+                  ></span
                 ></template
-              ><template v-else>{{ line.text || ' ' }}</template></span
+              ><template v-else-if="!line.text">{{ ' ' }}</template
+              ><template v-else-if="lineTextSlices(band, idx, line.text) === null">{{
+                line.text
+              }}</template
+              ><template v-else
+                ><template v-for="slice in lineTextSlices(band, idx, line.text)" :key="slice.start"
+                  ><template v-if="slice.opacity >= 1">{{ slice.text }}</template
+                  ><span v-else data-stream-fade :style="{ opacity: String(slice.opacity) }">{{
+                    slice.text
+                  }}</span></template
+                ></template
+              ></span
             >
           </div>
         </div>

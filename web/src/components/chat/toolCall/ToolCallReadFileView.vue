@@ -7,11 +7,13 @@ import type { FriendlyReadView } from './toolCallFriendly'
 import { useToolCallFloatingPreview } from './useToolCallFloatingPreview'
 import { displayFilePath } from './toolFilePath'
 import { formatAttachmentUri, parseResourceUri } from '@/shared/uri/resourceUri'
+import ToolStreamText from '../toolStream/ToolStreamText.vue'
 
 const props = withDefaults(
   defineProps<{
     read: FriendlyReadView
     isRunning?: boolean
+    argsStreaming?: boolean
     variant?: 'inline' | 'row'
     // The content is open in place: hovering the file must not repeat it.
     previewDisabled?: boolean
@@ -45,6 +47,9 @@ const filters = computed(() => {
   if (props.read.limit) items.push(`limit:${props.read.limit}`)
   return items
 })
+
+const hasPath = computed(() => !!props.read.filePath.trim())
+const isPathStreaming = computed(() => props.argsStreaming ?? !!props.isRunning)
 
 const displayFileName = computed(() => {
   const path = props.read.filePath.trim()
@@ -93,7 +98,8 @@ function showPreview() {
       <span class="flex min-w-0 flex-1 items-center gap-1.5">
         <FileText class="h-3 w-3 shrink-0 text-ink-3" aria-hidden="true" />
         <span class="min-w-0 truncate font-mono text-xs leading-4 text-ink-soft">
-          {{ displayPath }}
+          <ToolStreamText v-if="hasPath" :text="displayPath" :streaming="isPathStreaming" />
+          <template v-else>{{ displayPath }}</template>
         </span>
       </span>
       <span v-if="filters.length" class="inline-flex shrink-0 items-center gap-1">
@@ -152,7 +158,8 @@ function showPreview() {
       class="min-w-0 max-w-36 truncate font-mono text-ink-2"
       :title="read.filePath || undefined"
     >
-      {{ displayFileName }}
+      <ToolStreamText v-if="hasPath" :text="displayFileName" :streaming="isPathStreaming" />
+      <template v-else>{{ displayFileName }}</template>
     </span>
     <span v-if="filters.length" class="inline-flex shrink-0 items-center gap-1">
       <span

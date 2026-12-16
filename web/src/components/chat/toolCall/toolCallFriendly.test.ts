@@ -623,17 +623,17 @@ describe('buildFriendlyToolView', () => {
       lineCount: 3,
       lines: [
         {
-          id: '1-<script setup lang="ts">',
+          id: '1',
           lineNumber: '1',
           text: '<script setup lang="ts">',
         },
         {
-          id: "2-import type { FriendlyWriteView } from './toolCallFriendly'",
+          id: '2',
           lineNumber: '2',
           text: "import type { FriendlyWriteView } from './toolCallFriendly'",
         },
         {
-          id: '3-</script>',
+          id: '3',
           lineNumber: '3',
           text: '</script>',
         },
@@ -641,6 +641,24 @@ describe('buildFriendlyToolView', () => {
       hasContent: true,
       resultSummary: 'Created ToolCallWriteView.vue',
     })
+  })
+
+  it('keeps Write line ids stable while content streams on line 1', () => {
+    const first = buildFriendlyToolView('Write', {
+      file_path: '/workspace/a.ts',
+      content: 'const x',
+    })
+    const second = buildFriendlyToolView('Write', {
+      file_path: '/workspace/a.ts',
+      content: 'const x = 1',
+    })
+    expect(first?.kind).toBe('write')
+    expect(second?.kind).toBe('write')
+    if (first?.kind !== 'write' || second?.kind !== 'write') {
+      throw new Error('Expected Write view')
+    }
+    expect(first.lines[0]?.id).toBe('1')
+    expect(second.lines[0]?.id).toBe(first.lines[0]?.id)
   })
 
   it('renders MultiEdit as a friendly edit summary view', () => {
@@ -683,19 +701,19 @@ describe('buildFriendlyToolView', () => {
         summary: '1 行改为 2 行',
         oldLines: [
           {
-            id: '0-old-0-const readView = computed(() => null)',
+            id: '0-old-0',
             lineNumber: '72',
             text: 'const readView = computed(() => null)',
           },
         ],
         newLines: [
           {
-            id: '0-new-0-const readView = computed(() => null)',
+            id: '0-new-0',
             lineNumber: '72',
             text: 'const readView = computed(() => null)',
           },
           {
-            id: '0-new-1-const editView = computed(() => null)',
+            id: '0-new-1',
             lineNumber: '73',
             text: 'const editView = computed(() => null)',
           },

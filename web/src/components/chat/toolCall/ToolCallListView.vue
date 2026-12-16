@@ -4,10 +4,12 @@ import { FileText, FolderOpen } from '@/shared/icons'
 import type { FriendlyListView } from './toolCallFriendly'
 import ToolCallFileListTransition from './ToolCallFileListTransition.vue'
 import { useToolCallFileListAnimation } from './useToolCallFileListAnimation'
+import ToolStreamText from '../toolStream/ToolStreamText.vue'
 
 const props = defineProps<{
   list: FriendlyListView
   isRunning?: boolean
+  argsStreaming?: boolean
   animateInitialFileList?: boolean
 }>()
 
@@ -44,7 +46,8 @@ function entryIndent(depth: number): string {
   <div class="mt-2 space-y-0.5 text-xs">
     <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ink-2">
       <span class="font-mono text-ink-soft [overflow-wrap:anywhere]">
-        {{ list.path || '正在读取 path...' }}
+        <ToolStreamText v-if="list.path" :text="list.path" :streaming="argsStreaming" />
+        <template v-else>正在读取 path...</template>
       </span>
     </div>
 

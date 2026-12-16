@@ -1160,12 +1160,12 @@ function getWriteContent(args: Record<string, unknown>): { content: string; hasC
   return { content: '', hasContent: false }
 }
 
-function buildWriteLines(content: string): FriendlyWriteLine[] {
+export function buildWriteLines(content: string): FriendlyWriteLine[] {
   if (!content) return []
   const normalizedContent = content.replace(/\r\n/g, '\n').replace(/\n$/, '')
   if (!normalizedContent) return []
   return normalizedContent.split('\n').map((text, index) => ({
-    id: `${index + 1}-${text}`,
+    id: String(index + 1),
     lineNumber: String(index + 1),
     text,
   }))
@@ -1222,10 +1222,10 @@ function buildEditSummary(oldLines: number, newLines: number): string {
   return '修改内容'
 }
 
-function toEditLines(lines: string[], startLine: number, prefix: string): FriendlyEditLine[] {
+export function toEditLines(lines: string[], start: number, prefix: string): FriendlyEditLine[] {
   return lines.map((text, index) => ({
-    id: `${prefix}-${index}-${text}`,
-    lineNumber: startLine > 0 ? String(startLine + index) : '',
+    id: `${prefix}-${index}`,
+    lineNumber: start > 0 ? String(start + index) : '',
     text,
   }))
 }

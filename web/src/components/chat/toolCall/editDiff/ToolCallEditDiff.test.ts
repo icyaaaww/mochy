@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, describe, expect, it } from 'vitest'
 import { h, nextTick, ref } from 'vue'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
+import { installRafClock, type RafClock } from '@/test/rafClock'
 import ToolCallEditDiff from '../ToolCallEditDiff.vue'
 import ToolCallEditView from '../ToolCallEditView.vue'
 import type { FriendlyEditItem, FriendlyEditView } from '../toolCallFriendly'
@@ -15,10 +16,27 @@ import {
 import { splitEditStrings } from './editDiff'
 
 let mounted: VueWrapper | undefined
+let rafClock: RafClock | undefined
 afterEach(() => {
   mounted?.unmount()
   mounted = undefined
+  rafClock?.restore()
+  rafClock = undefined
 })
+
+function setupRafClock() {
+  const clock = installRafClock()
+  rafClock = clock
+  const step = async (ms = 16) => {
+    clock.flushFrame(ms)
+    await nextTick()
+  }
+  const drain = async (maxFrames = 200) => {
+    clock.drain(maxFrames)
+    await nextTick()
+  }
+  return { step, drain }
+}
 
 function makeEdit(
   oldText: string,
@@ -299,6 +317,86 @@ describe('ToolCallEditDiff', () => {
     expect(wrapper.get('[data-folded]').attributes('data-folded')).toBe('false')
     expect(wrapper.find('button').exists()).toBe(false)
   })
+
+  it('paces and fades streaming old_string and new_string appends smoothly inside diff lines', async () => {
+    const clock = setupRafClock()
+    const wrapper = (mounted = mount(ToolCallEditDiff, {
+      props: {
+        edits: [makeEdit('const limit = 3', 'const limit = ')],
+        streaming: true,
+      },
+    }))
+
+    const newRowEl = wrapper.get('[data-diff="new"]').element.children[0] as HTMLElement
+    expect(newRowEl.textContent).toContain('const limit = ')
+    expect(wrapper.findAll('[data-stream-fade]')).toHaveLength(0)
+
+    await wrapper.setProps({
+      edits: [makeEdit('const limit = 3', 'const limit = 42')],
+      streaming: true,
+    })
+
+    // Paced on rAF: does not jump synchronously to "42".
+    expect(wrapper.get('[data-diff="new"]').text()).not.toContain('42')
+
+    let sawActiveFade = false
+    for (let i = 0; i < 20; i++) {
+      await clock.step(16)
+      const ops = wrapper
+        .findAll('[data-diff="new"] [data-stream-fade]')
+        .map((span) => Number((span.element as HTMLElement).style.opacity))
+        .filter((op) => op > 0 && op < 1)
+      if (ops.length > 0) {
+        sawActiveFade = true
+        break
+      }
+    }
+    expect(sawActiveFade).toBe(true)
+    expect(wrapper.get('[data-diff="new"]').element.children[0]).toBe(newRowEl)
+
+    await clock.drain()
+    expect(wrapper.findAll('[data-stream-fade]')).toHaveLength(0)
+    expect(wrapper.get('[data-diff="new"]').element.children[0]).toBe(newRowEl)
+    expect(wrapper.findAll('[data-diff-inline]').map((el) => el.text())).toEqual(['3', '42'])
+  })
+
+  it('offsets fading runs accurately past trimmed prefix context in multi-line edits', async () => {
+    const clock = setupRafClock()
+    const wrapper = (mounted = mount(ToolCallEditDiff, {
+      props: {
+        edits: [makeEdit('ctx1\nctx2\noldVal', 'ctx1\nctx2\nnew')],
+        streaming: true,
+      },
+    }))
+
+    await wrapper.setProps({
+      edits: [makeEdit('ctx1\nctx2\noldVal', 'ctx1\nctx2\nnewVal\nextraLine')],
+      streaming: true,
+    })
+
+    let sawAddedFade = false
+    for (let i = 0; i < 20; i++) {
+      await clock.step(16)
+      expect(wrapper.findAll('[data-diff="context"] [data-stream-fade]')).toHaveLength(0)
+      const addedOps = wrapper
+        .findAll('[data-diff="new"] [data-stream-fade]')
+        .map((span) => Number((span.element as HTMLElement).style.opacity))
+        .filter((op) => op > 0 && op < 1)
+      if (addedOps.length > 0) {
+        sawAddedFade = true
+        break
+      }
+    }
+    expect(sawAddedFade).toBe(true)
+
+    await clock.drain()
+    expect(diffRows(wrapper)).toEqual([
+      ['context', '', 'ctx2'],
+      ['old', '-', 'oldVal'],
+      ['new', '+', 'newVal'],
+      ['new', '+', 'extraLine'],
+    ])
+  })
 })
 
 describe('ToolCallEditView trimmed header counts', () => {
@@ -347,5 +445,132 @@ describe('ToolCallEditView trimmed header counts', () => {
     await wrapper.setProps({ argsStreaming: false })
     expect(wrapper.get('[data-tool-call-flip-count="added"]').attributes('data-value')).toBe('0')
     expect(wrapper.get('[data-tool-call-flip-count="removed"]').attributes('data-value')).toBe('1')
+  })
+
+  it('pins Edit hover preview scroll to bottom while streaming unless user scrolled up', async () => {
+    const clock = setupRafClock()
+    const makeView = (newText: string): FriendlyEditView => ({
+      kind: 'edit',
+      displayName: '编辑文件',
+      filePath: '/workspace/src/edit.ts',
+      fileName: 'edit.ts',
+      editCount: 1,
+      edits: [makeEdit('a\nb', newText)],
+      resultSummary: '',
+    })
+
+    const wrapper = (mounted = mount(ToolCallEditView, {
+      attachTo: document.body,
+      props: {
+        edit: makeView('a\nb1'),
+        variant: 'row',
+        isRunning: true,
+        argsStreaming: true,
+      },
+      global: {
+        stubs: { Teleport: false, ToolCallPreviewTransition: { template: '<div><slot /></div>' } },
+      },
+    }))
+
+    await wrapper.get('[aria-label="src/edit.ts diff 预览"]').trigger('mouseenter')
+    await nextTick()
+    await nextTick()
+
+    const diffHost = document.body.querySelector('[data-diff-fold]')
+    const body = diffHost?.parentElement as HTMLElement
+    expect(body).toBeTruthy()
+    const clientHeight = 100
+    let scrollTop = 300
+    Object.defineProperty(body, 'scrollHeight', {
+      configurable: true,
+      get: () => {
+        const newBand = body.querySelector('[data-diff="new"]')
+        const rows = newBand ? newBand.children.length : 0
+        if (rows >= 3) return 600
+        if (rows >= 2) return 500
+        return 400
+      },
+    })
+    Object.defineProperty(body, 'clientHeight', { configurable: true, get: () => clientHeight })
+    Object.defineProperty(body, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v
+      },
+    })
+
+    await wrapper.setProps({ edit: makeView('a\nb1\nb2') })
+    await clock.drain()
+    await nextTick()
+    expect(scrollTop).toBe(500)
+
+    scrollTop = 10
+    await wrapper.setProps({ edit: makeView('a\nb1\nb2\nb3') })
+    await clock.drain()
+    await nextTick()
+    expect(scrollTop).toBe(10)
+  })
+
+  it('keeps Edit hover preview pinned to bottom while draining after argsStreaming flips to false', async () => {
+    const clock = setupRafClock()
+    const makeView = (newText: string): FriendlyEditView => ({
+      kind: 'edit',
+      displayName: '编辑文件',
+      filePath: '/workspace/src/edit.ts',
+      fileName: 'edit.ts',
+      editCount: 1,
+      edits: [makeEdit('a\nb', newText)],
+      resultSummary: '',
+    })
+
+    const wrapper = (mounted = mount(ToolCallEditView, {
+      attachTo: document.body,
+      props: {
+        edit: makeView('a\nb1'),
+        variant: 'row',
+        isRunning: true,
+        argsStreaming: true,
+      },
+      global: {
+        stubs: { Teleport: false, ToolCallPreviewTransition: { template: '<div><slot /></div>' } },
+      },
+    }))
+
+    await wrapper.get('[aria-label="src/edit.ts diff 预览"]').trigger('mouseenter')
+    await nextTick()
+    await nextTick()
+
+    const diffHost = document.body.querySelector('[data-diff-fold]')
+    const body = diffHost?.parentElement as HTMLElement
+    expect(body).toBeTruthy()
+    const clientHeight = 100
+    let scrollTop = 300
+    Object.defineProperty(body, 'scrollHeight', {
+      configurable: true,
+      get: () => {
+        const newBand = body.querySelector('[data-diff="new"]')
+        const rows = newBand ? newBand.children.length : 0
+        return rows >= 3 ? 540 : 400
+      },
+    })
+    Object.defineProperty(body, 'clientHeight', { configurable: true, get: () => clientHeight })
+    Object.defineProperty(body, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v
+      },
+    })
+
+    await wrapper.setProps({ edit: makeView('a\nb1\nb2\nb3\nb4') })
+    await clock.step(16)
+    expect(body.querySelector('[data-diff="new"]')?.textContent).not.toContain('b4')
+
+    await wrapper.setProps({ argsStreaming: false, isRunning: false })
+    await clock.drain()
+    await nextTick()
+    expect(body.querySelector('[data-diff="new"]')?.textContent).toContain('b4')
+    expect(scrollTop).toBe(540)
   })
 })

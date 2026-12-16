@@ -47,17 +47,10 @@ import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { subagentBranchId } from '../conversationListDisplay'
 import { useMachineStore } from '@/features/machines/stores/machineStore'
-import {
-  cachedFormatValue,
-  formatToolResult,
-  isMultiline,
-  isPlainObject,
-  isCollapsible,
-  parseToolCallPayload,
-  parseToolResult,
-} from './toolCallFormat'
-import { useStreamingText } from '../messageBubble/useStreamingText'
+import { parseToolResult } from './toolCallFormat'
 import { useDisplaySequence } from '../messageBubble/useDisplaySequence'
+import { useRawToolStream } from '../toolStream/useRawToolStream'
+import ToolStreamText from '../toolStream/ToolStreamText.vue'
 import ToolCallTodoView from './ToolCallTodoView.vue'
 import ToolCallCommandView from './ToolCallCommandView.vue'
 import ToolCallStdinView from './ToolCallStdinView.vue'
@@ -123,8 +116,19 @@ const displayStatus = computed(() => toolCallDisplayStatus(props.toolCall))
 const aborted = useToolAborted(() => [props.toolCall])
 const unexecutedLabel = useUnexecutedLabel(() => [props.toolCall])
 
-const parsedArgs = computed(() => parseToolCallPayload(props.toolCall, 'args'))
-const parsedResult = computed(() => parseToolCallPayload(props.toolCall, 'result'))
+const sequence = useDisplaySequence()
+const fastForward = () => sequence?.tool(props.toolCall.id).fastForward === true
+const {
+  parsedArgs,
+  parsedResult,
+  hasArgs,
+  hasResult,
+  blockArgs,
+  argsStreaming,
+  displayInlineArgs,
+  displayOutput,
+  argsComplete,
+} = useRawToolStream(() => props.toolCall, { fastForward })
 const taskId = computed(() => backgroundTaskId(props.toolCall))
 // A backgrounded call keeps its own view; its state is the task's, not the receipt's.
 const backgroundTask = useBackgroundTask(() => taskId.value)
@@ -153,10 +157,6 @@ const {
   liveContent,
   afterLeave: afterDetailsLeave,
 } = useToolAutoDisclosure(() => detailsMode.value)
-// argsComplete = the input channel is view-complete. Drives the output reveal
-// (template v-if). Synced from the composable's contentComplete; a tool whose
-// args were already final at mount starts complete.
-const argsComplete = ref(props.toolCall.status !== 'running')
 const toolRoot = ref<HTMLElement | null>(null)
 const { showGate } = useToolGateReveal(
   () => !!gatePrompt.value,
@@ -470,83 +470,6 @@ const agentContinuation = computed(() => {
 const openAgentChild = () => {
   if (agentChild.value) void router.push({ name: 'conversation', params: { id: agentChild.value } })
 }
-const hasArgs = computed(() => parsedArgs.value !== undefined && parsedArgs.value !== '')
-const hasResult = computed(() => parsedResult.value !== undefined && parsedResult.value !== '')
-
-const argEntries = computed(() => {
-  const d = parsedArgs.value
-  return isPlainObject(d) ? Object.entries(d) : null
-})
-
-// E1 副标题：短标量参数挤在标题下一行（· 分隔），复杂值降级为折叠块
-const inlineArgs = computed(
-  () => argEntries.value?.filter(([, v]) => !isMultiline(v) && !isCollapsible(v)) ?? null
-)
-const blockArgs = computed(
-  () => argEntries.value?.filter(([, v]) => isMultiline(v) || isCollapsible(v)) ?? null
-)
-// 非对象入参且为简单标量时，直接作为副标题文本
-const inlineScalarArg = computed(() =>
-  !argEntries.value &&
-  hasArgs.value &&
-  !isMultiline(parsedArgs.value) &&
-  !isCollapsible(parsedArgs.value)
-    ? cachedFormatValue(parsedArgs.value)
-    : null
-)
-
-// Typewriter for the inline args subtitle. The args JSON streams in delta-by-
-// delta; partial-json already turns each prefix into a structured object whose
-// field VALUES only grow (and new fields only append at the end), so the flat
-// "key val · key2 val2" rendering is a monotonically-growing string — exactly
-// what useStreamingText needs. We feed that one string through a single smoothing
-// channel per ToolCallBubble, so multiple concurrent tool calls each animate on
-// their own RAF without a shared scheduler. Block/complex args render structured
-// below and are NOT part of this typewriter. The faint key/value opacity nuance
-// is traded for a plain smoothed line (the "中等" granularity) so the streaming
-// and final renders are identical — no representation swap, no end-of-stream snap.
-const inlineArgsText = computed(() => {
-  if (inlineScalarArg.value !== null) return inlineScalarArg.value
-  const entries = inlineArgs.value
-  if (!entries?.length) return ''
-  return entries.map(([key, val]) => `${key} ${cachedFormatValue(val)}`).join(' · ')
-})
-
-// Output text (compact mode): the formatted result blob, also typewriter-smoothed
-// on the composable's second channel. Tool results arrive as one big blob (not a
-// token stream), so this channel runs in BUDGET mode — it drains the whole text
-// within OUTPUT_BUDGET ms regardless of size (a huge blob is still capped by
-// MAX_CHARS_PER_FRAME), guaranteeing it never drags on.
-const OUTPUT_BUDGET = 500
-const outputText = computed(() => (hasResult.value ? formatToolResult(parsedResult.value) : ''))
-
-const isArgsStreaming = computed(() => props.toolCall.status === 'running')
-
-// Display sequencing: the bubble only mounts once its step is revealed, so the
-// channels need no gate of their own beyond input-before-output. Both jump to
-// their full text when the step fast-forwards (a successor arrived).
-const sequence = useDisplaySequence()
-const fastForward = () => sequence?.tool(props.toolCall.id).fastForward === true
-
-const stream = useStreamingText({
-  rawContent: inlineArgsText,
-  rawReasoning: outputText,
-  isStreaming: isArgsStreaming,
-  content: {
-    // The result is the input's successor: once it arrives, show the rest of the args.
-    finish: () => hasResult.value || fastForward(),
-    rawSettled: () => props.toolCall.status !== 'running',
-  },
-  reasoning: {
-    gate: () => argsComplete.value,
-    finish: fastForward,
-    budgetMs: OUTPUT_BUDGET,
-    rawSettled: () => props.toolCall.status !== 'running',
-  },
-})
-const displayInlineArgs = stream.displayContent
-const displayOutput = stream.displayReasoning
-watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true })
 </script>
 
 <template>
@@ -647,7 +570,7 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
             :title="listingView?.context"
             class="min-w-0 flex-1 truncate text-xs leading-tight text-ink-2"
           >
-            {{ headerInlineQuery }}
+            <ToolStreamText :text="headerInlineQuery" :streaming="argsStreaming" />
           </span>
           <span v-if="listingView?.outcome" class="shrink-0 text-meta tabular-nums text-ink-3">
             {{ listingView.outcome }}
@@ -691,6 +614,7 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
             v-if="readView"
             :read="readView"
             :is-running="displayStatus === 'running'"
+            :args-streaming="argsStreaming"
             :images="toolCall.images"
             :has-images="toolImageItems.length > 0"
             :preview-disabled="fileDetailsOpen"
@@ -699,13 +623,14 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
             v-if="writeView"
             :write="writeView"
             :is-running="displayStatus === 'running'"
+            :args-streaming="argsStreaming"
             :preview-disabled="fileDetailsOpen"
           />
           <ToolCallEditView
             v-if="editView"
             :edit="editView"
             :is-running="displayStatus === 'running'"
-            :args-streaming="toolCall.status === 'running' && !toolCall.awaitingResult"
+            :args-streaming="argsStreaming"
             variant="inline"
             :preview-disabled="fileDetailsOpen"
           />
@@ -750,10 +675,18 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
               v-if="autoDetailsManaged && (readView || writeView || editView)"
               :view="(readView || writeView || editView)!"
               :args="parsedArgs"
-              :args-streaming="toolCall.status === 'running' && !toolCall.awaitingResult"
+              :args-streaming="argsStreaming"
             />
-            <ToolCallSessionDetails v-else-if="sessionView" :view="sessionView" />
-            <ToolCallMonitorDetails v-else-if="monitorView" :view="monitorView" />
+            <ToolCallSessionDetails
+              v-else-if="sessionView"
+              :view="sessionView"
+              :args-streaming="argsStreaming"
+            />
+            <ToolCallMonitorDetails
+              v-else-if="monitorView"
+              :view="monitorView"
+              :args-streaming="argsStreaming"
+            />
             <ToolCallTodoView
               v-else-if="todoView"
               :todos="todoView.todos"
@@ -763,47 +696,55 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
               v-else-if="commandView"
               :command="commandView"
               :is-running="displayStatus === 'running'"
+              :args-streaming="argsStreaming"
               :flush-mode="framed ? 'term' : 'bubble'"
             />
             <ToolCallStdinView
               v-else-if="stdinView"
               :stdin="stdinView"
               :is-running="displayStatus === 'running'"
+              :args-streaming="argsStreaming"
               :flush-mode="framed ? 'term' : 'bubble'"
             />
             <ToolCallGrepView
               v-else-if="grepView"
               :grep="grepView"
               :is-running="displayStatus === 'running'"
+              :args-streaming="argsStreaming"
               :animate-initial-file-list="animateInitialFileList"
             />
             <ToolCallGlobView
               v-else-if="globView"
               :glob="globView"
               :is-running="displayStatus === 'running'"
+              :args-streaming="argsStreaming"
               :animate-initial-file-list="animateInitialFileList"
             />
             <ToolCallListView
               v-else-if="listView"
               :list="listView"
               :is-running="displayStatus === 'running'"
+              :args-streaming="argsStreaming"
               :animate-initial-file-list="animateInitialFileList"
             />
             <ToolCallWebFetchView
               v-else-if="webFetchView"
               :web-fetch="webFetchView"
               :is-running="displayStatus === 'running'"
+              :args-streaming="argsStreaming"
             />
             <ToolCallWebSearchView
               v-else-if="webSearchView && webSearchHasDetails"
               :web-search="webSearchView"
               :is-running="displayStatus === 'running'"
+              :args-streaming="argsStreaming"
               :animate-initial-file-list="animateInitialFileList"
             />
             <ToolCallCloudSyncView
               v-else-if="cloudSyncView"
               :sync="cloudSyncView"
               :is-running="displayStatus === 'running'"
+              :args-streaming="argsStreaming"
             />
             <ToolCallEnvironmentView
               v-else-if="environmentView?.info"
@@ -818,13 +759,23 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
               v-else-if="cloudObjectView?.hasResult && cloudObjectView.action !== 'delete'"
               :object="cloudObjectView"
             />
-            <ToolCallAskUserView v-else-if="askUserView" :view="askUserView" :card="askUserCard" />
+            <ToolCallAskUserView
+              v-else-if="askUserView"
+              :view="askUserView"
+              :card="askUserCard"
+              :args-streaming="argsStreaming"
+            />
             <ToolCallAgentView
               v-else-if="agentView"
               :agent="agentView"
               :is-running="displayStatus === 'running'"
+              :args-streaming="argsStreaming"
             />
-            <ToolCallImageGenView v-else-if="imageGenView" :view="imageGenView" />
+            <ToolCallImageGenView
+              v-else-if="imageGenView"
+              :view="imageGenView"
+              :args-streaming="argsStreaming"
+            />
             <ToolOutputNotice v-if="toolCall.meta?.toolOutput" :output="toolCall.meta.toolOutput" />
           </div>
         </ToolCallDetailsTransition>
@@ -893,9 +844,10 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
             :has-args="hasArgs"
             :has-result="hasResult"
             :block-args="blockArgs"
-            :display-inline-args="liveContent ? inlineArgsText : displayInlineArgs"
-            :display-output="liveContent ? formatToolResult(parsedResult) : displayOutput"
-            :args-complete="liveContent || argsComplete"
+            :display-inline-args="displayInlineArgs"
+            :display-output="displayOutput"
+            :args-complete="argsComplete"
+            :args-streaming="argsStreaming"
           />
           <ToolCallFailureBar
             v-if="autoDetails === undefined && failureText"

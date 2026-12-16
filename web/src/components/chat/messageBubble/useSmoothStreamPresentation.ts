@@ -34,7 +34,7 @@ const WAIT_LIMIT = 160
 // frame by frame: md-editor rebuilds the spans on every render, and a CSS animation
 // resumed through a negative delay on a rebuilt span restarts behind where it was in
 // WebKit, so a fading glyph flickers as the stream goes on.
-const fadeOpacity = (age: number) => {
+export const fadeOpacity = (age: number) => {
   const p = Math.min(1, Math.max(0, age / STREAM_REVEAL_DURATION))
   return 1 - (1 - p) ** 3
 }

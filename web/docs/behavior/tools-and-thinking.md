@@ -55,7 +55,7 @@
 
 ### 文件工具的展开面板和悬停浮框是同一套组件；面板开着时不弹浮框
 
-Edit 先按行裁剪首尾相同的上下文行、各保留一行中性上下文再渲染红绿 diff（1–4 行成对改动叠一层行内字符高亮，超过 4 行单按钮折叠，支持多块同步弹簧），Read/Write 显示带行号的行。两处都用 `ToolCallEditDiff.vue` 和 `ToolCallFileLines.vue`，改展示就改这两个组件；悬停浮框里的 Edit 保持不折叠，内联面板超长时默认折叠。面板开着（自动展开或读者重开）时浮框禁用，收起后恢复；历史里悬停照常有浮框。
+Edit 先按行裁剪首尾相同的上下文行、各保留一行中性上下文再渲染红绿 diff（1–4 行成对改动叠一层行内字符高亮，超过 4 行单按钮折叠，支持多块同步弹簧），Read/Write 显示带行号的行。两处都用 `ToolCallEditDiff.vue` 和 `ToolCallFileLines.vue`，改展示就改这两个组件；悬停浮框里的 Edit 保持不折叠，内联面板超长时默认折叠。`Write` 折叠预览贴底显示（`ToolInnerFold` `pin="bottom"`、顶部渐隐遮罩）以持续露出正在写入的末尾；工具卡片头部与各视图的流式参数统一共用聊天流的临界阻尼弹簧打字机追随与 180ms 行内渐显（`useToolStreamText`、`ToolStreamText`）。面板开着（自动展开或读者重开）时浮框禁用，收起后恢复；历史里悬停照常有浮框。
 
 - 代码：`ToolCallBubble.vue` 的 `fileDetailsOpen`（传给 `:preview-disabled`）；`src/components/chat/toolCall/editDiff/editDiff.ts`；`src/components/chat/toolCall/useToolCallFloatingPreview.ts` 的 `disabled` 选项
 - 测试：`src/components/chat/toolCall/ToolCallFilePreviewGate.test.ts`「shows no preview for a file streaming open, and shows it once the file folds」「shows no preview while the reader has the folded group reopened」；`src/components/chat/toolCall/editDiff/editDiff.test.ts`、`ToolCallEditDiff.test.ts`

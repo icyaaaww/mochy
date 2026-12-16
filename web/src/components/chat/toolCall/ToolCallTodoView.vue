@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Check, Coffee, Loader2 } from '@/shared/icons'
 import type { FriendlyTodoItem } from './toolCallFriendly'
+import ToolStreamText from '../toolStream/ToolStreamText.vue'
 
 defineProps<{
   todos: FriendlyTodoItem[]
@@ -48,7 +49,7 @@ defineProps<{
                 : 'text-ink-soft',
             ]"
           >
-            {{ todo.content }}
+            <ToolStreamText :text="todo.content" :streaming="isStreaming" />
           </div>
         </div>
       </li>

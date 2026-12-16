@@ -15,15 +15,7 @@ import { useBubbleResizeMotion } from '../useBubbleResizeMotion'
 import { FilePlus2, FileText, PencilLine } from '@/shared/icons'
 import type { ToolCallState } from '@/features/chat/types'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
-import {
-  cachedFormatValue,
-  formatToolResult,
-  isCollapsible,
-  isMultiline,
-  isPlainObject,
-  parseToolCallPayload,
-  parseToolResult,
-} from './toolCallFormat'
+import { parseToolCallPayload, parseToolResult } from './toolCallFormat'
 import {
   buildFriendlyToolView,
   getToolCallFailure,
@@ -117,18 +109,6 @@ const parsedEntries = computed(() =>
     const failure = getToolCallFailure(toolCall, parsedResult)
     const messageId = props.sourceMessageId?.(toolCall)
     const rowKey = `${messageId ?? ''}:${toolCall.id}:${index}`
-    const argEntries = isPlainObject(parsedArgs) ? Object.entries(parsedArgs) : null
-    const inlineArgs =
-      argEntries?.filter(([, value]) => !isMultiline(value) && !isCollapsible(value)) ?? null
-    const blockArgs =
-      argEntries?.filter(([, value]) => isMultiline(value) || isCollapsible(value)) ?? null
-    const inlineScalarArg =
-      !argEntries &&
-      parsedArgs !== undefined &&
-      !isMultiline(parsedArgs) &&
-      !isCollapsible(parsedArgs)
-        ? cachedFormatValue(parsedArgs)
-        : null
 
     return {
       toolCall,
@@ -139,14 +119,6 @@ const parsedEntries = computed(() =>
       failure,
       status: toolCallIndicatorStatus(toolCall, failure),
       argsStreaming: toolCall.status === 'running' && !toolCall.awaitingResult,
-      hasArgs: parsedArgs !== undefined && parsedArgs !== '',
-      hasResult: parsedResult !== undefined && parsedResult !== '',
-      blockArgs,
-      displayInlineArgs:
-        inlineScalarArg ??
-        (inlineArgs?.map(([key, value]) => `${key} ${cachedFormatValue(value)}`).join(' · ') || ''),
-      displayOutput:
-        parsedResult !== undefined && parsedResult !== '' ? formatToolResult(parsedResult) : '',
     }
   })
 )
@@ -256,6 +228,7 @@ const groupStatus = computed<ToolCallState['status']>(() => {
                 v-if="entry.view.kind === 'read'"
                 :read="entry.view"
                 :is-running="toolCallDisplayStatus(entry.toolCall) === 'running'"
+                :args-streaming="entry.argsStreaming"
                 :images="entry.toolCall.images"
                 :has-images="!!(entry.toolCall.images?.length || entry.toolCall.imageItems?.length)"
                 variant="row"
@@ -265,6 +238,7 @@ const groupStatus = computed<ToolCallState['status']>(() => {
                 v-else-if="entry.view.kind === 'write'"
                 :write="entry.view"
                 :is-running="toolCallDisplayStatus(entry.toolCall) === 'running'"
+                :args-streaming="entry.argsStreaming"
                 variant="row"
                 :preview-disabled="fileDetailsOpen(entry.id)"
               />
@@ -288,7 +262,8 @@ const groupStatus = computed<ToolCallState['status']>(() => {
                 :args="entry.parsedArgs"
                 :expanded="fileDetailsOpen(entry.id)"
                 :retain-name="entry.rowKey"
-                :args-streaming="kind === 'edit' && entry.argsStreaming"
+                :args-streaming="entry.argsStreaming"
+                :tool-id="entry.id"
               />
               <ToolOutputNotice
                 v-if="
@@ -321,14 +296,6 @@ const groupStatus = computed<ToolCallState['status']>(() => {
                 :framed="false"
                 :tool-call-compact="toolCallCompact"
                 :status="entry.status"
-                :parsed-args="entry.parsedArgs"
-                :parsed-result="entry.parsedResult"
-                :has-args="entry.hasArgs"
-                :has-result="entry.hasResult"
-                :block-args="entry.blockArgs"
-                :display-inline-args="entry.displayInlineArgs"
-                :display-output="entry.displayOutput"
-                :args-complete="true"
               />
               <ToolOutputNotice
                 v-if="entry.toolCall.meta?.toolOutput"

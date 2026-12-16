@@ -1,17 +1,29 @@
 <script setup lang="ts">
 import ToolCallPreviewTransition from './ToolCallPreviewTransition.vue'
 import ToolCallFileLines from './ToolCallFileLines.vue'
-import { computed } from 'vue'
+import {
+  computed,
+  effectScope,
+  nextTick,
+  onScopeDispose,
+  shallowRef,
+  watch,
+  type EffectScope,
+} from 'vue'
 import { FileText } from '@/shared/icons'
-import type { FriendlyWriteView } from './toolCallFriendly'
+import { buildWriteLines, type FriendlyWriteLine, type FriendlyWriteView } from './toolCallFriendly'
 import ToolCallFlipCount from '../ToolCallFlipCount.vue'
 import { useToolCallFloatingPreview } from './useToolCallFloatingPreview'
 import { displayFilePath } from './toolFilePath'
+import { useDisplaySequence } from '../messageBubble/useDisplaySequence'
+import { useToolStreamText, type UseToolStreamTextResult } from '../toolStream/useToolStreamText'
+import ToolStreamText from '../toolStream/ToolStreamText.vue'
 
 const props = withDefaults(
   defineProps<{
     write: FriendlyWriteView
     isRunning?: boolean
+    argsStreaming?: boolean
     variant?: 'inline' | 'row'
     // The content is open in place: hovering the file must not repeat it.
     previewDisabled?: boolean
@@ -23,6 +35,7 @@ const props = withDefaults(
 
 const {
   previewOpen,
+  previewBodyRef,
   setPreviewTriggerRef,
   setPreviewBodyRef,
   previewStyle,
@@ -34,6 +47,84 @@ const {
   maxWidthPx: props.variant === 'row' ? 704 : 544,
   disabled: () => props.previewDisabled,
 })
+
+const sequence = useDisplaySequence()
+const isArgsStreaming = computed(() => props.argsStreaming ?? !!props.isRunning)
+const hasPath = computed(() => !!props.write.filePath.trim())
+
+const previewStream = shallowRef<UseToolStreamTextResult | null>(null)
+let previewScope: EffectScope | null = null
+
+const stopPreviewStream = () => {
+  previewScope?.stop()
+  previewScope = null
+  previewStream.value = null
+}
+
+watch(
+  previewOpen,
+  (open) => {
+    if (!open) {
+      stopPreviewStream()
+      return
+    }
+    if (previewScope) return
+    const scope = effectScope()
+    const result = scope.run(() =>
+      useToolStreamText(() => props.write.content, {
+        streaming: () => previewOpen.value && isArgsStreaming.value,
+        finish: () => sequence?.snapping.value === true,
+      })
+    )
+    previewScope = scope
+    previewStream.value = result ?? null
+  },
+  { immediate: true }
+)
+onScopeDispose(stopPreviewStream)
+
+const previewContent = computed(() => previewStream.value?.text.value ?? props.write.content)
+const previewRuns = computed(() => previewStream.value?.runs.value ?? [])
+const previewLines = computed<FriendlyWriteLine[]>(() =>
+  previewStream.value ? buildWriteLines(previewContent.value) : props.write.lines
+)
+
+const shouldStickScroll = computed(
+  () => previewOpen.value && (isArgsStreaming.value || !!previewStream.value?.pending.value)
+)
+
+let stickToBottom = true
+const isNearBottom = (el: HTMLElement | null) =>
+  !el || el.scrollHeight - el.scrollTop - el.clientHeight <= 24
+
+function onPreviewScroll() {
+  const el = previewBodyRef.value
+  if (el) stickToBottom = isNearBottom(el)
+}
+
+watch(
+  [previewOpen, previewContent, shouldStickScroll],
+  async ([open, , keepScrolling], [wasOpen, , wasKeepingScrolling]) => {
+    if (!open) {
+      stickToBottom = true
+      return
+    }
+    if (!keepScrolling && !wasKeepingScrolling) return
+    const shouldScroll = !wasOpen ? true : stickToBottom && isNearBottom(previewBodyRef.value)
+    if (!shouldScroll) {
+      stickToBottom = false
+      return
+    }
+    await nextTick()
+    if (!wasOpen) await nextTick()
+    const body = previewBodyRef.value
+    if (body && previewOpen.value && stickToBottom) {
+      body.scrollTop = body.scrollHeight
+      stickToBottom = true
+    }
+  },
+  { flush: 'pre' }
+)
 
 const displayFileName = computed(() => {
   const path = props.write.filePath.trim()
@@ -74,7 +165,8 @@ function showPreview() {
       <span class="flex min-w-0 flex-1 items-center gap-1.5">
         <FileText class="h-3 w-3 shrink-0 text-ink-3" aria-hidden="true" />
         <span class="min-w-0 truncate font-mono text-xs leading-4 text-ink-soft">
-          {{ displayPath }}
+          <ToolStreamText v-if="hasPath" :text="displayPath" :streaming="isArgsStreaming" />
+          <template v-else>{{ displayPath }}</template>
         </span>
       </span>
       <ToolCallFlipCount
@@ -105,10 +197,15 @@ function showPreview() {
             :ref="setPreviewBodyRef"
             class="overflow-auto tool-code-well py-1"
             :style="{ maxHeight: `${previewBodyMaxHeight}px` }"
+            @scroll="onPreviewScroll"
           >
-            <ToolCallFileLines :lines="write.lines" />
+            <ToolCallFileLines
+              :lines="previewLines"
+              :content="previewContent"
+              :runs="previewRuns"
+            />
             <span
-              v-if="write.lines.length === 0"
+              v-if="previewLines.length === 0"
               class="block px-2 py-1 font-mono text-meta text-ink-3"
             >
               空文件
@@ -138,7 +235,8 @@ function showPreview() {
       class="min-w-0 max-w-36 truncate font-mono text-ink-2"
       :title="write.filePath || undefined"
     >
-      {{ displayFileName }}
+      <ToolStreamText v-if="hasPath" :text="displayFileName" :streaming="isArgsStreaming" />
+      <template v-else>{{ displayFileName }}</template>
     </span>
     <ToolCallFlipCount
       class="shrink-0 text-xs leading-tight"
@@ -167,10 +265,15 @@ function showPreview() {
             :ref="setPreviewBodyRef"
             class="block overflow-auto tool-code-well py-1"
             :style="{ maxHeight: `${previewBodyMaxHeight}px` }"
+            @scroll="onPreviewScroll"
           >
-            <ToolCallFileLines :lines="write.lines" />
+            <ToolCallFileLines
+              :lines="previewLines"
+              :content="previewContent"
+              :runs="previewRuns"
+            />
             <span
-              v-if="write.lines.length === 0"
+              v-if="previewLines.length === 0"
               class="block px-2 py-1 font-mono text-meta text-ink-3"
             >
               空文件

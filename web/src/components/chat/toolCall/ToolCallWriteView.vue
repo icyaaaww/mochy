@@ -5,6 +5,7 @@ import ToolCallWriteFileView from './ToolCallWriteFileView.vue'
 defineProps<{
   write: FriendlyWriteView
   isRunning?: boolean
+  argsStreaming?: boolean
   previewDisabled?: boolean
 }>()
 </script>
@@ -13,6 +14,7 @@ defineProps<{
   <ToolCallWriteFileView
     :write="write"
     :is-running="isRunning"
+    :args-streaming="argsStreaming"
     :preview-disabled="previewDisabled"
   />
 </template>

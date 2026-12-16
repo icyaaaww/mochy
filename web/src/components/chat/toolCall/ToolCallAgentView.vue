@@ -10,10 +10,12 @@ import ToolCallDetailsTransition from './ToolCallDetailsTransition.vue'
 import ToolCallFailureBar from './toolFailure/ToolCallFailureBar.vue'
 import { useHeightFold } from './useHeightFold'
 import { useInnerFold } from './useToolAutoDisclosure'
+import ToolStreamText from '../toolStream/ToolStreamText.vue'
 
 const props = defineProps<{
   agent: FriendlyAgentView
   isRunning?: boolean
+  argsStreaming?: boolean
 }>()
 
 const tags = computed(() =>
@@ -82,7 +84,7 @@ onBeforeUnmount(() => measure.disconnect())
           <p
             class="mt-1 whitespace-pre-wrap rounded-sm bg-fill-1 px-2 py-1 leading-relaxed text-ink-3 [overflow-wrap:anywhere]"
           >
-            {{ agent.prompt }}
+            <ToolStreamText :text="agent.prompt" :streaming="argsStreaming" />
           </p>
         </div>
       </ToolCallDetailsTransition>

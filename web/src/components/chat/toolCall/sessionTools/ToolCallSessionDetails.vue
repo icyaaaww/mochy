@@ -6,8 +6,9 @@ import ToolCallDetailsTransition from '../ToolCallDetailsTransition.vue'
 import ToolInnerFold from '../toolFold/ToolInnerFold.vue'
 import { useInnerFold } from '../useToolAutoDisclosure'
 import type { SessionToolView } from './sessionToolView'
+import ToolStreamText from '../../toolStream/ToolStreamText.vue'
 
-const props = defineProps<{ view: SessionToolView }>()
+const props = defineProps<{ view: SessionToolView; argsStreaming?: boolean }>()
 const hasSummary = computed(() => props.view.rows.some((row) => row.field === 'summary'))
 const bodyOpen = useInnerFold('session-message-open', () => false)
 const plainBodyOpen = useInnerFold('session-message-body')
@@ -39,7 +40,7 @@ const isLongBody = (text: string) => text.split(/\r?\n/).length > 3 || text.leng
             <p
               class="mt-1 whitespace-pre-wrap rounded-sm bg-fill-1 px-2 py-1 leading-relaxed text-ink-3 [overflow-wrap:anywhere]"
             >
-              {{ row.value }}
+              <ToolStreamText :text="row.value" :streaming="argsStreaming" />
             </p>
           </div>
         </ToolCallDetailsTransition>
@@ -57,8 +58,8 @@ const isLongBody = (text: string) => text.split(/\r?\n/).length > 3 || text.leng
         >
           <span
             class="block min-w-0 whitespace-pre-wrap break-words pr-[var(--fold-reserve,0px)] text-ink-soft"
-            >{{ row.value }}</span
-          >
+            ><ToolStreamText :text="row.value" :streaming="argsStreaming"
+          /></span>
         </ToolInnerFold>
       </div>
       <div v-else class="flex items-start gap-2">
@@ -71,7 +72,11 @@ const isLongBody = (text: string) => text.split(/\r?\n/).length > 3 || text.leng
         <span
           :class="view.tool === 'ReadSession' && 'line-clamp-2'"
           class="min-w-0 whitespace-pre-wrap break-words text-ink-soft"
-          >{{ row.value }}</span
+          ><ToolStreamText
+            v-if="view.tool === 'SendMessage' && row.field"
+            :text="row.value"
+            :streaming="argsStreaming"
+          /><template v-else>{{ row.value }}</template></span
         >
       </div>
     </li>

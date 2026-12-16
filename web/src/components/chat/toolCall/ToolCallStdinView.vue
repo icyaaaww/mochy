@@ -3,10 +3,12 @@ import { computed } from 'vue'
 import type { FriendlyStdinView } from './toolCallFriendly'
 import ToolInnerFold from './toolFold/ToolInnerFold.vue'
 import { useInnerFold } from './useToolAutoDisclosure'
+import ToolStreamText from '../toolStream/ToolStreamText.vue'
 
 const props = defineProps<{
   stdin: FriendlyStdinView
   isRunning?: boolean
+  argsStreaming?: boolean
   flushMode?: 'bubble' | 'term'
 }>()
 
@@ -35,10 +37,11 @@ const INPUT_FOLDED_HEIGHT = 'calc(2.75 * 1.21875rem)'
         <div class="flex min-w-0 items-start gap-1.5">
           <span class="shrink-0 text-primary" aria-hidden="true">›</span>
           <span class="sr-only">输入</span>
-          <span
-            class="min-w-0 flex-1 whitespace-pre-wrap pr-[var(--fold-reserve,0px)]"
-            v-text="stdin.input"
-          />
+          <span class="min-w-0 flex-1 whitespace-pre-wrap pr-[var(--fold-reserve,0px)]"
+            ><ToolStreamText
+              :text="stdin.input"
+              :streaming="argsStreaming && !stdin.output && !stdin.exited"
+          /></span>
         </div>
       </ToolInnerFold>
       <div
@@ -51,8 +54,8 @@ const INPUT_FOLDED_HEIGHT = 'calc(2.75 * 1.21875rem)'
         tabindex="0"
         aria-label="命令输出"
         class="max-h-64 overflow-y-auto whitespace-pre-wrap text-ink-soft"
-        v-text="stdin.output"
-      />
+      ><ToolStreamText :text="stdin.output" :pace="false"
+      /></pre>
       <div v-if="stdin.exited" class="mt-1 text-meta text-ink-2">
         已退出 · 退出码 {{ stdin.exitCode }}
       </div>

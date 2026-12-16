@@ -2,9 +2,11 @@
 import { computed } from 'vue'
 import { formatImageParamsSummary } from '@/shared/models/imageCapabilities'
 import type { FriendlyImageGenView } from './imageToolView'
+import ToolStreamText from '../toolStream/ToolStreamText.vue'
 
 const props = defineProps<{
   view: FriendlyImageGenView
+  argsStreaming?: boolean
 }>()
 
 const paramSummary = computed(() => formatImageParamsSummary(props.view.params))
@@ -15,7 +17,7 @@ const paramSummary = computed(() => formatImageParamsSummary(props.view.params))
     <div v-if="view.prompt">
       <div class="text-meta text-ink-3">提示词</div>
       <p class="mt-0.5 whitespace-pre-wrap break-words leading-relaxed text-ink">
-        {{ view.prompt }}
+        <ToolStreamText :text="view.prompt" :streaming="argsStreaming" />
       </p>
     </div>
 

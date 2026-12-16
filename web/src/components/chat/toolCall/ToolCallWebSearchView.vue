@@ -6,10 +6,12 @@ import ToolCallFavicon from './ToolCallFavicon.vue'
 import ToolCallFileListTransition from './ToolCallFileListTransition.vue'
 import type { FriendlyWebSearchView } from './toolCallFriendly'
 import { useToolCallFileListAnimation } from './useToolCallFileListAnimation'
+import ToolStreamText from '../toolStream/ToolStreamText.vue'
 
 const props = defineProps<{
   webSearch: FriendlyWebSearchView
   isRunning?: boolean
+  argsStreaming?: boolean
   animateInitialFileList?: boolean
 }>()
 
@@ -48,9 +50,8 @@ const resultSummary = computed(() => {
   return `找到 ${props.webSearch.resultCount} 条结果`
 })
 
-function formatDomainPattern(domain: string, excluded = false): string {
-  const escaped = domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return `${excluded ? '!' : ''}/${escaped}/`
+function escapeDomainPattern(domain: string): string {
+  return domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 </script>
 
@@ -62,21 +63,22 @@ function formatDomainPattern(domain: string, excluded = false): string {
     >
       <template v-if="webSearch.allowedDomains.length">
         <span
-          v-for="domain in webSearch.allowedDomains"
-          :key="`allow-${domain}`"
+          v-for="(domain, di) in webSearch.allowedDomains"
+          :key="`allow-${di}`"
           class="rounded-sm bg-fill-1 px-1 py-0.5 font-mono text-ink-3"
+          >/<ToolStreamText :text="escapeDomainPattern(domain)" :streaming="argsStreaming" />/</span
         >
-          {{ formatDomainPattern(domain) }}
-        </span>
       </template>
       <template v-if="webSearch.blockedDomains.length">
         <span
-          v-for="domain in webSearch.blockedDomains"
-          :key="`block-${domain}`"
+          v-for="(domain, di) in webSearch.blockedDomains"
+          :key="`block-${di}`"
           class="rounded-sm bg-fill-1 px-1 py-0.5 font-mono text-ink-3"
+          >!/<ToolStreamText
+            :text="escapeDomainPattern(domain)"
+            :streaming="argsStreaming"
+          />/</span
         >
-          {{ formatDomainPattern(domain, true) }}
-        </span>
       </template>
     </div>
 

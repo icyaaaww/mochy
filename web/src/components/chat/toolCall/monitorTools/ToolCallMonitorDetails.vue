@@ -2,8 +2,9 @@
 import ToolInnerFold from '../toolFold/ToolInnerFold.vue'
 import { useInnerFold } from '../useToolAutoDisclosure'
 import type { MonitorToolView } from './monitorToolView'
+import ToolStreamText from '../../toolStream/ToolStreamText.vue'
 
-defineProps<{ view: MonitorToolView }>()
+defineProps<{ view: MonitorToolView; argsStreaming?: boolean }>()
 // The task, the command and the output read can run long; each folds on its own.
 const open = {
   prompt: useInnerFold('monitor-prompt'),
@@ -27,7 +28,11 @@ const isLong = (text: string) => text.split(/\r?\n/).length > 3 || text.length >
         <span
           class="block min-w-0 whitespace-pre-wrap break-words pr-[var(--fold-reserve,0px)] text-ink-soft"
           :class="row.field !== 'prompt' && 'font-mono'"
-          >{{ row.value }}</span
+          ><ToolStreamText
+            v-if="row.field === 'prompt' || row.field === 'command'"
+            :text="row.value"
+            :streaming="argsStreaming"
+          /><template v-else>{{ row.value }}</template></span
         >
       </ToolInnerFold>
       <span v-else class="min-w-0 whitespace-pre-wrap break-words text-ink-soft">{{

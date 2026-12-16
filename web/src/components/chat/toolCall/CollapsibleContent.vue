@@ -2,8 +2,8 @@
 import { computed, ref } from 'vue'
 import { ChevronDown, ChevronUp } from '@/shared/icons'
 import { useHeightFold } from './useHeightFold'
-import { useAppendedFade } from './useAppendedFade'
 import { useInnerFold } from './useToolAutoDisclosure'
+import ToolStreamText from '../toolStream/ToolStreamText.vue'
 
 const props = defineProps<{
   text: string
@@ -11,6 +11,7 @@ const props = defineProps<{
   contentClass?: string
   /** Unique among its siblings in the tool call; keeps the reader's fold across remounts. */
   retainName: string
+  streaming?: boolean
 }>()
 
 // A remount renders the restored fold through the classes alone: no inline animation styles.
@@ -30,8 +31,6 @@ const mask = computed(() => {
 })
 
 const toggle = () => fold.toggle(() => (expanded.value = !expanded.value))
-// Text streaming in (a tool's arguments, its output) fades in as it is appended.
-const shown = useAppendedFade(() => props.text)
 </script>
 
 <template>
@@ -41,10 +40,7 @@ const shown = useAppendedFade(() => props.text)
       :class="[contentClass, folded ? 'max-h-[2.9rem] overflow-hidden' : '']"
       :style="mask"
     >
-      {{ shown.base
-      }}<span v-for="run in shown.runs" :key="run.key" class="tool-append-fade">{{
-        run.text
-      }}</span>
+      <ToolStreamText :text="text" :streaming="streaming" :pace="!!streaming" />
     </div>
     <button
       v-if="collapsible"

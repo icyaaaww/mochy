@@ -8,12 +8,17 @@ import {
 import type { FriendlyAskUserView } from './toolCallFriendly'
 import AskUserCountdown from './AskUserCountdown.vue'
 import ToolCallDetailsTransition from './ToolCallDetailsTransition.vue'
+import ToolStreamText from '../toolStream/ToolStreamText.vue'
 
 // Renders the model's AskUserQuestion card; the protocol lives in useAskUserCard.
 // A server-written prompt is a different thing (a decision) and renders in
 // ToolCallGateView instead; ToolCallBubble never routes one here.
 // The protocol (`card`) is owned by the tool call, so it outlives this view.
-const props = defineProps<{ view: FriendlyAskUserView; card: AskUserCard }>()
+const props = defineProps<{
+  view: FriendlyAskUserView
+  card: AskUserCard
+  argsStreaming?: boolean
+}>()
 
 const groupId = useId()
 const statusEl = ref<HTMLElement>()
@@ -198,14 +203,18 @@ const statusText = computed(() => STATUS_TEXT[lifecycle.value])
       :disabled="!interactive"
     >
       <legend class="ask-user-legend">
-        <span v-if="q.header" class="ask-user-chip">{{ q.header }}</span>
-        <span class="ask-user-text">{{ q.question }}</span>
+        <span v-if="q.header" class="ask-user-chip"
+          ><ToolStreamText :text="q.header" :streaming="argsStreaming"
+        /></span>
+        <span class="ask-user-text"
+          ><ToolStreamText :text="q.question" :streaming="argsStreaming"
+        /></span>
         <span v-if="q.multiSelect" class="ask-user-hint">可多选</span>
       </legend>
       <div class="ask-user-options">
         <label
-          v-for="opt in q.options"
-          :key="opt.label"
+          v-for="(opt, oi) in q.options"
+          :key="oi"
           class="ask-user-option"
           :class="{ 'is-selected': isSelected(qi, opt.label) }"
         >
@@ -225,9 +234,11 @@ const statusText = computed(() => STATUS_TEXT[lifecycle.value])
           />
           <span class="min-w-0 flex-1">
             <span class="ask-user-label">
-              {{ opt.label }}
+              <ToolStreamText :text="opt.label" :streaming="argsStreaming" />
             </span>
-            <span v-if="opt.description" class="ask-user-desc">{{ opt.description }}</span>
+            <span v-if="opt.description" class="ask-user-desc"
+              ><ToolStreamText :text="opt.description" :streaming="argsStreaming"
+            /></span>
           </span>
         </label>
         <label
@@ -270,7 +281,11 @@ const statusText = computed(() => STATUS_TEXT[lifecycle.value])
           </span>
         </label>
       </div>
-      <pre v-if="previewFor(qi)" class="ask-user-preview">{{ previewFor(qi) }}</pre>
+      <pre
+        v-if="previewFor(qi)"
+        class="ask-user-preview"
+      ><ToolStreamText :text="previewFor(qi)!" :streaming="argsStreaming"
+      /></pre>
     </fieldset>
 
     <div v-if="interactive" class="ask-user-actions">
