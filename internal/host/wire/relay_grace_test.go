@@ -339,10 +339,11 @@ func TestRealGraceTimingAndQueuedCancel(t *testing.T) {
 					t.Fatal("attempt 1 never reached machine upstream")
 				}
 				// Wait for the protocol 1.4 write-progress chunk to move attempt 1 into
-				// Stage 2 at t=0 (arming SlowTTFT before 60s) before advancing to t=50s.
+				// Stage 2 at t=0 (arming SlowTTFT at +20s, distinct from KeepHolding's
+				// +30s resync timer) before advancing to t=50s.
 				testkit.Eventually(t, "attempt 1 entered Stage 2", testkit.Patience, func() bool {
 					dl, ok := clk.NextDeadline()
-					return ok && dl.Before(base.Add(60*time.Second))
+					return ok && dl.Equal(base.Add(20*time.Second))
 				})
 
 				// Disconnect at t=50s -> real StateGrace with GraceUntil = t+170s.
@@ -350,7 +351,6 @@ func TestRealGraceTimingAndQueuedCancel(t *testing.T) {
 				if err := l1.Close(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				release()
 
 				// t=60s: Attempt 1 hits 60s FirstFrameTimeout -> ExecutorLost -> Attempt 2 queues in StateGrace.
 				clk.AdvanceTo(base.Add(60 * time.Second))
@@ -359,7 +359,7 @@ func TestRealGraceTimingAndQueuedCancel(t *testing.T) {
 				// t=120s: Attempt 2 hits 60s SendTimeout while still in StateGrace -> confirmQueuedCancel + InGrace -> Attempt 3 queues.
 				testkit.Eventually(t, "120s attempt 2 timer armed", testkit.Patience, func() bool {
 					dl, ok := clk.NextDeadline()
-					return ok && !dl.After(base.Add(120*time.Second))
+					return ok && dl.Equal(base.Add(120*time.Second))
 				})
 				clk.AdvanceTo(base.Add(120 * time.Second))
 				_ = waitQueued(t, ms, mid, q2)
@@ -446,7 +446,7 @@ func TestRealGraceTimingAndQueuedCancel(t *testing.T) {
 			q1 := waitQueued(t, ms, mid, "")
 			testkit.Eventually(t, "180s image timer armed", testkit.Patience, func() bool {
 				dl, ok := clk.NextDeadline()
-				return ok && !dl.After(base.Add(180*time.Second))
+				return ok && dl.Equal(base.Add(180*time.Second))
 			})
 			// Advance to imageTimeFloor (180s): brand-new image call queued in StateGrace
 			// commits cancel in DB before returning Sent=false, allowing safe failover to backup.
