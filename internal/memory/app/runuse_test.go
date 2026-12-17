@@ -112,6 +112,10 @@ func (fakeV2Repo) MarkMigrated(kernel.OwnerID, string, string, time.Time) (bool,
 	return true, nil
 }
 func (fakeV2Repo) UnmarkMigrated(kernel.OwnerID, string, string) error { return nil }
+func (fakeV2Repo) GetGardenState(kernel.OwnerID, string) (domain.GardenState, error) {
+	return domain.GardenState{}, nil
+}
+func (fakeV2Repo) SaveGardenState(kernel.OwnerID, string, domain.GardenState) error { return nil }
 
 var (
 	_ SettingsRepo = fakeSettingsRepo{}

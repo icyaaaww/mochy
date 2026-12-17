@@ -125,8 +125,9 @@ func (s *Service) FitsMemory(ctx context.Context, o kernel.OwnerID, name string)
 	return s.isTextToolModel(ctx, o, name)
 }
 
-// Wake ends o's failure backoff and brings maintenance forward to the next
-// due branch: the owner just changed what maintenance runs with.
+// Wake ends o's failure backoff (including any failed gardener cooldown) and
+// brings maintenance forward to the next due branch or gardener pass: the owner
+// just changed what maintenance runs with.
 func (s *Service) Wake(ctx context.Context, o kernel.OwnerID) error {
 	const scope = domain.DefaultScopeID
 	return s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
@@ -138,14 +139,31 @@ func (s *Service) Wake(ctx context.Context, o kernel.OwnerID) error {
 		if err != nil {
 			return err
 		}
-		if err := v2.RecordRunSuccess(o, scope, s.d.Clock.Now()); err != nil {
+		now := s.d.Clock.Now()
+		if err := v2.RecordRunSuccess(o, scope, now); err != nil {
 			return err
+		}
+		gs, err := v2.GetGardenState(o, scope)
+		if err != nil {
+			return err
+		}
+		if gs.Failed {
+			tNow := now.UTC()
+			gs.Failed = false
+			gs.NextDueAt = &tNow
+			if err := v2.SaveGardenState(o, scope, gs); err != nil {
+				return err
+			}
 		}
 		minDue, err := v2.MinDueAt(o, scope)
-		if err != nil || minDue == nil {
+		if err != nil {
 			return err
 		}
-		return s.scheduleMaintainTx(ctx, tx, o, scope, st.ResetEpoch, *minDue)
+		next := earlierPtr(minDue, gs.NextDueAt)
+		if next == nil {
+			return nil
+		}
+		return s.scheduleMaintainTx(ctx, tx, o, scope, st.ResetEpoch, *next)
 	})
 }
 

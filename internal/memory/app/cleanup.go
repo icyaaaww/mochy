@@ -36,7 +36,7 @@ func (s *Service) Refresh(ctx context.Context, in workapp.AttemptInput) workdoma
 	} else if err != nil {
 		return s.failed(ctx, err)
 	}
-	skippedOwnerEdit, err := s.refreshSummaries(ctx, t.Owner, t.ScopeID, t.Epoch)
+	skippedOwnerEdit, anchoredGS, listed, obs, err := s.refreshSummaries(ctx, t.Owner, t.ScopeID, t.Epoch)
 	if errors.Is(err, domain.ErrEpochMismatch) {
 		return succeededOutcome
 	}
@@ -48,6 +48,13 @@ func (s *Service) Refresh(ctx context.Context, in workapp.AttemptInput) workdoma
 		if err := s.inEpoch(ctx, t.Owner, t.ScopeID, t.Epoch, func(ctx context.Context, tx store.Tx, _ Repos) error {
 			return s.scheduleMaintainTx(ctx, tx, t.Owner, t.ScopeID, t.Epoch, now)
 		}); err != nil {
+			return s.failed(ctx, err)
+		}
+	}
+	if s.d.Admission != nil {
+		if err := s.syncGardenScheduleAfterRefresh(ctx, t.Owner, t.ScopeID, t.Epoch, anchoredGS, listed, obs); errors.Is(err, domain.ErrEpochMismatch) {
+			return succeededOutcome
+		} else if err != nil {
 			return s.failed(ctx, err)
 		}
 	}

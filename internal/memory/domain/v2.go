@@ -141,6 +141,17 @@ type ActiveTarget struct {
 	ToSeq  kernel.Seq
 }
 
+// GardenState tracks background gardener scheduling metadata per
+// (owner, scope_id) without schema changes.
+type GardenState struct {
+	LastRunAt     *time.Time   `json:"last_run_at,omitempty"`
+	LastDigest    string       `json:"last_digest,omitempty"`
+	NextDueAt     *time.Time   `json:"next_due_at,omitempty"`
+	ActiveRunID   kernel.RunID `json:"active_run_id,omitempty"`
+	BaselineRunID kernel.RunID `json:"baseline_run_id,omitempty"`
+	Failed        bool         `json:"failed,omitempty"`
+}
+
 // PendingSummaryPublish records an in-flight desktop summary write between Tx1
 // (intent registration) and Tx2 (baseline commit) so a crash after disk rename
 // self-heals cleanly and Reset fences any stale writer before rename.

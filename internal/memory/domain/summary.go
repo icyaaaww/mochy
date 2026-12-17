@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Token-first budget ceilings (with line caps as readability guardrails).
@@ -58,8 +59,8 @@ type CardEntry struct {
 }
 
 // SectionInfo describes one available section for the dynamic Available
-// Sections directory: Description is the first line of Summary, the
-// section's summary.md, "" when it has none.
+// Sections directory: Description is derived from Summary via
+// SectionDescription, "" when it has none.
 type SectionInfo struct {
 	Name        string
 	Description string
@@ -485,7 +486,7 @@ func sectionMap(all, listed []SectionInfo, withMap bool, maxTokens, maxLines int
 }
 
 // renderAvailableSections lists sections by name, as many as fit in
-// maxTokens, counted line by line, and maxLines, heading included.
+// maxTokens (including joining '\n' bytes) and maxLines, heading included.
 func renderAvailableSections(sections []SectionInfo, maxTokens, maxLines int) string {
 	if len(sections) == 0 {
 		return ""
@@ -493,7 +494,7 @@ func renderAvailableSections(sections []SectionInfo, maxTokens, maxLines int) st
 	sorted := slices.Clone(sections)
 	slices.SortFunc(sorted, func(a, b SectionInfo) int { return strings.Compare(a.Name, b.Name) })
 	out := []string{AvailableSectionsHeading}
-	toks := EstimateTokens(AvailableSectionsHeading)
+	asciiBytes, nonASCII := countTokenChars(AvailableSectionsHeading)
 	for _, s := range sorted {
 		if s.Name == "" {
 			continue
@@ -502,12 +503,13 @@ func renderAvailableSections(sections []SectionInfo, maxTokens, maxLines int) st
 		if desc := strings.TrimSpace(s.Description); desc != "" {
 			line += " — " + desc
 		}
-		lt := EstimateTokens(line)
-		if toks+lt > maxTokens || len(out)+1 > maxLines {
+		la, ln := countTokenChars(line)
+		if estimatedTokens(asciiBytes+1+la, nonASCII+ln) > maxTokens || len(out)+1 > maxLines {
 			break
 		}
 		out = append(out, line)
-		toks += lt
+		asciiBytes += 1 + la
+		nonASCII += ln
 	}
 	if len(out) == 1 {
 		return ""
@@ -584,4 +586,215 @@ func tokenPrefix(s string, maxTokens int) string {
 		}
 	}
 	return s
+}
+
+// FirstLineSummary returns the first meaningful line of body (skipping blank
+// lines and ActiveCardsHeading), stripping leading Markdown heading/list
+// markers, simplifying any leading "[Title](path)" link, and truncating to 140
+// runes. Returns fallback when no meaningful line exists.
+func FirstLineSummary(body, fallback string) string {
+	for line := range strings.SplitSeq(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || trimmed == ActiveCardsHeading {
+			continue
+		}
+		t := strings.TrimSpace(strings.TrimLeft(trimmed, "#-* "))
+		if title, _, rest, ok := parseLeadingMarkdownLink(t); ok {
+			t = strings.TrimSpace(title + rest)
+		}
+		if t != "" {
+			return truncateRunesPlain(t, 140)
+		}
+	}
+	return fallback
+}
+
+// SectionDescription builds a concise one-line description for SectionInfo in
+// "## Available Sections". For card-only summaries (headed by ActiveCardsHeading)
+// it leads with the top card's title and summary, then appends up to three
+// additional front-ranked card titles within a 120-rune cap. For legacy or
+// free-form summaries without ActiveCardsHeading it delegates to
+// FirstLineSummary.
+func SectionDescription(summaryBody, fallback string) string {
+	const (
+		singleCardMaxRunes = 140
+		multiLeadMaxRunes  = 75
+		multiTotalMaxRunes = 120
+		maxExtraTitles     = 3
+	)
+	lines := strings.Split(strings.ReplaceAll(summaryBody, "\r\n", "\n"), "\n")
+	headingIdx := -1
+	for i, rawLine := range lines {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" {
+			continue
+		}
+		if trimmed == ActiveCardsHeading {
+			headingIdx = i
+		}
+		break
+	}
+	if headingIdx < 0 {
+		return FirstLineSummary(summaryBody, fallback)
+	}
+
+	type cardItem struct {
+		title   string
+		summary string
+	}
+	var items []cardItem
+	for _, rawLine := range lines[headingIdx+1:] {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" {
+			if len(items) == 0 {
+				continue
+			}
+			break
+		}
+		title, summary, ok := parseCardLinkBullet(trimmed)
+		if !ok {
+			break
+		}
+		items = append(items, cardItem{title: title, summary: summary})
+		if len(items) >= 1+maxExtraTitles {
+			break
+		}
+	}
+	if len(items) == 0 {
+		return FirstLineSummary(summaryBody, fallback)
+	}
+
+	lead := items[0].title
+	if items[0].summary != "" {
+		lead += " — " + items[0].summary
+	}
+	if len(items) == 1 {
+		return truncateRunesEllipsis(lead, singleCardMaxRunes)
+	}
+	acc := truncateRunesEllipsis(lead, multiLeadMaxRunes)
+	accRunes := utf8.RuneCountInString(acc)
+	for i, it := range items[1:] {
+		sep := "; "
+		if i == 0 {
+			sep = " · "
+		}
+		sepRunes := utf8.RuneCountInString(sep)
+		tRunes := utf8.RuneCountInString(it.title)
+		if accRunes+sepRunes+tRunes > multiTotalMaxRunes {
+			break
+		}
+		acc += sep + it.title
+		accRunes += sepRunes + tRunes
+	}
+	return acc
+}
+
+// parseLeadingMarkdownLink parses a leading Markdown link "[Title](target)..."
+// (supporting escaped \\, \[, \] in Title) and returns the unescaped title,
+// non-empty target, trailing text after ')', and whether a valid link matched.
+func parseLeadingMarkdownLink(s string) (title, target, rest string, ok bool) {
+	afterOpen, has := strings.CutPrefix(s, "[")
+	if !has {
+		return "", "", "", false
+	}
+	closeIdx := -1
+	for i := 0; i < len(afterOpen); i++ {
+		if afterOpen[i] == '\\' && i+1 < len(afterOpen) {
+			i++
+			continue
+		}
+		if afterOpen[i] == ']' && i+1 < len(afterOpen) && afterOpen[i+1] == '(' {
+			closeIdx = i
+			break
+		}
+	}
+	if closeIdx <= 0 {
+		return "", "", "", false
+	}
+	pathAndTail := afterOpen[closeIdx+2:]
+	endParen := strings.IndexByte(pathAndTail, ')')
+	if endParen <= 0 {
+		return "", "", "", false
+	}
+	title = strings.TrimSpace(unescapeCardTitle(afterOpen[:closeIdx]))
+	if title == "" {
+		return "", "", "", false
+	}
+	return title, pathAndTail[:endParen], pathAndTail[endParen+1:], true
+}
+
+// parseCardLinkBullet parses a rendered card-link bullet:
+// "- [Title](path)", "- [Title](path) — Summary", or "- [Title](path) - Summary".
+func parseCardLinkBullet(line string) (title, summary string, ok bool) {
+	afterBullet, has := strings.CutPrefix(line, "- ")
+	if !has {
+		return "", "", false
+	}
+	title, _, rest, ok := parseLeadingMarkdownLink(afterBullet)
+	if !ok {
+		return "", "", false
+	}
+	tail := strings.TrimSpace(rest)
+	if tail == "" {
+		return title, "", true
+	}
+	if s, has := strings.CutPrefix(tail, "—"); has {
+		return title, strings.TrimSpace(s), true
+	}
+	if s, has := strings.CutPrefix(tail, "-"); has && (s == "" || strings.HasPrefix(s, " ")) {
+		return title, strings.TrimSpace(s), true
+	}
+	return "", "", false
+}
+
+func unescapeCardTitle(s string) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			switch s[i+1] {
+			case '\\', '[', ']':
+				b.WriteByte(s[i+1])
+				i++
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func truncateRunesPlain(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	n := 0
+	for i := range s {
+		if n == maxRunes {
+			return s[:i]
+		}
+		n++
+	}
+	return s
+}
+
+func truncateRunesEllipsis(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes == 1 {
+		return "…"
+	}
+	cut := strings.TrimRightFunc(string(runes[:maxRunes-1]), unicode.IsSpace)
+	if cut == "" {
+		return "…"
+	}
+	return cut + "…"
 }

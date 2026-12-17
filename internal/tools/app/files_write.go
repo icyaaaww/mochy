@@ -133,11 +133,18 @@ func (f worldFile) write(ctx context.Context, sc toolrt.Scope, content string) (
 		return "", nil, err
 	}
 	if !exists {
+		warn, err := f.validateWrite(ctx, false, 0, nil, []byte(content))
+		if err != nil {
+			return "", nil, err
+		}
 		s, err := f.put(ctx, []byte(content), execenv.CreateIfAbsent(), true)
 		if conflict(err) {
 			return "", nil, errModified
 		}
-		return "File created successfully at: " + f.t.DisplayPath + domain.FileStateCurrent, s, err
+		if err != nil {
+			return "", s, err
+		}
+		return withNotice("File created successfully at: "+f.t.DisplayPath+domain.FileStateCurrent, warn), s, nil
 	}
 	w, err := f.witness(sc)
 	switch {
@@ -149,9 +156,16 @@ func (f worldFile) write(ctx context.Context, sc toolrt.Scope, content string) (
 		return domain.NoChangesText(f.t.DisplayPath), nil, nil
 	}
 	data := domain.WithLineEndings(string(cur), content)
+	warn, err := f.validateWrite(ctx, true, int64(len(cur)), cur, []byte(data))
+	if err != nil {
+		return "", nil, err
+	}
 	s, err := f.put(ctx, []byte(data), execenv.IfVersion(execenv.Version(w.Version)), false)
 	if conflict(err) {
 		return "", nil, errModified
 	}
-	return "The file " + f.t.DisplayPath + " has been updated successfully." + domain.FileStateCurrent, s, err
+	if err != nil {
+		return "", s, err
+	}
+	return withNotice("The file "+f.t.DisplayPath+" has been updated successfully."+domain.FileStateCurrent, warn), s, nil
 }

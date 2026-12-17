@@ -33,12 +33,14 @@ type summaryObservation struct {
 	healedPending bool
 }
 
-// sectionCards holds a single refresh's parsed cards, in path order, and
-// the versions Read actually returned. A later List during manual-edit
-// inspection may reuse the same versions, never an earlier listing's guess.
+// sectionCards holds a single refresh's parsed cards, in path order, the
+// versions Read actually returned, and health observations for every card
+// (valid and invalid). A later List during manual-edit inspection may reuse
+// the same versions, never an earlier listing's guess.
 type sectionCards struct {
 	entries []domain.CardEntry
 	tokens  []string
+	obs     []domain.GardenCardObservation
 }
 
 func (s *Service) readCardEntries(ctx context.Context, o kernel.OwnerID, listed map[string]domain.ListedFile, section string, prior sectionCards) (sectionCards, error) {
@@ -53,7 +55,11 @@ func (s *Service) readCardEntries(ctx context.Context, o kernel.OwnerID, listed 
 
 func (s *Service) readCardPaths(ctx context.Context, o kernel.OwnerID, listed map[string]domain.ListedFile, paths []string, prior sectionCards) (sectionCards, error) {
 	slices.Sort(paths)
-	out := sectionCards{entries: make([]domain.CardEntry, 0, len(paths)), tokens: make([]string, 0, len(paths))}
+	out := sectionCards{
+		entries: make([]domain.CardEntry, 0, len(paths)),
+		tokens:  make([]string, 0, len(paths)),
+		obs:     make([]domain.GardenCardObservation, 0, len(paths)),
+	}
 	i := 0
 	for _, p := range paths {
 		file := listed[p]
@@ -77,10 +83,26 @@ func (s *Service) readCardPaths(ctx context.Context, o kernel.OwnerID, listed ma
 		card, perr := domain.ParseCard(raw)
 		if perr != nil {
 			s.d.Log.WarnContext(ctx, "memory: skip invalid card", "owner", o, "path", p, "err", perr)
+			out.obs = append(out.obs, domain.GardenCardObservation{
+				RelPath:  p,
+				Section:  domain.SectionOfRelPath(p),
+				Bytes:    len(raw),
+				Tokens:   domain.EstimateTokens(string(raw)),
+				ModTime:  file.ModTime,
+				ParseErr: perr.Error(),
+			})
 			continue
 		}
 		out.entries = append(out.entries, domain.CardEntry{RelPath: p, Card: card, ModTime: file.ModTime})
 		out.tokens = append(out.tokens, tok)
+		out.obs = append(out.obs, domain.GardenCardObservation{
+			RelPath: p,
+			Section: domain.SectionOfRelPath(p),
+			Bytes:   len(raw),
+			Tokens:  domain.EstimateTokens(string(raw)),
+			ModTime: file.ModTime,
+			Card:    card,
+		})
 	}
 	return out, nil
 }
@@ -424,15 +446,18 @@ func formatManualDiff(sumPath, diffText string) (string, int) {
 	return strings.TrimSuffix(chunk, "\n") + hint, len(chunk)
 }
 
-// refreshSummaries anchors per-path baselines under LockScope (verifying
-// reset_epoch and !resetBusy), reads all cards once outside the lock, computes
-// supersedes strictly per section, and verifies & publishes each section summary.
-func (s *Service) refreshSummaries(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) (bool, error) {
+// refreshSummaries anchors per-path baselines and GardenState under LockScope
+// (verifying reset_epoch and !resetBusy), reads all cards once outside the
+// lock, computes supersedes strictly per section, and verifies & publishes each
+// section summary.
+func (s *Service) refreshSummaries(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) (bool, domain.GardenState, map[string]domain.ListedFile, []domain.GardenCardObservation, error) {
 	var (
 		anchoredTokens map[string]string
 		statePaths     []string
+		anchoredGS     domain.GardenState
 	)
-	if err := s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(_ context.Context, _ store.Tx, _ Repos, st domain.MemoryState) error {
+	if err := s.inActiveScope(ctx, o, scopeID, expectedEpoch, func(_ context.Context, _ store.Tx, repos Repos, st domain.MemoryState) error {
+		anchoredTokens, statePaths, anchoredGS = nil, nil, domain.GardenState{}
 		anchoredTokens = maps.Clone(st.LastTokens)
 		statePaths = make([]string, 0, len(st.LastTokens)+len(st.LastGeneratedSummaries)+len(st.PendingPublish))
 		for p := range st.LastTokens {
@@ -444,21 +469,23 @@ func (s *Service) refreshSummaries(ctx context.Context, o kernel.OwnerID, scopeI
 		for p := range st.PendingPublish {
 			statePaths = append(statePaths, p)
 		}
-		return nil
+		var err error
+		anchoredGS, err = repos.V2.GetGardenState(o, scopeID)
+		return err
 	}); err != nil {
-		return false, err
+		return false, domain.GardenState{}, nil, nil, err
 	}
 	listed, err := s.d.Cloud.List(ctx, o)
 	if err != nil {
-		return false, err
+		return false, domain.GardenState{}, nil, nil, err
 	}
 	cardsBySection, err := s.loadAllSectionCards(ctx, o, listed)
 	if err != nil {
-		return false, err
+		return false, domain.GardenState{}, nil, nil, err
 	}
 	statsMap, err := s.loadAndPruneCardStats(ctx, o, scopeID, "", listed, expectedEpoch)
 	if err != nil {
-		return false, err
+		return false, domain.GardenState{}, nil, nil, err
 	}
 	sections := map[string]bool{domain.GlobalSectionID: true}
 	hasCards := map[string]bool{}
@@ -489,13 +516,13 @@ func (s *Service) refreshSummaries(ctx context.Context, o kernel.OwnerID, scopeI
 			}
 		}
 		if err != nil {
-			return false, err
+			return false, domain.GardenState{}, nil, nil, err
 		}
 		if skipped {
 			skippedAny = true
 		}
 	}
-	return skippedAny, nil
+	return skippedAny, anchoredGS, listed, flattenCardObservations(cardsBySection), nil
 }
 
 // RefreshSummary refreshes section's summary without overwriting any unhanded
@@ -602,50 +629,4 @@ func (s *Service) verifyEpoch(ctx context.Context, o kernel.OwnerID, scopeID str
 		}
 		return nil
 	})
-}
-
-func firstLineSummary(body, fallback string) string {
-	for line := range strings.SplitSeq(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || trimmed == domain.ActiveCardsHeading {
-			continue
-		}
-		t := strings.TrimSpace(strings.TrimLeft(trimmed, "#-* "))
-		t = simplifyMarkdownLink(t)
-		if t != "" {
-			return truncateRunes(t, 140)
-		}
-	}
-	return fallback
-}
-
-// simplifyMarkdownLink turns "[Title](path) — Summary" into "Title — Summary"
-// so section descriptions stay human-readable for card-only summaries.
-func simplifyMarkdownLink(s string) string {
-	if !strings.HasPrefix(s, "[") {
-		return s
-	}
-	mid := strings.Index(s, "](")
-	if mid <= 1 {
-		return s
-	}
-	end := strings.IndexByte(s[mid+2:], ')')
-	if end < 0 {
-		return s
-	}
-	return strings.TrimSpace(s[1:mid] + s[mid+2+end+1:])
-}
-
-func truncateRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 {
-		return ""
-	}
-	n := 0
-	for i := range s {
-		if n == maxRunes {
-			return s[:i]
-		}
-		n++
-	}
-	return s
 }

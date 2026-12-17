@@ -60,6 +60,20 @@ type WriteCommit struct {
 	Target   string
 }
 
+// WriteValidation describes a proposed file write or edit before it lands.
+// OldExists is true when replacing or editing an existing file; OldSize is
+// the existing file's byte length, and OldData holds its bytes when within
+// tool read limits.
+type WriteValidation struct {
+	Space     PathSpace
+	WorldKey  string
+	Target    string
+	OldExists bool
+	OldSize   int64
+	OldData   []byte
+	NewData   []byte
+}
+
 // PathPolicy is a per-run path access policy carried on Scope.
 // A nil policy or an empty policy allows every path.
 //
@@ -82,12 +96,17 @@ type WriteCommit struct {
 //
 // OnRead, when set, runs after Read closes the reader, releases its file lock,
 // and confirms non-empty file content was delivered.
+//
+// ValidateWrite, when set, runs before a file write or edit is published. A
+// non-nil error refuses the mutation before anything lands; a non-empty
+// warning is appended to the tool's success message after the write lands.
 type PathPolicy struct {
-	AllowOnly []PathRule
-	DenyWrite []PathRule
-	World     execenv.World
-	Commit    func(ctx context.Context, tx store.Tx, ev WriteCommit, publish func() error) error
-	OnRead    func(ctx context.Context, ev ReadEvent)
+	AllowOnly     []PathRule
+	DenyWrite     []PathRule
+	World         execenv.World
+	Commit        func(ctx context.Context, tx store.Tx, ev WriteCommit, publish func() error) error
+	OnRead        func(ctx context.Context, ev ReadEvent)
+	ValidateWrite func(ctx context.Context, ev WriteValidation) (warning string, err error)
 }
 
 // AllowsSpace reports whether space can satisfy p. A nil policy or one with no
@@ -130,6 +149,16 @@ func (p *PathPolicy) NotifyRead(ctx context.Context, ev ReadEvent) {
 		return
 	}
 	p.OnRead(ctx, ev)
+}
+
+// CheckWriteContent runs p's pre-publish content check when configured.
+// A non-nil error refuses the write before mutation; a non-empty warning is
+// appended to the tool's success message after the write lands.
+func (p *PathPolicy) CheckWriteContent(ctx context.Context, ev WriteValidation) (string, error) {
+	if p == nil || p.ValidateWrite == nil {
+		return "", nil
+	}
+	return p.ValidateWrite(ctx, ev)
 }
 
 // AllowOnlyPaths constructs a jail policy that permits reads and writes only

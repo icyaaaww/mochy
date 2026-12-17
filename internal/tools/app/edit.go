@@ -81,11 +81,18 @@ func editFile(cloud CloudSpace) toolrt.Tool {
 
 // create writes new_string to a missing file.
 func (f worldFile) create(ctx context.Context, a editArgs) (string, *tool.FileState, error) {
+	warn, err := f.validateWrite(ctx, false, 0, nil, []byte(a.NewString))
+	if err != nil {
+		return "", nil, err
+	}
 	s, err := f.put(ctx, []byte(a.NewString), execenv.CreateIfAbsent(), true)
 	if conflict(err) {
 		return "", nil, errModified
 	}
-	return editedText(f.t.DisplayPath, false, ""), s, err
+	if err != nil {
+		return "", s, err
+	}
+	return withNotice(editedText(f.t.DisplayPath, false, ""), warn), s, nil
 }
 
 // edit applies a to the file's current content when the model has a
@@ -134,11 +141,18 @@ func (f worldFile) edit(ctx context.Context, sc toolrt.Scope, a editArgs) (strin
 		}
 		out = domain.WithLineEndings(string(raw), out)
 	}
+	warn, err := f.validateWrite(ctx, true, int64(len(raw)), raw, []byte(out))
+	if err != nil {
+		return "", nil, err
+	}
 	s, err := f.put(ctx, []byte(out), execenv.IfVersion(v), false)
 	if conflict(err) {
 		return "", nil, errModified
 	}
-	return editedText(f.t.DisplayPath, a.ReplaceAll, notice), s, err
+	if err != nil {
+		return "", s, err
+	}
+	return withNotice(editedText(f.t.DisplayPath, a.ReplaceAll, notice), warn), s, nil
 }
 
 func withNotice(text, notice string) string {

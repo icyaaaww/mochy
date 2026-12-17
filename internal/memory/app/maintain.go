@@ -49,18 +49,23 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 		return invalidOutcome
 	}
 	var (
-		enabled bool
-		chosen  string
-		st      domain.MemoryState
+		enabled    bool
+		chosen     string
+		st         domain.MemoryState
+		anchoredGS domain.GardenState
 	)
 	if err := s.tx.do(ctx, func(r Repos) error {
-		enabled, chosen, st = false, "", domain.MemoryState{}
+		enabled, chosen, st, anchoredGS = false, "", domain.MemoryState{}, domain.GardenState{}
 		set, _, err := r.Settings.Get(ctx, t.Owner)
 		if err != nil {
 			return err
 		}
 		enabled, chosen = set.Enabled(), set.Model()
 		st, _, err = r.V2.GetState(t.Owner, t.ScopeID)
+		if err != nil {
+			return err
+		}
+		anchoredGS, err = r.V2.GetGardenState(t.Owner, t.ScopeID)
 		return err
 	}); err != nil {
 		return s.failed(ctx, err)
@@ -78,19 +83,34 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 			return succeededOutcome
 		}
 		// The holder ended without its RunEnded reaching memory: free the slot,
-		// enqueue a summary refresh in the same Tx, and keep its cursor intact.
+		// clear any matching gardener active_run_id, enqueue a summary refresh
+		// in the same Tx, and keep its cursor intact.
 		staleRun := st.ActiveRunID
 		var (
 			nextSt   domain.MemoryState
+			nextGS   domain.GardenState
 			released bool
 		)
 		if err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-			nextSt, released = domain.MemoryState{}, false
+			nextSt, nextGS, released = domain.MemoryState{}, domain.GardenState{}, false
 			r := s.d.Bind(tx)
+			if err := r.V2.LockScope(t.Owner, t.ScopeID); err != nil {
+				return err
+			}
 			var err error
 			released, err = r.V2.ReleaseActiveRun(t.Owner, t.ScopeID, staleRun, now)
 			if err != nil || !released {
 				return err
+			}
+			nextGS, err = r.V2.GetGardenState(t.Owner, t.ScopeID)
+			if err != nil {
+				return err
+			}
+			if nextGS.ActiveRunID == staleRun {
+				nextGS.ActiveRunID = ""
+				if err := r.V2.SaveGardenState(t.Owner, t.ScopeID, nextGS); err != nil {
+					return err
+				}
 			}
 			nextSt, _, err = r.V2.GetState(t.Owner, t.ScopeID)
 			if err != nil {
@@ -102,6 +122,7 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 		}
 		if released {
 			st = nextSt
+			anchoredGS = nextGS
 		}
 	}
 	// Respect failure backoff, probing at least once per ProbePeriod.
@@ -144,14 +165,6 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 		return s.failed(ctx, err)
 	}
 
-	oldestFirst := domain.PickBatchOrder(s.batchSeq.Add(1))
-	var due []domain.Cursor
-	if err := s.tx.do(ctx, func(r Repos) (err error) {
-		due, err = r.V2.ListDueCursors(t.Owner, t.ScopeID, now, oldestFirst, 8)
-		return err
-	}); err != nil {
-		return s.failed(ctx, err)
-	}
 	fixedModel, err := s.fixedMaintenanceModel(ctx, t.Owner, chosen)
 	if err != nil {
 		return s.failed(ctx, err)
@@ -172,10 +185,50 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 		fallbackLoaded = true
 		return fallbackModel, nil
 	}
+	waiting := false
+	// Priority 1 (explicit manual summary edits) always precedes Gardener so
+	// unhanded user edits are absorbed first. When no manual edits are pending,
+	// Priority 2 gives a due Gardener pass anti-starvation priority over
+	// incremental cursors.
+	if len(explicitDiffs) == 0 && s.d.Admission != nil {
+		gardenPlan, err := s.planGardenPass(ctx, t.Owner, t.ScopeID, st.ResetEpoch, anchoredGS, listed, now)
+		if errors.Is(err, domain.ErrEpochMismatch) {
+			return succeededOutcome
+		}
+		if err != nil {
+			return s.failed(ctx, err)
+		}
+		if gardenPlan.due {
+			m, err := s.resolveModelForManualEdit(ctx, t.Owner, fixedModel, loadFallback)
+			if err != nil {
+				return s.failed(ctx, err)
+			}
+			if m == "" {
+				waiting = true
+			} else {
+				prompt := domain.BuildGardenUserPrompt(gardenPlan.obs)
+				if err := s.dispatchGarden(ctx, in.Lease, t.Owner, t.ScopeID, st.ResetEpoch, m, prompt); err != nil {
+					if errors.Is(err, domain.ErrEpochMismatch) {
+						return succeededOutcome
+					}
+					return s.failed(ctx, err)
+				}
+				return succeededOutcome
+			}
+		}
+	}
+
+	oldestFirst := domain.PickBatchOrder(s.batchSeq.Add(1))
+	var due []domain.Cursor
+	if err := s.tx.do(ctx, func(r Repos) (err error) {
+		due, err = r.V2.ListDueCursors(t.Owner, t.ScopeID, now, oldestFirst, 8)
+		return err
+	}); err != nil {
+		return s.failed(ctx, err)
+	}
 	var (
-		plan    *pullPlan
-		model   string
-		waiting bool
+		plan  *pullPlan
+		model string
 	)
 	for _, c := range due {
 		p, alive, err := s.planPullRange(ctx, t.Owner, c)
@@ -270,18 +323,32 @@ func (s *Service) retryAt(ctx context.Context, t Task, epoch int64, at time.Time
 	return succeededOutcome
 }
 
-// rescheduleRest sets the maintain item to the next due cursor, if any; while
-// a due cursor waits for a model, no sooner than a probe period from now.
+// rescheduleRest sets the maintain item to the next due cursor or gardener
+// pass, if any; while a due pass waits for a model, no sooner than a probe
+// period from now. Holds LockScope and checks ResetEpoch so a concurrent
+// foreground schedule cannot be pushed later under PostgreSQL READ COMMITTED.
 func (s *Service) rescheduleRest(ctx context.Context, t Task, epoch int64, waiting bool) workdomain.Outcome {
 	if err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-		minDue, err := s.d.Bind(tx).V2.MinDueAt(t.Owner, t.ScopeID)
-		if err != nil || minDue == nil {
+		v2 := s.d.Bind(tx).V2
+		if err := v2.LockScope(t.Owner, t.ScopeID); err != nil {
 			return err
 		}
-		at := *minDue
+		st, _, err := v2.GetState(t.Owner, t.ScopeID)
+		if err != nil || st.ResetEpoch != epoch {
+			return err
+		}
+		next, err := nextMaintainDueIn(v2, t.Owner, t.ScopeID)
+		if err != nil || next == nil {
+			return err
+		}
+		now := s.d.Clock.Now()
+		at := *next
 		if waiting {
 			// Retried after a probe period, not in a hot loop.
-			at = later(at, s.d.Clock.Now().Add(domain.ProbePeriod))
+			at = later(at, now.Add(domain.ProbePeriod))
+		}
+		if st.BackoffUntil != nil && st.BackoffUntil.After(now) {
+			at = later(at, *st.BackoffUntil)
 		}
 		return s.scheduleMaintainTx(ctx, tx, t.Owner, t.ScopeID, epoch, at)
 	}); err != nil {
@@ -443,32 +510,107 @@ func buildMaintenancePrompt(p *pullPlan, explicitDiffs []string) string {
 	return b.String()
 }
 
-// dispatchLibrarian prepares the hidden maintenance run outside the write
-// transaction and then atomically locks memory_state, re-verifies epoch, reset
-// state, slot, cursor, and manual-edit baselines, admits the hidden run via
-// Admission.AdmitIn, and acquires the slot in a single transaction. If
-// TryAcquireActiveRun returns acquired=false, returning errSlotContended rolls
-// back the entire transaction (leaving zero orphan tree or run).
+type hiddenDispatchSpec struct {
+	keyPrefix      string
+	presetID       string
+	instr          string
+	tools          []string
+	prompt         string
+	target         domain.ActiveTarget
+	handed         map[string]domain.HandedEdit
+	checkTx        func(Repos, domain.MemoryState, time.Time) error
+	afterAcquireTx func(Repos, kernel.RunID, time.Time) error
+}
+
+// dispatchLibrarian prepares the hidden incremental librarian run and commits
+// admission + slot acquisition atomically inside one fenced transaction.
 func (s *Service) dispatchLibrarian(ctx context.Context, lease kernel.LeaseRef, o kernel.OwnerID, scopeID string, epoch int64, model string, p *pullPlan, handed map[string]domain.HandedEdit, prompt string) error {
-	if s.d.Admission == nil {
-		return nil
-	}
-	now := s.d.Clock.Now()
-	key := rundomain.AdmitKey(fmt.Sprintf("memory-maintain-%s-%d-%d", scopeID, epoch, now.UnixNano()))
 	var target domain.ActiveTarget
 	if p != nil {
 		target = domain.ActiveTarget{Branch: p.branch, ToSeq: p.ToSeq}
 	}
+	return s.dispatchHiddenRun(ctx, lease, o, scopeID, epoch, model, hiddenDispatchSpec{
+		keyPrefix: "memory-maintain",
+		presetID:  rundomain.MaintenancePresetID,
+		instr:     domain.LibrarianSystemPrompt(s.d.Cloud.LocalRoot()),
+		tools:     []string{toolsapp.GroupFS, toolsdomain.GroupSessions},
+		prompt:    prompt,
+		target:    target,
+		handed:    handed,
+		checkTx: func(r Repos, st domain.MemoryState, _ time.Time) error {
+			if p != nil {
+				cur, ok, err := r.V2.GetCursor(o, scopeID, p.branch)
+				if err != nil {
+					return err
+				}
+				if !ok || cur.Closed || cur.BranchUpToSeq >= p.ToSeq {
+					return errSlotContended
+				}
+			}
+			for rel, h := range handed {
+				if st.LastTokens[rel] != h.BaseToken {
+					return errSlotContended
+				}
+			}
+			return nil
+		},
+	})
+}
+
+// dispatchGarden prepares a hidden global gardener run (fs tools only, using
+// MaintenancePresetID for N-1 rolling-deploy compatibility) and re-verifies
+// GardenState due-ness atomically under LockScope before admitting and recording
+// gs.ActiveRunID.
+func (s *Service) dispatchGarden(ctx context.Context, lease kernel.LeaseRef, o kernel.OwnerID, scopeID string, epoch int64, model, prompt string) error {
+	return s.dispatchHiddenRun(ctx, lease, o, scopeID, epoch, model, hiddenDispatchSpec{
+		keyPrefix: "memory-garden",
+		presetID:  rundomain.MaintenancePresetID,
+		instr:     domain.GardenerSystemPrompt(s.d.Cloud.LocalRoot()),
+		tools:     []string{toolsapp.GroupFS},
+		prompt:    prompt,
+		checkTx: func(r Repos, _ domain.MemoryState, now time.Time) error {
+			gs, err := r.V2.GetGardenState(o, scopeID)
+			if err != nil {
+				return err
+			}
+			if gs.NextDueAt != nil && !gs.NextDueAt.After(now) {
+				return nil
+			}
+			return errSlotContended
+		},
+		afterAcquireTx: func(r Repos, runID kernel.RunID, _ time.Time) error {
+			gs, err := r.V2.GetGardenState(o, scopeID)
+			if err != nil {
+				return err
+			}
+			gs.ActiveRunID = runID
+			return r.V2.SaveGardenState(o, scopeID, gs)
+		},
+	})
+}
+
+// dispatchHiddenRun prepares the hidden maintenance run outside the write
+// transaction and then atomically locks memory_state, re-verifies epoch, reset
+// state, slot, and spec.checkTx, admits the hidden run via Admission.AdmitIn,
+// and acquires the slot in a single transaction. If TryAcquireActiveRun returns
+// acquired=false, returning errSlotContended rolls back the entire transaction
+// (leaving zero orphan tree or run).
+func (s *Service) dispatchHiddenRun(ctx context.Context, lease kernel.LeaseRef, o kernel.OwnerID, scopeID string, epoch int64, model string, spec hiddenDispatchSpec) error {
+	if s.d.Admission == nil {
+		return nil
+	}
+	now := s.d.Clock.Now()
+	key := rundomain.AdmitKey(fmt.Sprintf("%s-%s-%d-%d", spec.keyPrefix, scopeID, epoch, now.UnixNano()))
 	modelID, err := s.resolveModelID(ctx, o, model)
 	if err != nil {
 		return err
 	}
 	rc := agentdomain.RunConfig{
-		Source:       agentdomain.PresetRef{Kind: agentdomain.RefBuiltin, ID: rundomain.MaintenancePresetID},
+		Source:       agentdomain.PresetRef{Kind: agentdomain.RefBuiltin, ID: agentdomain.PresetID(spec.presetID)},
 		Model:        agentdomain.CatalogModelID(modelID),
 		Mode:         agentdomain.ModeAgent,
-		Instructions: domain.LibrarianSystemPrompt(s.d.Cloud.LocalRoot()),
-		ToolGroups:   []string{toolsapp.GroupFS, toolsdomain.GroupSessions},
+		Instructions: spec.instr,
+		ToolGroups:   spec.tools,
 		Hidden:       true,
 	}
 	body, err := agentapp.EncodeRunConfig(rc, nil)
@@ -476,7 +618,7 @@ func (s *Service) dispatchLibrarian(ctx context.Context, lease kernel.LeaseRef, 
 		return err
 	}
 	sum := sha256.Sum256(body)
-	userMsg, err := msg.UserInput(wire.Parts{wire.Text{Text: prompt}})
+	userMsg, err := msg.UserInput(wire.Parts{wire.Text{Text: spec.prompt}})
 	if err != nil {
 		return err
 	}
@@ -519,30 +661,26 @@ func (s *Service) dispatchLibrarian(ctx context.Context, lease kernel.LeaseRef, 
 		if st.ActiveRunID != "" {
 			return errSlotContended
 		}
-		if p != nil {
-			cur, ok, err := r.V2.GetCursor(o, scopeID, p.branch)
-			if err != nil {
+		if spec.checkTx != nil {
+			if err := spec.checkTx(r, st, now); err != nil {
 				return err
-			}
-			if !ok || cur.Closed || cur.BranchUpToSeq >= p.ToSeq {
-				return errSlotContended
-			}
-		}
-		for rel, h := range handed {
-			if st.LastTokens[rel] != h.BaseToken {
-				return errSlotContended
 			}
 		}
 		out, err := s.d.Admission.AdmitIn(ctx, tx, principal, plan)
 		if err != nil {
 			return err
 		}
-		acquired, err := r.V2.TryAcquireActiveRun(o, scopeID, out.Run, target, handed, epoch)
+		acquired, err := r.V2.TryAcquireActiveRun(o, scopeID, out.Run, spec.target, spec.handed, epoch)
 		if err != nil {
 			return err
 		}
 		if !acquired {
 			return errSlotContended
+		}
+		if spec.afterAcquireTx != nil {
+			if err := spec.afterAcquireTx(r, out.Run, now); err != nil {
+				return err
+			}
 		}
 		return nil
 	}, txOpts...)

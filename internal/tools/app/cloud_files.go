@@ -86,6 +86,18 @@ func (f cloudFile) state(tok filesdomain.EntryToken) *tool.FileState {
 	return &tool.FileState{World: f.world, Path: f.path.String(), Version: string(tok)}
 }
 
+func (f cloudFile) validateWrite(ctx context.Context, oldExists bool, oldSize int64, oldData, newData []byte) (string, error) {
+	return f.policy.CheckWriteContent(ctx, toolrt.WriteValidation{
+		Space:     toolrt.PathSpaceCloud,
+		WorldKey:  f.world,
+		Target:    f.path.String(),
+		OldExists: oldExists,
+		OldSize:   oldSize,
+		OldData:   oldData,
+		NewData:   newData,
+	})
+}
+
 // witness is the baseline the model can see for the file.
 func (f cloudFile) witness(sc toolrt.Scope) (tool.FileState, error) {
 	return domain.Witness(sc.Files, f.world, f.path.String())
@@ -213,6 +225,10 @@ func writeCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, display 
 		return "", nil, err
 	}
 	if !exists {
+		warn, err := f.validateWrite(ctx, false, 0, nil, []byte(content))
+		if err != nil {
+			return "", nil, err
+		}
 		s, err := f.putExpected(ctx, []byte(content), "", true)
 		if errors.Is(err, filesdomain.ErrVersionConflict) {
 			return "", nil, errModified
@@ -220,7 +236,7 @@ func writeCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, display 
 		if err != nil {
 			return "", s, err
 		}
-		return "File created successfully at: " + f.display + domain.FileStateCurrent, s, nil
+		return withNotice("File created successfully at: "+f.display+domain.FileStateCurrent, warn), s, nil
 	}
 	w, err := f.witness(sc)
 	switch {
@@ -230,8 +246,10 @@ func writeCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, display 
 		return "", nil, errModified
 	}
 	data := content
+	var cur []byte
 	if st.Size <= domain.MaxFileBytes {
-		cur, v, exists, err := f.readRaw(ctx)
+		var v filesdomain.EntryView
+		cur, v, exists, err = f.readRaw(ctx)
 		switch {
 		case err != nil:
 			return "", nil, err
@@ -243,7 +261,13 @@ func writeCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, display 
 				return domain.NoChangesText(f.display), nil, nil
 			}
 			data = domain.WithLineEndings(string(cur), content)
+		} else {
+			cur = nil
 		}
+	}
+	warn, err := f.validateWrite(ctx, true, st.Size, cur, []byte(data))
+	if err != nil {
+		return "", nil, err
 	}
 	s, err := f.putExpected(ctx, []byte(data), filesdomain.EntryToken(w.Version), false)
 	if errors.Is(err, filesdomain.ErrVersionConflict) {
@@ -252,7 +276,7 @@ func writeCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, display 
 	if err != nil {
 		return "", s, err
 	}
-	return "The file " + f.display + " has been updated successfully." + domain.FileStateCurrent, s, nil
+	return withNotice("The file "+f.display+" has been updated successfully."+domain.FileStateCurrent, warn), s, nil
 }
 
 // editCloud applies exact string replacement to a cloud-space file, keeping
@@ -271,6 +295,10 @@ func editCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, a editArg
 	case !exists && a.OldString != "":
 		return "", nil, f.notExist()
 	case !exists:
+		warn, err := f.validateWrite(ctx, false, 0, nil, []byte(a.NewString))
+		if err != nil {
+			return "", nil, err
+		}
 		s, err := f.putExpected(ctx, []byte(a.NewString), "", true)
 		if errors.Is(err, filesdomain.ErrVersionConflict) {
 			return "", nil, errModified
@@ -278,7 +306,7 @@ func editCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, a editArg
 		if err != nil {
 			return "", s, err
 		}
-		return editedText(f.display, false, ""), s, nil
+		return withNotice(editedText(f.display, false, ""), warn), s, nil
 	case st.Size > domain.MaxFileBytes:
 		return "", nil, domain.EditTooLargeError(st.Size)
 	}
@@ -324,6 +352,10 @@ func editCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, a editArg
 		}
 		out = domain.WithLineEndings(string(raw), out)
 	}
+	warn, err := f.validateWrite(ctx, true, v.Size, raw, []byte(out))
+	if err != nil {
+		return "", nil, err
+	}
 	s, err := f.putExpected(ctx, []byte(out), v.Token, false)
 	if errors.Is(err, filesdomain.ErrVersionConflict) {
 		return "", nil, errModified
@@ -331,5 +363,5 @@ func editCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, a editArg
 	if err != nil {
 		return "", s, err
 	}
-	return editedText(f.display, a.ReplaceAll, notice), s, nil
+	return withNotice(editedText(f.display, a.ReplaceAll, notice), warn), s, nil
 }

@@ -312,7 +312,7 @@ func (s *Service) migrateLegacy(ctx context.Context, o kernel.OwnerID, scopeID s
 		if body := strings.TrimSpace(string(raw)); body != "" {
 			if err := writeMigratedCard(domain.GlobalCardsPrefix+"legacy-memory.md", domain.Card{
 				ID: domain.CardIDFromSeed("migrate:MEMORY.md:" + body), Title: "Migrated Memory",
-				Summary: firstLineSummary(body, "Migrated long-term memory"),
+				Summary: domain.FirstLineSummary(body, "Migrated long-term memory"),
 				Origin:  domain.OriginBackground, UpdatedAt: now, Body: truncateCardBody(body),
 			}); err != nil {
 				return err
@@ -337,7 +337,7 @@ func (s *Service) migrateLegacy(ctx context.Context, o kernel.OwnerID, scopeID s
 		id := domain.CardIDFromSeed("migrate:note:" + p + ":" + body)
 		rel := domain.GlobalCardsPrefix + "legacy-note-" + stem + "-" + strings.TrimPrefix(id, "c-")[:6] + ".md"
 		if err := writeMigratedCard(rel, domain.Card{
-			ID: id, Title: "Ad-hoc Note: " + stem, Summary: firstLineSummary(body, "Migrated ad-hoc note"),
+			ID: id, Title: "Ad-hoc Note: " + stem, Summary: domain.FirstLineSummary(body, "Migrated ad-hoc note"),
 			Origin: domain.OriginExplicit, UpdatedAt: now, Body: truncateCardBody(body),
 		}); err != nil {
 			return err
@@ -364,7 +364,7 @@ func (s *Service) migrateLegacy(ctx context.Context, o kernel.OwnerID, scopeID s
 			updated = time.Unix(out.GeneratedAt, 0).UTC()
 		}
 		card := domain.Card{
-			ID: id, Title: "Migrated Session: " + stem, Summary: firstLineSummary(body, "Migrated session summary"),
+			ID: id, Title: "Migrated Session: " + stem, Summary: domain.FirstLineSummary(body, "Migrated session summary"),
 			Origin: domain.OriginBackground, UpdatedAt: updated, Body: truncateCardBody(body),
 		}
 		// The session's branch keeps the card traceable and retractable.
@@ -389,7 +389,7 @@ func (s *Service) migrateLegacy(ctx context.Context, o kernel.OwnerID, scopeID s
 			if inline := strings.TrimSpace(string(raw)); inline != "" {
 				if err := writeMigratedCard(domain.GlobalCardsPrefix+"legacy-summary.md", domain.Card{
 					ID: domain.CardIDFromSeed("migrate:summary:" + inline), Title: "Migrated Summary",
-					Summary: firstLineSummary(inline, "Migrated memory summary"),
+					Summary: domain.FirstLineSummary(inline, "Migrated memory summary"),
 					Origin:  domain.OriginBackground, Pinned: true, UpdatedAt: now, Body: truncateCardBody(inline),
 				}); err != nil {
 					return err

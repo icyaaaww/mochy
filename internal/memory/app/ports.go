@@ -125,6 +125,8 @@ type V2Repo interface {
 	Migrated(o kernel.OwnerID, scopeID, key string) (bool, error)
 	MarkMigrated(o kernel.OwnerID, scopeID, key string, at time.Time) (bool, error)
 	UnmarkMigrated(o kernel.OwnerID, scopeID, key string) error
+	GetGardenState(o kernel.OwnerID, scopeID string) (domain.GardenState, error)
+	SaveGardenState(o kernel.OwnerID, scopeID string, st domain.GardenState) error
 }
 
 // CloudWrite publishes prepared bytes inside the caller's fenced transaction.

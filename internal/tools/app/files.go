@@ -47,9 +47,10 @@ func worldFS(sc toolrt.Scope) (execenv.FS, error) {
 
 // worldFile is a resolved path of the call's World and the world's key.
 type worldFile struct {
-	fs    execenv.FS
-	t     execenv.Target
-	world string
+	fs     execenv.FS
+	t      execenv.Target
+	world  string
+	policy *toolrt.PathPolicy
 	// commit publishes this file's writes under the run's commit check.
 	commit func(ctx context.Context, publish func() error) error
 }
@@ -74,11 +75,23 @@ func openWorldFile(ctx context.Context, sc toolrt.Scope, path string, opKind too
 	}
 	world := worldKey(sc.World)
 	ev := toolrt.WriteCommit{Space: toolrt.PathSpaceWorld, WorldKey: world, Target: t.Path}
-	f := worldFile{fs: fsys, t: t, world: world,
+	f := worldFile{fs: fsys, t: t, world: world, policy: sc.PathPolicy,
 		commit: func(ctx context.Context, publish func() error) error {
 			return sc.PathPolicy.CommitAround(ctx, ev, publish)
 		}}
 	return f, lockFile(f.world, t.Path), nil
+}
+
+func (f worldFile) validateWrite(ctx context.Context, oldExists bool, oldSize int64, oldData, newData []byte) (string, error) {
+	return f.policy.CheckWriteContent(ctx, toolrt.WriteValidation{
+		Space:     toolrt.PathSpaceWorld,
+		WorldKey:  f.world,
+		Target:    f.t.Path,
+		OldExists: oldExists,
+		OldSize:   oldSize,
+		OldData:   oldData,
+		NewData:   newData,
+	})
 }
 
 // state is a FileState of the file at version v.

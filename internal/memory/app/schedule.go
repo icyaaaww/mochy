@@ -140,3 +140,36 @@ func (s *Service) scheduleRefreshTx(ctx context.Context, tx store.Tx, o kernel.O
 	sc := domain.NormalizeScopeID(scopeID)
 	return s.scheduleKeyTx(ctx, tx, KindRefresh, refreshKey(o, sc, epoch), Task{Owner: o, ScopeID: sc, Epoch: epoch}, due)
 }
+
+func earlierPtr(a, b *time.Time) *time.Time {
+	switch {
+	case a == nil && b == nil:
+		return nil
+	case a == nil:
+		t := *b
+		return &t
+	case b == nil:
+		t := *a
+		return &t
+	case b.Before(*a):
+		t := *b
+		return &t
+	default:
+		t := *a
+		return &t
+	}
+}
+
+// nextMaintainDueIn returns the earliest due time across open cursors and
+// scheduled gardener work for (o, scopeID). Callers must hold LockScope.
+func nextMaintainDueIn(v2 V2Repo, o kernel.OwnerID, scopeID string) (*time.Time, error) {
+	minDue, err := v2.MinDueAt(o, scopeID)
+	if err != nil {
+		return nil, err
+	}
+	gs, err := v2.GetGardenState(o, scopeID)
+	if err != nil {
+		return nil, err
+	}
+	return earlierPtr(minDue, gs.NextDueAt), nil
+}

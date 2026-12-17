@@ -128,7 +128,7 @@ func (s *Service) Sections(ctx context.Context, o kernel.OwnerID) ([]domain.Sect
 				return nil, fmt.Errorf("read summary of section %q: %w", sec, rerr)
 			}
 			info.Summary = strings.TrimSpace(string(raw))
-			info.Description = firstLineSummary(info.Summary, "")
+			info.Description = domain.SectionDescription(info.Summary, "")
 		}
 		out = append(out, info)
 	}
@@ -236,11 +236,19 @@ func (s *Service) onForegroundEnded(ctx context.Context, tx store.Tx, e rundomai
 	if firstEnable {
 		return s.enqueueMaintainTx(ctx, tx, e.Owner, scope, prevState.ResetEpoch, now)
 	}
+	if wokeBackoff {
+		gs, err := repos.V2.GetGardenState(e.Owner, scope)
+		if err != nil {
+			return err
+		}
+		wakeDue := earlierPtr(minDue, gs.NextDueAt)
+		if wakeDue == nil {
+			return nil
+		}
+		return s.scheduleMaintainTx(ctx, tx, e.Owner, scope, prevState.ResetEpoch, *wakeDue)
+	}
 	if minDue == nil {
 		return nil
-	}
-	if wokeBackoff {
-		return s.scheduleMaintainTx(ctx, tx, e.Owner, scope, prevState.ResetEpoch, *minDue)
 	}
 	if !e.Succeeded && prevState.BackoffUntil != nil && prevState.BackoffUntil.After(now) {
 		return s.enqueueMaintainTx(ctx, tx, e.Owner, scope, prevState.ResetEpoch, later(*minDue, *prevState.BackoffUntil))
@@ -275,10 +283,34 @@ func (s *Service) onMaintenanceEndedLocked(ctx context.Context, tx store.Tx, rep
 	const scope = domain.DefaultScopeID
 	now := s.d.Clock.Now()
 	holder := holdsSlot(st, e.Run)
+	var (
+		gs       domain.GardenState
+		isGarden bool
+	)
+	if holder {
+		var err error
+		gs, err = repos.V2.GetGardenState(e.Owner, scope)
+		if err != nil {
+			return err
+		}
+		isGarden = gs.ActiveRunID != "" && gs.ActiveRunID == e.Run
+	}
 	switch {
 	case holder && e.Succeeded:
-		if err := s.commitIncrement(ctx, tx, repos.V2, e, st); err != nil {
-			return err
+		if isGarden {
+			tNow := now.UTC()
+			gs.ActiveRunID = ""
+			gs.BaselineRunID = e.Run
+			gs.LastRunAt = &tNow
+			gs.NextDueAt = nil
+			gs.Failed = false
+			if err := repos.V2.SaveGardenState(e.Owner, scope, gs); err != nil {
+				return err
+			}
+		} else {
+			if err := s.commitIncrement(ctx, tx, repos.V2, e, st); err != nil {
+				return err
+			}
 		}
 		if err := repos.V2.RecordRunSuccess(e.Owner, scope, now); err != nil {
 			return err
@@ -287,12 +319,21 @@ func (s *Service) onMaintenanceEndedLocked(ctx context.Context, tx store.Tx, rep
 		if _, err := repos.V2.RecordRunFailure(e.Owner, scope, now.Add(domain.ComputeBackoff(st.FailCount+1)), now); err != nil {
 			return err
 		}
+		if isGarden {
+			retryGarden := now.UTC().Add(domain.GardenUrgentCooldown)
+			gs.ActiveRunID = ""
+			gs.Failed = true
+			gs.NextDueAt = &retryGarden
+			if err := repos.V2.SaveGardenState(e.Owner, scope, gs); err != nil {
+				return err
+			}
+		}
 	}
 	if holder {
 		if _, err := repos.V2.ReleaseActiveRun(e.Owner, scope, e.Run, now); err != nil {
 			return err
 		}
-		if e.Succeeded {
+		if e.Succeeded && !isGarden {
 			if err := adoptHandedEditsIn(repos.V2, e.Owner, scope, st); err != nil {
 				return err
 			}
@@ -304,11 +345,7 @@ func (s *Service) onMaintenanceEndedLocked(ctx context.Context, tx store.Tx, rep
 		if err != nil {
 			return err
 		}
-		var next *time.Time
-		if minDue != nil {
-			t := *minDue
-			next = &t
-		}
+		next := earlierPtr(minDue, gs.NextDueAt)
 		if !e.Succeeded {
 			backoffAt := now.Add(domain.ComputeBackoff(st.FailCount + 1))
 			if next != nil {

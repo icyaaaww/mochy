@@ -34,8 +34,8 @@ func (s *Service) matchesLocalWorld(owner kernel.OwnerID, worldKey string) bool 
 //     via DenyWrite (case-folded with single-segment wildcard for
 //     sections/*/summary.md).
 //   - Maintenance runs (trusted built-in preset): add AllowOnly jail to
-//     <mem_root>, bind LocalWorld when configured, attach slotCheck Commit
-//     fence, and leave OnRead nil (0 stats writes).
+//     <mem_root>, bind LocalWorld when configured, attach ValidateWrite card
+//     guard and slotCheck Commit fence, and leave OnRead nil (0 stats writes).
 //   - Non-maintenance hidden runs: DenyWrite + foregroundCardCommit, OnRead nil.
 //   - Visible foreground and delegated runs: DenyWrite + foregroundCardCommit
 //     (enqueues idempotent memory.refresh on card write/delete) + OnRead
@@ -47,6 +47,7 @@ func (s *Service) ResolvePathPolicy(_ context.Context, req toolrt.PathPolicyReq)
 		p := toolrt.AllowOnlyPaths(root)
 		p.DenyWrite = deny
 		p.World = s.d.LocalWorld
+		p.ValidateWrite = s.maintenanceCardValidateWrite(req.Owner)
 		p.Commit = s.slotCheck(req.Owner, req.Run)
 		return p, nil
 	}
@@ -115,6 +116,39 @@ func (s *Service) slotCheck(o kernel.OwnerID, run kernel.RunID) func(context.Con
 			}
 			return publish()
 		})
+	}
+}
+
+// maintenanceCardValidateWrite validates background maintenance writes to
+// memory cards before they land (zero DB queries):
+//   - Non-card paths and valid cards pass silently.
+//   - Creating an invalid card or turning a valid card invalid is refused.
+//   - Editing an already-invalid card is permitted with a warning only when
+//     the edit strictly reduces its byte size (allowing iterative repair).
+func (s *Service) maintenanceCardValidateWrite(o kernel.OwnerID) func(context.Context, toolrt.WriteValidation) (string, error) {
+	root := s.memRootRule()
+	return func(_ context.Context, ev toolrt.WriteValidation) (string, error) {
+		rel, isCard := s.matchMaintenanceCardTarget(o, root, ev.Space, ev.WorldKey, ev.Target)
+		if !isCard {
+			return "", nil
+		}
+		_, newErr := domain.ParseCard(ev.NewData)
+		if newErr == nil {
+			return "", nil
+		}
+		oldInvalid := false
+		if ev.OldExists {
+			if ev.OldSize > domain.MaxCardBytes {
+				oldInvalid = true
+			} else {
+				_, oldErr := domain.ParseCard(ev.OldData)
+				oldInvalid = oldErr != nil
+			}
+		}
+		if oldInvalid && int64(len(ev.NewData)) < ev.OldSize {
+			return fmt.Sprintf("Warning: %s was saved (%d -> %d bytes) but is still invalid (%v) and excluded from summary.md; continue shrinking to <= %d bytes with valid frontmatter or split it into multiple cards.", rel, ev.OldSize, len(ev.NewData), newErr, domain.MaxCardBytes), nil
+		}
+		return "", fmt.Errorf("memory card %s rejected (%d bytes, max %d): %w; trim or split into focused cards before saving", rel, len(ev.NewData), domain.MaxCardBytes, newErr)
 	}
 }
 
@@ -200,6 +234,30 @@ func (s *Service) foregroundCardOnRead(o kernel.OwnerID) func(context.Context, t
 			s.d.Log.WarnContext(ctx, "memory: touch card last_used_at", "owner", o, "path", rel, "err", err)
 		}
 	}
+}
+
+// matchMaintenanceCardTarget matches memory card targets for maintenance runs.
+// Maintenance policies bind LocalWorld (an unprefixed rootfs world whose
+// WorldKey is ""), so on local host roots it accepts both "" and
+// matchesLocalWorld(o, worldKey), while foreground hooks continue using strict
+// matchCardTarget.
+func (s *Service) matchMaintenanceCardTarget(o kernel.OwnerID, root toolrt.PathRule, space toolrt.PathSpace, worldKey, target string) (string, bool) {
+	if space != root.Space {
+		return "", false
+	}
+	foldCase := root.Space == toolrt.PathSpaceWorld
+	if foldCase && worldKey != "" && !s.matchesLocalWorld(o, worldKey) {
+		return "", false
+	}
+	rel, ok := relUnderRootFold(root.Space, target, root.Prefix, foldCase)
+	if !ok {
+		return "", false
+	}
+	canon, ok := canonicalCardRelPath(rel, foldCase)
+	if !ok || domain.ValidateRelPath(canon) != nil {
+		return "", false
+	}
+	return canon, true
 }
 
 func (s *Service) matchCardTarget(o kernel.OwnerID, root toolrt.PathRule, space toolrt.PathSpace, worldKey, target string) (string, bool) {

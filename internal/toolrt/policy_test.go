@@ -281,3 +281,52 @@ func TestPathPolicyOnReadAndWriteCommitHelpers(t *testing.T) {
 		t.Fatalf("CheckCommitFunc got (%v, %+v), want %+v", err, gotCommit, wev)
 	}
 }
+
+func TestPathPolicyCheckWriteContent(t *testing.T) {
+	ctx := t.Context()
+	ev := toolrt.WriteValidation{
+		Space:     toolrt.PathSpaceCloud,
+		WorldKey:  "space:s1",
+		Target:    "docs/note.md",
+		OldExists: true,
+		OldSize:   5,
+		OldData:   []byte("hello"),
+		NewData:   []byte("world"),
+	}
+
+	var nilPolicy *toolrt.PathPolicy
+	for _, p := range []*toolrt.PathPolicy{nilPolicy, {}} {
+		warn, err := p.CheckWriteContent(ctx, ev)
+		if warn != "" || err != nil {
+			t.Fatalf("nil/empty CheckWriteContent = (%q, %v), want (\"\", nil)", warn, err)
+		}
+	}
+
+	var got toolrt.WriteValidation
+	warnPol := &toolrt.PathPolicy{
+		ValidateWrite: func(_ context.Context, in toolrt.WriteValidation) (string, error) {
+			got = in
+			return "advisory warning", nil
+		},
+	}
+	warn, err := warnPol.CheckWriteContent(ctx, ev)
+	if err != nil || warn != "advisory warning" {
+		t.Fatalf("warn CheckWriteContent = (%q, %v), want (\"advisory warning\", nil)", warn, err)
+	}
+	if got.Space != ev.Space || got.WorldKey != ev.WorldKey || got.Target != ev.Target ||
+		got.OldExists != ev.OldExists || got.OldSize != ev.OldSize ||
+		string(got.OldData) != string(ev.OldData) || string(got.NewData) != string(ev.NewData) {
+		t.Fatalf("ValidateWrite received %+v, want %+v", got, ev)
+	}
+
+	wantErr := errors.New("content rejected")
+	errPol := &toolrt.PathPolicy{
+		ValidateWrite: func(context.Context, toolrt.WriteValidation) (string, error) {
+			return "", wantErr
+		},
+	}
+	warn, err = errPol.CheckWriteContent(ctx, ev)
+	if warn != "" || !errors.Is(err, wantErr) {
+		t.Fatalf("refusal CheckWriteContent = (%q, %v), want (\"\", %v)", warn, err, wantErr)
+	}
+}

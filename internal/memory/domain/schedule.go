@@ -27,6 +27,15 @@ const (
 	// ForegroundYield is how long maintenance waits while the owner's own
 	// run is going.
 	ForegroundYield = 2 * time.Minute
+
+	// Gardener cadence and soft-budget thresholds.
+	GardenInterval       = 24 * time.Hour
+	GardenUrgentCooldown = time.Hour
+	CardSoftBudgetTokens = 800
+	// CardWarnBytes is the language-fair large-card health warning threshold
+	// across CJK and English, below the MaxCardBytes hard ceiling.
+	CardWarnBytes      = 6 * 1024
+	SectionCardSoftCap = 20
 )
 
 // ComputeBackoff returns an exponential backoff duration capped at BackoffCap.
