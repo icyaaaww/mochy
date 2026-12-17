@@ -27,7 +27,7 @@ func invalid(err error) error {
 	return fmt.Errorf("%w: %w", ErrInvalid, err)
 }
 
-func newKeyedModel(scope domain.Scope, key, name string, window, maxOutput, compaction int, caps domain.Capabilities) (*domain.CatalogModel, error) {
+func newKeyedModel(scope domain.Scope, key, name string, window, maxOutput, compaction int, mode domain.CompactionMode, caps domain.Capabilities) (*domain.CatalogModel, error) {
 	if key == "" || name == "" {
 		return nil, fmt.Errorf("%w: id and name are required", ErrInvalid)
 	}
@@ -57,9 +57,13 @@ func newKeyedModel(scope domain.Scope, key, name string, window, maxOutput, comp
 	if err != nil {
 		return nil, invalid(err)
 	}
+	var modePtr *domain.CompactionMode
+	if mode != "" {
+		modePtr = &mode
+	}
 	for _, f := range []func() error{
 		func() error { return m.SetClientKey(key) },
-		func() error { return m.SetContextLimits(&w, &mo, &compaction) },
+		func() error { return m.SetContextLimits(&w, &mo, &compaction, modePtr) },
 	} {
 		if err := f(); err != nil {
 			return nil, invalid(err)
@@ -77,6 +81,9 @@ type CreateModelInput struct {
 	ContextWindow       int
 	MaxOutput           int
 	CompactionThreshold int
+	CompactionMode      domain.CompactionMode
+	ReferenceModel      string
+	Instructions        string
 	Priority            domain.Priority
 	Caps                domain.Capabilities
 }
@@ -88,11 +95,17 @@ func (s *Catalog) CreateModel(ctx context.Context, in CreateModelInput) (ModelVi
 	if err := s.opts.ensure(ctx, in.Scope.Owner()); err != nil {
 		return ModelView{}, err
 	}
-	m, err := newKeyedModel(in.Scope, in.Key, in.Name, in.ContextWindow, in.MaxOutput, in.CompactionThreshold, in.Caps)
+	m, err := newKeyedModel(in.Scope, in.Key, in.Name, in.ContextWindow, in.MaxOutput, in.CompactionThreshold, in.CompactionMode, in.Caps)
 	if err != nil {
 		return ModelView{}, err
 	}
 	m.SetDescription(in.Description)
+	if in.ReferenceModel != "" {
+		m.SetReferenceModel(in.ReferenceModel)
+	}
+	if in.Instructions != "" {
+		m.SetInstructions(in.Instructions)
+	}
 	m.SetPriority(in.Priority)
 	if err := s.models.Save(ctx, m); err != nil {
 		return ModelView{}, err
@@ -111,6 +124,9 @@ type UpdateModelInput struct {
 	ContextWindow       *int
 	MaxOutput           *int
 	CompactionThreshold *int
+	CompactionMode      *domain.CompactionMode
+	ReferenceModel      *string
+	Instructions        *string
 	Priority            *domain.Priority
 	// Thinking replaces the stored ladder; the rest of the stored
 	// capabilities stay as declared, the registry overlay unwritten.
@@ -125,10 +141,16 @@ func (s *Catalog) UpdateModel(ctx context.Context, in UpdateModelInput) (ModelVi
 		if in.Description != nil {
 			m.SetDescription(*in.Description)
 		}
-		if in.ContextWindow != nil || in.MaxOutput != nil || in.CompactionThreshold != nil {
-			if err := m.SetContextLimits(in.ContextWindow, in.MaxOutput, in.CompactionThreshold); err != nil {
+		if in.ContextWindow != nil || in.MaxOutput != nil || in.CompactionThreshold != nil || in.CompactionMode != nil {
+			if err := m.SetContextLimits(in.ContextWindow, in.MaxOutput, in.CompactionThreshold, in.CompactionMode); err != nil {
 				return invalid(err)
 			}
+		}
+		if in.ReferenceModel != nil {
+			m.SetReferenceModel(*in.ReferenceModel)
+		}
+		if in.Instructions != nil {
+			m.SetInstructions(*in.Instructions)
 		}
 		if in.Priority != nil {
 			m.SetPriority(*in.Priority)

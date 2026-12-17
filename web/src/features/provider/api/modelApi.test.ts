@@ -95,6 +95,36 @@ describe('modelApi', () => {
       expect(result.map((m) => m.contextWindow)).toEqual([128000, undefined, undefined])
     })
 
+    it('maps compaction modes, thresholds, reference model, and instructions fields', async () => {
+      mockGet.mockResolvedValue({
+        data: [
+          apiModel({
+            key: 'relay-model',
+            compaction_mode: 'sweet',
+            sweet_compaction_threshold: 272000,
+            full_compaction_threshold: 890000,
+            effective_compaction_threshold: 272000,
+            reference_model: 'gpt-6.3-astra',
+            instructions: 'Keep going until done.',
+            official_instructions_template: 'Default template.',
+          }),
+        ],
+      })
+
+      const [m] = await fetchModels()
+
+      expect(m).toMatchObject({
+        id: 'relay-model',
+        compactionMode: 'sweet',
+        sweetCompactionThreshold: 272000,
+        fullCompactionThreshold: 890000,
+        effectiveCompactionThreshold: 272000,
+        referenceModel: 'gpt-6.3-astra',
+        instructions: 'Keep going until done.',
+        officialInstructionsTemplate: 'Default template.',
+      })
+    })
+
     it('handles empty response array', async () => {
       mockGet.mockResolvedValue({ data: [] })
 
@@ -207,6 +237,42 @@ describe('modelApi', () => {
       })
       expect(result.name).toBe('Updated')
       expect(result.version).toBe(4)
+    })
+
+    it('forwards compaction_mode, reference_model, and instructions on create and update', async () => {
+      mockPost.mockResolvedValue({ data: apiModel({ id: 'mdl_c', key: 'custom-m' }) })
+      await createModel({
+        id: 'custom-m',
+        name: 'Custom M',
+        compaction_mode: 'full',
+        compaction_threshold: 0,
+        reference_model: 'gpt-6.3-astra',
+        instructions: 'Verify before finishing.',
+      })
+      expect(mockPost).toHaveBeenCalledWith('/api/catalog', {
+        key: 'custom-m',
+        name: 'Custom M',
+        compaction_mode: 'full',
+        compaction_threshold: 0,
+        reference_model: 'gpt-6.3-astra',
+        instructions: 'Verify before finishing.',
+      })
+
+      mockPatch.mockResolvedValue({ data: apiModel({ id: 'mdl_c', version: 2 }) })
+      await updateModel('mdl_c', {
+        version: 1,
+        compaction_mode: 'custom',
+        compaction_threshold: 320000,
+        reference_model: '',
+        instructions: '',
+      })
+      expect(mockPatch).toHaveBeenCalledWith('/api/catalog/mdl_c', {
+        version: 1,
+        compaction_mode: 'custom',
+        compaction_threshold: 320000,
+        reference_model: '',
+        instructions: '',
+      })
     })
 
     it('preserves tri-state thinking_levels (null vs array vs absent)', async () => {
@@ -412,7 +478,7 @@ describe('modelApi', () => {
   })
 
   describe('fetchModelPresets', () => {
-    it('reads /api/models/presets', async () => {
+    it('reads /api/models/presets including sweet_spot and official_instructions_template', async () => {
       mockGet.mockResolvedValue({
         data: [
           {
@@ -420,6 +486,9 @@ describe('modelApi', () => {
             name: 'Claude Sonnet',
             description: 'Fast',
             context_window: 200000,
+            sweet_spot: 160000,
+            official_instructions_template: 'Use tools directly.',
+            official_instructions_template_default: true,
             official_thinking_levels: ['off', 'high'],
           },
         ],
@@ -432,6 +501,9 @@ describe('modelApi', () => {
           name: 'Claude Sonnet',
           description: 'Fast',
           contextWindow: 200000,
+          sweetSpot: 160000,
+          officialInstructionsTemplate: 'Use tools directly.',
+          officialInstructionsTemplateDefault: true,
           officialThinkingLevels: ['off', 'high'],
         },
       ])

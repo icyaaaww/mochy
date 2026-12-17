@@ -24,21 +24,33 @@ type BuiltinModel struct {
 	Name          string
 	Description   string
 	ContextWindow int
+	SweetSpot     int
+}
+
+type instructionTemplate struct {
+	match    *regexp.Regexp
+	template string
 }
 
 // ModelBundle is a validated, immutable snapshot of the built-in model catalog,
-// thinking family rules, and official image capability registry.
+// thinking family rules, official image capability registry, and instruction
+// templates.
 type ModelBundle struct {
-	catalog    []BuiltinModel
-	families   []Family
-	imageSpecs map[string]officialImageSpec
+	catalog                    []BuiltinModel
+	catalogByID                map[string]BuiltinModel
+	families                   []Family
+	imageSpecs                 map[string]officialImageSpec
+	defaultInstructionTemplate string
+	instructionTemplates       []instructionTemplate
 }
 
 type modelBundleJSON struct {
-	Version          int                      `json:"version"`
-	Catalog          []builtinModelJSON       `json:"catalog"`
-	ThinkingFamilies []thinkingFamilyJSON     `json:"thinking_families"`
-	ImageSpecs       map[string]imageSpecJSON `json:"image_specs"`
+	Version                    int                       `json:"version"`
+	Catalog                    []builtinModelJSON        `json:"catalog"`
+	ThinkingFamilies           []thinkingFamilyJSON      `json:"thinking_families"`
+	ImageSpecs                 map[string]imageSpecJSON  `json:"image_specs"`
+	DefaultInstructionTemplate string                    `json:"default_instruction_template,omitempty"`
+	InstructionTemplates       []instructionTemplateJSON `json:"instruction_templates,omitempty"`
 }
 
 type builtinModelJSON struct {
@@ -46,6 +58,13 @@ type builtinModelJSON struct {
 	Name          string `json:"name"`
 	Description   string `json:"description"`
 	ContextWindow int    `json:"context_window"`
+	SweetSpot     int    `json:"sweet_spot,omitempty"`
+}
+
+type instructionTemplateJSON struct {
+	Name     string `json:"name"`
+	Pattern  string `json:"pattern"`
+	Template string `json:"template"`
 }
 
 type thinkingFamilyJSON struct {
@@ -96,6 +115,7 @@ func ParseModelBundle(raw []byte) (*ModelBundle, error) {
 	}
 	seen := make(map[string]bool, len(in.Catalog))
 	catalog := make([]BuiltinModel, 0, len(in.Catalog))
+	catalogByID := make(map[string]BuiltinModel, len(in.Catalog))
 	for i, m := range in.Catalog {
 		id := strings.TrimSpace(m.ID)
 		if id == "" {
@@ -107,17 +127,26 @@ func ParseModelBundle(raw []byte) (*ModelBundle, error) {
 		if m.ContextWindow < 0 {
 			return nil, fmt.Errorf("catalog[%d] (%s): negative context_window %d", i, id, m.ContextWindow)
 		}
+		if m.SweetSpot < 0 {
+			return nil, fmt.Errorf("catalog[%d] (%s): negative sweet_spot %d", i, id, m.SweetSpot)
+		}
+		if m.ContextWindow > 0 && m.SweetSpot > m.ContextWindow {
+			return nil, fmt.Errorf("catalog[%d] (%s): sweet_spot %d exceeds context_window %d", i, id, m.SweetSpot, m.ContextWindow)
+		}
 		seen[id] = true
 		name := strings.TrimSpace(m.Name)
 		if name == "" {
 			name = id
 		}
-		catalog = append(catalog, BuiltinModel{
+		bm := BuiltinModel{
 			ID:            id,
 			Name:          name,
 			Description:   m.Description,
 			ContextWindow: m.ContextWindow,
-		})
+			SweetSpot:     m.SweetSpot,
+		}
+		catalog = append(catalog, bm)
+		catalogByID[strings.ToLower(id)] = bm
 	}
 	families := make([]Family, 0, len(in.ThinkingFamilies))
 	for i, f := range in.ThinkingFamilies {
@@ -170,10 +199,36 @@ func ParseModelBundle(raw []byte) (*ModelBundle, error) {
 			image:         img,
 		}
 	}
+	tpls := make([]instructionTemplate, 0, len(in.InstructionTemplates))
+	for i, tpl := range in.InstructionTemplates {
+		name := strings.TrimSpace(tpl.Name)
+		if name == "" {
+			return nil, fmt.Errorf("instruction_templates[%d]: empty name", i)
+		}
+		pattern := strings.TrimSpace(tpl.Pattern)
+		if pattern == "" {
+			return nil, fmt.Errorf("instruction_templates[%d] (%s): empty pattern", i, name)
+		}
+		body := strings.TrimSpace(tpl.Template)
+		if body == "" {
+			return nil, fmt.Errorf("instruction_templates[%d] (%s): empty template", i, name)
+		}
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			return nil, fmt.Errorf("instruction_templates[%d] (%s): invalid pattern %q: %w", i, name, pattern, err)
+		}
+		tpls = append(tpls, instructionTemplate{
+			match:    re,
+			template: body,
+		})
+	}
 	return &ModelBundle{
-		catalog:    catalog,
-		families:   families,
-		imageSpecs: specs,
+		catalog:                    catalog,
+		catalogByID:                catalogByID,
+		families:                   families,
+		imageSpecs:                 specs,
+		defaultInstructionTemplate: strings.TrimSpace(in.DefaultInstructionTemplate),
+		instructionTemplates:       tpls,
 	}, nil
 }
 
@@ -210,4 +265,46 @@ func ApplyModelBundle(raw []byte) error {
 // BuiltinModels returns a copy of the currently active built-in catalog entries.
 func BuiltinModels() []BuiltinModel {
 	return slices.Clone(activeBundle().catalog)
+}
+
+// BuiltinModelByID looks up a built-in catalog entry by id in the active bundle.
+func BuiltinModelByID(id string) (BuiltinModel, bool) {
+	k := strings.ToLower(strings.TrimSpace(id))
+	if k == "" {
+		return BuiltinModel{}, false
+	}
+	b, ok := activeBundle().catalogByID[k]
+	return b, ok
+}
+
+func normalizeModelMatchKey(modelID string) string {
+	m := strings.ToLower(strings.TrimSpace(modelID))
+	return m[strings.LastIndex(m, "/")+1:]
+}
+
+// OfficialInstructionsTemplateFor returns the recommended supplemental
+// instructions template for a model and whether it came from the universal
+// default template rather than a model-specific pattern.
+func OfficialInstructionsTemplateFor(modelID, referenceModel string) (template string, isDefault bool) {
+	b := activeBundle()
+	key := normalizeModelMatchKey(modelID)
+	ref := normalizeModelMatchKey(referenceModel)
+	if key != "" {
+		for _, t := range b.instructionTemplates {
+			if t.match.MatchString(key) {
+				return t.template, false
+			}
+		}
+	}
+	if ref != "" {
+		for _, t := range b.instructionTemplates {
+			if t.match.MatchString(ref) {
+				return t.template, false
+			}
+		}
+	}
+	if b.defaultInstructionTemplate != "" {
+		return b.defaultInstructionTemplate, true
+	}
+	return "", false
 }

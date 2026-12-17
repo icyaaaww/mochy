@@ -2,7 +2,10 @@ package domain
 
 import (
 	"errors"
+	"slices"
 	"testing"
+
+	"github.com/mochyai/mochy/internal/kernel"
 )
 
 func TestAutoCompactionThreshold(t *testing.T) {
@@ -62,5 +65,162 @@ func TestCompactionThresholdResolveAndValidate(t *testing.T) {
 	}
 	if err := ValidateCompactionThreshold(-1, 0); !errors.Is(err, ErrInvalidCompactionThreshold) {
 		t.Fatalf("negative validate = %v, want ErrInvalidCompactionThreshold", err)
+	}
+}
+
+func TestFullAndSweetCompactionThresholds(t *testing.T) {
+	fullCases := []struct {
+		name      string
+		window    int
+		maxOutput int
+		want      int
+	}{
+		{"zero window", 0, 0, 0},
+		{"negative window", -1, 0, 0},
+		{"1.05M", 1_050_000, 0, 890_000},
+		{"1M", 1_000_000, 0, 850_000},
+		{"256K", 256_000, 0, 217_000},
+		{"128K unknown max_output", 128_000, 0, 102_000},
+		{"128K with 8K max_output", 128_000, 8_192, 108_000},
+	}
+	for _, tc := range fullCases {
+		t.Run("full/"+tc.name, func(t *testing.T) {
+			if got := FullCompactionThreshold(tc.window, tc.maxOutput); got != tc.want {
+				t.Fatalf("FullCompactionThreshold(%d, %d) = %d, want %d", tc.window, tc.maxOutput, got, tc.want)
+			}
+		})
+	}
+
+	sweetCases := []struct {
+		name         string
+		window       int
+		maxOutput    int
+		presetWindow int
+		presetSweet  int
+		want         int
+	}{
+		{"zero window", 0, 0, 1_050_000, 272_000, 0},
+		{"matching preset window", 1_050_000, 0, 1_050_000, 272_000, 272_000},
+		{"matching 1M preset window", 1_000_000, 0, 1_000_000, 400_000, 400_000},
+		{"preset window mismatch falls back to auto", 200_000, 0, 1_050_000, 272_000, 160_000},
+		{"preset sweet clamped to full", 128_000, 0, 128_000, 120_000, 102_000},
+		{"no preset sweet falls back to auto", 1_000_000, 0, 1_000_000, 0, 450_000},
+		{"zero preset window still applies sweet clamped", 500_000, 0, 0, 200_000, 200_000},
+	}
+	for _, tc := range sweetCases {
+		t.Run("sweet/"+tc.name, func(t *testing.T) {
+			if got := SweetCompactionThreshold(tc.window, tc.maxOutput, tc.presetWindow, tc.presetSweet); got != tc.want {
+				t.Fatalf("SweetCompactionThreshold(%d, %d, %d, %d) = %d, want %d",
+					tc.window, tc.maxOutput, tc.presetWindow, tc.presetSweet, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeCompactionModes(t *testing.T) {
+	// Legacy empty mode: 0 -> sweet/0, >0 -> custom/threshold.
+	mode, thresh, err := NormalizeCompaction("", 0, 1_000_000)
+	if err != nil || mode != CompactionModeSweet || thresh != 0 {
+		t.Fatalf("legacy 0 = (%q, %d, %v), want (sweet, 0, nil)", mode, thresh, err)
+	}
+	mode, thresh, err = NormalizeCompaction("", 250_000, 1_000_000)
+	if err != nil || mode != CompactionModeCustom || thresh != 250_000 {
+		t.Fatalf("legacy 250k = (%q, %d, %v), want (custom, 250000, nil)", mode, thresh, err)
+	}
+
+	// Explicit sweet/full zero out threshold.
+	for _, want := range []CompactionMode{CompactionModeSweet, CompactionModeFull} {
+		mode, thresh, err = NormalizeCompaction(want, 300_000, 1_000_000)
+		if err != nil || mode != want || thresh != 0 {
+			t.Fatalf("explicit %s = (%q, %d, %v), want (%s, 0, nil)", want, mode, thresh, err, want)
+		}
+	}
+
+	// Explicit custom requires positive threshold <= window.
+	if _, _, err := NormalizeCompaction(CompactionModeCustom, 0, 1_000_000); !errors.Is(err, ErrInvalidCompactionThreshold) {
+		t.Fatalf("custom 0 = %v, want ErrInvalidCompactionThreshold", err)
+	}
+	if _, _, err := NormalizeCompaction(CompactionModeCustom, 2_000_000, 1_000_000); !errors.Is(err, ErrInvalidCompactionThreshold) {
+		t.Fatalf("custom > window = %v, want ErrInvalidCompactionThreshold", err)
+	}
+	if _, _, err := NormalizeCompaction("invalid", 0, 1_000_000); !errors.Is(err, ErrInvalidCompactionThreshold) {
+		t.Fatalf("unknown mode = %v, want ErrInvalidCompactionThreshold", err)
+	}
+}
+
+func TestCatalogModelCompactionReferenceAndInstructions(t *testing.T) {
+	scope := OwnerScope("own_1")
+	m, err := NewCatalogModel("mdl_1", scope, "Relay Model", Capabilities{
+		Limits: Limits{ContextWindow: 1_000_000},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetClientKey("custom-relay-model"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unknown model without reference falls back to Auto (450K) for sweet, 850K for full.
+	sweet, full, eff := CompactionThresholds(m.ClientKey(), m.ReferenceModel(), m.CompactionMode(), m.CompactionThreshold(), m.ContextWindow(), m.MaxOutput())
+	if m.CompactionMode() != CompactionModeSweet || sweet != 450_000 || full != 850_000 || eff != 450_000 || m.EffectiveCompactionThreshold() != 450_000 {
+		t.Fatalf("before ref: mode=%q sweet=%d full=%d eff=%d modelEff=%d",
+			m.CompactionMode(), sweet, full, eff, m.EffectiveCompactionThreshold())
+	}
+
+	// Setting reference_model inherits sweet spot (400K) and thinking ladder.
+	m.SetReferenceModel("  claude-opus-5-5  ")
+	if m.ReferenceModel() != "claude-opus-5-5" {
+		t.Fatalf("ReferenceModel = %q", m.ReferenceModel())
+	}
+	sweet, _, eff = CompactionThresholds(m.ClientKey(), m.ReferenceModel(), m.CompactionMode(), m.CompactionThreshold(), m.ContextWindow(), m.MaxOutput())
+	if sweet != 400_000 || eff != 400_000 || m.EffectiveCompactionThreshold() != 400_000 {
+		t.Fatalf("after ref: sweet=%d eff=%d modelEff=%d, want 400000", sweet, eff, m.EffectiveCompactionThreshold())
+	}
+	wantLadder := []kernel.ThinkingLevel{kernel.ThinkingLow, kernel.ThinkingMedium, kernel.ThinkingHigh, kernel.ThinkingXhigh, kernel.ThinkingMax}
+	if got := m.Thinking().Levels; !slices.Equal(got, wantLadder) {
+		t.Fatalf("Thinking() = %v, want %v", got, wantLadder)
+	}
+	if got := OfficialThinkingForModel(m.ClientKey(), m.ReferenceModel(), m.EffectiveCapabilities()); !slices.Equal(got, wantLadder) {
+		t.Fatalf("OfficialThinkingForModel = %v, want %v", got, wantLadder)
+	}
+
+	// Switching to full mode keeps threshold 0 and resolves 850K.
+	fullMode := CompactionModeFull
+	if err := m.SetContextLimits(nil, nil, nil, &fullMode); err != nil {
+		t.Fatal(err)
+	}
+	if m.CompactionMode() != CompactionModeFull || m.CompactionThreshold() != 0 || m.EffectiveCompactionThreshold() != 850_000 {
+		t.Fatalf("full mode = (%q, %d, %d)", m.CompactionMode(), m.CompactionThreshold(), m.EffectiveCompactionThreshold())
+	}
+
+	// Instructions are trimmed on set.
+	m.SetInstructions("  verify outputs carefully  ")
+	if m.Instructions() != "verify outputs carefully" {
+		t.Fatalf("Instructions = %q", m.Instructions())
+	}
+}
+
+func TestPureImageModelNeverInheritsThinkingFromReferenceModel(t *testing.T) {
+	// Builtin pure-image key with raw empty caps must not leak a text reference model's thinking ladder.
+	if got := OfficialThinkingForModel("gpt-image-2.6-sunburst", "gpt-6.3-astra", Capabilities{}); len(got) != 0 {
+		t.Fatalf("builtin pure-image with text ref leaked thinking ladder: %v", got)
+	}
+	// Custom pure-image model with declared image-only output must not leak thinking either.
+	pureCaps := Capabilities{
+		Modalities: Modalities{In: []Modality{ModalityText}, Out: []Modality{ModalityImage}},
+	}
+	if got := OfficialThinkingForModel("custom-pure-img", "claude-opus-5-5", pureCaps); len(got) != 0 {
+		t.Fatalf("custom pure-image with text ref leaked thinking ladder: %v", got)
+	}
+	m, err := NewCatalogModel("mdl_img", OwnerScope("own_1"), "Image", Capabilities{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetClientKey("gpt-image-2.6-sunburst"); err != nil {
+		t.Fatal(err)
+	}
+	m.SetReferenceModel("gpt-6.3-astra")
+	if got := m.Thinking().Levels; len(got) != 0 {
+		t.Fatalf("CatalogModel.Thinking() on pure-image with text ref = %v, want empty", got)
 	}
 }

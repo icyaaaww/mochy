@@ -57,6 +57,18 @@ func FamilyOf(modelID string) (Family, bool) {
 	return Family{}, false
 }
 
+// FamilyFor returns FamilyOf(key), falling back to FamilyOf(referenceModel)
+// when key matches no family and referenceModel is set.
+func FamilyFor(key, referenceModel string) (Family, bool) {
+	if f, ok := FamilyOf(key); ok {
+		return f, true
+	}
+	if referenceModel != "" {
+		return FamilyOf(referenceModel)
+	}
+	return Family{}, false
+}
+
 // EffectiveThinking is the ladder a model with client key and declared
 // thinking t routes with: the user's when declared, else its family's
 // ladder as the table is now, with no default (unset sends
@@ -75,10 +87,18 @@ func EffectiveThinking(key string, t ThinkingSupport) ThinkingSupport {
 // with key and capabilities caps. Models that do not output text (pure-image
 // models) never expose a thinking ladder, eliminating family regex collisions.
 func OfficialThinkingFor(key string, caps Capabilities) []kernel.ThinkingLevel {
-	if !EffectiveCapabilities(key, caps).OutputsText() {
+	return OfficialThinkingForModel(key, "", caps)
+}
+
+// OfficialThinkingForModel returns the official thinking ladder for key,
+// falling back to referenceModel when key matches no family. Models that do
+// not output text (pure-image models) never expose a thinking ladder.
+func OfficialThinkingForModel(key, referenceModel string, caps Capabilities) []kernel.ThinkingLevel {
+	eff := EffectiveCapabilities(key, caps)
+	if !eff.OutputsText() {
 		return nil
 	}
-	if f, ok := FamilyOf(key); ok {
+	if f, ok := FamilyFor(key, referenceModel); ok {
 		return f.Official()
 	}
 	return nil

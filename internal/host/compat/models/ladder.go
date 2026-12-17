@@ -65,8 +65,8 @@ func thinkingOf(levels []kernel.ThinkingLevel) domain.ThinkingSupport {
 // laddersOut are the old thinking_levels (the user's ladder, null while
 // the model follows its family or does not output text) and
 // official_thinking_levels (the family's, null for none or non-text models).
-func laddersOut(key string, eff domain.Capabilities) (user, official []kernel.ThinkingLevel) {
-	official = domain.OfficialThinkingFor(key, eff)
+func laddersOut(key, referenceModel string, eff domain.Capabilities) (user, official []kernel.ThinkingLevel) {
+	official = domain.OfficialThinkingForModel(key, referenceModel, eff)
 	if eff.OutputsText() && !eff.Thinking.FollowsFamily() {
 		user = slices.Clone(eff.Thinking.Levels)
 	}

@@ -5,6 +5,8 @@ import {
   officialChannelExhausted,
   type CatalogModel,
   type ChannelEntry,
+  type CompactionMode,
+  type ModelPreset,
   type Provider,
   type ProviderPriorityEntry,
 } from '@/features/provider'
@@ -165,10 +167,13 @@ export const parseWindow = (text: string): number | undefined | null => {
   return Math.round(Number(m[1]) * unit) || null
 }
 
-/** A window in a few characters: 128K, 1M, 1.5M; '' when unknown. */
+/** A window in a few characters: 128K, 1M, 1.05M, 1.5M; '' when unknown. */
 export const tokensLabel = (n?: number) => {
   if (!n) return ''
-  if (n >= 1_000_000) return `${+(n / 1_000_000).toFixed(1)}M`
+  if (n >= 1_000_000) {
+    if (n === 1_048_576) return '1M'
+    return `${+(n / 1_000_000).toFixed(2)}M`
+  }
   if (n >= 1_000) return `${Math.round(n / 1000)}K`
   return String(n)
 }
@@ -189,6 +194,21 @@ const COMPACTION_PROMPT_TOKENS = 2_000
 const COMPACTION_OUTPUT_RESERVE_MAX = 24_000
 const COMPACTION_CEILING = 820_000
 
+const roundCompactionThreshold = (raw: number): number => {
+  if (raw <= 0) return 0
+  if (raw >= 300_000) return Math.floor(raw / 5_000) * 5_000
+  if (raw >= 1_000) return Math.floor(raw / 1_000) * 1_000
+  return raw
+}
+
+const compactionHeadroom = (w: number, maxOutput?: number): number => {
+  let reserve = Math.min(COMPACTION_OUTPUT_RESERVE_MAX, Math.floor(w / 4))
+  if (maxOutput && maxOutput > 0 && maxOutput < reserve) {
+    reserve = Math.floor(maxOutput)
+  }
+  return w - COMPACTION_PROMPT_TOKENS - reserve
+}
+
 /**
  * Automatic proactive compaction threshold matching the backend formula:
  * T_auto(W) = min(floor(0.85*W), W - 2K - O_reserve, floor(W*820K/(W+820K)))
@@ -199,33 +219,68 @@ export const autoCompactionThreshold = (window?: number, maxOutput?: number): nu
   if (!window || window <= 0) return 0
   const w = Math.floor(window)
   const ratio = Math.floor((w * 85) / 100)
-  let reserve = Math.min(COMPACTION_OUTPUT_RESERVE_MAX, Math.floor(w / 4))
-  if (maxOutput && maxOutput > 0 && maxOutput < reserve) {
-    reserve = Math.floor(maxOutput)
-  }
-  const headroom = w - COMPACTION_PROMPT_TOKENS - reserve
+  const headroom = compactionHeadroom(w, maxOutput)
   const harmonic = Math.floor((w * COMPACTION_CEILING) / (w + COMPACTION_CEILING))
-  const raw = Math.min(ratio, headroom, harmonic)
-  if (raw <= 0) return 0
-  if (raw >= 300_000) return Math.floor(raw / 5_000) * 5_000
-  if (raw >= 1_000) return Math.floor(raw / 1_000) * 1_000
-  return raw
+  return roundCompactionThreshold(Math.min(ratio, headroom, harmonic))
 }
 
 /**
- * Validates a custom compaction threshold input against an optional known model window.
- * Ignored when auto is enabled.
+ * Full-window proactive compaction threshold matching backend FullCompactionThreshold:
+ * min(floor(0.85*W), W - 2K - min(24K, floor(0.25*W), maxOutput)), rounded down to 5K (>=300K)
+ * or 1K (>=1K). Returns 0 when window is unknown.
+ */
+export const fullCompactionThreshold = (window?: number, maxOutput?: number): number => {
+  if (!window || window <= 0) return 0
+  const w = Math.floor(window)
+  const ratio = Math.floor((w * 85) / 100)
+  const headroom = compactionHeadroom(w, maxOutput)
+  return roundCompactionThreshold(Math.min(ratio, headroom))
+}
+
+/**
+ * Sweet-spot proactive compaction threshold matching backend SweetCompactionThreshold:
+ * uses the preset's verified sweet spot (capped at full window) when the window matches,
+ * otherwise falls back to autoCompactionThreshold.
+ */
+export const sweetCompactionThreshold = (
+  window?: number,
+  maxOutput?: number,
+  presetWindow?: number,
+  presetSweet?: number
+): number => {
+  if (!window || window <= 0) return 0
+  const w = Math.floor(window)
+  if (
+    presetSweet &&
+    presetSweet > 0 &&
+    (!presetWindow || presetWindow <= 0 || w === Math.floor(presetWindow))
+  ) {
+    return Math.min(Math.floor(presetSweet), fullCompactionThreshold(w, maxOutput))
+  }
+  return autoCompactionThreshold(w, maxOutput)
+}
+
+/** Summary text for a built-in preset's context window and sweet-spot threshold. */
+export const presetSummary = (p: Pick<ModelPreset, 'contextWindow' | 'sweetSpot'>): string => {
+  if (!p.contextWindow) return ''
+  const sweet = sweetCompactionThreshold(p.contextWindow, undefined, p.contextWindow, p.sweetSpot)
+  return sweet
+    ? `${tokensLabel(p.contextWindow)} · 甜点 ${tokensLabel(sweet)}`
+    : tokensLabel(p.contextWindow)
+}
+
+/**
+ * Validates a custom compaction threshold against an optional known model window.
+ * Ignored when mode is not `'custom'`.
  */
 export const compactionThresholdProblem = (
-  auto: boolean,
-  raw: string,
+  mode: CompactionMode,
+  threshold: number,
   windowTokens?: number | null
 ): string => {
-  if (auto) return ''
-  const parsed = parseWindow(raw)
-  if (parsed === undefined) return '请输入压缩阈值，或点击使用自动值'
-  if (parsed === null || parsed <= 0) return '格式：160000、160K 或 450K'
-  if (windowTokens && windowTokens > 0 && parsed > windowTokens) {
+  if (mode !== 'custom') return ''
+  if (!Number.isFinite(threshold) || threshold <= 0) return '请设置大于 0 的压缩阈值'
+  if (windowTokens && windowTokens > 0 && threshold > windowTokens) {
     return `不能超过模型上下文窗口（${tokensLabel(windowTokens)}）`
   }
   return ''

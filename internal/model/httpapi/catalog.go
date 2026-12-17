@@ -56,15 +56,18 @@ func (h catalogRoutes) modelResult(ctx context.Context, c caller, status int, v 
 }
 
 type createModelJSON struct {
-	Key                 string          `json:"key"`
-	Name                string          `json:"name"`
-	Description         string          `json:"description"`
-	ContextWindow       int             `json:"context_window"`
-	MaxOutput           int             `json:"max_output"`
-	CompactionThreshold int             `json:"compaction_threshold"`
-	Priority            *priorityInJSON `json:"priority"`
-	ThinkingLevels      json.RawMessage `json:"thinking_levels"`
-	Caps                *capsJSON       `json:"capabilities"`
+	Key                 string                `json:"key"`
+	Name                string                `json:"name"`
+	Description         string                `json:"description"`
+	ContextWindow       int                   `json:"context_window"`
+	MaxOutput           int                   `json:"max_output"`
+	CompactionMode      domain.CompactionMode `json:"compaction_mode"`
+	CompactionThreshold int                   `json:"compaction_threshold"`
+	ReferenceModel      string                `json:"reference_model"`
+	Instructions        string                `json:"instructions"`
+	Priority            *priorityInJSON       `json:"priority"`
+	ThinkingLevels      json.RawMessage       `json:"thinking_levels"`
+	Caps                *capsJSON             `json:"capabilities"`
 }
 
 func (h catalogRoutes) create(r *http.Request, c caller) (int, any, error) {
@@ -73,7 +76,8 @@ func (h catalogRoutes) create(r *http.Request, c caller) (int, any, error) {
 		return 0, nil, err
 	}
 	extended := in.Key != "" || in.Description != "" || in.ContextWindow != 0 ||
-		in.MaxOutput != 0 || in.CompactionThreshold != 0 ||
+		in.MaxOutput != 0 || in.CompactionThreshold != 0 || in.CompactionMode != "" ||
+		in.ReferenceModel != "" || in.Instructions != "" ||
 		in.Priority != nil || in.ThinkingLevels != nil
 	if !extended {
 		var caps domain.Capabilities
@@ -107,7 +111,9 @@ func (h catalogRoutes) create(r *http.Request, c caller) (int, any, error) {
 	v, err := h.svc.CreateModel(r.Context(), app.CreateModelInput{
 		Scope: c.scope, Key: in.Key, Name: in.Name, Description: in.Description,
 		ContextWindow: in.ContextWindow, MaxOutput: in.MaxOutput,
-		CompactionThreshold: in.CompactionThreshold, Priority: pri, Caps: caps,
+		CompactionThreshold: in.CompactionThreshold, CompactionMode: in.CompactionMode,
+		ReferenceModel: in.ReferenceModel, Instructions: in.Instructions,
+		Priority: pri, Caps: caps,
 	})
 	return h.modelResult(r.Context(), c, http.StatusCreated, v, loaded, err)
 }
@@ -118,14 +124,17 @@ type priorityPatchJSON struct {
 }
 
 type updateModelJSON struct {
-	Version             int                `json:"version"`
-	Name                *string            `json:"name"`
-	Description         *string            `json:"description"`
-	ContextWindow       *int               `json:"context_window"`
-	MaxOutput           *int               `json:"max_output"`
-	CompactionThreshold *int               `json:"compaction_threshold"`
-	Priority            *priorityPatchJSON `json:"priority"`
-	ThinkingLevels      json.RawMessage    `json:"thinking_levels"`
+	Version             int                    `json:"version"`
+	Name                *string                `json:"name"`
+	Description         *string                `json:"description"`
+	ContextWindow       *int                   `json:"context_window"`
+	MaxOutput           *int                   `json:"max_output"`
+	CompactionMode      *domain.CompactionMode `json:"compaction_mode"`
+	CompactionThreshold *int                   `json:"compaction_threshold"`
+	ReferenceModel      *string                `json:"reference_model"`
+	Instructions        *string                `json:"instructions"`
+	Priority            *priorityPatchJSON     `json:"priority"`
+	ThinkingLevels      json.RawMessage        `json:"thinking_levels"`
 }
 
 func (h catalogRoutes) update(r *http.Request, c caller) (int, any, error) {
@@ -142,7 +151,10 @@ func (h catalogRoutes) update(r *http.Request, c caller) (int, any, error) {
 		Scope: c.scope, ID: id, Version: in.Version,
 		Name: in.Name, Description: in.Description,
 		ContextWindow: in.ContextWindow, MaxOutput: in.MaxOutput,
+		CompactionMode:      in.CompactionMode,
 		CompactionThreshold: in.CompactionThreshold,
+		ReferenceModel:      in.ReferenceModel,
+		Instructions:        in.Instructions,
 	}
 	if setLadder {
 		u.Thinking = &domain.ThinkingSupport{Levels: ladder}

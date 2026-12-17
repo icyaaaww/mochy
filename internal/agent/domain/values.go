@@ -161,6 +161,7 @@ type ModelFacts struct {
 	SupportsTools       *bool
 	Image               *modeldomain.ImageCapabilities
 	CompactionThreshold int
+	Instructions        string
 }
 
 // Frozen reports whether resolution recorded f. Resolution always records

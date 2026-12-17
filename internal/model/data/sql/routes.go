@@ -148,7 +148,7 @@ func (r *Routes) Models(ctx context.Context, owner kernel.OwnerID) ([]app.ModelE
 	var out []app.ModelEntry
 	err := read(ctx, r.db, func(q query.Q) error {
 		out = nil
-		rows, err := q.Query(`SELECT m.id, m.owner, m.name, m.caps, m.client_key, m.context_window, m.max_output, m.compaction_threshold, m.priority,
+		rows, err := q.Query(`SELECT m.id, m.owner, m.name, m.caps, m.client_key, m.context_window, m.max_output, m.compaction_threshold, m.compaction_mode, m.reference_model, m.instructions, m.priority,
 			m.version, m.description, CASE WHEN b.model_id IS NULL THEN 0 ELSE 1 END,
 			COALESCE(b.channel_id, ''), COALESCE(b.upstream, ''), COALESCE(b.formats, 0),
 			CASE WHEN c.state = ? THEN 1 ELSE 0 END
@@ -164,10 +164,10 @@ func (r *Routes) Models(ctx context.Context, owner kernel.OwnerID) ([]app.ModelE
 		defer rows.Close()
 		for rows.Next() {
 			var (
-				id, rowOwner, name, caps, key, prio, desc, ch, up     string
-				window, maxOut, compaction, version, has, fs, enabled int64
+				id, rowOwner, name, caps, key, mode, ref, instr, prio, desc, ch, up string
+				window, maxOut, compaction, version, has, fs, enabled               int64
 			)
-			if err := rows.Scan(&id, &rowOwner, &name, &caps, &key, &window, &maxOut, &compaction, &prio, &version,
+			if err := rows.Scan(&id, &rowOwner, &name, &caps, &key, &window, &maxOut, &compaction, &mode, &ref, &instr, &prio, &version,
 				&desc, &has, &ch, &up, &fs, &enabled); err != nil {
 				return err
 			}
@@ -191,6 +191,9 @@ func (r *Routes) Models(ctx context.Context, owner kernel.OwnerID) ([]app.ModelE
 					ContextWindow:       int(window),
 					MaxOutput:           int(maxOut),
 					CompactionThreshold: int(compaction),
+					CompactionMode:      domain.CompactionMode(mode),
+					ReferenceModel:      ref,
+					Instructions:        instr,
 					Priority:            domain.Priority{Enabled: p.Enabled, Order: p.Order},
 					Caps:                c,
 					Version:             int(version),

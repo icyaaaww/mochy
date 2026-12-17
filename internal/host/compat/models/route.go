@@ -108,7 +108,7 @@ func (d *deps) thinking(w http.ResponseWriter, r *http.Request) {
 // none while no channel would serve v. A model that does not output text
 // has neither, whatever family its key reads as.
 func (d *deps) nextLadder(ctx context.Context, owner kernel.OwnerID, v modelapp.ModelView) ([]kernel.ThinkingLevel, error) {
-	user, official := laddersOut(v.Key, domain.EffectiveCapabilities(v.Key, v.Caps))
+	user, official := laddersOut(v.Key, v.ReferenceModel, domain.EffectiveCapabilities(v.Key, v.Caps))
 	if user != nil || official == nil {
 		return user, nil
 	}
@@ -119,6 +119,6 @@ func (d *deps) nextLadder(ctx context.Context, owner kernel.OwnerID, v modelapp.
 	if len(p.Candidates) == 0 {
 		return nil, nil
 	}
-	family, _ := domain.FamilyOf(v.Key)
+	family, _ := domain.FamilyFor(v.Key, v.ReferenceModel)
 	return family.Levels(p.Candidates[0].Format), nil
 }

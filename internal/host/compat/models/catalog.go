@@ -94,7 +94,7 @@ func modelOutOf(v modelapp.ModelView, pos int, k keys) modelOut {
 		ContextWindow: v.ContextWindow, Modalities: modalitiesJSONOf(eff.Modalities),
 		SupportsTools: eff.ToolsSupported(), OfficialImageCapabilities: eff.Image,
 		Position: pos, CreatedAt: noTime, UpdatedAt: noTime}
-	out.ThinkingLevels, out.OfficialThinkingLevels = laddersOut(v.Key, eff)
+	out.ThinkingLevels, out.OfficialThinkingLevels = laddersOut(v.Key, v.ReferenceModel, eff)
 	if v.Priority.Order != nil {
 		out.ProviderPriority = make([]priorityEntry, 0, len(v.Priority.Order))
 	}

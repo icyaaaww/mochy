@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -94,5 +95,63 @@ func TestCatalogSingleSourceContextWindowAndCompaction(t *testing.T) {
 	}
 	if v.ContextWindow != 8_000 || v.MaxOutput != 8_000 {
 		t.Fatalf("clamped limits = (%d,%d), want (8000,8000)", v.ContextWindow, v.MaxOutput)
+	}
+}
+
+func TestCatalogCompactionModesReferenceAndInstructions(t *testing.T) {
+	ctx := context.Background()
+	owner := kernel.OwnerID("own_modes")
+	scope := domain.OwnerScope(owner)
+	cat := newFakeCatalog()
+	svc := NewCatalog(cat, newFakeChannels(), nil)
+
+	// Builtin model defaults to sweet spot (272K on 1.05M window).
+	v, err := svc.CreateModel(ctx, CreateModelInput{
+		Scope:         scope,
+		Key:           "gpt-6.3-astra",
+		Name:          "GPT-6.3 Astra",
+		ContextWindow: 1_050_000,
+		Instructions:  "  Finish all steps before pausing.  ",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.CompactionMode != domain.CompactionModeSweet || v.CompactionThreshold != 0 || v.Instructions != "Finish all steps before pausing." {
+		t.Fatalf("created builtin = %+v", v)
+	}
+	caps, err := svc.Capabilities(ctx, owner, v.ID)
+	if err != nil || caps.CompactionThreshold != 272_000 || caps.Instructions != "Finish all steps before pausing." {
+		t.Fatalf("builtin caps = %+v (%v)", caps, err)
+	}
+
+	// Switch to full mode (890K) while keeping stored threshold at 0.
+	fullMode := domain.CompactionModeFull
+	v, err = svc.UpdateModel(ctx, UpdateModelInput{Scope: scope, ID: v.ID, Version: v.Version, CompactionMode: &fullMode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps, err = svc.Capabilities(ctx, owner, v.ID)
+	if err != nil || v.CompactionMode != domain.CompactionModeFull || v.CompactionThreshold != 0 || caps.CompactionThreshold != 890_000 {
+		t.Fatalf("full mode = view(%q,%d) caps(%d) err=%v", v.CompactionMode, v.CompactionThreshold, caps.CompactionThreshold, err)
+	}
+
+	// Custom relay model inherits sweet spot and official thinking ladder via reference_model.
+	relay, err := svc.CreateModel(ctx, CreateModelInput{
+		Scope:          scope,
+		Key:            "my-relay-alias",
+		Name:           "My Relay",
+		ContextWindow:  1_000_000,
+		ReferenceModel: "claude-opus-5-5",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	relayCaps, err := svc.Capabilities(ctx, owner, relay.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLevels := []kernel.ThinkingLevel{kernel.ThinkingLow, kernel.ThinkingMedium, kernel.ThinkingHigh, kernel.ThinkingXhigh, kernel.ThinkingMax}
+	if relayCaps.CompactionThreshold != 400_000 || !slices.Equal(relayCaps.Thinking.Levels, wantLevels) {
+		t.Fatalf("relay caps = (threshold=%d, levels=%v), want (400000, %v)", relayCaps.CompactionThreshold, relayCaps.Thinking.Levels, wantLevels)
 	}
 }

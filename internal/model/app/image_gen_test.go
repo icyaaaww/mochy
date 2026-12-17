@@ -77,7 +77,7 @@ func TestCatalogBuiltinImageModelsAndOverlay(t *testing.T) {
 	}
 
 	// A text-in pure-image model keeps its declared input: image input is refused.
-	t2i, err := newKeyedModel(domain.OwnerScope(owner), "glm-image", "GLM-Image", 0, 0, 0, domain.Capabilities{
+	t2i, err := newKeyedModel(domain.OwnerScope(owner), "glm-image", "GLM-Image", 0, 0, 0, "", domain.Capabilities{
 		Modalities: domain.Modalities{In: []domain.Modality{domain.ModalityText}, Out: []domain.Modality{domain.ModalityImage}},
 		Limits:     domain.Limits{ContextWindow: 65536, MaxOutput: 8192},
 	})

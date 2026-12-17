@@ -13,6 +13,9 @@ vi.mock('@/shared/api/base', () => ({ chatApiClient: { get } }))
 
 import { fetchModelPresets, fetchModels } from './modelApi'
 
+const DEFAULT_INSTRUCTIONS_TEMPLATE =
+  '- Carry tasks through to completion rather than stopping partway through a multi-step request.\n- Use available tools directly to inspect, act, and verify instead of only describing planned steps.\n- Only pause to ask the user when genuinely blocked by ambiguity, missing inputs, or an irreversible or destructive action.'
+
 describe('models as the server writes them', () => {
   beforeEach(() => get.mockReset())
 
@@ -29,8 +32,12 @@ describe('models as the server writes them', () => {
         providerPriority: [{ providerId: 'ch_1', apiModelId: 'model-a-2026' }],
         contextWindow: 128000,
         maxOutput: 8192,
+        compactionMode: 'custom',
         compactionThreshold: 90000,
+        sweetCompactionThreshold: 108000,
+        fullCompactionThreshold: 108000,
         effectiveCompactionThreshold: 90000,
+        officialInstructionsTemplate: DEFAULT_INSTRUCTIONS_TEMPLATE,
         thinkingLevels: ['off', 'low', 'high'],
         officialThinkingLevels: null,
         modalities: { in: ['text'], out: ['text'] },
@@ -50,7 +57,11 @@ describe('models as the server writes them', () => {
         providerPriority: undefined,
         contextWindow: 128000,
         maxOutput: 8192,
+        compactionMode: 'sweet',
+        sweetCompactionThreshold: 108000,
+        fullCompactionThreshold: 108000,
         effectiveCompactionThreshold: 108000,
+        officialInstructionsTemplate: DEFAULT_INSTRUCTIONS_TEMPLATE,
         thinkingLevels: ['off', 'low', 'high'],
         officialThinkingLevels: ['low', 'medium', 'high'],
         modalities: { in: ['text'], out: ['text', 'image'] },
@@ -75,6 +86,9 @@ describe('models as the server writes them', () => {
         name: 'DeepSeek V4 Pro',
         description: 'Advanced reasoning model',
         contextWindow: 1000000,
+        sweetSpot: 400000,
+        officialInstructionsTemplate: DEFAULT_INSTRUCTIONS_TEMPLATE,
+        officialInstructionsTemplateDefault: true,
         officialThinkingLevels: ['off', 'low', 'high', 'max'],
         modalities: { in: null, out: ['text'] },
         supportsTools: true,
@@ -85,6 +99,9 @@ describe('models as the server writes them', () => {
         name: 'Nano Banana 3',
         description: 'Gemini image generation and editing',
         contextWindow: 131072,
+        sweetSpot: 96000,
+        officialInstructionsTemplate: DEFAULT_INSTRUCTIONS_TEMPLATE,
+        officialInstructionsTemplateDefault: true,
         officialThinkingLevels: ['minimal', 'medium', 'high'],
         modalities: { in: ['text', 'image'], out: ['text', 'image'] },
         supportsTools: false,

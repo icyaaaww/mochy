@@ -256,8 +256,14 @@ type modelJSON struct {
 	Key                          string                    `json:"key"`
 	ContextWindow                int                       `json:"context_window"`
 	MaxOutput                    int                       `json:"max_output,omitempty"`
+	CompactionMode               domain.CompactionMode     `json:"compaction_mode"`
 	CompactionThreshold          int                       `json:"compaction_threshold"`
+	SweetCompactionThreshold     int                       `json:"sweet_compaction_threshold"`
+	FullCompactionThreshold      int                       `json:"full_compaction_threshold"`
 	EffectiveCompactionThreshold int                       `json:"effective_compaction_threshold"`
+	ReferenceModel               string                    `json:"reference_model,omitempty"`
+	Instructions                 string                    `json:"instructions,omitempty"`
+	OfficialInstructionsTemplate string                    `json:"official_instructions_template,omitempty"`
 	Position                     int                       `json:"position"`
 }
 
@@ -305,8 +311,8 @@ func priorityIn(modelKey string, entries []priorityEntryIn, ck channelKeysMap) [
 	return out
 }
 
-func laddersOut(key string, caps domain.Capabilities) (user, official []kernel.ThinkingLevel) {
-	official = domain.OfficialThinkingFor(key, caps)
+func laddersOut(key, referenceModel string, caps domain.Capabilities) (user, official []kernel.ThinkingLevel) {
+	official = domain.OfficialThinkingForModel(key, referenceModel, caps)
 	if !caps.Thinking.FollowsFamily() {
 		user = slices.Clone(caps.Thinking.Levels)
 	}
@@ -319,8 +325,15 @@ func modelWithMeta(v app.ModelView, pos int, ck channelKeysMap) modelJSON {
 		bs[i] = bindingJSON{Channel: b.Channel, Upstream: b.Upstream, Formats: b.Formats.Formats()}
 	}
 	eff := domain.EffectiveCapabilities(v.Key, v.Caps)
-	userLadder, officialLadder := laddersOut(v.Key, eff)
-	effectiveThreshold := domain.ResolveCompactionThreshold(v.CompactionThreshold, v.ContextWindow, v.MaxOutput)
+	userLadder, officialLadder := laddersOut(v.Key, v.ReferenceModel, eff)
+	mode := domain.NormalizedCompactionMode(v.CompactionMode, v.CompactionThreshold)
+	sweetThreshold, fullThreshold, effectiveThreshold := domain.CompactionThresholds(
+		v.Key, v.ReferenceModel, mode, v.CompactionThreshold, v.ContextWindow, v.MaxOutput,
+	)
+	var tpl string
+	if !eff.IsPureImage() {
+		tpl, _ = domain.OfficialInstructionsTemplateFor(v.Key, v.ReferenceModel)
+	}
 	return modelJSON{
 		ID: v.ID, Scope: scopeName(v.Scope), Name: v.Name, Description: v.Description,
 		Bindings: bs, Priority: priorityOut(v.Priority, ck), Caps: capsOf(eff),
@@ -329,8 +342,14 @@ func modelWithMeta(v app.ModelView, pos int, ck channelKeysMap) modelJSON {
 		OfficialImageCapabilities: eff.Image,
 		Version:                   v.Version, Key: v.Key, ContextWindow: v.ContextWindow,
 		MaxOutput:                    v.MaxOutput,
+		CompactionMode:               mode,
 		CompactionThreshold:          v.CompactionThreshold,
+		SweetCompactionThreshold:     sweetThreshold,
+		FullCompactionThreshold:      fullThreshold,
 		EffectiveCompactionThreshold: effectiveThreshold,
+		ReferenceModel:               v.ReferenceModel,
+		Instructions:                 v.Instructions,
+		OfficialInstructionsTemplate: tpl,
 		Position:                     pos,
 	}
 }

@@ -89,6 +89,7 @@ func FactsOf(c modelapp.Capabilities) domain.ModelFacts {
 		Key: c.Key, Name: c.Name, In: c.In, Out: c.Out,
 		SupportsTools: &tools, Image: c.Image,
 		CompactionThreshold: c.CompactionThreshold,
+		Instructions:        c.Instructions,
 	}
 }
 

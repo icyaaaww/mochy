@@ -358,6 +358,9 @@ func (a *attempt) materializeWith(p *domain.CompiledPlan, links, disableReadHint
 	if p.Instructions != "" {
 		out = append(out, schema.SystemMessage(p.Instructions))
 	}
+	if a.spec.Config.ModelInstructions != "" {
+		out = append(out, msg.DeveloperMessage(a.spec.Config.ModelInstructions))
+	}
 	body := proj.Entries
 	if s := p.Snapshot; s != nil {
 		var own *domain.ProjectedEntry

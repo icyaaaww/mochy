@@ -5,6 +5,8 @@ export interface ProviderPriorityEntry {
   apiModelId: string
 }
 
+export type CompactionMode = 'sweet' | 'full' | 'custom'
+
 export interface CatalogModel {
   id: string
   /** Server-assigned catalog ID (mdl_...), used for catalog mutations; absent in legacy/test fixtures. */
@@ -19,10 +21,22 @@ export interface CatalogModel {
   contextWindow?: number
   /** Silent probed max output tokens; never exposed as a manual input. */
   maxOutput?: number
-  /** Custom proactive compaction threshold in tokens; unset/0 uses the automatic formula. */
+  /** Proactive compaction strategy: sweet spot, full window, or custom threshold. */
+  compactionMode?: CompactionMode
+  /** Custom proactive compaction threshold in tokens; unset/0 uses the selected preset mode. */
   compactionThreshold?: number
   /** Effective proactive compaction threshold (0 when window is unknown and no custom value is set). */
   effectiveCompactionThreshold?: number
+  /** Resolved sweet-spot compaction threshold in tokens (0 when window is unknown). */
+  sweetCompactionThreshold?: number
+  /** Resolved full-window compaction threshold in tokens (0 when window is unknown). */
+  fullCompactionThreshold?: number
+  /** Optional built-in model ID referenced for specs (window, sweet spot, thinking ladder, template). */
+  referenceModel?: string
+  /** Model-specific developer instructions appended at runtime. */
+  instructions?: string
+  /** Official recommended developer instructions template from the server, read-only. */
+  officialInstructionsTemplate?: string
   /** The user's thinking ladder, least first; null follows the official one. */
   thinkingLevels: string[] | null
   /** The family's official ladder, read-only; null for a family the server does not know. */
@@ -44,6 +58,12 @@ export interface ModelPreset {
   name: string
   description: string
   contextWindow?: number
+  /** Recommended proactive compaction sweet spot in tokens. */
+  sweetSpot?: number
+  /** Official recommended developer instructions template. */
+  officialInstructionsTemplate?: string
+  /** True when the preset's template is the server's universal default fallback. */
+  officialInstructionsTemplateDefault?: boolean
   officialThinkingLevels: string[] | null
   modalities?: ModelModalities | null
   supportsTools?: boolean

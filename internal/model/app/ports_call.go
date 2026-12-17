@@ -343,4 +343,5 @@ type Capabilities struct {
 	}
 	SupportsTools bool
 	Image         *domain.ImageCapabilities
+	Instructions  string
 }

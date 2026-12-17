@@ -2,6 +2,7 @@ package domain
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -25,9 +26,15 @@ func TestModelBundleApplyAndValidation(t *testing.T) {
 		{"empty catalog", `{"version":1,"catalog":[]}`},
 		{"duplicate id", `{"version":1,"catalog":[{"id":"a","name":"A"},{"id":"a","name":"A2"}]}`},
 		{"negative window", `{"version":1,"catalog":[{"id":"a","name":"A","context_window":-1}]}`},
+		{"negative sweet_spot", `{"version":1,"catalog":[{"id":"a","name":"A","context_window":100000,"sweet_spot":-1}]}`},
+		{"sweet_spot exceeds window", `{"version":1,"catalog":[{"id":"a","name":"A","context_window":100000,"sweet_spot":150000}]}`},
 		{"bad regex", `{"version":1,"catalog":[{"id":"a","name":"A"}],"thinking_families":[{"name":"x","pattern":"[","official":["low"]}]}`},
 		{"bad thinking level", `{"version":1,"catalog":[{"id":"a","name":"A"}],"thinking_families":[{"name":"x","pattern":"a","official":["bogus"]}]}`},
 		{"bad image spec", `{"version":1,"catalog":[{"id":"a","name":"A"}],"image_specs":{"a":{"modalities":{"out":["image"]},"resolutions":["99K"]}}}`},
+		{"instruction empty name", `{"version":1,"catalog":[{"id":"a","name":"A"}],"instruction_templates":[{"name":"","pattern":".","template":"x"}]}`},
+		{"instruction empty pattern", `{"version":1,"catalog":[{"id":"a","name":"A"}],"instruction_templates":[{"name":"d","pattern":"","template":"x"}]}`},
+		{"instruction empty template", `{"version":1,"catalog":[{"id":"a","name":"A"}],"instruction_templates":[{"name":"d","pattern":".","template":"  "}]}`},
+		{"instruction bad regex", `{"version":1,"catalog":[{"id":"a","name":"A"}],"instruction_templates":[{"name":"d","pattern":"[","template":"x"}]}`},
 	} {
 		if err := ApplyModelBundle([]byte(tc.raw)); err == nil {
 			t.Errorf("%s: want error, got nil", tc.name)
@@ -78,5 +85,64 @@ func TestModelBundleApplyAndValidation(t *testing.T) {
 	liveBundle.Store(embeddedBundle)
 	if len(BuiltinModels()) != origCount {
 		t.Fatalf("restoring embedded bundle failed")
+	}
+}
+
+func TestEmbeddedSweetSpotsAndInstructionTemplates(t *testing.T) {
+	// Representative sweet spots across tiered-pricing cliffs and flat-rate 1M windows.
+	for _, tc := range []struct {
+		id         string
+		wantWindow int
+		wantSweet  int
+	}{
+		{"gpt-6.3-astra", 1_050_000, 272_000},
+		{"claude-opus-5-5", 1_000_000, 400_000},
+		{"claude-haiku-5-5", 1_000_000, 96_000},
+		{"gemini-4-carbon", 1_048_576, 512_000},
+		{"grok-4.7", 500_000, 192_000},
+		{"deepseek-v4.1-flash", 1_000_000, 400_000},
+	} {
+		b, ok := BuiltinModelByID(tc.id)
+		if !ok || b.ContextWindow != tc.wantWindow || b.SweetSpot != tc.wantSweet {
+			t.Fatalf("BuiltinModelByID(%s) = %+v, %v; want window=%d sweet=%d", tc.id, b, ok, tc.wantWindow, tc.wantSweet)
+		}
+	}
+	if _, ok := BuiltinModelByID("does-not-exist"); ok {
+		t.Fatalf("BuiltinModelByID(unknown) = true, want false")
+	}
+
+	for _, m := range BuiltinModels() {
+		eff := EffectiveCapabilities(m.ID, Capabilities{Limits: Limits{ContextWindow: m.ContextWindow}})
+		if eff.IsPureImage() {
+			if m.SweetSpot != 0 {
+				t.Errorf("pure-image builtin %s has non-zero sweet_spot %d", m.ID, m.SweetSpot)
+			}
+			continue
+		}
+		if m.ContextWindow > 0 {
+			full := FullCompactionThreshold(m.ContextWindow, 0)
+			if m.SweetSpot <= 0 || m.SweetSpot > full {
+				t.Errorf("builtin %s sweet_spot %d out of range (0, %d]", m.ID, m.SweetSpot, full)
+			}
+		}
+	}
+
+	gptTpl, gptDef := OfficialInstructionsTemplateFor("gpt-6.3-astra", "")
+	refTpl, refDef := OfficialInstructionsTemplateFor("my-custom-alias", "gpt-6.3-astra")
+	fallbackTpl, fallbackDef := OfficialInstructionsTemplateFor("my-custom-alias", "")
+	if gptTpl == "" || fallbackTpl == "" {
+		t.Fatalf("expected non-empty instruction templates, got gpt=%q fallback=%q", gptTpl, fallbackTpl)
+	}
+	if gptDef || refDef || !fallbackDef {
+		t.Fatalf("isDefault flags = (gpt=%v, ref=%v, fallback=%v), want (false, false, true)", gptDef, refDef, fallbackDef)
+	}
+	if gptTpl == fallbackTpl {
+		t.Fatalf("expected specialized template to differ from fallback")
+	}
+	if refTpl != gptTpl {
+		t.Fatalf("reference model template mismatch: got %q, want %q", refTpl, gptTpl)
+	}
+	if !strings.Contains(gptTpl, "autonomously") {
+		t.Fatalf("unexpected specialized template: %q", gptTpl)
 	}
 }

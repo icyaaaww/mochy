@@ -136,6 +136,9 @@ type ModelEntry struct {
 	ContextWindow       int
 	MaxOutput           int
 	CompactionThreshold int
+	CompactionMode      domain.CompactionMode
+	ReferenceModel      string
+	Instructions        string
 	Bindings            []domain.ModelBinding
 	Priority            domain.Priority
 	Caps                domain.Capabilities

@@ -58,6 +58,7 @@ type factsWire struct {
 	SupportsTools       *bool                  `json:"supports_tools,omitempty"`
 	Image               *imageWire             `json:"image,omitempty"`
 	CompactionThreshold int                    `json:"compaction_threshold,omitempty"`
+	Instructions        string                 `json:"instructions,omitempty"`
 }
 
 // imageWire is what a run decides on of its model's image capabilities, as
@@ -77,6 +78,7 @@ func factsWireOf(f domain.ModelFacts) factsWire {
 	w := factsWire{
 		Key: f.Key, Name: f.Name, In: f.In, Out: f.Out,
 		SupportsTools: f.SupportsTools, CompactionThreshold: f.CompactionThreshold,
+		Instructions: f.Instructions,
 	}
 	if c := f.Image; c != nil {
 		w.Image = &imageWire{AspectRatios: c.AspectRatios, Resolutions: c.Resolutions, Qualities: c.Qualities,
@@ -89,6 +91,7 @@ func (w factsWire) facts() domain.ModelFacts {
 	f := domain.ModelFacts{
 		Key: w.Key, Name: w.Name, In: w.In, Out: w.Out,
 		SupportsTools: w.SupportsTools, CompactionThreshold: w.CompactionThreshold,
+		Instructions: w.Instructions,
 	}
 	if c := w.Image; c != nil {
 		f.Image = &modeldomain.ImageCapabilities{AspectRatios: c.AspectRatios, Resolutions: c.Resolutions,

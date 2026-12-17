@@ -1,5 +1,6 @@
 import type {
   CatalogModel,
+  CompactionMode,
   ModelPreset,
   ProviderExecutionMode,
   ProviderPriorityEntry,
@@ -31,8 +32,14 @@ interface ApiCatalogModel {
   description?: string
   context_window?: number
   max_output?: number
+  compaction_mode?: CompactionMode
   compaction_threshold?: number
   effective_compaction_threshold?: number
+  sweet_compaction_threshold?: number
+  full_compaction_threshold?: number
+  reference_model?: string
+  instructions?: string
+  official_instructions_template?: string
   thinking_levels?: string[] | null
   official_thinking_levels?: string[] | null
   modalities?: ModelModalities | null
@@ -63,9 +70,21 @@ const fromApi = (m: ApiCatalogModel): CatalogModel => ({
   providerPriority: priorityFromApi(m.priority?.order),
   contextWindow: m.context_window || undefined,
   ...(m.max_output ? { maxOutput: m.max_output } : {}),
+  ...(m.compaction_mode ? { compactionMode: m.compaction_mode } : {}),
   ...(m.compaction_threshold ? { compactionThreshold: m.compaction_threshold } : {}),
   ...(typeof m.effective_compaction_threshold === 'number'
     ? { effectiveCompactionThreshold: m.effective_compaction_threshold }
+    : {}),
+  ...(typeof m.sweet_compaction_threshold === 'number'
+    ? { sweetCompactionThreshold: m.sweet_compaction_threshold }
+    : {}),
+  ...(typeof m.full_compaction_threshold === 'number'
+    ? { fullCompactionThreshold: m.full_compaction_threshold }
+    : {}),
+  ...(m.reference_model ? { referenceModel: m.reference_model } : {}),
+  ...(m.instructions ? { instructions: m.instructions } : {}),
+  ...(m.official_instructions_template
+    ? { officialInstructionsTemplate: m.official_instructions_template }
     : {}),
   thinkingLevels: m.thinking_levels ?? null,
   officialThinkingLevels: m.official_thinking_levels ?? null,
@@ -94,7 +113,10 @@ export const createModel = async (req: {
   provider_priority?: { provider_id: string; api_model_id: string }[]
   context_window?: number
   max_output?: number
+  compaction_mode?: CompactionMode
   compaction_threshold?: number
+  reference_model?: string
+  instructions?: string
   /** Unset follows the family's official ladder. */
   thinking_levels?: string[]
 }): Promise<CatalogModel> => {
@@ -105,7 +127,10 @@ export const createModel = async (req: {
   if (req.description !== undefined) body.description = req.description
   if (req.context_window !== undefined) body.context_window = req.context_window
   if (req.max_output !== undefined) body.max_output = req.max_output
+  if (req.compaction_mode !== undefined) body.compaction_mode = req.compaction_mode
   if (req.compaction_threshold !== undefined) body.compaction_threshold = req.compaction_threshold
+  if (req.reference_model !== undefined) body.reference_model = req.reference_model
+  if (req.instructions !== undefined) body.instructions = req.instructions
   if (req.thinking_levels !== undefined) body.thinking_levels = req.thinking_levels
   if (req.provider_priority_enabled !== undefined || req.provider_priority !== undefined) {
     body.priority = {
@@ -136,8 +161,14 @@ export const updateModel = async (
     context_window?: number
     /** 0 clears it; undefined leaves it unchanged. */
     max_output?: number
+    /** Compaction strategy; undefined leaves unchanged. */
+    compaction_mode?: CompactionMode
     /** 0 resets to auto, >0 sets custom; undefined leaves unchanged. */
     compaction_threshold?: number
+    /** Empty string clears it; undefined leaves unchanged. */
+    reference_model?: string
+    /** Empty string clears it; undefined leaves unchanged. */
+    instructions?: string
     /** null goes back to the official ladder; undefined leaves it unchanged. */
     thinking_levels?: string[] | null
   }
@@ -149,7 +180,10 @@ export const updateModel = async (
   if (req.description !== undefined) body.description = req.description
   if (req.context_window !== undefined) body.context_window = req.context_window
   if (req.max_output !== undefined) body.max_output = req.max_output
+  if (req.compaction_mode !== undefined) body.compaction_mode = req.compaction_mode
   if (req.compaction_threshold !== undefined) body.compaction_threshold = req.compaction_threshold
+  if (req.reference_model !== undefined) body.reference_model = req.reference_model
+  if (req.instructions !== undefined) body.instructions = req.instructions
   if (req.thinking_levels !== undefined) body.thinking_levels = req.thinking_levels
   if (req.provider_priority_enabled !== undefined || req.provider_priority !== undefined) {
     const priority: Record<string, unknown> = {}
@@ -255,6 +289,9 @@ interface ApiModelPreset {
   name: string
   description: string
   context_window?: number
+  sweet_spot?: number
+  official_instructions_template?: string
+  official_instructions_template_default?: boolean
   official_thinking_levels?: string[] | null
   modalities?: ModelModalities | null
   supports_tools?: boolean
@@ -269,6 +306,13 @@ export const fetchModelPresets = async (): Promise<ModelPreset[]> => {
     name: m.name,
     description: m.description,
     contextWindow: m.context_window || undefined,
+    ...(typeof m.sweet_spot === 'number' && m.sweet_spot > 0 ? { sweetSpot: m.sweet_spot } : {}),
+    ...(m.official_instructions_template
+      ? { officialInstructionsTemplate: m.official_instructions_template }
+      : {}),
+    ...(m.official_instructions_template_default
+      ? { officialInstructionsTemplateDefault: true }
+      : {}),
     officialThinkingLevels: m.official_thinking_levels ?? null,
     ...(m.modalities !== undefined ? { modalities: m.modalities } : {}),
     ...(typeof m.supports_tools === 'boolean' ? { supportsTools: m.supports_tools } : {}),

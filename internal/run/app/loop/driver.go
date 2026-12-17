@@ -29,6 +29,7 @@ type AttemptConfig struct {
 	ModelName           string
 	Thinking            kernel.ThinkingLevel
 	Instructions        string
+	ModelInstructions   string
 	ImageParams         modeldomain.ImageParams
 	Caps                modeldomain.Capabilities
 	CompactionThreshold int

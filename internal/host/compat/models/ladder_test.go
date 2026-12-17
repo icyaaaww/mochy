@@ -111,7 +111,7 @@ func TestLaddersOut(t *testing.T) {
 			},
 		}, nil, nil},
 	} {
-		user, official := laddersOut(c.v.Key, domain.EffectiveCapabilities(c.v.Key, c.v.Caps))
+		user, official := laddersOut(c.v.Key, c.v.ReferenceModel, domain.EffectiveCapabilities(c.v.Key, c.v.Caps))
 		if !slices.Equal(user, c.user) || (user == nil) != (c.user == nil) ||
 			!slices.Equal(official, c.official) || (official == nil) != (c.official == nil) {
 			t.Errorf("%s: %v %v", c.name, user, official)

@@ -242,6 +242,7 @@ func (m *memCatalog) Models(_ context.Context, owner kernel.OwnerID) ([]app.Mode
 				ID: s.ID, Key: s.ClientKey, Scope: s.Scope, Name: s.Name,
 				Description: s.Description, ContextWindow: s.Caps.Limits.ContextWindow,
 				MaxOutput: s.Caps.Limits.MaxOutput, CompactionThreshold: s.CompactionThreshold,
+				CompactionMode: s.CompactionMode, ReferenceModel: s.ReferenceModel, Instructions: s.Instructions,
 				Bindings: s.Bindings, Priority: s.Priority, Caps: s.Caps, Version: s.Version,
 			})
 		}

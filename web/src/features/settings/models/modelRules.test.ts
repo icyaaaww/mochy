@@ -9,6 +9,7 @@ import {
   compactionThresholdProblem,
   firstUsableModel,
   freeIds,
+  fullCompactionThreshold,
   modelIdProblem,
   parseWindow,
   priorityOf,
@@ -16,6 +17,7 @@ import {
   sendProblem,
   sendableRoutes,
   suggestedId,
+  sweetCompactionThreshold,
   tokensInputValue,
   tokensLabel,
   viaLabel,
@@ -302,6 +304,7 @@ describe('the model’s fields', () => {
     expect(tokensLabel(128_000)).toBe('128K')
     expect(tokensLabel(1_000_000)).toBe('1M')
     expect(tokensLabel(1_048_576)).toBe('1M')
+    expect(tokensLabel(1_050_000)).toBe('1.05M')
     expect(tokensLabel(1_500_000)).toBe('1.5M')
   })
 
@@ -340,11 +343,34 @@ describe('the model’s fields', () => {
     expect(autoCompactionThreshold(win, maxOut)).toBe(want)
   })
 
+  it.each([
+    [undefined, undefined, 0],
+    [0, 0, 0],
+    [128_000, undefined, 102_000],
+    [128_000, 8_192, 108_000],
+    [256_000, undefined, 217_000],
+    [1_000_000, undefined, 850_000],
+    [1_050_000, undefined, 890_000],
+  ])('computes full compaction threshold for (%j, %j) -> %j', (win, maxOut, want) => {
+    expect(fullCompactionThreshold(win, maxOut)).toBe(want)
+  })
+
+  it('computes sweet compaction threshold from preset when window matches, else falls back to auto', () => {
+    expect(sweetCompactionThreshold(undefined, undefined, 1_050_000, 272_000)).toBe(0)
+    expect(sweetCompactionThreshold(1_050_000, undefined, 1_050_000, 272_000)).toBe(272_000)
+    expect(sweetCompactionThreshold(1_000_000, undefined, 1_000_000, 400_000)).toBe(400_000)
+    // Capped at fullCompactionThreshold when preset sweet exceeds headroom.
+    expect(sweetCompactionThreshold(128_000, undefined, 128_000, 120_000)).toBe(102_000)
+    // Window edited away from preset window falls back to auto formula.
+    expect(sweetCompactionThreshold(500_000, undefined, 1_050_000, 272_000)).toBe(310_000)
+  })
+
   it('validates custom compaction threshold against known context window', () => {
-    expect(compactionThresholdProblem(true, '', 128_000)).toBe('')
-    expect(compactionThresholdProblem(false, '100K', 128_000)).toBe('')
-    expect(compactionThresholdProblem(false, '200K', 128_000)).toContain('128K')
-    expect(compactionThresholdProblem(false, '200K', undefined)).toBe('')
-    expect(compactionThresholdProblem(false, 'bad', 128_000)).not.toBe('')
+    expect(compactionThresholdProblem('sweet', 0, 128_000)).toBe('')
+    expect(compactionThresholdProblem('full', 0, 128_000)).toBe('')
+    expect(compactionThresholdProblem('custom', 100_000, 128_000)).toBe('')
+    expect(compactionThresholdProblem('custom', 200_000, 128_000)).toContain('128K')
+    expect(compactionThresholdProblem('custom', 200_000, undefined)).toBe('')
+    expect(compactionThresholdProblem('custom', 0, 128_000)).not.toBe('')
   })
 })

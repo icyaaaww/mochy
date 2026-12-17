@@ -85,7 +85,9 @@ func listModelsJSON(ctx context.Context, c caller, catalog *app.Catalog, channel
 			ID: e.ID, Key: e.Key, Scope: e.Scope, Name: e.Name,
 			Description: e.Description, ContextWindow: e.ContextWindow,
 			MaxOutput: e.MaxOutput, CompactionThreshold: e.CompactionThreshold,
-			Bindings: e.Bindings, Priority: e.Priority, Caps: e.Caps, Version: e.Version,
+			CompactionMode: e.CompactionMode, ReferenceModel: e.ReferenceModel,
+			Instructions: e.Instructions,
+			Bindings:     e.Bindings, Priority: e.Priority, Caps: e.Caps, Version: e.Version,
 		}
 		out = append(out, modelEntryJSON{
 			modelJSON:    modelWithMeta(v, i, ck),
@@ -119,14 +121,17 @@ func (h modelRoutes) match(r *http.Request, c caller) (int, any, error) {
 }
 
 type modelPresetJSON struct {
-	ID                        string                    `json:"id"`
-	Name                      string                    `json:"name"`
-	Description               string                    `json:"description"`
-	ContextWindow             int                       `json:"context_window,omitempty"`
-	OfficialThinkingLevels    []kernel.ThinkingLevel    `json:"official_thinking_levels"`
-	Modalities                modalitiesJSON            `json:"modalities"`
-	SupportsTools             bool                      `json:"supports_tools"`
-	OfficialImageCapabilities *domain.ImageCapabilities `json:"official_image_capabilities"`
+	ID                                  string                    `json:"id"`
+	Name                                string                    `json:"name"`
+	Description                         string                    `json:"description"`
+	ContextWindow                       int                       `json:"context_window,omitempty"`
+	SweetSpot                           int                       `json:"sweet_spot,omitempty"`
+	OfficialThinkingLevels              []kernel.ThinkingLevel    `json:"official_thinking_levels"`
+	Modalities                          modalitiesJSON            `json:"modalities"`
+	SupportsTools                       bool                      `json:"supports_tools"`
+	OfficialImageCapabilities           *domain.ImageCapabilities `json:"official_image_capabilities"`
+	OfficialInstructionsTemplate        string                    `json:"official_instructions_template,omitempty"`
+	OfficialInstructionsTemplateDefault bool                      `json:"official_instructions_template_default,omitempty"`
 }
 
 func (h modelRoutes) presets(*http.Request, caller) (int, any, error) {
@@ -136,15 +141,27 @@ func (h modelRoutes) presets(*http.Request, caller) (int, any, error) {
 			continue
 		}
 		eff := domain.EffectiveCapabilities(m.ID, m.Caps)
+		var sweetSpot int
+		var tpl string
+		var tplDefault bool
+		if !eff.IsPureImage() {
+			if m.ContextWindow > 0 {
+				sweetSpot = domain.SweetCompactionThreshold(m.ContextWindow, 0, m.ContextWindow, m.SweetSpot)
+			}
+			tpl, tplDefault = domain.OfficialInstructionsTemplateFor(m.ID, "")
+		}
 		p := modelPresetJSON{
-			ID:                        m.ID,
-			Name:                      m.Name,
-			Description:               m.Description,
-			ContextWindow:             m.ContextWindow,
-			OfficialThinkingLevels:    domain.OfficialThinkingFor(m.ID, eff),
-			Modalities:                modalitiesOut(eff.Modalities),
-			SupportsTools:             eff.ToolsSupported(),
-			OfficialImageCapabilities: eff.Image,
+			ID:                                  m.ID,
+			Name:                                m.Name,
+			Description:                         m.Description,
+			ContextWindow:                       m.ContextWindow,
+			SweetSpot:                           sweetSpot,
+			OfficialThinkingLevels:              domain.OfficialThinkingFor(m.ID, eff),
+			Modalities:                          modalitiesOut(eff.Modalities),
+			SupportsTools:                       eff.ToolsSupported(),
+			OfficialImageCapabilities:           eff.Image,
+			OfficialInstructionsTemplate:        tpl,
+			OfficialInstructionsTemplateDefault: tplDefault,
 		}
 		out = append(out, p)
 	}

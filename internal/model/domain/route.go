@@ -134,7 +134,7 @@ func resolveWithGroups(m *CatalogModel, chans map[ChannelID]*Channel, order []Ch
 	)
 	if eff.OutputsText() {
 		thinking = ResolveThinking(want, m.Thinking())
-		fam, _ = FamilyOf(m.clientKey)
+		fam, _ = FamilyFor(m.clientKey, m.referenceModel)
 		custom = !eff.Thinking.FollowsFamily()
 	}
 	if len(m.bindings)+len(system) == 0 {

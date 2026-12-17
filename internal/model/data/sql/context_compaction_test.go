@@ -40,7 +40,7 @@ func TestCatalogContextLimitsAndCompactionMatrix(t *testing.T) {
 
 			// Set window + maxOutput + Custom threshold.
 			w, mo, custom := 1_000_000, 128_000, 300_000
-			if err := got.SetContextLimits(&w, &mo, &custom); err != nil {
+			if err := got.SetContextLimits(&w, &mo, &custom, nil); err != nil {
 				t.Fatal(err)
 			}
 			if err := repo.Save(ctx, got); err != nil {
@@ -69,8 +69,39 @@ func TestCatalogContextLimitsAndCompactionMatrix(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.CompactionThreshold() != 0 || got.EffectiveCompactionThreshold() != 450_000 {
-				t.Fatalf("loaded auto = %d eff=%d", got.CompactionThreshold(), got.EffectiveCompactionThreshold())
+			if got.CompactionThreshold() != 0 || got.CompactionMode() != domain.CompactionModeSweet || got.EffectiveCompactionThreshold() != 450_000 {
+				t.Fatalf("loaded auto = (%d, %q, eff=%d)", got.CompactionThreshold(), got.CompactionMode(), got.EffectiveCompactionThreshold())
+			}
+
+			// Round-trip compaction_mode=full, reference_model, and instructions.
+			fullMode := domain.CompactionModeFull
+			if err := got.SetContextLimits(nil, nil, nil, &fullMode); err != nil {
+				t.Fatal(err)
+			}
+			got.SetReferenceModel("claude-opus-5-5")
+			got.SetInstructions("Always verify before finishing.")
+			if err := repo.Save(ctx, got); err != nil {
+				t.Fatal(err)
+			}
+			got, err = repo.Get(ctx, scope, m.ID())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.CompactionMode() != domain.CompactionModeFull || got.CompactionThreshold() != 0 ||
+				got.EffectiveCompactionThreshold() != 850_000 ||
+				got.ReferenceModel() != "claude-opus-5-5" ||
+				got.Instructions() != "Always verify before finishing." {
+				t.Fatalf("loaded full+ref+instr = (mode=%q, thresh=%d, eff=%d, ref=%q, instr=%q)",
+					got.CompactionMode(), got.CompactionThreshold(), got.EffectiveCompactionThreshold(),
+					got.ReferenceModel(), got.Instructions())
+			}
+			entries, err = routes.Models(ctx, o)
+			if err != nil || len(entries) != 1 ||
+				entries[0].CompactionMode != domain.CompactionModeFull ||
+				entries[0].CompactionThreshold != 0 ||
+				entries[0].ReferenceModel != "claude-opus-5-5" ||
+				entries[0].Instructions != "Always verify before finishing." {
+				t.Fatalf("listed full+ref+instr = %+v (%v)", entries, err)
 			}
 		},
 	}})

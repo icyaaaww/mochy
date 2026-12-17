@@ -19,10 +19,11 @@ func TestSnapshotRoundTripFreezesCompactionThreshold(t *testing.T) {
 		SupportsTools:       true,
 		ContextWindow:       1_000_000,
 		CompactionThreshold: 450_000,
+		Instructions:        "Verify outputs before finishing.",
 	}
 	facts := app.FactsOf(caps)
-	if facts.CompactionThreshold != 450_000 {
-		t.Fatalf("FactsOf CompactionThreshold = %d, want 450000", facts.CompactionThreshold)
+	if facts.CompactionThreshold != 450_000 || facts.Instructions != "Verify outputs before finishing." {
+		t.Fatalf("FactsOf = (%d, %q), want (450000, Verify outputs before finishing.)", facts.CompactionThreshold, facts.Instructions)
 	}
 	orig := domain.RunConfig{
 		Source:     domain.PresetRef{Kind: domain.RefBuiltin, ID: "builtin:chat"},
@@ -38,18 +39,19 @@ func TestSnapshotRoundTripFreezesCompactionThreshold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ModelFacts.CompactionThreshold != 450_000 {
-		t.Fatalf("decoded CompactionThreshold = %d, want 450000", got.ModelFacts.CompactionThreshold)
+	if got.ModelFacts.CompactionThreshold != 450_000 || got.ModelFacts.Instructions != "Verify outputs before finishing." {
+		t.Fatalf("decoded = (%d, %q), want (450000, Verify outputs before finishing.)", got.ModelFacts.CompactionThreshold, got.ModelFacts.Instructions)
 	}
 
-	// Legacy snapshots written before compaction_threshold existed decode to 0
-	// (passive overflow fallback only).
+	// Legacy snapshots written before compaction_threshold / instructions existed
+	// decode to zero values.
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
 	}
 	mf := m["model_facts"].(map[string]any)
 	delete(mf, "compaction_threshold")
+	delete(mf, "instructions")
 	legacy, err := json.Marshal(m)
 	if err != nil {
 		t.Fatal(err)
@@ -58,8 +60,8 @@ func TestSnapshotRoundTripFreezesCompactionThreshold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotLegacy.ModelFacts.CompactionThreshold != 0 {
-		t.Fatalf("legacy CompactionThreshold = %d, want 0", gotLegacy.ModelFacts.CompactionThreshold)
+	if gotLegacy.ModelFacts.CompactionThreshold != 0 || gotLegacy.ModelFacts.Instructions != "" {
+		t.Fatalf("legacy = (%d, %q), want (0, empty)", gotLegacy.ModelFacts.CompactionThreshold, gotLegacy.ModelFacts.Instructions)
 	}
 }
 

@@ -150,8 +150,12 @@
       "key": "model-a",
       "context_window": 128000,
       "max_output": 8192,
+      "compaction_mode": "custom",
       "compaction_threshold": 90000,
+      "sweet_compaction_threshold": 108000,
+      "full_compaction_threshold": 108000,
       "effective_compaction_threshold": 90000,
+      "official_instructions_template": "- Carry tasks through to completion rather than stopping partway through a multi-step request.\n- Use available tools directly to inspect, act, and verify instead of only describing planned steps.\n- Only pause to ask the user when genuinely blocked by ambiguity, missing inputs, or an irreversible or destructive action.",
       "position": 0,
       "available": false,
       "official_only": false
@@ -231,8 +235,12 @@
       "key": "gemini-nano-banana-2.1",
       "context_window": 128000,
       "max_output": 8192,
+      "compaction_mode": "sweet",
       "compaction_threshold": 0,
+      "sweet_compaction_threshold": 108000,
+      "full_compaction_threshold": 108000,
       "effective_compaction_threshold": 108000,
+      "official_instructions_template": "- Carry tasks through to completion rather than stopping partway through a multi-step request.\n- Use available tools directly to inspect, act, and verify instead of only describing planned steps.\n- Only pause to ask the user when genuinely blocked by ambiguity, missing inputs, or an irreversible or destructive action.",
       "position": 1,
       "available": false,
       "official_only": false
@@ -282,8 +290,12 @@
       "key": "official-model",
       "context_window": 128000,
       "max_output": 8192,
+      "compaction_mode": "sweet",
       "compaction_threshold": 0,
+      "sweet_compaction_threshold": 108000,
+      "full_compaction_threshold": 108000,
       "effective_compaction_threshold": 108000,
+      "official_instructions_template": "- Carry tasks through to completion rather than stopping partway through a multi-step request.\n- Use available tools directly to inspect, act, and verify instead of only describing planned steps.\n- Only pause to ask the user when genuinely blocked by ambiguity, missing inputs, or an irreversible or destructive action.",
       "position": 2,
       "available": false,
       "official_only": true
@@ -295,6 +307,7 @@
       "name": "DeepSeek V4 Pro",
       "description": "Advanced reasoning model",
       "context_window": 1000000,
+      "sweet_spot": 400000,
       "official_thinking_levels": [
         "off",
         "low",
@@ -308,13 +321,16 @@
         ]
       },
       "supports_tools": true,
-      "official_image_capabilities": null
+      "official_image_capabilities": null,
+      "official_instructions_template": "- Carry tasks through to completion rather than stopping partway through a multi-step request.\n- Use available tools directly to inspect, act, and verify instead of only describing planned steps.\n- Only pause to ask the user when genuinely blocked by ambiguity, missing inputs, or an irreversible or destructive action.",
+      "official_instructions_template_default": true
     },
     {
       "id": "gemini-nano-banana-3",
       "name": "Nano Banana 3",
       "description": "Gemini image generation and editing",
       "context_window": 131072,
+      "sweet_spot": 96000,
       "official_thinking_levels": [
         "minimal",
         "medium",
@@ -355,7 +371,9 @@
         ],
         "max_n": 1,
         "max_input_images": 14
-      }
+      },
+      "official_instructions_template": "- Carry tasks through to completion rather than stopping partway through a multi-step request.\n- Use available tools directly to inspect, act, and verify instead of only describing planned steps.\n- Only pause to ask the user when genuinely blocked by ambiguity, missing inputs, or an irreversible or destructive action.",
+      "official_instructions_template_default": true
     }
   ]
 }

@@ -47,6 +47,7 @@ type DefaultModel struct {
 	Name          string
 	Description   string
 	ContextWindow int
+	SweetSpot     int
 	Caps          domain.Capabilities
 }
 
@@ -157,7 +158,7 @@ func (d *Defaults) models(scope domain.Scope) ([]*domain.CatalogModel, error) {
 	cat := d.catalog()
 	out := make([]*domain.CatalogModel, 0, len(cat))
 	for _, dm := range cat {
-		m, err := newKeyedModel(scope, dm.ID, dm.Name, dm.ContextWindow, 0, 0, dm.Caps)
+		m, err := newKeyedModel(scope, dm.ID, dm.Name, dm.ContextWindow, 0, 0, "", dm.Caps)
 		if err != nil {
 			return nil, fmt.Errorf("model: default model %q: %w", dm.ID, err)
 		}

@@ -116,9 +116,22 @@ Base URL 加该格式的路径；完整端点填 `{model}`（Gemini 还有 `{met
 - 代码：`src/features/settings/models/modelRules.ts` 的 `firstUsableModel`、`sendProblem`
 - 测试：`src/features/settings/models/modelRules.test.ts`「a new agent starts on the first model that can be sent, else the first, else none」；`AgentDetailPage.test.ts`「says so, cannot be saved until another is chosen」
 
-### 思考档位梯：默认跟官方，改了就是用户自己的；选的档不在梯里时静默取最近的
+### 模型详情页：名片就地编辑、渠道全局/单独排序、上下文压缩策略与高级折叠
 
-模型默认用官方档位梯（`null` 表示官方）；任何编辑都让它成为用户自己的，"恢复官方"回到 `null`。梯有 2 到 10 档；档名是实际发出去的词（小写字母、数字、`-`、`_`，不翻译）；`off` 只能在最左、不能移动或改名；`auto` 是保留词。手动加的新模型从全集（off 到 max）开始，ID 是内置模型时可改用其官方梯；新模型默认不选中任何档。Agent 或聊天选的档梯里没有时，静默用最近的标准档（平局取更强的；会思考的档不落到 `off`），不出提示；"重置"是 `high`，没有就取最近的。模型没有档位时，Agent 页在原卡片位置说"该模型无可选思考档位"。
+已登记的模型顶部显示负空间名片（48px 头像、名称、只读 ID 标签、简介与在线状态提示）；点「编辑」或直接点名称/简介就地进入编辑态，保存立即提交，取消/Esc 恢复原值。新建模型时名称、ID 标签与简介均可直接输入，随底部保存条一并提交。
+
+多于 1 个渠道时，渠道组提供「跟随全局 / 单独排序」切换：跟随全局按渠道列表顺序只读展示序号，切到「单独排序」后显示「已单独排序」徽章与左侧拖动手柄并立即生效；切回「跟随全局」恢复全局顺序。
+
+非纯生图模型显示「上下文与压缩」分组：非内置 ID 模型可经「参照规格」弹窗套用内置模型的上下文窗口、甜点压缩线与默认思考档位；新建未知模型且未选参照规格时，「上下文窗口」前置为必填项，填写有效 token 数前阻止添加。压缩阈值提供「推荐甜点 / 跑满窗口 / 自定义」三档；自定义模式展开凹槽滑条（支持点击数值精确输入、±3% 吸附推荐甜点与一键对齐甜点）。
+
+上下文窗口（非前置时）、思考档位与补充指令收进底部「高级」折叠区：收起态展示摘要标签（修改后转为品牌徽章），展开后提供「恢复默认」（仅存在可恢复项时显示）。补充指令以 developer 角色追加给该模型，支持一键填入后端下发的官方优化模板或清空。
+
+- 代码：`src/components/settings/models/ModelDetailPage.vue`、`ModelCardHeader.vue`、`ModelRoutes.vue`、`ModelNewChannelsSection.vue`、`ModelCompactionSection.vue`、`ReferenceSpecSheet.vue`、`ContextWindowField.vue`、`ModelAdvancedSection.vue`、`useModelChannelTools.ts`
+- 测试：`src/components/settings/models/ModelDetailPage.test.ts` 全部用例；`src/features/settings/models/modelRules.test.ts`（`fullCompactionThreshold`、`sweetCompactionThreshold`）
+
+### 思考档位梯：默认配置与自定义；选的档不在梯里时静默取最近的
+
+模型默认跟随内置/参照规格的档位梯（`null` 表示默认配置，标「默认配置」标签）；任何编辑都让它成为用户自己的（标「自定义」），点「恢复默认」回到 `null`。梯有 2 到 10 档；档名是实际发出去的词（小写字母、数字、`-`、`_`，不翻译）；`off` 只能在最左、不能移动或改名；`auto` 是保留词。手动加的新模型从全集（off 到 max）开始，ID 匹配内置模型或选了参照规格时可点「恢复默认」改用其默认梯；新模型默认不选中任何档。Agent 或聊天选的档梯里没有时，静默用最近的标准档（平局取更强的；会思考的档不落到 `off`），不出提示；"重置"是 `high`，没有就取最近的。模型没有档位时，Agent 页在原卡片位置说"该模型无可选思考档位"。
 
 - 代码：`src/features/settings/models/thinkingLadder.ts`；`src/features/agent/thinking.ts` 的 `thinkingWithin`
 - 测试：`src/components/settings/models/ThinkingLadderField.test.ts` 全部用例；`src/features/agent/thinking.test.ts` describe「thinkingWithin」

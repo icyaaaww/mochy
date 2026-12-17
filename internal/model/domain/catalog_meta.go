@@ -3,6 +3,7 @@ package domain
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // BindingRef names one binding: a channel under one upstream name.
@@ -47,20 +48,21 @@ func (m *CatalogModel) SetDescription(d string) {
 // SetContextWindow sets the model's context window in tokens; 0 clears it to
 // unknown. It is the single source of truth shared with Capabilities.Limits.
 func (m *CatalogModel) SetContextWindow(n int) error {
-	return m.SetContextLimits(&n, nil, nil)
+	return m.SetContextLimits(&n, nil, nil, nil)
 }
 
 // SetCompactionThreshold sets the proactive compaction threshold override:
 // 0 uses the automatic formula, and a positive integer sets a custom threshold.
 func (m *CatalogModel) SetCompactionThreshold(t int) error {
-	return m.SetContextLimits(nil, nil, &t)
+	return m.SetContextLimits(nil, nil, &t, nil)
 }
 
-// SetContextLimits updates window, maxOutput and compaction threshold together
-// so narrowing a window while lowering or resetting the threshold succeeds in
-// one validation pass. Nil pointers leave the corresponding field unchanged.
-// Silent maxOutput values larger than a known window are clamped down to it.
-func (m *CatalogModel) SetContextLimits(window, maxOutput, compaction *int) error {
+// SetContextLimits updates window, maxOutput, compaction threshold, and
+// compaction mode together so narrowing a window while lowering or resetting
+// the threshold succeeds in one validation pass. Nil pointers leave the
+// corresponding field unchanged. Silent maxOutput values larger than a known
+// window are clamped down to it.
+func (m *CatalogModel) SetContextLimits(window, maxOutput, compaction *int, mode *CompactionMode) error {
 	nextW := m.caps.Limits.ContextWindow
 	if window != nil {
 		if *window < 0 {
@@ -78,18 +80,41 @@ func (m *CatalogModel) SetContextLimits(window, maxOutput, compaction *int) erro
 	if nextW > 0 && nextO > nextW {
 		nextO = nextW
 	}
-	nextC := m.compaction
-	if compaction != nil {
-		nextC = *compaction
+	inMode := m.CompactionMode()
+	inC := m.compaction
+	switch {
+	case mode != nil:
+		inMode = *mode
+		if compaction != nil {
+			inC = *compaction
+		}
+	case compaction != nil:
+		inMode = ""
+		inC = *compaction
 	}
-	if err := ValidateCompactionThreshold(nextC, nextW); err != nil {
+	normMode, normC, err := NormalizeCompaction(inMode, inC, nextW)
+	if err != nil {
 		return err
 	}
 	m.caps.Limits.ContextWindow = nextW
 	m.caps.Limits.MaxOutput = nextO
-	m.compaction = nextC
+	m.compactionMode = normMode
+	m.compaction = normC
 	m.record()
 	return nil
+}
+
+// SetReferenceModel sets the optional built-in preset model id used to inherit
+// sweet-spot compaction threshold, thinking ladder, and instruction templates.
+func (m *CatalogModel) SetReferenceModel(ref string) {
+	m.referenceModel = strings.TrimSpace(ref)
+	m.record()
+}
+
+// SetInstructions sets optional per-model supplemental developer instructions.
+func (m *CatalogModel) SetInstructions(s string) {
+	m.instructions = strings.TrimSpace(s)
+	m.record()
 }
 
 func (m *CatalogModel) SetPriority(p Priority) {
@@ -123,6 +148,9 @@ type CatalogModelSnapshot struct {
 	Name                string
 	Description         string
 	CompactionThreshold int
+	CompactionMode      CompactionMode
+	ReferenceModel      string
+	Instructions        string
 	Bindings            []ModelBinding
 	Priority            Priority
 	Caps                Capabilities
@@ -136,13 +164,15 @@ func RestoreCatalogModel(s CatalogModelSnapshot) *CatalogModel {
 	}
 	return &CatalogModel{id: s.ID, scope: s.Scope, clientKey: key, name: s.Name, desc: s.Description,
 		bindings: slices.Clone(s.Bindings), priority: s.Priority.clone(), caps: s.Caps.clone(),
-		compaction: s.CompactionThreshold, version: s.Version}
+		compaction: s.CompactionThreshold, compactionMode: s.CompactionMode,
+		referenceModel: s.ReferenceModel, instructions: s.Instructions, version: s.Version}
 }
 
 func (m *CatalogModel) Snapshot() CatalogModelSnapshot {
 	return CatalogModelSnapshot{ID: m.id, ClientKey: m.clientKey, Scope: m.scope, Name: m.name,
-		Description: m.desc, CompactionThreshold: m.compaction, Bindings: slices.Clone(m.bindings),
-		Priority: m.priority.clone(), Caps: m.caps.clone(), Version: m.version}
+		Description: m.desc, CompactionThreshold: m.compaction, CompactionMode: m.compactionMode,
+		ReferenceModel: m.referenceModel, Instructions: m.instructions,
+		Bindings: slices.Clone(m.bindings), Priority: m.priority.clone(), Caps: m.caps.clone(), Version: m.version}
 }
 
 func (m *CatalogModel) ID() ModelID              { return m.id }
@@ -153,8 +183,15 @@ func (m *CatalogModel) Description() string      { return m.desc }
 func (m *CatalogModel) ContextWindow() int       { return m.caps.Limits.ContextWindow }
 func (m *CatalogModel) MaxOutput() int           { return m.caps.Limits.MaxOutput }
 func (m *CatalogModel) CompactionThreshold() int { return m.compaction }
+func (m *CatalogModel) CompactionMode() CompactionMode {
+	return NormalizedCompactionMode(m.compactionMode, m.compaction)
+}
+func (m *CatalogModel) ReferenceModel() string { return m.referenceModel }
+func (m *CatalogModel) Instructions() string   { return m.instructions }
+
 func (m *CatalogModel) EffectiveCompactionThreshold() int {
-	return ResolveCompactionThreshold(m.compaction, m.caps.Limits.ContextWindow, m.caps.Limits.MaxOutput)
+	_, _, eff := CompactionThresholds(m.clientKey, m.referenceModel, m.compactionMode, m.compaction, m.caps.Limits.ContextWindow, m.caps.Limits.MaxOutput)
+	return eff
 }
 func (m *CatalogModel) Bindings() []ModelBinding { return slices.Clone(m.bindings) }
 func (m *CatalogModel) Priority() Priority       { return m.priority.clone() }

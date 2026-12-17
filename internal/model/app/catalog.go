@@ -19,6 +19,9 @@ type ModelView struct {
 	ContextWindow       int
 	MaxOutput           int
 	CompactionThreshold int
+	CompactionMode      domain.CompactionMode
+	ReferenceModel      string
+	Instructions        string
 	Bindings            []domain.ModelBinding
 	Priority            domain.Priority
 	Caps                domain.Capabilities
@@ -28,7 +31,9 @@ type ModelView struct {
 func modelViewOf(m *domain.CatalogModel) ModelView {
 	return ModelView{ID: m.ID(), Key: m.ClientKey(), Scope: m.Scope(), Name: m.Name(),
 		Description: m.Description(), ContextWindow: m.ContextWindow(), MaxOutput: m.MaxOutput(),
-		CompactionThreshold: m.CompactionThreshold(), Bindings: m.Bindings(), Priority: m.Priority(),
+		CompactionThreshold: m.CompactionThreshold(), CompactionMode: m.CompactionMode(),
+		ReferenceModel: m.ReferenceModel(), Instructions: m.Instructions(),
+		Bindings: m.Bindings(), Priority: m.Priority(),
 		Caps: m.EffectiveCapabilities(), Version: m.Version()}
 }
 
@@ -183,7 +188,8 @@ func (s *Catalog) Capabilities(ctx context.Context, owner kernel.OwnerID, id dom
 		In: c.Modalities.In, Out: c.Modalities.Out,
 		ContextWindow: m.ContextWindow(), MaxOutput: m.MaxOutput(),
 		CompactionThreshold: m.EffectiveCompactionThreshold(),
-		SupportsTools:       c.ToolsSupported(), Image: c.Image}
+		SupportsTools:       c.ToolsSupported(), Image: c.Image,
+		Instructions: m.Instructions()}
 	t := m.Thinking()
 	out.Thinking.Levels, out.Thinking.Default = t.Levels, t.Default
 	return out, nil

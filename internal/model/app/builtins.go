@@ -85,7 +85,7 @@ func builtinCatalog() []DefaultModel {
 	src := domain.BuiltinModels()
 	out := make([]DefaultModel, 0, len(src))
 	for _, b := range src {
-		dm := DefaultModel{ID: b.ID, Name: b.Name, Description: b.Description, ContextWindow: b.ContextWindow}
+		dm := DefaultModel{ID: b.ID, Name: b.Name, Description: b.Description, ContextWindow: b.ContextWindow, SweetSpot: b.SweetSpot}
 		if eff := domain.EffectiveCapabilities(b.ID, domain.Capabilities{
 			Limits: domain.Limits{ContextWindow: b.ContextWindow},
 		}); eff.OutputsImage() {

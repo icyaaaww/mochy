@@ -3,11 +3,11 @@
        value to pick here. Each tier is a raised stud on the groove, evenly spaced, weakest
        left: tap one to edit it, drag it along the groove to move it. Null follows the
        official ladder; any change makes it the user's own. -->
-  <section class="ms-group" aria-labelledby="ladder-title">
+  <section :class="embedded ? 'ladder-embedded' : 'ms-group'" aria-labelledby="ladder-title">
     <div class="ms-group-head">
       <h3 id="ladder-title" class="ms-group-title flex items-center gap-2">
         思考档位
-        <span v-if="model === null && official" class="ms-chip">{{ officialTag }}</span>
+        <span v-if="model === null && official" class="ms-chip">默认配置</span>
         <span v-else-if="model !== null" class="ms-chip">自定义</span>
       </h3>
       <div class="flex items-center gap-3">
@@ -17,7 +17,7 @@
           class="ms-link"
           @click="followOfficial"
         >
-          {{ creating ? `改用${vendor ? ` ${vendor} ` : ''}官方档位` : '恢复官方' }}
+          恢复默认
         </button>
         <button
           v-if="words.length && !words.includes(OFF)"
@@ -116,6 +116,7 @@
             </button>
           </div>
           <span
+            data-testid="ladder-sub"
             class="ladder-sub"
             :class="(nameProblem || problemOf(current.index)) && 'is-problem'"
             >{{ subtitle }}</span
@@ -139,6 +140,8 @@
         <div
           v-for="id in stable"
           :key="id"
+          data-testid="ladder-tier"
+          :data-word="wordOf(id) || '未填'"
           class="ladder-tier"
           :class="{
             'is-current': id === currentId,
@@ -177,7 +180,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, PencilLine, Plus, Trash2 } from '@/shared/icons'
-import { getModelVendor } from '@/shared/utils/modelIcons'
 import {
   MAX_LEVELS,
   MIN_LEVELS,
@@ -196,16 +198,14 @@ import {
 } from '@/features/settings/models/thinkingLadder'
 
 const props = defineProps<{
-  modelId: string
   /** The family's official ladder; unset for a family the server does not know. */
   official?: readonly string[] | null
-  creating?: boolean
+  /** Embedded inside an indented disclosure (no outer horizontal margin). */
+  embedded?: boolean
 }>()
 /** The user's ladder; null follows the official one. */
 const model = defineModel<string[] | null>({ required: true })
 
-const vendor = computed(() => (props.modelId ? getModelVendor(props.modelId) : null))
-const officialTag = computed(() => (vendor.value ? `官方 · ${vendor.value}` : '官方'))
 const words = computed<readonly string[]>(() => model.value ?? props.official ?? [])
 
 // Each tier keeps an id while it moves, so its stud glides to the new place. An edit here
@@ -395,6 +395,16 @@ defineExpose({ valid: () => !ladderProblem(words.value) })
   border-radius: 12px;
   background: var(--fill-1);
 }
+.ladder-embedded .ladder-card {
+  margin: 0;
+}
+.ladder-embedded .ms-group-head {
+  margin: 0 0 6px;
+  min-height: 20px;
+}
+.ladder-embedded .ms-group-note {
+  margin: 4px 0 0;
+}
 .ladder-head {
   display: grid;
   grid-template-columns: 28px minmax(0, 1fr) 28px;
@@ -408,7 +418,7 @@ defineExpose({ valid: () => !ladderProblem(words.value) })
   width: 20px;
   height: 20px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--text-meta);
   font-weight: 600;
   color: var(--ink-2);
   background: var(--fill-2);

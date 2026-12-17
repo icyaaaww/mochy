@@ -9,17 +9,20 @@ import (
 // model under several upstream names; a (channel, upstream) pair appears
 // at most once.
 type CatalogModel struct {
-	id         ModelID
-	scope      Scope
-	clientKey  string
-	name       string
-	desc       string
-	bindings   []ModelBinding
-	priority   Priority
-	caps       Capabilities
-	compaction int
-	version    int
-	events     []Event
+	id             ModelID
+	scope          Scope
+	clientKey      string
+	name           string
+	desc           string
+	bindings       []ModelBinding
+	priority       Priority
+	caps           Capabilities
+	compaction     int
+	compactionMode CompactionMode
+	referenceModel string
+	instructions   string
+	version        int
+	events         []Event
 }
 
 func NewCatalogModel(id ModelID, scope Scope, name string, caps Capabilities) (*CatalogModel, error) {
@@ -133,9 +136,20 @@ func (m *CatalogModel) EffectiveCapabilities() Capabilities {
 
 // SetCapabilities does not touch thinking levels frozen by admitted runs;
 // the next Bind moves such a level to the nearest one (ResolveThinking).
-// Thinking is the ladder the model routes with (EffectiveThinkingFor).
+// Thinking is the ladder the model routes with, inheriting the reference
+// model's official ladder when the model follows its family and its own key
+// matches no family.
 func (m *CatalogModel) Thinking() ThinkingSupport {
-	return EffectiveThinkingFor(m.clientKey, m.caps)
+	if m.referenceModel == "" || !m.caps.Thinking.FollowsFamily() {
+		return EffectiveThinkingFor(m.clientKey, m.caps)
+	}
+	if !m.EffectiveCapabilities().OutputsText() {
+		return ThinkingSupport{}
+	}
+	if f, ok := FamilyFor(m.clientKey, m.referenceModel); ok {
+		return ThinkingSupport{Levels: f.Official()}
+	}
+	return ThinkingSupport{}
 }
 
 func (m *CatalogModel) SetCapabilities(caps Capabilities) error {

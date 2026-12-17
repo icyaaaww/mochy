@@ -12,12 +12,17 @@ import {
   resetModels,
   fetchModelPresets,
 } from '@/features/provider/api/modelApi'
-import type { CatalogModel, ModelPreset, ProviderPriorityEntry } from '@/features/provider/types'
+import type {
+  CatalogModel,
+  CompactionMode,
+  ModelPreset,
+  ProviderPriorityEntry,
+} from '@/features/provider/types'
 import { readJsonCache, writeJsonCache } from '@/shared/lib/storage/jsonCache'
 
 // Bump when the cached CatalogModel shape changes, so stale-schema entries written
 // by older code are discarded instead of seeding partial objects into the UI.
-export const MODEL_CATALOG_CACHE_VERSION = 5
+export const MODEL_CATALOG_CACHE_VERSION = 6
 
 export const useModelCatalogStore = defineStore('modelCatalog', () => {
   // Stale-while-revalidate: seed from last-known catalog so the UI renders
@@ -64,7 +69,10 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
     description: string
     contextWindow?: number
     maxOutput?: number
+    compactionMode?: CompactionMode
     compactionThreshold?: number
+    referenceModel?: string
+    instructions?: string
     thinkingLevels?: string[] | null
   }
 
@@ -77,7 +85,10 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
       description: fields.description,
       context_window: fields.contextWindow,
       max_output: fields.maxOutput,
+      ...(fields.compactionMode !== undefined ? { compaction_mode: fields.compactionMode } : {}),
       compaction_threshold: fields.compactionThreshold,
+      ...(fields.referenceModel !== undefined ? { reference_model: fields.referenceModel } : {}),
+      ...(fields.instructions !== undefined ? { instructions: fields.instructions } : {}),
       thinking_levels: fields.thinkingLevels ?? undefined,
     })
     models.value.push(created)
@@ -95,8 +106,14 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
       contextWindow?: number
       /** 0 clears it. */
       maxOutput?: number
+      /** Compaction strategy: sweet, full, or custom. */
+      compactionMode?: CompactionMode
       /** 0 resets to auto, >0 sets custom. */
       compactionThreshold?: number
+      /** Empty string clears it. */
+      referenceModel?: string
+      /** Empty string clears it. */
+      instructions?: string
       /** null goes back to the official ladder. */
       thinkingLevels?: string[] | null
     }
@@ -111,7 +128,10 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
       provider_priority: updates.providerPriority,
       context_window: updates.contextWindow,
       max_output: updates.maxOutput,
+      compaction_mode: updates.compactionMode,
       compaction_threshold: updates.compactionThreshold,
+      reference_model: updates.referenceModel,
+      instructions: updates.instructions,
       thinking_levels: updates.thinkingLevels,
     })
     const idx = models.value.findIndex((m) => m.id === id)

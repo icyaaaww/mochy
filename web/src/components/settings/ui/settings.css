@@ -375,6 +375,13 @@ button.ms-row:active {
   .ms-field > :not(.ms-label) {
     grid-column: 2;
   }
+  .ms-field.ms-field-compact {
+    grid-template-columns: 108px minmax(0, 1fr);
+    column-gap: 16px;
+  }
+  .ms-field.ms-field-compact > .ms-label {
+    padding-top: 8px;
+  }
 }
 .ms-input {
   width: 100%;

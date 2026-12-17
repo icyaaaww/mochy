@@ -258,7 +258,7 @@ func TestDriveInMapsTheRun(t *testing.T) {
 			Mode: agentdomain.ModeAgent, ToolGroups: []string{"fs"},
 			Source: agentdomain.PresetRef{Kind: agentdomain.RefUser, ID: "writer", Version: 2},
 			ModelFacts: agentdomain.ModelFacts{Key: "m1-key", Name: "M1", In: textOnly, Out: textOnly, SupportsTools: &tools,
-				Image: img}}
+				Image: img, Instructions: "model supplement"}}
 		body, err := agentapp.EncodeRunConfig(cfg, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -278,7 +278,7 @@ func TestDriveInMapsTheRun(t *testing.T) {
 			SourceKind: "user", SourceID: "writer", RootRun: out.Run,
 			RootBranch: out.Branch, AdmitKey: string(s.AdmitKey), Lease: lease,
 			Config: loop.AttemptConfig{Agent: "writer", Mode: "agent", Model: "m1", ModelKey: "m1-key", ModelName: "M1",
-				Thinking: "high", Instructions: "be brief",
+				Thinking: "high", Instructions: "be brief", ModelInstructions: "model supplement",
 				Caps: modeldomain.Capabilities{Modalities: modeldomain.Modalities{In: textOnly, Out: textOnly},
 					SupportsTools: &tools, Image: img},
 				Selection: tool.Selection{Mode: "agent", Groups: []string{"fs"}}, FgWindow: time.Minute}}

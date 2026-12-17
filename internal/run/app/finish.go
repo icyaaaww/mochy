@@ -47,7 +47,8 @@ func (u *Attempts) driveIn(ctx context.Context, r domain.Record, lease kernel.Le
 		Config: loop.AttemptConfig{Agent: string(cfg.Source.ID), Mode: string(cfg.Mode),
 			Model: string(cfg.Model), ModelKey: cfg.ModelKey(), ModelName: cfg.ModelName(),
 			Thinking: cfg.Thinking, Instructions: cfg.Instructions,
-			ImageParams: imgParams, Caps: caps,
+			ModelInstructions: cfg.ModelFacts.Instructions,
+			ImageParams:       imgParams, Caps: caps,
 			CompactionThreshold: cfg.ModelFacts.CompactionThreshold,
 			Selection:           agentapp.SelectionOf(cfg), MemorySections: cfg.MemorySections,
 			FgWindow: r.Config.FgWindow}}

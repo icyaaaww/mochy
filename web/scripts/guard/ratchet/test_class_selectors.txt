@@ -67,7 +67,6 @@ src/components/settings/agents/AgentsPage.test.ts 1
 src/components/settings/channels/ChannelModelList.test.ts 6
 src/components/settings/channels/OwnModelsSheet.test.ts 3
 src/components/settings/models/ChannelIdSheet.test.ts 5
-src/components/settings/models/ThinkingLadderField.test.ts 9
 src/layout/ChatLayout.test.ts 30
 src/layout/experience/ExperienceTimeline.test.ts 18
 src/layout/ExperienceLab.test.ts 13
