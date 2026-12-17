@@ -60,7 +60,7 @@ func TestFSGetMidReadMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(x.Close)
-	x.Attach(1, cap.send)
+	x.Attach(1, proto.Current, cap.send)
 
 	root := t.TempDir()
 	res, err := x.ensure(EnsureReq{Key: "w", Root: root})

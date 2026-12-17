@@ -87,7 +87,7 @@ func newHost(t *testing.T, dir, boot string) *host {
 	}
 	t.Cleanup(x.Close)
 	h := &host{t: t, x: x, sink: newSink(), dir: dir}
-	x.Attach(1, h.sink.send)
+	x.Attach(1, proto.Current, h.sink.send)
 	return h
 }
 

@@ -278,6 +278,7 @@ func (f *fakeSender) Send(ctx context.Context, _ egress.Target, r egress.Request
 		f.onSend()
 	}
 	if rep.hang {
+		egress.ObservationFrom(ctx).RecordWrote(time.Now())
 		if f.hung != nil {
 			f.hung <- r.Attempt.ChannelID
 		}

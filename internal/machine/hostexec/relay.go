@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptrace"
@@ -37,12 +38,21 @@ type relayRequest struct {
 	URL    string `json:"url"`
 }
 
+// protoRelayWrote is the minimum negotiated protocol version under which the
+// daemon emits an empty progress chunk before RelayHead once WroteRequest
+// succeeds.
+var protoRelayWrote = proto.Version{Major: 1, Minor: 4}
+
 type relayHead struct {
-	Status int         `json:"status,omitempty"`
-	Header http.Header `json:"header,omitempty"`
-	Err    string      `json:"err,omitempty"`
-	Sent   bool        `json:"sent,omitempty"`
-	Busy   bool        `json:"busy,omitempty"`
+	Status     int         `json:"status,omitempty"`
+	Header     http.Header `json:"header,omitempty"`
+	Err        string      `json:"err,omitempty"`
+	Sent       bool        `json:"sent,omitempty"`
+	Busy       bool        `json:"busy,omitempty"`
+	ConnReused bool        `json:"conn_reused,omitempty"`
+	ConnMs     *int64      `json:"conn_ms,omitempty"`
+	WroteMs    *int64      `json:"wrote_ms,omitempty"`
+	HeadMs     *int64      `json:"head_ms,omitempty"`
 }
 
 // relayTransport sends model requests through the environment's proxy
@@ -65,21 +75,56 @@ func (e *Executor) startRelay(ctx context.Context, cl *call, c proto.Call) {
 	}
 	e.relays++
 	cl.relay = true
-	go e.relay(ctx, c)
+	emitWrote := e.version.AtLeast(protoRelayWrote)
+	go e.relay(ctx, c, emitWrote)
 }
 
 // relay sends the request once and streams the head, then the body as it
 // is read, within maxRelayBuffer unacked bytes. Its slot is freed by
 // finish, with the End.
-func (e *Executor) relay(ctx context.Context, c proto.Call) {
+func (e *Executor) relay(ctx context.Context, c proto.Call, emitWrote bool) {
 	line, body, ok := bytes.Cut(c.Payload, []byte{'\n'})
 	var r relayRequest
 	if !ok || json.Unmarshal(line, &r) != nil {
 		e.finish(c.ID, nil, proto.End{Outcome: proto.OutcomeFailed, Detail: "hostexec: relay payload"})
 		return
 	}
-	var sent atomic.Bool
-	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { sent.Store(true) }}
+	startAt := e.clock.Now()
+	msSince := func() int64 { return max(int64(0), e.clock.Now().Sub(startAt).Milliseconds()) }
+	var (
+		sent       atomic.Bool
+		connReused atomic.Bool
+		connMs     atomic.Int64
+		wroteMs    atomic.Int64
+		headMs     atomic.Int64
+	)
+	connMs.Store(-1)
+	wroteMs.Store(-1)
+	headMs.Store(-1)
+	wroteCh := make(chan struct{}, 1)
+	trace := &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			sent.Store(true)
+			if connMs.CompareAndSwap(-1, msSince()) {
+				connReused.Store(info.Reused)
+			}
+		},
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err != nil {
+				return
+			}
+			wroteMs.CompareAndSwap(-1, msSince())
+			// Never call blocking e.emit inside an httptrace callback; signal
+			// the relay emitter without blocking.
+			select {
+			case wroteCh <- struct{}{}:
+			default:
+			}
+		},
+		GotFirstResponseByte: func() {
+			headMs.CompareAndSwap(-1, msSince())
+		},
+	}
 	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), r.Method, r.URL, bytes.NewReader(body))
 	if err != nil {
 		e.failRelay(ctx, c.ID, relayHead{Err: err.Error()})
@@ -92,15 +137,27 @@ func (e *Executor) relay(ctx context.Context, c proto.Call) {
 	if req.Header == nil {
 		req.Header = http.Header{}
 	}
-	resp, err := e.http.RoundTrip(req)
+	resp, err, stopped := e.roundTripRelay(ctx, c.ID, req, emitWrote, wroteCh)
+	if stopped {
+		e.finish(c.ID, nil, endOf(ctx, nil))
+		return
+	}
+	diag := func(h relayHead) relayHead {
+		h.ConnReused = connReused.Load()
+		h.ConnMs = optMs(connMs.Load())
+		h.WroteMs = optMs(wroteMs.Load())
+		h.HeadMs = optMs(headMs.Load())
+		return h
+	}
 	if err != nil {
-		e.failRelay(ctx, c.ID, relayHead{Err: err.Error(), Sent: sent.Load()})
+		e.failRelay(ctx, c.ID, diag(relayHead{Err: err.Error(), Sent: sent.Load()}))
 		return
 	}
 	defer resp.Body.Close()
-	head, err := json.Marshal(relayHead{Status: resp.StatusCode, Header: resp.Header})
+	headMs.CompareAndSwap(-1, msSince())
+	head, err := json.Marshal(diag(relayHead{Status: resp.StatusCode, Header: resp.Header}))
 	if err != nil || len(head) > chunkBytes {
-		e.failRelay(ctx, c.ID, relayHead{Err: "response headers too large", Sent: true})
+		e.failRelay(ctx, c.ID, diag(relayHead{Err: "response headers too large", Sent: true}))
 		return
 	}
 	if !e.emit(ctx, c.ID, head) {
@@ -123,6 +180,75 @@ func (e *Executor) relay(ctx context.Context, c proto.Call) {
 			return
 		}
 	}
+}
+
+type rtResult struct {
+	resp *http.Response
+	err  error
+}
+
+// safeRoundTrip isolates panics from an injected or faulty RoundTripper so
+// relay goroutines never crash the daemon and always release their slot.
+func (e *Executor) safeRoundTrip(req *http.Request) (resp *http.Response, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			resp = nil
+			err = fmt.Errorf("hostexec: round trip panic: %v", r)
+		}
+	}()
+	return e.http.RoundTrip(req)
+}
+
+// roundTripRelay executes RoundTrip and, when emitWrote is enabled, emits at
+// most one empty progress chunk once WroteRequest(nil) signals — strictly
+// before the caller emits RelayHead. If RoundTrip returns before any write
+// completion signal (for example an early HTTP 413 response), no late empty
+// chunk is ever emitted.
+func (e *Executor) roundTripRelay(ctx context.Context, id string, req *http.Request, emitWrote bool, wroteCh <-chan struct{}) (*http.Response, error, bool) {
+	if !emitWrote {
+		resp, err := e.safeRoundTrip(req)
+		return resp, err, false
+	}
+	rtCh := make(chan rtResult, 1)
+	go func() {
+		resp, err := e.safeRoundTrip(req)
+		rtCh <- rtResult{resp: resp, err: err}
+	}()
+	var res rtResult
+	select {
+	case <-wroteCh:
+		if !e.emit(ctx, id, nil) {
+			res = <-rtCh
+			if res.resp != nil {
+				_ = res.resp.Body.Close()
+			}
+			return nil, nil, true
+		}
+		res = <-rtCh
+	case res = <-rtCh:
+		// If WroteRequest(nil) already fired before RoundTrip returned on a
+		// fast connection, emit the progress chunk first so ordering stays
+		// deterministic; on an early response (e.g. 413 before body finishes
+		// writing), wroteCh is empty and skipped.
+		select {
+		case <-wroteCh:
+			if !e.emit(ctx, id, nil) {
+				if res.resp != nil {
+					_ = res.resp.Body.Close()
+				}
+				return nil, nil, true
+			}
+		default:
+		}
+	}
+	return res.resp, res.err, false
+}
+
+func optMs(v int64) *int64 {
+	if v < 0 {
+		return nil
+	}
+	return &v
 }
 
 // failRelay ends a relay that got no response: the head says why.

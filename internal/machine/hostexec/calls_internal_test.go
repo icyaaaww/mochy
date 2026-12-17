@@ -20,7 +20,7 @@ func TestAckClearsAndReleasesUnacked(t *testing.T) {
 	t.Cleanup(x.Close)
 
 	const id = "call-ack-clear"
-	x.Attach(1, func(proto.Chunk) {})
+	x.Attach(1, proto.Current, func(proto.Chunk) {})
 	x.mu.Lock()
 	x.calls[id] = &call{id: id, cancel: func() {}}
 	x.mu.Unlock()

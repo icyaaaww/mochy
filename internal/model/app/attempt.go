@@ -69,13 +69,16 @@ type attempt struct {
 	linked linkKinds // attachment links projected into this request
 	// maxOutput is the output budget an OutputTooLong named; zero is the
 	// format's own.
-	maxOutput    int
-	startedAt    time.Time
-	slowSwitched bool
-	end          func() bool
-	timeoutOnce  sync.Once
-	resultMu     sync.Mutex
-	resultTimers []func() // untilResult
+	maxOutput         int
+	startedAt         time.Time
+	waitMu            sync.Mutex
+	responseWaitStart time.Time
+	sendDurShifted    bool
+	slowSwitched      bool
+	end               func() bool
+	timeoutOnce       sync.Once
+	resultMu          sync.Mutex
+	resultTimers      []func() // untilResult
 }
 
 // open runs the per-attempt steps up to the model call: the candidate (a
@@ -333,6 +336,7 @@ func (a *attempt) failWithUsageSplit(ctx context.Context, err error, midStream b
 	var df domain.Failure
 	if f.Class != domain.FailCanceled {
 		df.SlowTTFT = errors.Is(err, errSlowTTFT)
+		df.SendTimeout = errors.Is(err, errSendTimeout)
 		df.HardTimeout = errors.Is(err, errFirstFrameTimeout)
 		if errors.Is(err, errFileUnsupported) {
 			df.Setup = domain.ReasonFileUnsupported
@@ -431,7 +435,66 @@ func (a *attempt) failAsSplit(ctx context.Context, err error, f Failure, df doma
 	df.NonIdempotent = a.c.caps.OutputsImage()
 	df.Sent = a.obs.Sent
 	df.Local = df.Local || !isAttemptTimeout(err) && df.Setup == "" && !df.Skipped && !a.obs.Sent && a.obs.Err() == nil && a.obs.Status == 0
-	return a.c.failedSplit(ctx, a.cand, df, &CallError{Class: f.Class, Kind: failureKind(df, err), Status: f.Status, MidStream: midStream, Err: err}, split)
+	return a.c.failedSplit(ctx, a.cand, df, &CallError{Class: f.Class, Kind: failureKind(df, err), Status: f.Status, MidStream: midStream, Err: err}, split, a.timingLogAttrs(a.c.r.opts.clock.Now()))
+}
+
+// timingLogAttrs formats per-stage transport timing fields for structured
+// failure and slow-TTFT logs.
+func (a *attempt) timingLogAttrs(now time.Time) []any {
+	t := a.obs.Timing()
+	start := t.StartAt
+	if start.IsZero() {
+		start = a.startedAt
+	}
+	elapsedMs := int64(-1)
+	if !start.IsZero() {
+		elapsedMs = max(now.Sub(start).Milliseconds(), 0)
+	}
+	connMs, wroteMs, headMs := int64(-1), int64(-1), int64(-1)
+	switch {
+	case t.RelayConnMs != nil:
+		connMs = *t.RelayConnMs
+	case !t.ConnAt.IsZero() && !start.IsZero():
+		connMs = max(t.ConnAt.Sub(start).Milliseconds(), 0)
+	}
+	switch {
+	case t.RelayWroteMs != nil:
+		wroteMs = *t.RelayWroteMs
+	case !t.WroteAt.IsZero() && !start.IsZero():
+		wroteMs = max(t.WroteAt.Sub(start).Milliseconds(), 0)
+	}
+	switch {
+	case t.RelayHeadMs != nil:
+		headMs = *t.RelayHeadMs
+	case !t.HeadAt.IsZero() && !start.IsZero():
+		headMs = max(t.HeadAt.Sub(start).Milliseconds(), 0)
+	}
+	headSeen := t.HeadSeen || !t.HeadAt.IsZero() || t.RelayHeadMs != nil
+	wroteSeen := !t.WroteAt.IsZero() || t.RelayWroteMs != nil
+	phase := "setup"
+	switch {
+	case headSeen:
+		phase = "head"
+	case wroteSeen:
+		phase = "wrote"
+	case !t.ConnAt.IsZero() || t.RelayConnMs != nil:
+		phase = "sending"
+	case !start.IsZero():
+		phase = "connecting"
+	}
+	attrs := []any{
+		"req_bytes", t.ReqBytes,
+		"phase", phase,
+		"conn_ms", connMs,
+		"wrote_ms", wroteMs,
+		"head_ms", headMs,
+		"elapsed_ms", elapsedMs,
+		"conn_reused", t.ConnReused,
+	}
+	if t.WroteUnobserved && t.WroteAt.IsZero() && t.RelayWroteMs == nil {
+		attrs = append(attrs, "wrote_unobserved", true)
+	}
+	return attrs
 }
 
 // failureKind picks the CallError Kind for a failed attempt: an undeliverable
@@ -563,16 +626,10 @@ func usageOf(m *schema.Message) usagedomain.TokenUsage {
 func (a *attempt) generate(ctx context.Context, opts []einomodel.Option) (*schema.Message, error) {
 	a.startedAt = a.c.r.opts.clock.Now()
 	image := a.c.caps.OutputsImage()
-	stopFirst := func() {}
-	if image {
-		stopFirst = a.beginFirstFrameTimers()
-		a.untilResult(stopFirst)
-	}
-	stop := a.responseTimer(false)
+	_, stop := a.startWaitTimers(image)
 	a.untilResult(stop)
 	out, err := a.client.Generate(a.watched, a.input, opts...)
 	stop()
-	stopFirst()
 	cause := a.endedBy(ctx)
 	if cause == nil {
 		return out, err

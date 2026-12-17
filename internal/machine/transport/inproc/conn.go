@@ -45,7 +45,7 @@ func (c *conn) attach(epoch domain.Epoch) {
 	c.mu.Lock()
 	c.epoch = epoch
 	c.mu.Unlock()
-	c.x.Attach(int64(epoch), c.enqueue)
+	c.x.Attach(int64(epoch), proto.Current, c.enqueue)
 	close(c.ready)
 	go c.pump()
 }

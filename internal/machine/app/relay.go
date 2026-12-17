@@ -22,7 +22,11 @@ import (
 // when storing the same sentinel error that cancelled ctx, tells Relay that
 // the caller's own attempt timer won the cancellation so Relay may attribute
 // a machine path failure via a bounded snapshot (and confirm queued cancel in
-// storage before reporting Sent=false).
+// storage before reporting Sent=false). Wrote, when non-nil, receives one
+// non-blocking boolean: true when a protocol 1.4+ daemon reports request
+// write completion before RelayHead arrives, or false when the dispatching
+// daemon below 1.4 cannot emit write progress and the caller should fall back
+// to single-stage timing without fabricating a write timestamp.
 type RelayCall struct {
 	Owner        kernel.OwnerID
 	Machine      kernel.MachineID
@@ -31,6 +35,7 @@ type RelayCall struct {
 	Header       http.Header
 	Deadline     time.Time
 	TimeoutCause *atomic.Pointer[error]
+	Wrote        chan<- bool
 }
 
 // Relayed is a relayed response whose head arrived. Body yields the bytes
@@ -40,6 +45,7 @@ type Relayed struct {
 	Status int
 	Header http.Header
 	Body   iter.Seq2[[]byte, error]
+	domain.RelayTiming
 }
 
 // Relay sends c from the machine and returns once the response head
@@ -57,16 +63,17 @@ func (s *Service) Relay(ctx context.Context, c RelayCall) (*Relayed, error) {
 	chunks := make(chan relayChunk)
 	go s.pumpRelay(rctx, InvokeRequest{Owner: c.Owner, Machine: c.Machine, CallID: callID,
 		Op: domain.Op{Kind: domain.OpHTTPRelay, Payload: payload}, Headers: c.Header, Caller: c.Caller,
-		Deadline: c.Deadline}, chunks)
-	head, err := relayHead(rctx, chunks)
+		Deadline: c.Deadline}, chunks, c.Wrote)
+	head, err := relayHead(rctx, chunks, c.Wrote)
 	if err != nil {
 		stop()
 		return nil, s.attributeRelayTimeout(ctx, callID, false, c.TimeoutCause, err)
 	}
 	return &Relayed{
-		Status: head.Status,
-		Header: head.Header,
-		Body:   s.relayBody(ctx, rctx, stop, callID, c.TimeoutCause, chunks),
+		Status:      head.Status,
+		Header:      head.Header,
+		Body:        s.relayBody(ctx, rctx, stop, callID, c.TimeoutCause, chunks),
+		RelayTiming: head.RelayTiming,
 	}, nil
 }
 
@@ -246,11 +253,11 @@ type relayChunk struct {
 
 // pumpRelay runs the call on its own goroutine, so a reader that stops
 // reading, or whose ctx ends, never strands it: ctx ending stops the
-// pump, and Invoke owns cancelling the call asynchronously if it leaves
+// pump, and invoke owns cancelling the call asynchronously if it leaves
 // before End.
-func (s *Service) pumpRelay(ctx context.Context, req InvokeRequest, out chan<- relayChunk) {
+func (s *Service) pumpRelay(ctx context.Context, req InvokeRequest, out chan<- relayChunk, wrote chan<- bool) {
 	defer close(out)
-	for ch, err := range s.Invoke(ctx, req) {
+	for ch, err := range s.invoke(ctx, req, wrote) {
 		select {
 		case out <- relayChunk{ch, err}:
 		case <-ctx.Done():
@@ -262,8 +269,10 @@ func (s *Service) pumpRelay(ctx context.Context, req InvokeRequest, out chan<- r
 	}
 }
 
-// relayHead reads chunks until the head: the first one with data.
-func relayHead(ctx context.Context, chunks <-chan relayChunk) (domain.RelayHead, error) {
+// relayHead reads chunks until the head: the first one with data. Empty
+// non-End chunks sent ahead of it (protocol 1.4+ write progress) signal wrote
+// with true non-blockingly and keep waiting for the head.
+func relayHead(ctx context.Context, chunks <-chan relayChunk, wrote chan<- bool) (domain.RelayHead, error) {
 	for {
 		var c relayChunk
 		var ok bool
@@ -284,6 +293,13 @@ func relayHead(ctx context.Context, chunks <-chan relayChunk) (domain.RelayHead,
 			return parseHead(c.ch.Data)
 		case c.ch.End != nil:
 			return domain.RelayHead{}, domain.RelayFailure(*c.ch.End, false)
+		default:
+			if wrote != nil {
+				select {
+				case wrote <- true:
+				default:
+				}
+			}
 		}
 	}
 }
@@ -295,11 +311,11 @@ func parseHead(data []byte) (domain.RelayHead, error) {
 	}
 	switch {
 	case h.Busy:
-		return h, &domain.RelayError{Path: true, Busy: true, Detail: h.Err}
+		return h, &domain.RelayError{Path: true, Busy: true, Detail: h.Err, RelayTiming: h.RelayTiming}
 	case h.Err != "":
-		return h, &domain.RelayError{Sent: h.Sent, Detail: h.Err}
+		return h, &domain.RelayError{Sent: h.Sent, Detail: h.Err, RelayTiming: h.RelayTiming}
 	case h.Status < 100 || h.Status > 999:
-		return h, &domain.RelayError{Sent: true, Detail: fmt.Sprintf("response status %d", h.Status)}
+		return h, &domain.RelayError{Sent: true, Detail: fmt.Sprintf("response status %d", h.Status), RelayTiming: h.RelayTiming}
 	}
 	return h, nil
 }

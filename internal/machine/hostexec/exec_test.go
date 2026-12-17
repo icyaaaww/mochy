@@ -138,7 +138,7 @@ func TestShutdownStopsCommandsAndReportsThem(t *testing.T) {
 	}
 	h := &host{t: t, x: x, sink: newSink(), dir: dir}
 	// Every chunk is acked once sent, as a connected server's would be.
-	x.Attach(1, func(ch proto.Chunk) {
+	x.Attach(1, proto.Current, func(ch proto.Chunk) {
 		h.sink.send(ch)
 		go x.Ack(1, proto.Ack{ID: ch.ID, Seq: ch.Seq})
 	})
@@ -176,7 +176,7 @@ func TestReleaseOfRunningCommandIsLogged(t *testing.T) {
 	}
 	t.Cleanup(x.Close)
 	h := &host{t: t, x: x, sink: newSink(), dir: dir}
-	x.Attach(1, h.sink.send)
+	x.Attach(1, proto.Current, h.sink.send)
 	w, _ := h.world()
 	h.ok(hostexec.OpProcessStart, hostexec.StartReq{World: w, Key: "sh-run", Argv: []string{"sleep", "30"}}, nil)
 	h.ok(hostexec.OpProcessStart, hostexec.StartReq{World: w, Key: "sh-done", Argv: []string{"true"}}, nil)

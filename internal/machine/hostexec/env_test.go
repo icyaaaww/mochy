@@ -50,7 +50,7 @@ func TestProcessEnvKeepsUserLocale(t *testing.T) {
 			}
 			t.Cleanup(x.Close)
 			h := &host{t: t, x: x, sink: newSink(), dir: dir}
-			x.Attach(1, h.sink.send)
+			x.Attach(1, proto.Current, h.sink.send)
 			w, _ := h.world()
 			h.ok(hostexec.OpProcessStart, hostexec.StartReq{World: w, Key: "p",
 				Argv: []string{"sh", "-c", `echo "[${LANG-}][${LC_ALL-}]"`}}, nil)
@@ -110,7 +110,7 @@ func TestScriptDoesNotReadProfileAndSeesLoginEnv(t *testing.T) {
 			}
 			t.Cleanup(x.Close)
 			h := &host{t: t, x: x, sink: newSink(), dir: dir}
-			x.Attach(1, h.sink.send)
+			x.Attach(1, proto.Current, h.sink.send)
 			w, _ := h.world()
 
 			req := hostexec.StartReq{World: w, Key: "s", Script: "only-on-login-path"}
@@ -140,7 +140,7 @@ func TestConfigEnvIsTheBase(t *testing.T) {
 	}
 	t.Cleanup(x.Close)
 	h := &host{t: t, x: x, sink: newSink(), dir: dir}
-	x.Attach(1, h.sink.send)
+	x.Attach(1, proto.Current, h.sink.send)
 	w, _ := h.world()
 	h.ok(hostexec.OpProcessStart, hostexec.StartReq{World: w, Key: "p",
 		Argv: []string{"sh", "-c", `echo "[$HOSTEXEC_TEST_HOST_SECRET] $HOSTEXEC_TEST_USER_VAR"`}}, nil)

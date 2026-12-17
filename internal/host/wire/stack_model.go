@@ -81,7 +81,7 @@ func buildModel(db store.DB, keys Keys, plan hostdomain.DeploymentPlan, clk kern
 	if err != nil {
 		return nil, err
 	}
-	server := direct.New(egressdata.New(), egressdomain.NetPolicy{BlockPrivateNetworks: plan.Egress.BlockPrivateNetworks})
+	server := direct.New(egressdata.New(egressdata.WithClock(clk)), egressdomain.NetPolicy{BlockPrivateNetworks: plan.Egress.BlockPrivateNetworks})
 	m.Sender = record(egressapp.ByLocation(map[egress.Location]egress.Sender{
 		egress.LocationServer: server, egress.LocationMachine: fromMachine}))
 	opts := []modelapp.Option{modelapp.WithSystem(system)}

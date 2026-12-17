@@ -27,6 +27,11 @@ var ProtoPut = ProtocolVersion{Major: 1, Minor: 2}
 // ProtoGet is the minimum negotiated protocol version that supports fs.get.
 var ProtoGet = ProtocolVersion{Major: 1, Minor: 3}
 
+// ProtoRelayWrote is the minimum negotiated protocol version under which a
+// daemon emits an empty progress chunk before RelayHead once the upstream
+// request has been written.
+var ProtoRelayWrote = ProtocolVersion{Major: 1, Minor: 4}
+
 var minProto = map[OpKind]ProtocolVersion{
 	OpFSWalk: ProtoWalk,
 	OpFSPut:  ProtoPut,

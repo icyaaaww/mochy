@@ -83,20 +83,69 @@ func (s *MachineSender) Send(ctx context.Context, t egress.Target, r egress.Requ
 	}
 	h := domain.CleanHeader(r.Header)
 	r.Auth.Apply(h)
+	obs := egress.ObservationFrom(ctx)
+	obs.RecordStart(s.clock.Now())
 	c := machineapp.RelayCall{
 		Owner:        t.Owner,
 		Machine:      t.Machine,
 		Header:       h,
 		Deadline:     s.deadline(ctx),
 		Request:      machinedomain.RelayRequest{Method: r.Method, URL: r.URL, Body: r.Body},
-		TimeoutCause: egress.ObservationFrom(ctx).TimeoutCause(),
+		TimeoutCause: obs.TimeoutCause(),
 	}
 	if t.Caller != nil {
 		c.Caller = *t.Caller
 	}
+	var stopWrote, wroteDone chan struct{}
+	if obs != nil {
+		wroteCh := make(chan bool, 1)
+		stopWrote = make(chan struct{})
+		wroteDone = make(chan struct{})
+		c.Wrote = wroteCh
+		applyWrote := func(observed bool) {
+			if observed {
+				obs.RecordWrote(s.clock.Now())
+			} else {
+				obs.MarkWroteUnobserved()
+			}
+		}
+		go func() {
+			defer close(wroteDone)
+			select {
+			case observed := <-wroteCh:
+				applyWrote(observed)
+			case <-stopWrote:
+				select {
+				case observed := <-wroteCh:
+					applyWrote(observed)
+				default:
+				}
+			}
+		}()
+	}
+	finishWrote := func() {
+		if stopWrote != nil {
+			close(stopWrote)
+			<-wroteDone
+			stopWrote = nil
+		}
+	}
+	defer finishWrote()
+
 	res, err := s.machines.Relay(ctx, c)
+	finishWrote()
 	if err != nil {
+		if obs != nil {
+			var re *machinedomain.RelayError
+			if errors.As(err, &re) && (re.ConnReused || re.ConnMs != nil || re.WroteMs != nil || re.HeadMs != nil) {
+				obs.RecordRelayDiag(re.ConnReused, re.ConnMs, re.WroteMs, re.HeadMs)
+			}
+		}
 		return nil, machineFailure(ctx, err)
+	}
+	if obs != nil {
+		obs.RecordRelayDiag(res.ConnReused, res.ConnMs, res.WroteMs, res.HeadMs)
+		obs.RecordHead(s.clock.Now())
 	}
 	return &egress.Response{Status: res.Status, Header: domain.CleanHeader(res.Header), Body: relayBody(ctx, res.Body)}, nil
 }

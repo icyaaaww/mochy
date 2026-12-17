@@ -8,10 +8,17 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/mochyai/mochy/internal/egress/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 )
+
+var closedWrote = func() chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}()
 
 // ErrBindingUsed: a RoundTripper binding already made its one round trip.
 var ErrBindingUsed = errors.New("egress: round tripper binding already used")
@@ -32,6 +39,22 @@ type RequestTemplate struct {
 	Header  http.Header // location-specific headers, no credential
 }
 
+// ObservationTiming is a point-in-time snapshot of an attempt's transport
+// timestamps and diagnostic counters for logging and stage attribution.
+type ObservationTiming struct {
+	ReqBytes        int64
+	HeadSeen        bool
+	ConnReused      bool
+	StartAt         time.Time
+	ConnAt          time.Time
+	WroteAt         time.Time
+	HeadAt          time.Time
+	WroteUnobserved bool
+	RelayConnMs     *int64
+	RelayWroteMs    *int64
+	RelayHeadMs     *int64
+}
+
 // Observation is what the RoundTripper saw, for model/domain.ClassifyHTTP.
 // It is complete once the SDK has closed or drained the response body.
 // The fields are final when RoundTrip returns; only the error that cuts a
@@ -43,12 +66,156 @@ type Observation struct {
 	ErrBody    []byte // first MaxErrBody bytes of a non-2xx body
 	mu         sync.Mutex
 	err        error
+	timing     ObservationTiming
+	wroteCh    chan struct{}
+	wroteDone  bool
 	// timeoutCause holds the sentinel error passed to context.CancelCauseFunc
 	// when an internal attempt timer cancels the request context. Relay paths
 	// compare context.Cause(ctx) against this pointer so a winning user cancel
 	// or other non-timer cancel never triggers timeout attribution even if the
 	// timer races immediately after.
 	timeoutCause atomic.Pointer[error]
+}
+
+// Wrote returns a channel closed once the request body finishes writing to
+// upstream, an early response head arrives, or RoundTrip returns. Safe to call
+// concurrently with RoundTrip on a zero-value Observation.
+func (o *Observation) Wrote() <-chan struct{} {
+	if o == nil {
+		return closedWrote
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.wroteCh == nil {
+		o.wroteCh = make(chan struct{})
+		if o.wroteDone {
+			close(o.wroteCh)
+		}
+	}
+	return o.wroteCh
+}
+
+// RecordWrote stamps when the request body finished writing to upstream and
+// closes Wrote() at most once.
+func (o *Observation) RecordWrote(at time.Time) {
+	if o == nil || at.IsZero() {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.timing.WroteAt.IsZero() {
+		o.timing.WroteAt = at
+		o.timing.WroteUnobserved = false
+	}
+	o.closeWroteLocked()
+}
+
+// MarkWroteUnobserved closes Wrote() at most once without stamping WroteAt,
+// signalling a single-stage timing fallback (e.g. a protocol < 1.4 daemon).
+func (o *Observation) MarkWroteUnobserved() {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.timing.WroteAt.IsZero() {
+		o.timing.WroteUnobserved = true
+	}
+	o.closeWroteLocked()
+}
+
+func (o *Observation) closeWroteLocked() {
+	if !o.wroteDone {
+		o.wroteDone = true
+		if o.wroteCh != nil {
+			close(o.wroteCh)
+		}
+	}
+}
+
+func (o *Observation) setReqBytes(n int64) {
+	o.mu.Lock()
+	o.timing.ReqBytes = n
+	o.mu.Unlock()
+}
+
+// RecordStart stamps when the transport started sending the request.
+func (o *Observation) RecordStart(at time.Time) {
+	if o == nil || at.IsZero() {
+		return
+	}
+	o.mu.Lock()
+	if o.timing.StartAt.IsZero() {
+		o.timing.StartAt = at
+	}
+	o.mu.Unlock()
+}
+
+// RecordConn stamps when the upstream connection was acquired.
+func (o *Observation) RecordConn(at time.Time, reused bool) {
+	if o == nil || at.IsZero() {
+		return
+	}
+	o.mu.Lock()
+	if o.timing.ConnAt.IsZero() {
+		o.timing.ConnAt = at
+		o.timing.ConnReused = reused
+	}
+	o.mu.Unlock()
+}
+
+// RecordHead stamps when the first response byte or relay head arrived and
+// ends Stage 1 (closing Wrote() without fabricating WroteAt or marking a
+// single-stage fallback, so an early response head such as HTTP 413 anchors
+// Stage 2 to head arrival rather than request start).
+func (o *Observation) RecordHead(at time.Time) {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.timing.HeadSeen = true
+	if !at.IsZero() && o.timing.HeadAt.IsZero() {
+		o.timing.HeadAt = at
+	}
+	o.closeWroteLocked()
+}
+
+// finishHead completes Stage 1 on a successful RoundTrip: if a non-instrumented
+// Sender returned a response without calling RecordWrote or RecordHead, it
+// falls back to single-stage timing (WroteUnobserved = true).
+func (o *Observation) finishHead() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.timing.WroteAt.IsZero() && !o.timing.HeadSeen {
+		o.timing.WroteUnobserved = true
+	}
+	o.timing.HeadSeen = true
+	o.closeWroteLocked()
+}
+
+// RecordRelayDiag stores daemon-reported relay diagnostics from RelayHead or
+// a RelayError carrying partial timings.
+func (o *Observation) RecordRelayDiag(reused bool, connMs, wroteMs, headMs *int64) {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	o.timing.ConnReused = reused
+	o.timing.RelayConnMs = connMs
+	o.timing.RelayWroteMs = wroteMs
+	o.timing.RelayHeadMs = headMs
+	o.mu.Unlock()
+}
+
+// Timing returns a race-free snapshot of the attempt's transport timings.
+func (o *Observation) Timing() ObservationTiming {
+	if o == nil {
+		return ObservationTiming{}
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.timing
 }
 
 // SetTimeoutCause records the sentinel cause an internal attempt timer is
@@ -133,6 +300,7 @@ func (b *binding) RoundTrip(hr *http.Request) (*http.Response, error) {
 		b.obs.setErr(err)
 		return nil, err
 	}
+	b.obs.setReqBytes(int64(len(r.Body)))
 	resp, err := b.s.Send(WithObservation(hr.Context(), b.obs), b.t, r)
 	b.obs.Sent = !NotSent(err)
 	if err != nil {
@@ -141,6 +309,7 @@ func (b *binding) RoundTrip(hr *http.Request) (*http.Response, error) {
 	}
 	b.obs.Status = resp.Status
 	b.obs.RetryAfter = resp.Header.Get("Retry-After")
+	b.obs.finishHead()
 	body := newBodyReader(resp.Body, b.obs)
 	if resp.Status < 200 || resp.Status > 299 {
 		body.mirror()

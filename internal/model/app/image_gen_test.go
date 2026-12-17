@@ -375,6 +375,7 @@ func callModel(ctx context.Context, m einomodel.ToolCallingChatModel, stream boo
 func imageUpstream(e *bindEnv, reply, download time.Duration) *customSender {
 	s := newCustomSender(e.sender)
 	s.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+		egress.ObservationFrom(ctx).RecordWrote(time.Now())
 		body := func(yield func([]byte, error) bool) { yield([]byte("drawn"), nil) }
 		if reply == 0 {
 			body = func(yield func([]byte, error) bool) {

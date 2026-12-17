@@ -350,3 +350,53 @@ func TestDecideHardTimeoutExecutorAndCallerLost(t *testing.T) {
 		}
 	}
 }
+
+// Send-protection timeouts switch or stop without retrying, blaming, or
+// skipping sibling channels (unless a machine Path failure also explains it),
+// and still end non-idempotent sent requests to prevent double billing.
+func TestDecideSendTimeout(t *testing.T) {
+	st := Failure{Class: FailUnavailable, SendTimeout: true}
+	if st.ChannelFault() {
+		t.Fatal("SendTimeout ChannelFault = true, want false")
+	}
+	if d := Decide(st, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Verdict != Switch || d.Blame || d.Path || d.Reason != ReasonSendTimeout {
+		t.Fatalf("auto next: %+v, want unblamed non-path Switch ReasonSendTimeout", d)
+	}
+	if d := Decide(st, Chain{Calls: 1, Budget: MaxRetries, Next: false}); d.Verdict != Stop || d.Stop != StopAllChannels || d.Blame || d.Path || d.Reason != ReasonSendTimeout {
+		t.Fatalf("no next: %+v, want unblamed StopAllChannels ReasonSendTimeout", d)
+	}
+	if d := Decide(st, Chain{Calls: 1, Budget: MaxRetries, Manual: true, Next: true}); d.Verdict != Stop || d.Stop != StopChannelFailed || d.Blame || d.Path || d.Reason != ReasonSendTimeout {
+		t.Fatalf("manual: %+v, want unblamed StopChannelFailed ReasonSendTimeout", d)
+	}
+
+	nonIdemSent := Failure{Class: FailUnavailable, SendTimeout: true, NonIdempotent: true, Sent: true}
+	if d := Decide(nonIdemSent, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Verdict != End || d.Blame {
+		t.Fatalf("non-idempotent sent send_timeout: %+v, want End", d)
+	}
+	nonIdemUnsent := Failure{Class: FailUnavailable, SendTimeout: true, NonIdempotent: true, Sent: false}
+	if d := Decide(nonIdemUnsent, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Verdict != Switch || d.Blame || d.Reason != ReasonSendTimeout {
+		t.Fatalf("non-idempotent unsent send_timeout: %+v, want Switch ReasonSendTimeout", d)
+	}
+
+	pathOffline := Failure{Class: FailUnavailable, SendTimeout: true, Path: ReasonMachineUnavailable}
+	if d := Decide(pathOffline, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Verdict != Switch || d.Blame || !d.Path || d.Reason != ReasonMachineUnavailable {
+		t.Fatalf("path offline send_timeout: %+v, want path Switch", d)
+	}
+	if d := Decide(pathOffline, Chain{Calls: 1, Budget: MaxRetries, Next: false}); d.Verdict != Stop || d.Stop != StopAllChannels || d.Blame || !d.Path {
+		t.Fatalf("path offline send_timeout no next: %+v, want StopAllChannels", d)
+	}
+
+	pathLost := Failure{Class: FailUnavailable, SendTimeout: true, Path: ReasonRetriesExhausted, ExecutorLost: true}
+	if d := Decide(pathLost, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Verdict != Retry || d.Blame {
+		t.Fatalf("executor lost send_timeout with backup: %+v, want unblamed Retry", d)
+	}
+	if d := Decide(pathLost, Chain{Calls: 1, Budget: MaxRetries, Next: false}); d.Verdict != Retry || d.Blame {
+		t.Fatalf("executor lost send_timeout without backup: %+v, want unblamed Retry", d)
+	}
+	if d := Decide(pathLost, Chain{Calls: MaxRetries + 1, Budget: MaxRetries, Next: true}); d.Verdict != Switch || d.Blame || !d.Path || d.Reason != ReasonRetriesExhausted {
+		t.Fatalf("executor lost send_timeout budget spent with backup: %+v, want path Switch", d)
+	}
+	if d := Decide(pathLost, Chain{Calls: 1, Budget: MaxRetries, Manual: true, Next: true}); d.Verdict != Stop || d.Stop != StopChannelFailed || d.Blame || !d.Path {
+		t.Fatalf("executor lost send_timeout manual: %+v, want StopChannelFailed", d)
+	}
+}

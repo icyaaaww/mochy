@@ -17,6 +17,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/kernel/wallclock"
 	"github.com/mochyai/mochy/internal/machine/domain"
 	"github.com/mochyai/mochy/internal/machine/hostexec"
 	"github.com/mochyai/mochy/internal/machine/proto"
@@ -62,7 +63,7 @@ func newClient(ctx context.Context, cfg *config, key ed25519.PrivateKey, workDir
 	if err != nil {
 		logger.Warn("login shell environment unavailable; commands get this process's environment", "err", err)
 	}
-	x, err := hostexec.New(hostexec.Config{Dir: filepath.Join(dir, stateDir), Root: workDir, Shell: sh, Env: env, Log: logger, LogCalls: true})
+	x, err := hostexec.New(hostexec.Config{Dir: filepath.Join(dir, stateDir), Root: workDir, Shell: sh, Env: env, Log: logger, LogCalls: true, Clock: wallclock.Clock{}})
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +162,7 @@ func (c *client) session(ctx context.Context) error {
 	})
 	out := newOutbox(ws)
 	defer out.close()
-	c.exec.Attach(w.Epoch, out.chunk)
+	c.exec.Attach(w.Epoch, w.Version, out.chunk)
 	defer c.exec.Detach(w.Epoch)
 
 	ended := make(chan struct{})

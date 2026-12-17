@@ -47,6 +47,10 @@ const (
 	// ReasonFirstFrameTimeout: the channel produced no output token before
 	// the configured first-frame timeout redline expired.
 	ReasonFirstFrameTimeout FallbackReason = "first_frame_timeout"
+	// ReasonSendTimeout: the send-protection budget expired before the request
+	// finished writing (or an early response head arrived); the channel is
+	// left without retrying or blaming it.
+	ReasonSendTimeout FallbackReason = "send_timeout"
 )
 
 // StopKind is how a run stopped on its channels, as run_stopped names it.
@@ -91,8 +95,8 @@ type Failure struct {
 	Path FallbackReason
 	// ExecutorLost marks a mid-flight disconnect of the user's computer after
 	// the request was dispatched (egress.ReasonExecutorLost). When paired with
-	// HardTimeout in automatic mode, Decide enters reconnect recovery retry
-	// before falling over to a backup channel.
+	// HardTimeout or SendTimeout in automatic mode, Decide enters reconnect
+	// recovery retry before falling over to a backup channel.
 	ExecutorLost bool
 	// InGrace marks a reconnect-retry attempt that timed out while the user's
 	// computer was still inside its reconnect grace window
@@ -115,6 +119,11 @@ type Failure struct {
 	// HardTimeout is a first-frame timeout redline expiry; the channel is
 	// given up without retrying and blamed unless a path failure explains it.
 	HardTimeout bool
+	// SendTimeout is an expiry of the send-protection budget before request
+	// write completion; the channel is switched or stopped without retrying,
+	// without blaming, and without skipping sibling channels unless a Path
+	// failure also explains it.
+	SendTimeout bool
 	// NonIdempotent marks a call that may bill or cause side effects once sent
 	// upstream (such as image generation). Bad requests, content filtering, and
 	// ambiguous failures after Sent end immediately with no retry or failover.
@@ -127,8 +136,9 @@ type Failure struct {
 // ChannelFault reports a failure attributable to this channel. A user
 // interrupt alone is not a failure, even if the request was in flight.
 func (f Failure) ChannelFault() bool {
-	return !f.Infra && f.Path == "" && !f.CallerLost && !f.Local && !f.SlowTTFT && f.Setup != ReasonFileUnsupported &&
-		f.Class != FailCanceled && f.Class != FailContextOverflow && (!f.Skipped || f.HardTimeout || f.FaultBeforeSkip)
+	return !f.Infra && f.Path == "" && !f.CallerLost && !f.Local && !f.SlowTTFT && !f.SendTimeout &&
+		f.Setup != ReasonFileUnsupported && f.Class != FailCanceled && f.Class != FailContextOverflow &&
+		(!f.Skipped || f.HardTimeout || f.FaultBeforeSkip)
 }
 
 // Chain is the call's place on its channels when it failed.
@@ -211,8 +221,8 @@ func Decide(f Failure, c Chain) Decision {
 		budget = min(budget, FastRetries)
 		quiet = true
 	}
-	hardTimeoutReconnect := f.HardTimeout && (f.ExecutorLost || f.InGrace) && !c.Manual
-	if !f.Skipped && !f.GraceExpired && f.Setup == "" && !f.SlowTTFT && (!f.HardTimeout || hardTimeoutReconnect) && c.Calls <= budget {
+	timeoutReconnect := (f.HardTimeout || f.SendTimeout) && (f.ExecutorLost || f.InGrace) && !c.Manual
+	if !f.Skipped && !f.GraceExpired && f.Setup == "" && !f.SlowTTFT && ((!f.HardTimeout && !f.SendTimeout) || timeoutReconnect) && c.Calls <= budget {
 		return Decision{Verdict: Retry, Inline: f.LinkRefused, Quiet: quiet, Budget: budget}
 	}
 	if f.Infra && !f.Skipped {
@@ -230,6 +240,8 @@ func Decide(f Failure, c Chain) Decision {
 		d.Reason = f.Path
 	case f.SlowTTFT:
 		d.Reason = ReasonSlowTTFT
+	case f.SendTimeout:
+		d.Reason = ReasonSendTimeout
 	case f.HardTimeout:
 		d.Reason = ReasonFirstFrameTimeout
 	}

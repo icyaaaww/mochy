@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/kernel/wallclock"
 	"github.com/mochyai/mochy/internal/machine/proto"
 )
 
@@ -44,6 +46,8 @@ type Config struct {
 	// HTTP sends relayed model requests; nil is the environment's proxy
 	// settings over the default transport.
 	HTTP http.RoundTripper
+	// Clock stamps relay transport timings; nil uses the wall clock.
+	Clock kernel.Clock
 }
 
 // Sender delivers one chunk on the attached connection. It is called with
@@ -61,17 +65,19 @@ type Executor struct {
 	env   []string
 	log   *slog.Logger
 	http  http.RoundTripper
+	clock kernel.Clock
 	// logCalls is Config.LogCalls.
 	logCalls bool
 	ctx      context.Context
 	stop     context.CancelFunc
 
-	mu     sync.Mutex
-	epoch  int64
-	send   Sender
-	calls  map[string]*call
-	relays int // relay calls holding a slot
-	closed bool
+	mu      sync.Mutex
+	epoch   int64
+	version proto.Version
+	send    Sender
+	calls   map[string]*call
+	relays  int // relay calls holding a slot
+	closed  bool
 
 	wmu sync.RWMutex // world lifecycle against claims
 	pmu sync.Mutex   // claims, live supervision and lost judgement
@@ -125,9 +131,12 @@ func New(cfg Config) (*Executor, error) {
 	if cfg.HTTP == nil {
 		cfg.HTTP = relayTransport()
 	}
+	if cfg.Clock == nil {
+		cfg.Clock = wallclock.Clock{}
+	}
 	ctx, stop := context.WithCancel(context.Background())
 	return &Executor{
-		dir: cfg.Dir, boot: boot, root: cfg.Root, shell: shell, env: cfg.Env, log: cfg.Log, http: cfg.HTTP, logCalls: cfg.LogCalls, ctx: ctx, stop: stop,
+		dir: cfg.Dir, boot: boot, root: cfg.Root, shell: shell, env: cfg.Env, log: cfg.Log, http: cfg.HTTP, clock: cfg.Clock, logCalls: cfg.LogCalls, ctx: ctx, stop: stop,
 		calls: map[string]*call{}, changed: make(chan struct{}), live: map[string]*live{},
 	}, nil
 }
@@ -142,15 +151,15 @@ func (e *Executor) Close() {
 	e.mu.Unlock()
 }
 
-// Attach makes send the connection of epoch and resends every unacked
-// chunk on it, in seq order per call.
-func (e *Executor) Attach(epoch int64, send Sender) {
+// Attach makes send the connection of epoch under the negotiated protocol
+// version and resends every unacked chunk on it, in seq order per call.
+func (e *Executor) Attach(epoch int64, version proto.Version, send Sender) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
 		return
 	}
-	e.epoch, e.send = epoch, send
+	e.epoch, e.version, e.send = epoch, version, send
 	ids := make([]string, 0, len(e.calls))
 	for id := range e.calls {
 		ids = append(ids, id)

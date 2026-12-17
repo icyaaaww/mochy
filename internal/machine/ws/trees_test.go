@@ -250,7 +250,7 @@ func startWSTreeEnv(t *testing.T, maxMsg int64, daemonVer proto.Version) *wsTree
 			}
 		}
 	}()
-	x.Attach(wMsg.Welcome.Epoch, func(ch proto.Chunk) {
+	x.Attach(wMsg.Welcome.Epoch, wMsg.Welcome.Version, func(ch proto.Chunk) {
 		select {
 		case outbox <- proto.Message{Type: proto.TypeChunk, Chunk: &ch}:
 		case <-ctx.Done():

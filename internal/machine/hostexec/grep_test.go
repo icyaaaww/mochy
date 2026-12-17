@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/mochyai/mochy/internal/machine/hostexec"
+	"github.com/mochyai/mochy/internal/machine/proto"
 )
 
 // hostWithPath is a host whose commands see PATH=dir alone.
@@ -22,7 +23,7 @@ func hostWithPath(t *testing.T, dir string) *host {
 	}
 	t.Cleanup(x.Close)
 	h := &host{t: t, x: x, sink: newSink(), dir: t.TempDir()}
-	x.Attach(1, h.sink.send)
+	x.Attach(1, proto.Current, h.sink.send)
 	return h
 }
 

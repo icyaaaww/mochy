@@ -396,7 +396,7 @@ func (c *call) takeRouteClear() *domain.RouteState {
 }
 
 func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failure, err error) error {
-	return c.failedSplit(ctx, cand, f, err, nil)
+	return c.failedSplit(ctx, cand, f, err, nil, nil)
 }
 
 // failedSplit judges a failed attempt on cand once (domain.Decide) and keeps
@@ -404,7 +404,7 @@ func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failu
 // it apart. When AllowSalvage is set and split holds at least one complete
 // tool call under a Retry/Switch/Stop verdict, the decision is recorded on
 // c.salvage so CommitRound persists both Keep and NextRoute atomically.
-func (c *call) failedSplit(ctx context.Context, cand domain.Candidate, f domain.Failure, err error, split *StreamSplit) error {
+func (c *call) failedSplit(ctx context.Context, cand domain.Candidate, f domain.Failure, err error, split *StreamSplit, logAttrs []any) error {
 	now := c.r.opts.clock.Now()
 	c.mu.Lock()
 	c.awaitingReconnect = false
@@ -423,7 +423,7 @@ func (c *call) failedSplit(ctx context.Context, cand domain.Candidate, f domain.
 		switch {
 		case !f.Skipped && sourceFailure:
 			src := c.sourceID(public, cand)
-			slog.WarnContext(ctx, "model source failed", "channel", public.Channel, "source", src, "upstream", cand.Upstream, "err", err)
+			slog.WarnContext(ctx, "model source failed", append([]any{"channel", public.Channel, "source", src, "upstream", cand.Upstream, "err", err}, logAttrs...)...)
 			d, state := c.judgeSource(cand, f, now)
 			if d.Blame {
 				defer c.markFailed(ctx, cand, now)
@@ -450,8 +450,10 @@ func (c *call) failedSplit(ctx context.Context, cand domain.Candidate, f domain.
 			if !f.Infra && !f.Local && f.Class != domain.FailContextOverflow && f.Setup != domain.ReasonFileUnsupported {
 				// Inner judgeSource only reaches Stop when every tried source
 				// failed without risking double billing (End already returned
-				// above). Clear Sent so the outer channel chain can fail over.
-				f = domain.Failure{Class: domain.FailUnavailable, NonIdempotent: f.NonIdempotent}
+				// above). Clear Sent so the outer channel chain can fail over,
+				// preserving SendTimeout so the outer chain does not blame or
+				// retry a send-stalled aggregate channel.
+				f = domain.Failure{Class: domain.FailUnavailable, SendTimeout: f.SendTimeout, NonIdempotent: f.NonIdempotent}
 			}
 		case f.Skipped:
 			if cand.Channel != "" && cand.Channel != public.Channel &&
@@ -464,7 +466,7 @@ func (c *call) failedSplit(ctx context.Context, cand domain.Candidate, f domain.
 				failedSource, failedUpstream = src, cand.Upstream
 			}
 		}
-		if f.SlowTTFT || f.HardTimeout {
+		if f.SlowTTFT || f.HardTimeout || f.SendTimeout {
 			if ce, ok := errors.AsType[*CallError](err); ok {
 				cp := *ce
 				cp.Status = 0
@@ -490,10 +492,10 @@ func (c *call) failedSplit(ctx context.Context, cand domain.Candidate, f domain.
 		c.lastErr = err
 		c.lastPath = f.Path
 		if failedSource != "" {
-			slog.WarnContext(ctx, "model call failed", "channel", cand.Channel, "upstream", cand.Upstream,
-				"source", failedSource, "source_upstream", failedUpstream, "err", logErr)
+			slog.WarnContext(ctx, "model call failed", append([]any{"channel", cand.Channel, "upstream", cand.Upstream,
+				"source", failedSource, "source_upstream", failedUpstream, "err", logErr}, logAttrs...)...)
 		} else {
-			slog.WarnContext(ctx, "model call failed", "channel", cand.Channel, "upstream", cand.Upstream, "err", logErr)
+			slog.WarnContext(ctx, "model call failed", append([]any{"channel", cand.Channel, "upstream", cand.Upstream, "err", logErr}, logAttrs...)...)
 		}
 	}
 	// A failed path takes every channel sent from it along: the next one

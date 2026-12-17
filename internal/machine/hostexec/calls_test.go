@@ -102,20 +102,20 @@ func TestUnackedChunksResendOnAttach(t *testing.T) {
 	if n := len(h.sink.of(id)); n != 0 {
 		t.Fatalf("sent %d chunks while detached", n)
 	}
-	h.x.Attach(2, h.sink.send)
+	h.x.Attach(2, proto.Current, h.sink.send)
 	cs := h.sink.ended(t, id)
 	if cs[0].Epoch != 2 {
 		t.Fatalf("resent under epoch %d, want 2", cs[0].Epoch)
 	}
 	h.x.Ack(1, proto.Ack{ID: id, Drop: true}) // a superseded connection's ack changes nothing
 	still := newSink()
-	h.x.Attach(2, still.send)
+	h.x.Attach(2, proto.Current, still.send)
 	if n := len(still.of(id)); n != len(cs) {
 		t.Fatalf("after a stale ack %d chunks resent, want %d", n, len(cs))
 	}
 	h.x.Ack(2, proto.Ack{ID: id, Seq: cs[len(cs)-1].Seq})
 	again := newSink()
-	h.x.Attach(3, again.send)
+	h.x.Attach(3, proto.Current, again.send)
 	if n := len(again.of(id)); n != 0 {
 		t.Fatalf("acked chunks resent: %d", n)
 	}

@@ -50,7 +50,7 @@ func newLoggedHostLevel(t *testing.T, logCalls bool, level slog.Level) (*host, *
 	}
 	t.Cleanup(x.Close)
 	h := &host{t: t, x: x, sink: newSink(), dir: t.TempDir()}
-	x.Attach(1, h.sink.send)
+	x.Attach(1, proto.Current, h.sink.send)
 	return h, buf
 }
 

@@ -22,6 +22,7 @@ type fakeMachines struct {
 	err       error
 	body      []error
 	got       *machineapp.RelayCall
+	onRelay   func(context.Context, machineapp.RelayCall) (*machineapp.Relayed, error)
 }
 
 func (f *fakeMachines) GetStatus(context.Context, kernel.OwnerID, kernel.MachineID) (machinedomain.StatusView, error) {
@@ -34,8 +35,11 @@ func (f *fakeMachines) GetStatus(context.Context, kernel.OwnerID, kernel.Machine
 	return machinedomain.StatusView{Presence: machinedomain.PresenceOnline, Capabilities: machinedomain.Capabilities{HTTPRelay: true}}, nil
 }
 
-func (f *fakeMachines) Relay(_ context.Context, c machineapp.RelayCall) (*machineapp.Relayed, error) {
+func (f *fakeMachines) Relay(ctx context.Context, c machineapp.RelayCall) (*machineapp.Relayed, error) {
 	f.got = &c
+	if f.onRelay != nil {
+		return f.onRelay(ctx, c)
+	}
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -372,6 +376,124 @@ func TestMachineSendCanceledCtxClassifiesNotSentPathBeforeCancel(t *testing.T) {
 		got := f.got.TimeoutCause.Load()
 		if got == nil || *got != sentinel {
 			t.Fatalf("RelayCall.TimeoutCause = %v, want %v", got, sentinel)
+		}
+	})
+}
+
+// MachineSender forwards protocol 1.4 write-completion progress to
+// Observation.Wrote() before RelayHead arrives, records daemon diagnostics on
+// RelayHead, and leaves WroteAt zero with WroteUnobserved=true for protocol 1.3 daemons that omit
+// the progress chunk.
+func TestMachineSendObservationWroteAndRelayDiagnostics(t *testing.T) {
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+
+	t.Run("proto 1.4 closes obs.Wrote before head and records relay timings", func(t *testing.T) {
+		releaseHead := make(chan struct{})
+		connMs, wroteMs, headMs := int64(4), int64(12), int64(85)
+		f := &fakeMachines{
+			onRelay: func(_ context.Context, c machineapp.RelayCall) (*machineapp.Relayed, error) {
+				if c.Wrote == nil {
+					t.Error("RelayCall.Wrote is nil")
+				} else {
+					c.Wrote <- true
+				}
+				<-releaseHead
+				return &machineapp.Relayed{
+					Status: 200, Header: http.Header{},
+					RelayTiming: machinedomain.RelayTiming{ConnReused: true, ConnMs: &connMs, WroteMs: &wroteMs, HeadMs: &headMs},
+				}, nil
+			},
+		}
+		obs := new(egress.Observation)
+		done := make(chan error, 1)
+		go func() {
+			_, err := NewMachineSender(f, machineGuard, fixedClock{now}).Send(
+				egress.WithObservation(context.Background(), obs), machineTarget(), machineRequest())
+			done <- err
+		}()
+		select {
+		case <-obs.Wrote():
+		case <-time.After(2 * time.Second):
+			t.Fatal("obs.Wrote() did not close before RelayHead")
+		}
+		close(releaseHead)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		tm := obs.Timing()
+		if tm.WroteUnobserved || tm.WroteAt.IsZero() || tm.HeadAt.IsZero() || tm.StartAt.IsZero() {
+			t.Fatalf("timing = %+v, want StartAt/WroteAt/HeadAt with WroteUnobserved=false", tm)
+		}
+		if !tm.ConnReused || tm.RelayConnMs == nil || *tm.RelayConnMs != 4 || tm.RelayWroteMs == nil || *tm.RelayWroteMs != 12 || tm.RelayHeadMs == nil || *tm.RelayHeadMs != 85 {
+			t.Fatalf("relay diag = %+v", tm)
+		}
+	})
+
+	t.Run("proto 1.3 signals unobserved before head without fabricating WroteAt", func(t *testing.T) {
+		releaseHead := make(chan struct{})
+		f := &fakeMachines{
+			onRelay: func(_ context.Context, c machineapp.RelayCall) (*machineapp.Relayed, error) {
+				if c.Wrote == nil {
+					t.Error("RelayCall.Wrote is nil")
+				} else {
+					c.Wrote <- false
+				}
+				<-releaseHead
+				return &machineapp.Relayed{Status: 200, Header: http.Header{}}, nil
+			},
+		}
+		obs := new(egress.Observation)
+		done := make(chan error, 1)
+		go func() {
+			_, err := NewMachineSender(f, machineGuard, fixedClock{now}).Send(
+				egress.WithObservation(context.Background(), obs), machineTarget(), machineRequest())
+			done <- err
+		}()
+		select {
+		case <-obs.Wrote():
+		case <-time.After(2 * time.Second):
+			t.Fatal("obs.Wrote() did not close on proto 1.3 unobserved fallback before RelayHead")
+		}
+		if tm := obs.Timing(); !tm.WroteUnobserved || !tm.WroteAt.IsZero() {
+			t.Fatalf("pre-head timing = %+v, want WroteUnobserved=true WroteAt=zero", tm)
+		}
+		close(releaseHead)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		tm := obs.Timing()
+		if !tm.WroteUnobserved || !tm.WroteAt.IsZero() || tm.HeadAt.IsZero() {
+			t.Fatalf("post-head timing = %+v, want WroteUnobserved=true WroteAt=zero HeadAt set", tm)
+		}
+	})
+
+	t.Run("failed relay error preserves partial RelayTiming diagnostics", func(t *testing.T) {
+		connMs, wroteMs := int64(7), int64(19)
+		f := &fakeMachines{
+			err: &machinedomain.RelayError{
+				Sent:   true,
+				Detail: "upstream reset after write",
+				RelayTiming: machinedomain.RelayTiming{
+					ConnReused: true,
+					ConnMs:     &connMs,
+					WroteMs:    &wroteMs,
+				},
+			},
+		}
+		obs := new(egress.Observation)
+		_, err := NewMachineSender(f, machineGuard, fixedClock{now}).Send(
+			egress.WithObservation(context.Background(), obs), machineTarget(), machineRequest())
+		if err == nil {
+			t.Fatal("expected relay error")
+		}
+		tm := obs.Timing()
+		if !tm.ConnReused || tm.RelayConnMs == nil || *tm.RelayConnMs != 7 || tm.RelayWroteMs == nil || *tm.RelayWroteMs != 19 || tm.RelayHeadMs != nil {
+			t.Fatalf("timing = %+v, want ConnReused=true ConnMs=7 WroteMs=19 HeadMs=nil", tm)
+		}
+		select {
+		case <-obs.Wrote():
+			t.Fatal("obs.Wrote() must stay open when relay fails without write signal")
+		default:
 		}
 	})
 }

@@ -49,7 +49,12 @@ func (e *Executor) DispatchForTest(ctx context.Context, kind string, payload []b
 }
 
 // RelayForTest runs relay directly with the given ctx.
-func (e *Executor) RelayForTest(ctx context.Context, c proto.Call) { e.relay(ctx, c) }
+func (e *Executor) RelayForTest(ctx context.Context, c proto.Call) {
+	e.mu.Lock()
+	emitWrote := e.version.AtLeast(protoRelayWrote)
+	e.mu.Unlock()
+	e.relay(ctx, c, emitWrote)
+}
 
 // CallEndedForTest observes completion while the transport is detached.
 func (e *Executor) CallEndedForTest(id string) bool {

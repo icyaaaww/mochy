@@ -50,7 +50,7 @@ func newRelayExecutor(t *testing.T, rt http.RoundTripper, send func(proto.Chunk)
 		t.Fatal(err)
 	}
 	t.Cleanup(x.Close)
-	x.Attach(1, send)
+	x.Attach(1, proto.Current, send)
 	return x
 }
 
@@ -140,7 +140,8 @@ func TestHostileRelayUpstream(t *testing.T) {
 		h.x.Call(relayCall(id, http.MethodGet, up.URL, "", nil))
 		cs := h.sink.ended(t, id)
 		head, body, end := split(t, cs)
-		if len(cs) != 1 || head.Err != "response headers too large" || !head.Sent || head.Status != 0 || body != "" ||
+		if len(cs) != 2 || len(cs[0].Data) != 0 || cs[0].End != nil ||
+			head.Err != "response headers too large" || !head.Sent || head.Status != 0 || body != "" ||
 			end.Outcome != proto.OutcomeFailed || end.Detail != head.Err {
 			t.Fatalf("oversized head: %d chunks, %+v body %q end %+v", len(cs), head, body, end)
 		}
@@ -165,7 +166,8 @@ func TestHostileRelayUpstream(t *testing.T) {
 			x.Call(c)
 
 			cs := s.ended(t, c.ID)
-			if len(cs) != 1 || len(cs[0].Data) != 0 || cs[0].End.Outcome != proto.OutcomeTimedOut {
+			if len(cs) != 2 || len(cs[0].Data) != 0 || cs[0].End != nil ||
+				len(cs[1].Data) != 0 || cs[1].End == nil || cs[1].End.Outcome != proto.OutcomeTimedOut {
 				t.Fatalf("stalled head: %+v", cs)
 			}
 			synctest.Wait()

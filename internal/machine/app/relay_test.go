@@ -45,16 +45,21 @@ type daemonConn struct {
 }
 
 func dialDaemon(t *testing.T, w *world, s *app.Service, x *hostexec.Executor, id kernel.MachineID, caps domain.Capabilities) *daemonConn {
+	return dialDaemonVersion(t, w, s, x, id, caps, proto.Version{Major: v1.Major, Minor: v1.Minor})
+}
+
+func dialDaemonVersion(t *testing.T, w *world, s *app.Service, x *hostexec.Executor, id kernel.MachineID, caps domain.Capabilities, ver proto.Version) *daemonConn {
 	t.Helper()
 	c := &daemonConn{svc: s, x: x, id: id, more: make(chan struct{}, 1), done: make(chan struct{})}
 	ctx := context.Background()
+	helloVer := domain.ProtocolVersion{Major: ver.Major, Minor: ver.Minor}
 	e, err := s.Connect(ctx, c, domain.TransportInproc, domain.Nonce{},
-		domain.HelloFrame{Machine: id, Version: v1, Capabilities: caps, Open: callIDsOf(x.Open())}, nil)
+		domain.HelloFrame{Machine: id, Version: helloVer, Capabilities: caps, Open: callIDsOf(x.Open())}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.epoch = e
-	x.Attach(int64(e), c.enqueue)
+	x.Attach(int64(e), ver, c.enqueue)
 	go c.pump()
 	w.hold(s, id, e)
 	if err := s.Reconcile(ctx, id, e, callIDsOf(x.Open())); err != nil {

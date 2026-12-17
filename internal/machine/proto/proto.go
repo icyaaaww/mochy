@@ -25,8 +25,13 @@ type Version struct {
 	Minor uint16 `json:"minor"`
 }
 
+// AtLeast reports whether v is at or above o.
+func (v Version) AtLeast(o Version) bool {
+	return v.Major > o.Major || (v.Major == o.Major && v.Minor >= o.Minor)
+}
+
 // Current is the version this package writes.
-var Current = Version{Major: 1, Minor: 3}
+var Current = Version{Major: 1, Minor: 4}
 
 // Type names a message.
 type Type string

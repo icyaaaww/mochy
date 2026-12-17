@@ -20,9 +20,11 @@ type stream struct {
 	// last is the daemon seq of the last chunk yielded.
 	last kernel.Seq
 	// until is the caller's deadline; at it the stream settles the call.
-	until    time.Time
-	deadline <-chan time.Time
-	timer    kernel.Timer
+	until        time.Time
+	deadline     <-chan time.Time
+	timer        kernel.Timer
+	wrote        chan<- bool
+	checkedProto bool
 }
 
 // emit yields ch; done is true when the consumer stopped or ch was the End,
@@ -73,6 +75,18 @@ func (st *stream) follow(ctx context.Context) bool {
 		if err != nil {
 			st.yield(domain.BodyChunk{}, err)
 			return false
+		}
+		if !st.checkedProto && c.WasDispatched() {
+			st.checkedProto = true
+			if st.wrote != nil {
+				if m, _, merr := st.s.read.GetMachine(ctx, c.MachineID()); merr == nil &&
+					m.ProtocolVersion().Major > 0 && !m.ProtocolVersion().AtLeast(domain.ProtoRelayWrote) {
+					select {
+					case st.wrote <- false:
+					default:
+					}
+				}
+			}
 		}
 		for _, ch := range chunks {
 			after = ch.Seq

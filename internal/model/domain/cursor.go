@@ -57,7 +57,7 @@ func (c *RouteCursor) Enter(now time.Time, cold bool) {
 func (c *RouteCursor) Judge(f Failure, next int, now time.Time) Decision {
 	c.Calls++
 	budget, quiet := c.Budget, c.Probing || c.Cold
-	if f.Infra || (f.Path != "" && next < 0) || (f.HardTimeout && (f.ExecutorLost || f.InGrace)) {
+	if f.Infra || (f.Path != "" && next < 0) || ((f.HardTimeout || f.SendTimeout) && (f.ExecutorLost || f.InGrace)) {
 		budget, quiet = c.Policy.MaxRetries, false
 	}
 	d := Decide(f, Chain{Calls: c.Calls, Budget: budget, Manual: c.Manual, Next: next >= 0, Quiet: quiet, HadFailure: c.HadFailure})

@@ -1406,6 +1406,7 @@ func TestMidFlightMachineDisconnectOnFirstFrameTimeout(t *testing.T) {
 			sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
 				tries++
 				if tries == 1 {
+					egress.ObservationFrom(ctx).RecordWrote(time.Now())
 					<-ctx.Done()
 					if ptr := egress.ObservationFrom(ctx).TimeoutCause(); ptr != nil {
 						if c := ptr.Load(); c != nil {
@@ -1461,6 +1462,7 @@ func TestMidFlightMachineDisconnectOnFirstFrameTimeout(t *testing.T) {
 				sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
 					tries++
 					if tries == 1 {
+						egress.ObservationFrom(ctx).RecordWrote(time.Now())
 						<-ctx.Done()
 						if viaReady {
 							e.sender.notOK = map[egress.Location]bool{egress.LocationMachine: true}
@@ -1537,6 +1539,7 @@ func TestMidFlightMachineDisconnectOnFirstFrameTimeout(t *testing.T) {
 			sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
 				tries++
 				if tries == 1 {
+					egress.ObservationFrom(ctx).RecordWrote(time.Now())
 					<-ctx.Done()
 					return nil, lostErr
 				}
@@ -1572,6 +1575,7 @@ func TestMidFlightMachineDisconnectOnFirstFrameTimeout(t *testing.T) {
 			e.setPolicy(policy)
 			sender := newCustomSender(e.sender)
 			sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+				egress.ObservationFrom(ctx).RecordWrote(time.Now())
 				<-ctx.Done()
 				e.sender.notOK = map[egress.Location]bool{egress.LocationMachine: true}
 				return nil, lostErr
@@ -1605,6 +1609,7 @@ func TestMidFlightMachineDisconnectOnFirstFrameTimeout(t *testing.T) {
 				tries++
 				switch tries {
 				case 1:
+					egress.ObservationFrom(ctx).RecordWrote(time.Now())
 					<-ctx.Done()
 					return nil, lostErr
 				case 2:
@@ -1642,6 +1647,7 @@ func TestMidFlightMachineDisconnectOnFirstFrameTimeout(t *testing.T) {
 				tries++
 				switch tries {
 				case 1:
+					egress.ObservationFrom(ctx).RecordWrote(time.Now())
 					<-ctx.Done()
 					return nil, lostErr
 				case 2:
@@ -1704,6 +1710,7 @@ func TestMidFlightMachineDisconnectOnFirstFrameTimeout(t *testing.T) {
 						switch tries {
 						case 1:
 							// Attempt 1: disconnects at 50s, hits 60s timeout -> ExecutorLost.
+							egress.ObservationFrom(ctx).RecordWrote(time.Now())
 							<-ctx.Done()
 							return nil, lostErr
 						case 2:
@@ -1767,6 +1774,7 @@ func TestMidFlightMachineDisconnectOnFirstFrameTimeout(t *testing.T) {
 						yield([]byte("busy"), nil)
 					}}, nil
 				case tries == domain.FastRetries+1:
+					egress.ObservationFrom(ctx).RecordWrote(time.Now())
 					<-ctx.Done()
 					return nil, lostErr
 				default:
@@ -1797,6 +1805,7 @@ func TestMidFlightMachineDisconnectOnFirstFrameTimeout(t *testing.T) {
 			e.setPolicy(policy)
 			sender := newCustomSender(e.sender)
 			sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+				egress.ObservationFrom(ctx).RecordWrote(time.Now())
 				<-ctx.Done()
 				return nil, lostErr
 			}
@@ -1816,6 +1825,7 @@ func TestMidFlightMachineDisconnectOnFirstFrameTimeout(t *testing.T) {
 			e.setPolicy(policy)
 			sender := newCustomSender(e.sender)
 			sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+				egress.ObservationFrom(ctx).RecordWrote(time.Now())
 				<-ctx.Done()
 				return nil, &egress.Error{Kind: egress.KindInterrupted, MaybeSent: true, Reason: egress.ReasonCallerLost}
 			}

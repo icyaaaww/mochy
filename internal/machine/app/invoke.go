@@ -31,10 +31,14 @@ type InvokeRequest struct {
 // sent directly; otherwise its row is queued and the machine's holder is
 // hinted.
 func (s *Service) Invoke(ctx context.Context, req InvokeRequest) iter.Seq2[domain.BodyChunk, error] {
+	return s.invoke(ctx, req, nil)
+}
+
+func (s *Service) invoke(ctx context.Context, req InvokeRequest, wrote chan<- bool) iter.Seq2[domain.BodyChunk, error] {
 	return func(yield func(domain.BodyChunk, error) bool) {
 		wake, unsubscribe := s.wake.Subscribe(ctx, CallTopic(req.CallID))
 		defer unsubscribe()
-		w, err := s.start(ctx, req)
+		w, err := s.start(ctx, req, wrote)
 		if err != nil {
 			yield(domain.BodyChunk{}, err)
 			return
@@ -51,7 +55,7 @@ func (s *Service) Invoke(ctx context.Context, req InvokeRequest) iter.Seq2[domai
 			}
 			go s.cancelDetached(context.WithoutCancel(ctx), req.CallID)
 		}()
-		st := &stream{s: s, id: req.CallID, wake: wake, yield: yield, until: req.Deadline}
+		st := &stream{s: s, id: req.CallID, wake: wake, yield: yield, until: req.Deadline, wrote: wrote}
 		defer st.stop()
 		if w != nil {
 			defer s.conns.removeWaiter(req.CallID, w)
@@ -131,13 +135,13 @@ var errAttach = errors.New("machine: attach to existing call")
 
 // start creates the call and, for a Local route, sends it. It returns the
 // memory waiter of a Local call (else nil).
-func (s *Service) start(ctx context.Context, req InvokeRequest) (*waiter, error) {
+func (s *Service) start(ctx context.Context, req InvokeRequest, wrote chan<- bool) (*waiter, error) {
 	var err error
 	for range 2 { // one retry when the holder changes under us
 		var w *waiter
-		w, err = s.startOnce(ctx, req)
+		w, err = s.startOnce(ctx, req, wrote)
 		if errors.Is(err, domain.ErrMachineOffline) && s.awaitStartup(ctx, req) {
-			w, err = s.startOnce(ctx, req)
+			w, err = s.startOnce(ctx, req, wrote)
 		}
 		if errors.Is(err, errAttach) {
 			return nil, nil
@@ -188,7 +192,7 @@ func (s *Service) awaitStartup(ctx context.Context, req InvokeRequest) bool {
 // and the wall clock counts awake time only.
 const startupPoll = time.Second
 
-func (s *Service) startOnce(ctx context.Context, req InvokeRequest) (*waiter, error) {
+func (s *Service) startOnce(ctx context.Context, req InvokeRequest, wrote chan<- bool) (*waiter, error) {
 	if ctx.Err() != nil {
 		return nil, context.Cause(ctx)
 	}
@@ -216,10 +220,18 @@ func (s *Service) startOnce(ctx context.Context, req InvokeRequest) (*waiter, er
 		return nil, err
 	}
 	if route.Kind == domain.RouteLocal {
-		return s.startLocal(ctx, req, m, conn, route)
+		w, err := s.startLocal(ctx, req, m, conn, route)
+		if err == nil && wrote != nil && m.ProtocolVersion().Major > 0 && !m.ProtocolVersion().AtLeast(domain.ProtoRelayWrote) {
+			select {
+			case wrote <- false:
+			default:
+			}
+		}
+		return w, err
 	}
 	// Held elsewhere, in Grace, or taken here but not in the table yet: the
-	// row is queued, and the holder dispatches it on the hint.
+	// row is queued, and the holder dispatches it on the hint. Protocol-version
+	// fallback for queued calls is decided once dispatched in stream.follow.
 	return nil, s.startRemote(ctx, req, m, route)
 }
 

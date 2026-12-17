@@ -17,6 +17,8 @@ import (
 
 	"github.com/mochyai/mochy/internal/egress"
 	"github.com/mochyai/mochy/internal/egress/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/kernel/wallclock"
 )
 
 // readBuf bounds one Body chunk.
@@ -27,18 +29,41 @@ const readBuf = 32 << 10
 // never reused for a request that requires it. Safe for concurrent use.
 type Transport struct {
 	open, blocking *http.Transport
+	clock          kernel.Clock
+}
+
+// Option configures a Transport.
+type Option func(*Transport)
+
+// WithClock sets the clock used to stamp per-request transport timings.
+// Passing nil keeps the default wall clock.
+func WithClock(clk kernel.Clock) Option {
+	return func(t *Transport) {
+		if clk != nil {
+			t.clock = clk
+		}
+	}
 }
 
 // New builds the transport. Without private-network blocking it uses the
 // environment proxy; with it, it dials directly, because through a proxy
 // the dialer would only see the proxy's address (D-egress-app-11).
-func New() *Transport { return newTransport(nil) }
+func New(opts ...Option) *Transport {
+	tr := newTransport(nil)
+	for _, opt := range opts {
+		if opt != nil {
+			opt(tr)
+		}
+	}
+	return tr
+}
 
 // newTransport takes the resolver to dial with; nil is the system one.
 func newTransport(res *net.Resolver) *Transport {
 	return &Transport{
 		open:     newHTTPTransport(domain.NetPolicy{}, http.ProxyFromEnvironment, res),
 		blocking: newHTTPTransport(domain.NetPolicy{BlockPrivateNetworks: true}, nil, res),
+		clock:    wallclock.Clock{},
 	}
 }
 
@@ -76,7 +101,7 @@ func (t *Transport) CloseIdleConnections() {
 // last step. A 3xx is returned as a Response. On failure the error is the
 // raw cause and the phase the furthest one reached.
 func (t *Transport) Do(ctx context.Context, r domain.Request, p domain.NetPolicy) (*egress.Response, domain.SendPhase, error) {
-	var phase phaseTracker
+	phase := newPhaseTracker(t.clock, egress.ObservationFrom(ctx))
 	ctx = httptrace.WithClientTrace(ctx, phase.trace())
 	hr, err := http.NewRequestWithContext(ctx, r.Method, r.URL, bytes.NewReader(r.Body))
 	if err != nil {
@@ -99,6 +124,7 @@ func (t *Transport) Do(ctx context.Context, r domain.Request, p domain.NetPolicy
 	if err != nil {
 		return nil, phase.load(), err
 	}
+	phase.firstResponseByte()
 	return &egress.Response{Status: resp.StatusCode, Header: resp.Header, Body: body(ctx, resp.Body)}, domain.PhaseHeadReceived, nil
 }
 

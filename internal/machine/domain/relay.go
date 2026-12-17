@@ -8,9 +8,10 @@ import (
 )
 
 // OpHTTPRelay sends one model HTTP request from the machine and streams
-// its response back: the first body chunk is the RelayHead, the rest the
-// response body as it arrives. The request headers, the credential
-// included, travel as the call's headers, sealed while queued.
+// its response back: the first non-empty body chunk is the RelayHead (under
+// protocol 1.4+, an empty progress chunk may precede it once the request is
+// written), the rest the response body as it arrives. The request headers,
+// the credential included, travel as the call's headers, sealed while queued.
 const OpHTTPRelay OpKind = "httprelay.request"
 
 // RelayMaxDuration bounds a relayed exchange whose caller set no deadline:
@@ -48,7 +49,17 @@ func EncodeRelay(r RelayRequest) ([]byte, error) {
 	return append(append(line, '\n'), r.Body...), nil
 }
 
-// RelayHead is the first chunk of a relayed response: the status and
+// RelayTiming holds optional daemon-measured relay diagnostics (milliseconds
+// since request start); pointer fields distinguish a genuine 0ms measurement
+// from an older daemon or unreached phase.
+type RelayTiming struct {
+	ConnReused bool   `json:"conn_reused,omitempty"`
+	ConnMs     *int64 `json:"conn_ms,omitempty"`
+	WroteMs    *int64 `json:"wrote_ms,omitempty"`
+	HeadMs     *int64 `json:"head_ms,omitempty"`
+}
+
+// RelayHead is the first non-empty chunk of a relayed response: the status and
 // headers, or Err when no response came. Sent is set once a connection to
 // the upstream was made, so the request may have reached it. Busy is the
 // daemon refusing a request over its stream limit.
@@ -58,6 +69,7 @@ type RelayHead struct {
 	Err    string      `json:"err,omitempty"`
 	Sent   bool        `json:"sent,omitempty"`
 	Busy   bool        `json:"busy,omitempty"`
+	RelayTiming
 }
 
 // ErrRelay is every relayed exchange's failure; errors.As a *RelayError
@@ -73,6 +85,7 @@ var ErrRelay = errors.New("machine: relay failed")
 type RelayError struct {
 	Sent, Path, Busy, CallerLost, InGrace bool
 	Detail                                string
+	RelayTiming
 }
 
 func (e *RelayError) Error() string {

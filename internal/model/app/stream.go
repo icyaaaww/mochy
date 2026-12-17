@@ -106,14 +106,11 @@ func hasLeadMeta(m *schema.Message) bool {
 // a failure (a dropped connection).
 func (a *attempt) begin(ctx context.Context, opts []einomodel.Option) (*schema.StreamReader[*schema.Message], head, error) {
 	a.startedAt = a.c.r.opts.clock.Now()
-	stop := a.beginFirstFrameTimers()
+	stopFirstRecv, stop := a.startWaitTimers(true)
 	a.untilResult(stop)
-	stopRecv := a.responseTimer(false)
-	a.untilResult(stopRecv)
 	in, err := a.client.Stream(a.watched, a.input, opts...)
 	var h head
 	if err != nil {
-		stopRecv()
 		stop()
 		// A stream that failed before it opened may still have billed (a
 		// row that streams by generating first): that usage settles too.
@@ -123,6 +120,7 @@ func (a *attempt) begin(ctx context.Context, opts []einomodel.Option) (*schema.S
 		}
 		return nil, h, a.beginTimeoutError(a.responseError(ctx, err))
 	}
+	stopRecv := stopFirstRecv
 	for {
 		msg, err := in.Recv()
 		stopRecv()
@@ -167,7 +165,7 @@ func (a *attempt) begin(ctx context.Context, opts []einomodel.Option) (*schema.S
 		if hasLeadMeta(msg) && len(h.lead) < maxLeadFrames {
 			h.lead = append(h.lead, msg)
 		}
-		stopRecv = a.responseTimer(true)
+		stopRecv = a.idleTimer()
 	}
 }
 
@@ -199,7 +197,7 @@ func (a *attempt) pump(ctx context.Context, in *schema.StreamReader[*schema.Mess
 	for first := true; ; first = false {
 		msg, err := h.msg, h.err
 		if !first {
-			stop := a.responseTimer(true)
+			stop := a.idleTimer()
 			msg, err = in.Recv()
 			stop()
 			if err == nil && msg != nil && msg.ResponseMeta != nil && msg.ResponseMeta.Usage != nil {

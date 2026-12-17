@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/mochyai/mochy/internal/machine/hostexec"
+	"github.com/mochyai/mochy/internal/machine/proto"
 )
 
 func TestWorldIncarnations(t *testing.T) {
@@ -103,7 +104,7 @@ func TestWorldDefaultRoot(t *testing.T) {
 	}
 	t.Cleanup(x.Close)
 	h := &host{t: t, x: x, sink: newSink()}
-	x.Attach(1, h.sink.send)
+	x.Attach(1, proto.Current, h.sink.send)
 	var res hostexec.EnsureRes
 	h.ok(hostexec.OpWorldEnsure, hostexec.EnsureReq{Key: "w-default"}, &res)
 	if err := os.WriteFile(filepath.Join(root, "here"), []byte("x"), 0o644); err != nil {
