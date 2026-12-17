@@ -89,6 +89,26 @@ type Failure struct {
 	// the exchange (ReasonRetriesExhausted). Every channel sent from there
 	// fails with it, and none is blamed.
 	Path FallbackReason
+	// ExecutorLost marks a mid-flight disconnect of the user's computer after
+	// the request was dispatched (egress.ReasonExecutorLost). When paired with
+	// HardTimeout in automatic mode, Decide enters reconnect recovery retry
+	// before falling over to a backup channel.
+	ExecutorLost bool
+	// InGrace marks a reconnect-retry attempt that timed out while the user's
+	// computer was still inside its reconnect grace window
+	// (egress.ReasonDispatchTimeout). Decide keeps retrying for reconnect until
+	// GraceExpired or budget exhaustion.
+	InGrace bool
+	// GraceExpired marks that the user's computer already spent its reconnect
+	// grace window without returning (either Send reported machine offline
+	// after grace/startup wait, or sendable() found it offline during reconnect
+	// recovery). Decide skips further local backoff retries and immediately
+	// switches or stops unblamed.
+	GraceExpired bool
+	// CallerLost marks a lost caller lease (egress.ReasonCallerLost); another
+	// owner/process took over, so the call ends immediately without retry or
+	// failover.
+	CallerLost bool
 	// SlowTTFT is an automatic switch away from a channel whose first output
 	// token exceeded the slow-TTFT threshold; it is neither retried nor blamed.
 	SlowTTFT bool
@@ -107,7 +127,7 @@ type Failure struct {
 // ChannelFault reports a failure attributable to this channel. A user
 // interrupt alone is not a failure, even if the request was in flight.
 func (f Failure) ChannelFault() bool {
-	return !f.Infra && f.Path == "" && !f.Local && !f.SlowTTFT && f.Setup != ReasonFileUnsupported &&
+	return !f.Infra && f.Path == "" && !f.CallerLost && !f.Local && !f.SlowTTFT && f.Setup != ReasonFileUnsupported &&
 		f.Class != FailCanceled && f.Class != FailContextOverflow && (!f.Skipped || f.HardTimeout || f.FaultBeforeSkip)
 }
 
@@ -168,7 +188,7 @@ type Decision struct {
 // channel sent from elsewhere. A channel given up moves the call on by
 // itself, or by hand on the user's word; otherwise the run stops on it.
 func Decide(f Failure, c Chain) Decision {
-	if f.Class == FailCanceled || f.Class == FailContextOverflow || f.Local {
+	if f.Class == FailCanceled || f.Class == FailContextOverflow || f.Local || f.CallerLost {
 		return Decision{Verdict: End}
 	}
 	if f.NonIdempotent {
@@ -191,7 +211,8 @@ func Decide(f Failure, c Chain) Decision {
 		budget = min(budget, FastRetries)
 		quiet = true
 	}
-	if !f.Skipped && f.Setup == "" && !f.SlowTTFT && !f.HardTimeout && c.Calls <= budget {
+	hardTimeoutReconnect := f.HardTimeout && (f.ExecutorLost || f.InGrace) && !c.Manual
+	if !f.Skipped && !f.GraceExpired && f.Setup == "" && !f.SlowTTFT && (!f.HardTimeout || hardTimeoutReconnect) && c.Calls <= budget {
 		return Decision{Verdict: Retry, Inline: f.LinkRefused, Quiet: quiet, Budget: budget}
 	}
 	if f.Infra && !f.Skipped {

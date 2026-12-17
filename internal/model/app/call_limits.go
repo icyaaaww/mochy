@@ -117,7 +117,7 @@ func (a *attempt) beginFirstFrameTimers() func() {
 
 	b := outerFirstFrameBudget(a.c.routingTiming(a.public.Policy), elapsed, notified)
 	if b.hardExpired {
-		a.cancel(errFirstFrameTimeout)
+		a.cancelTimeout(errFirstFrameTimeout)
 		return func() {}
 	}
 	var slowDur time.Duration
@@ -155,7 +155,7 @@ func (a *attempt) beginFirstFrameTimers() func() {
 					return
 				default:
 				}
-				a.cancel(errFirstFrameTimeout)
+				a.cancelTimeout(errFirstFrameTimeout)
 				return
 			case <-slowCh:
 				slowCh = nil
@@ -377,10 +377,20 @@ func (a *attempt) timer(d time.Duration, cause error) func() {
 		select {
 		case <-stop:
 		case <-timer.C():
-			a.cancel(cause)
+			a.cancelTimeout(cause)
 		}
 	}()
 	return sync.OnceFunc(func() { close(stop); timer.Stop(); <-done })
+}
+
+// cancelTimeout binds the observation's timeout cause before cancelling
+// a.watched so relay paths only run timeout attribution when this attempt
+// timer won the cancellation.
+func (a *attempt) cancelTimeout(cause error) {
+	a.timeoutOnce.Do(func() {
+		a.obs.SetTimeoutCause(cause)
+		a.cancel(cause)
+	})
 }
 
 // untilResult registers the stop of a timer that bounds an image-output call

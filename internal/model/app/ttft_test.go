@@ -18,6 +18,7 @@ import (
 	"github.com/mochyai/mochy/internal/egress"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 	usagedomain "github.com/mochyai/mochy/internal/usage/domain"
 )
 
@@ -726,8 +727,14 @@ func TestUserCancelNotMaskedByTTFTOrRedline(t *testing.T) {
 			FirstFrameTimeout: 60 * time.Second,
 		})
 		sender := newCustomSender(e.sender)
+		var sawTimeoutCause error
 		sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
 			<-ctx.Done()
+			if ptr := egress.ObservationFrom(ctx).TimeoutCause(); ptr != nil {
+				if c := ptr.Load(); c != nil {
+					sawTimeoutCause = *c
+				}
+			}
 			// Even if the relay reports Path=true/Sent=false on cancel, parent ctx wins.
 			return nil, &egress.Error{Kind: egress.KindNotReady, MaybeSent: false, Reason: egress.ReasonMachineOffline}
 		}
@@ -764,6 +771,9 @@ func TestUserCancelNotMaskedByTTFTOrRedline(t *testing.T) {
 		}
 		if marks := e.states.markLog(); len(marks) != 0 {
 			t.Fatalf("marks = %v", marks)
+		}
+		if sawTimeoutCause != nil {
+			t.Fatalf("user cancel must not set TimeoutCause, got %v", sawTimeoutCause)
 		}
 	})
 }
@@ -1369,5 +1379,452 @@ func TestFirstFrameTimeoutArbitration(t *testing.T) {
 				})
 			})
 		}
+	})
+}
+
+// Mid-flight machine disconnects that collide with the first-frame timeout
+// redline set the internal-timeout marker, preserve ReasonExecutorLost without
+// blaming the channel, retry for reconnect first (with or without a backup),
+// immediately switch (skipping same-computer siblings) or stop with zero extra
+// backoff once reconnect grace expires, and end immediately for non-idempotent
+// image generation or caller-lease loss.
+func TestMidFlightMachineDisconnectOnFirstFrameTimeout(t *testing.T) {
+	lostErr := &egress.Error{Kind: egress.KindInterrupted, MaybeSent: true, Reason: egress.ReasonExecutorLost}
+	offlineErr := &egress.Error{Kind: egress.KindNotReady, MaybeSent: false, Reason: egress.ReasonMachineOffline}
+	policy := domain.RoutingPolicy{SlowTTFT: 20 * time.Second, FirstFrameTimeout: 60 * time.Second, StickyTTL: time.Hour}
+	hourBackoff := WithBackoff(func(int) time.Duration { return time.Hour })
+
+	t.Run("with backup retries reconnect and recovers on same channel", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a", "a2", "b")
+			e.warm("a")
+			e.onMachine("m1", "a", "a2")
+			e.setPolicy(policy)
+			sender := newCustomSender(e.sender)
+			var sawCause error
+			tries := 0
+			sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+				tries++
+				if tries == 1 {
+					<-ctx.Done()
+					if ptr := egress.ObservationFrom(ctx).TimeoutCause(); ptr != nil {
+						if c := ptr.Load(); c != nil {
+							sawCause = *c
+						}
+					}
+					return nil, lostErr
+				}
+				return &egress.Response{Status: 200, Body: func(yield func([]byte, error) bool) {
+					yield([]byte("ok"), nil)
+				}}, nil
+			}
+			e.router = NewRouter(e.routes, e.states, sender, e.chats, e.creds, e.images, e.usage.log(), true, hourBackoff)
+
+			start := time.Now()
+			var log noticeLog
+			got, err := runFailover(t, e, &log, true)
+			retries, fallbacks := log.snapshot()
+			if err != nil || got != "ok" || !errors.Is(sawCause, errFirstFrameTimeout) || time.Since(start) != 60*time.Second {
+				t.Fatalf("reply=%q err=%v sawCause=%v elapsed=%v", got, err, sawCause, time.Since(start))
+			}
+			if !slices.Equal(e.sender.channels(), []string{"a", "a"}) || len(fallbacks) != 0 || len(e.states.markLog()) != 0 {
+				t.Fatalf("sends=%v fallbacks=%+v marks=%v", e.sender.channels(), fallbacks, e.states.markLog())
+			}
+			var phases []string
+			for _, r := range retries {
+				if r.Reason == RetryMachineDisconnected {
+					phases = append(phases, r.Phase)
+					if (r.Phase == "waiting" || r.Phase == "retrying") && !r.Switchable {
+						t.Fatalf("machine retry %+v must be Switchable when backup exists", r)
+					}
+				}
+			}
+			if !slices.Equal(phases, []string{"waiting", "retrying", "recovered"}) {
+				t.Fatalf("machine retry phases = %v, want [waiting retrying recovered]", phases)
+			}
+		})
+	})
+
+	for _, viaReady := range []bool{false, true} {
+		name := "with backup switches immediately to backup when grace expires in Send"
+		if viaReady {
+			name = "with backup switches immediately to backup when grace expires before Ready"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newBindEnv(t, "a", "a2", "b")
+				e.warm("a")
+				e.onMachine("m1", "a", "a2")
+				e.setPolicy(policy)
+				sender := newCustomSender(e.sender)
+				tries := 0
+				sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+					tries++
+					if tries == 1 {
+						<-ctx.Done()
+						if viaReady {
+							e.sender.notOK = map[egress.Location]bool{egress.LocationMachine: true}
+						}
+						return nil, lostErr
+					}
+					return nil, offlineErr
+				}
+				e.router = NewRouter(e.routes, e.states, sender, e.chats, e.creds, e.images, e.usage.log(), true, hourBackoff)
+
+				start := time.Now()
+				var log noticeLog
+				got, err := runFailover(t, e, &log, true)
+				_, fallbacks := log.snapshot()
+				if err != nil || got != "ok" || time.Since(start) != 60*time.Second {
+					t.Fatalf("reply=%q err=%v elapsed=%v, want immediate switch at 60s without 1h backoff", got, err, time.Since(start))
+				}
+				wantSends := []string{"a", "a", "b"}
+				if viaReady {
+					wantSends = []string{"a", "b"}
+				}
+				if !slices.Equal(e.sender.channels(), wantSends) {
+					t.Fatalf("sends = %v, want %v (sibling a2 skipped)", e.sender.channels(), wantSends)
+				}
+				if len(fallbacks) != 1 || fallbacks[0].From != ref("a") || fallbacks[0].To != ref("b") ||
+					fallbacks[0].Reason != domain.ReasonMachineUnavailable || len(e.states.markLog()) != 0 {
+					t.Fatalf("fallbacks=%+v marks=%v", fallbacks, e.states.markLog())
+				}
+			})
+		})
+	}
+
+	t.Run("body-phase disconnect after 200 head retries then switches on grace expiry", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a", "a2", "b")
+			e.warm("a")
+			e.onMachine("m1", "a", "a2")
+			e.setPolicy(policy)
+			sender := newCustomSender(e.sender)
+			tries := 0
+			sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+				tries++
+				if tries == 1 {
+					return &egress.Response{Status: 200, Body: func(yield func([]byte, error) bool) {
+						<-ctx.Done()
+						yield(nil, lostErr)
+					}}, nil
+				}
+				return nil, offlineErr
+			}
+			e.router = NewRouter(e.routes, e.states, sender, e.chats, e.creds, e.images, e.usage.log(), true, hourBackoff)
+
+			start := time.Now()
+			var log noticeLog
+			got, err := runFailover(t, e, &log, true)
+			_, fallbacks := log.snapshot()
+			if err != nil || got != "ok" || time.Since(start) != 60*time.Second || !slices.Equal(e.sender.channels(), []string{"a", "a", "b"}) {
+				t.Fatalf("reply=%q err=%v elapsed=%v sends=%v", got, err, time.Since(start), e.sender.channels())
+			}
+			if len(fallbacks) != 1 || fallbacks[0].Reason != domain.ReasonMachineUnavailable || len(e.states.markLog()) != 0 {
+				t.Fatalf("fallbacks=%+v marks=%v", fallbacks, e.states.markLog())
+			}
+		})
+	})
+
+	t.Run("no backup retries reconnect and recovers", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a")
+			e.warm("a")
+			e.onMachine("m1", "a")
+			e.setPolicy(policy)
+			sender := newCustomSender(e.sender)
+			tries := 0
+			sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+				tries++
+				if tries == 1 {
+					<-ctx.Done()
+					return nil, lostErr
+				}
+				return &egress.Response{Status: 200, Body: func(yield func([]byte, error) bool) {
+					yield([]byte("ok"), nil)
+				}}, nil
+			}
+			e.router = NewRouter(e.routes, e.states, sender, e.chats, e.creds, e.images, e.usage.log(), true, hourBackoff)
+
+			var log noticeLog
+			got, err := runFailover(t, e, &log, true)
+			retries, fallbacks := log.snapshot()
+			if err != nil || got != "ok" || tries != 2 || len(fallbacks) != 0 || len(e.states.markLog()) != 0 {
+				t.Fatalf("reply=%q err=%v tries=%d fallbacks=%+v marks=%v", got, err, tries, fallbacks, e.states.markLog())
+			}
+			var phases []string
+			for _, r := range retries {
+				if r.Reason == RetryMachineDisconnected {
+					phases = append(phases, r.Phase)
+				}
+			}
+			if !slices.Equal(phases, []string{"waiting", "retrying", "recovered"}) {
+				t.Fatalf("machine retry phases = %v, want [waiting retrying recovered]", phases)
+			}
+		})
+	})
+
+	t.Run("no backup stops immediately with zero extra backoff when grace expires", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a", "a2")
+			e.warm("a")
+			e.onMachine("m1", "a", "a2")
+			e.setPolicy(policy)
+			sender := newCustomSender(e.sender)
+			sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+				<-ctx.Done()
+				e.sender.notOK = map[egress.Location]bool{egress.LocationMachine: true}
+				return nil, lostErr
+			}
+			e.router = NewRouter(e.routes, e.states, sender, e.chats, e.creds, e.images, e.usage.log(), true, hourBackoff)
+
+			start := time.Now()
+			var log noticeLog
+			_, err := runFailover(t, e, &log, true)
+			var ce *CallError
+			if !errors.As(err, &ce) || ce.FailureKind() != runevent.FailureMachineUnavailable || ce.Stop == nil ||
+				ce.Stop.Kind != domain.StopAllChannels || time.Since(start) != 60*time.Second {
+				t.Fatalf("err = %v elapsed=%v, want immediate StopAllChannels FailureMachineUnavailable at 60s", err, time.Since(start))
+			}
+			if !slices.Equal(e.sender.channels(), []string{"a"}) || len(e.states.markLog()) != 0 {
+				t.Fatalf("sends=%v marks=%v", e.sender.channels(), e.states.markLog())
+			}
+		})
+	})
+
+	t.Run("reconnect retry hitting machine busy is not treated as expired grace", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a", "b")
+			e.warm("a")
+			e.onMachine("m1", "a")
+			e.setPolicy(policy)
+			sender := newCustomSender(e.sender)
+			busyErr := &egress.Error{Kind: egress.KindNotReady, Reason: egress.ReasonMachineBusy}
+			tries := 0
+			sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+				tries++
+				switch tries {
+				case 1:
+					<-ctx.Done()
+					return nil, lostErr
+				case 2:
+					return nil, busyErr
+				default:
+					return &egress.Response{Status: 200, Body: func(yield func([]byte, error) bool) {
+						yield([]byte("ok"), nil)
+					}}, nil
+				}
+			}
+			e.router = NewRouter(e.routes, e.states, sender, e.chats, e.creds, e.images, e.usage.log(), true, hourBackoff)
+
+			start := time.Now()
+			var log noticeLog
+			got, err := runFailover(t, e, &log, true)
+			_, fallbacks := log.snapshot()
+			if err != nil || got != "ok" || time.Since(start) != 60*time.Second+time.Hour {
+				t.Fatalf("reply=%q err=%v elapsed=%v, want retry after 1h backoff and recovery on a", got, err, time.Since(start))
+			}
+			if !slices.Equal(e.sender.channels(), []string{"a", "a", "a"}) || len(fallbacks) != 0 || len(e.states.markLog()) != 0 {
+				t.Fatalf("sends=%v fallbacks=%+v marks=%v", e.sender.channels(), fallbacks, e.states.markLog())
+			}
+		})
+	})
+
+	t.Run("reconnect retry hitting upstream 503 clears awaitingReconnect before later offline check", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a", "b")
+			e.warm("a")
+			e.onMachine("m1", "a")
+			e.setPolicy(policy)
+			sender := newCustomSender(e.sender)
+			tries := 0
+			sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+				tries++
+				switch tries {
+				case 1:
+					<-ctx.Done()
+					return nil, lostErr
+				case 2:
+					// Machine reconnected and reached upstream, which returned 503.
+					// Mark machine offline before the next Ready check: because
+					// awaitingReconnect was cleared on attempt 2, attempt 3 must use
+					// normal backoff rather than failing over immediately as GraceExpired.
+					e.sender.notOK = map[egress.Location]bool{egress.LocationMachine: true}
+					return &egress.Response{Status: 503, Body: func(yield func([]byte, error) bool) {
+						yield([]byte("upstream busy"), nil)
+					}}, nil
+				default:
+					return &egress.Response{Status: 200, Body: func(yield func([]byte, error) bool) {
+						yield([]byte("ok"), nil)
+					}}, nil
+				}
+			}
+			offlineChecks := 0
+			e.sender.onReady = func() {
+				if e.sender.notOK[egress.LocationMachine] {
+					offlineChecks++
+					if offlineChecks == 2 {
+						// Back online on the retry after normal backoff.
+						e.sender.notOK[egress.LocationMachine] = false
+					}
+				}
+			}
+			e.router = NewRouter(e.routes, e.states, sender, e.chats, e.creds, e.images, e.usage.log(), true, hourBackoff)
+
+			start := time.Now()
+			var log noticeLog
+			got, err := runFailover(t, e, &log, true)
+			_, fallbacks := log.snapshot()
+			if err != nil || got != "ok" || offlineChecks != 2 || time.Since(start) != 60*time.Second+2*time.Hour {
+				t.Fatalf("reply=%q err=%v offlineChecks=%d elapsed=%v, want normal backoff after 503 and offline check then recovery on a", got, err, offlineChecks, time.Since(start))
+			}
+			if !slices.Equal(e.sender.channels(), []string{"a", "a", "a"}) || len(fallbacks) != 0 || len(e.states.markLog()) != 0 {
+				t.Fatalf("sends=%v fallbacks=%+v marks=%v", e.sender.channels(), fallbacks, e.states.markLog())
+			}
+		})
+	})
+
+	t.Run("multiple short timeout slices stay on channel until grace expires or reconnects", func(t *testing.T) {
+		inGraceErr := &egress.Error{Kind: egress.KindNotReady, Reason: egress.ReasonDispatchTimeout}
+		for _, reconnects := range []bool{true, false} {
+			name := "recovers at 150s before 170s grace expiry"
+			if !reconnects {
+				name = "switches to backup at 170s when grace expires"
+			}
+			t.Run(name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					e := newBindEnv(t, "a", "a2", "b")
+					e.onMachine("m1", "a", "a2")
+					e.setPolicy(policy) // cold channel (FastRetries=2) + FirstFrameTimeout=60s < Grace=120s
+					sender := newCustomSender(e.sender)
+					start := time.Now()
+					tries := 0
+					sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+						tries++
+						switch tries {
+						case 1:
+							// Attempt 1: disconnects at 50s, hits 60s timeout -> ExecutorLost.
+							<-ctx.Done()
+							return nil, lostErr
+						case 2:
+							// Attempt 2 (60s..120s): still in StateGrace (GraceUntil=170s) -> ReasonDispatchTimeout.
+							<-ctx.Done()
+							return nil, inGraceErr
+						default:
+							// Attempt 3 (120s..): reconnects at 150s, or Grace expires at 170s.
+							if reconnects {
+								if err := waitVirtual(ctx, 30*time.Second); err != nil {
+									return nil, err
+								}
+								return &egress.Response{Status: 200, Body: func(yield func([]byte, error) bool) {
+									yield([]byte("ok"), nil)
+								}}, nil
+							}
+							if err := waitVirtual(ctx, 50*time.Second); err != nil {
+								return nil, err
+							}
+							return nil, offlineErr
+						}
+					}
+					e.router = NewRouter(e.routes, e.states, sender, e.chats, e.creds, e.images, e.usage.log(), true, hourBackoff)
+
+					var log noticeLog
+					got, err := runFailover(t, e, &log, true)
+					_, fallbacks := log.snapshot()
+					if reconnects {
+						if err != nil || got != "ok" || time.Since(start) != 150*time.Second {
+							t.Fatalf("reply=%q err=%v elapsed=%v, want recovery at 150s", got, err, time.Since(start))
+						}
+						if !slices.Equal(e.sender.channels(), []string{"a", "a", "a"}) || len(fallbacks) != 0 || len(e.states.markLog()) != 0 {
+							t.Fatalf("sends=%v fallbacks=%+v marks=%v", e.sender.channels(), fallbacks, e.states.markLog())
+						}
+					} else {
+						if err != nil || got != "ok" || time.Since(start) != 170*time.Second {
+							t.Fatalf("reply=%q err=%v elapsed=%v, want switch at 170s", got, err, time.Since(start))
+						}
+						if !slices.Equal(e.sender.channels(), []string{"a", "a", "a", "b"}) || len(fallbacks) != 1 ||
+							fallbacks[0].To != ref("b") || fallbacks[0].Reason != domain.ReasonMachineUnavailable || len(e.states.markLog()) != 0 {
+							t.Fatalf("sends=%v fallbacks=%+v marks=%v", e.sender.channels(), fallbacks, e.states.markLog())
+						}
+					}
+				})
+			})
+		}
+	})
+
+	t.Run("cold channel after prior 503s still enters reconnect retry on mid-flight disconnect timeout", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a", "b")
+			e.onMachine("m1", "a")
+			e.setPolicy(domain.RoutingPolicy{SlowTTFT: 20 * time.Second, FirstFrameTimeout: 60 * time.Second})
+			sender := newCustomSender(e.sender)
+			tries := 0
+			sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+				tries++
+				switch {
+				case tries <= domain.FastRetries:
+					return &egress.Response{Status: 503, Body: func(yield func([]byte, error) bool) {
+						yield([]byte("busy"), nil)
+					}}, nil
+				case tries == domain.FastRetries+1:
+					<-ctx.Done()
+					return nil, lostErr
+				default:
+					return &egress.Response{Status: 200, Body: func(yield func([]byte, error) bool) {
+						yield([]byte("ok"), nil)
+					}}, nil
+				}
+			}
+			e.router = NewRouter(e.routes, e.states, sender, e.chats, e.creds, e.images, e.usage.log(), true, noBackoff)
+
+			var log noticeLog
+			got, err := runFailover(t, e, &log, true)
+			_, fallbacks := log.snapshot()
+			if err != nil || got != "ok" || tries != domain.FastRetries+2 || len(fallbacks) != 0 || len(e.states.markLog()) != 0 {
+				t.Fatalf("reply=%q err=%v tries=%d fallbacks=%+v marks=%v", got, err, tries, fallbacks, e.states.markLog())
+			}
+		})
+	})
+
+	t.Run("non-idempotent image generation ends without retry or switch", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a", "b")
+			e.onMachine("m1", "a")
+			e.routes.model.Caps = domain.Capabilities{
+				Modalities: domain.Modalities{Out: []domain.Modality{domain.ModalityImage}},
+				Limits:     domain.Limits{ContextWindow: 65536, MaxOutput: 8192},
+			}
+			e.setPolicy(policy)
+			sender := newCustomSender(e.sender)
+			sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+				<-ctx.Done()
+				return nil, lostErr
+			}
+			e.router = NewRouter(e.routes, e.states, sender, e.chats, e.creds, e.images, e.usage.log(), true, noBackoff)
+
+			_, err := runFailover(t, e, nil, true)
+			if !errors.Is(err, errFirstFrameTimeout) || !slices.Equal(e.sender.channels(), []string{"a"}) || len(e.states.markLog()) != 0 {
+				t.Fatalf("err=%v sends=%v marks=%v, want End on a without billing twice", err, e.sender.channels(), e.states.markLog())
+			}
+		})
+	})
+
+	t.Run("caller lease lost ends immediately without retry or switch", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a", "b")
+			e.onMachine("m1", "a")
+			e.setPolicy(policy)
+			sender := newCustomSender(e.sender)
+			sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+				<-ctx.Done()
+				return nil, &egress.Error{Kind: egress.KindInterrupted, MaybeSent: true, Reason: egress.ReasonCallerLost}
+			}
+			e.router = NewRouter(e.routes, e.states, sender, e.chats, e.creds, e.images, e.usage.log(), true, noBackoff)
+
+			_, err := runFailover(t, e, nil, true)
+			if !errors.Is(err, errFirstFrameTimeout) || !slices.Equal(e.sender.channels(), []string{"a"}) || len(e.states.markLog()) != 0 {
+				t.Fatalf("err=%v sends=%v marks=%v, want End without failover", err, e.sender.channels(), e.states.markLog())
+			}
+		})
 	})
 }

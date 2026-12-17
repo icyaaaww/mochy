@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -42,6 +43,51 @@ type Observation struct {
 	ErrBody    []byte // first MaxErrBody bytes of a non-2xx body
 	mu         sync.Mutex
 	err        error
+	// timeoutCause holds the sentinel error passed to context.CancelCauseFunc
+	// when an internal attempt timer cancels the request context. Relay paths
+	// compare context.Cause(ctx) against this pointer so a winning user cancel
+	// or other non-timer cancel never triggers timeout attribution even if the
+	// timer races immediately after.
+	timeoutCause atomic.Pointer[error]
+}
+
+// SetTimeoutCause records the sentinel cause an internal attempt timer is
+// about to pass to context.CancelCauseFunc. It must be called before
+// cancelling ctx; first writer wins so concurrent timers do not overwrite a
+// latched cause.
+func (o *Observation) SetTimeoutCause(cause error) {
+	if o == nil || cause == nil {
+		return
+	}
+	c := cause
+	o.timeoutCause.CompareAndSwap(nil, &c)
+}
+
+// TimeoutCause returns the atomic pointer set by SetTimeoutCause, or nil on a
+// nil Observation.
+func (o *Observation) TimeoutCause() *atomic.Pointer[error] {
+	if o == nil {
+		return nil
+	}
+	return &o.timeoutCause
+}
+
+type observationKey struct{}
+
+// WithObservation attaches obs to ctx so downstream senders can inspect or
+// populate request-scoped observation state.
+func WithObservation(ctx context.Context, obs *Observation) context.Context {
+	if obs == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, observationKey{}, obs)
+}
+
+// ObservationFrom returns the Observation attached to ctx, or nil when none
+// was attached.
+func ObservationFrom(ctx context.Context) *Observation {
+	obs, _ := ctx.Value(observationKey{}).(*Observation)
+	return obs
 }
 
 // Err is the error that failed the send or cut the body; nil for none.
@@ -87,7 +133,7 @@ func (b *binding) RoundTrip(hr *http.Request) (*http.Response, error) {
 		b.obs.setErr(err)
 		return nil, err
 	}
-	resp, err := b.s.Send(hr.Context(), b.t, r)
+	resp, err := b.s.Send(WithObservation(hr.Context(), b.obs), b.t, r)
 	b.obs.Sent = !NotSent(err)
 	if err != nil {
 		b.obs.setErr(err)

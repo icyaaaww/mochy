@@ -73,6 +73,7 @@ type attempt struct {
 	startedAt    time.Time
 	slowSwitched bool
 	end          func() bool
+	timeoutOnce  sync.Once
 	resultMu     sync.Mutex
 	resultTimers []func() // untilResult
 }
@@ -151,10 +152,16 @@ func (m *candidateModel) start(ctx context.Context, cand domain.Candidate, input
 		if ctx.Err() != nil {
 			return nil, err
 		}
+		var ee *egress.Error
+		offline := errors.As(err, &ee) && ee.Reason == egress.ReasonMachineOffline
 		// The user's computer cannot send now: nothing is sent and no usage
-		// row opened, as for a key that does not decrypt; it is retried.
-		return nil, a.setupFailed(ctx, domain.Failure{Class: domain.FailUnavailable, Path: domain.ReasonMachineUnavailable},
-			&CallError{Class: domain.FailUnavailable, Kind: runevent.FailureMachineUnavailable, Err: err})
+		// row opened, as for a key that does not decrypt; it is retried
+		// unless it already spent its reconnect grace window offline.
+		return nil, a.setupFailed(ctx, domain.Failure{
+			Class:        domain.FailUnavailable,
+			Path:         domain.ReasonMachineUnavailable,
+			GraceExpired: offline && a.c.isAwaitingReconnect(),
+		}, &CallError{Class: domain.FailUnavailable, Kind: runevent.FailureMachineUnavailable, Err: err})
 	}
 	slot, header := r.models.Slot(cand.Format, t.Location)
 	lease, err := a.beginUsage(a.watched)
@@ -334,9 +341,16 @@ func (a *attempt) failWithUsageSplit(ctx context.Context, err error, midStream b
 			f.Class, df.Setup = domain.FailUnavailable, domain.ReasonPrivateNetwork
 		}
 		if e := pathFailure(err, a.obs.Err()); e != nil {
-			df.Path = domain.ReasonRetriesExhausted
-			if e.Kind == egress.KindNotReady {
+			switch {
+			case e.Reason == egress.ReasonCallerLost:
+				df.CallerLost = true
+			case e.Kind == egress.KindNotReady:
 				f.Class, df.Path = domain.FailUnavailable, domain.ReasonMachineUnavailable
+				df.InGrace = e.Reason == egress.ReasonDispatchTimeout && a.c.isAwaitingReconnect()
+				df.GraceExpired = e.Reason == egress.ReasonMachineOffline
+			default:
+				df.Path = domain.ReasonRetriesExhausted
+				df.ExecutorLost = e.Reason == egress.ReasonExecutorLost
 			}
 		}
 	}

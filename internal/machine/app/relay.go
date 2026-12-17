@@ -13,18 +13,24 @@ import (
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/machine/domain"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 // RelayCall is one model HTTP request sent from Owner's Machine. Caller is
 // the requester's lease: the call aborts once it is lost. Header carries
-// the credential; it is sealed while the call is queued.
+// the credential; it is sealed while the call is queued. TimeoutCause,
+// when storing the same sentinel error that cancelled ctx, tells Relay that
+// the caller's own attempt timer won the cancellation so Relay may attribute
+// a machine path failure via a bounded snapshot (and confirm queued cancel in
+// storage before reporting Sent=false).
 type RelayCall struct {
-	Owner    kernel.OwnerID
-	Machine  kernel.MachineID
-	Caller   kernel.LeaseRef
-	Request  domain.RelayRequest
-	Header   http.Header
-	Deadline time.Time
+	Owner        kernel.OwnerID
+	Machine      kernel.MachineID
+	Caller       kernel.LeaseRef
+	Request      domain.RelayRequest
+	Header       http.Header
+	Deadline     time.Time
+	TimeoutCause *atomic.Pointer[error]
 }
 
 // Relayed is a relayed response whose head arrived. Body yields the bytes
@@ -35,12 +41,6 @@ type Relayed struct {
 	Header http.Header
 	Body   iter.Seq2[[]byte, error]
 }
-
-const (
-	relayPhaseStarting int32 = iota // start has not entered a remote route yet, or is inside startLocal
-	relayPhaseOnline                // online local or remote call: cancel always detaches asynchronously
-	relayPhaseGrace                 // reconnect-grace call (route.Wait): pre-head cancel checks WasDispatched in DB
-)
 
 // Relay sends c from the machine and returns once the response head
 // arrives. Before a call is made it fails with the machine's errors
@@ -53,67 +53,189 @@ func (s *Service) Relay(ctx context.Context, c RelayCall) (*Relayed, error) {
 		return nil, err
 	}
 	callID := kernel.NewID[domain.CallID]("hr")
-	var (
-		phase         atomic.Int32
-		headReceived  atomic.Bool
-		notDispatched atomic.Bool
-	)
 	rctx, stop := context.WithCancel(ctx)
 	chunks := make(chan relayChunk)
-	pumpDone := make(chan struct{})
-	go func() {
-		defer close(pumpDone)
-		var started, canceled bool
-		cancelCall := func() {
-			canceled = true
-			if phase.Load() == relayPhaseGrace && !headReceived.Load() && ctx.Err() != nil {
-				dctx, done := s.cancelContext(ctx, cancelTimeout)
-				nd, send, machine, cerr := s.cancelCallRecord(dctx, callID)
-				done()
-				if cerr != nil {
-					slog.WarnContext(ctx, "machine: cancel relay before head", "call_id", callID, "err", cerr)
-					return
-				}
-				if nd {
-					notDispatched.Store(true)
-				}
-				if send {
-					go s.sendCancelDetached(context.WithoutCancel(ctx), machine, callID)
-				}
-				return
-			}
-			go s.cancelDetached(context.WithoutCancel(ctx), callID)
-		}
-		deliveredEnd := s.pumpRelay(rctx, InvokeRequest{Owner: c.Owner, Machine: c.Machine, CallID: callID,
-			Op: domain.Op{Kind: domain.OpHTTPRelay, Payload: payload}, Headers: c.Header, Caller: c.Caller,
-			Deadline: c.Deadline}, chunks, invokeOpt{
-			onRoute: func(waitGrace bool) {
-				if waitGrace {
-					phase.Store(relayPhaseGrace)
-				} else {
-					phase.Store(relayPhaseOnline)
-				}
-			},
-			onStart:  func() { started = true },
-			onCancel: cancelCall,
-		})
-		if !canceled && !deliveredEnd && started && phase.Load() == relayPhaseGrace && !headReceived.Load() && ctx.Err() != nil {
-			cancelCall()
-		}
-	}()
-	head, err := relayHead(rctx, chunks, &headReceived)
+	go s.pumpRelay(rctx, InvokeRequest{Owner: c.Owner, Machine: c.Machine, CallID: callID,
+		Op: domain.Op{Kind: domain.OpHTTPRelay, Payload: payload}, Headers: c.Header, Caller: c.Caller,
+		Deadline: c.Deadline}, chunks)
+	head, err := relayHead(rctx, chunks)
 	if err != nil {
 		stop()
-		ctxCanceled := ctx.Err() != nil && (err == context.Cause(ctx) || errors.Is(err, ctx.Err()))
-		if ctxCanceled && phase.Load() == relayPhaseGrace {
-			<-pumpDone
-			if notDispatched.Load() {
-				return nil, &domain.RelayError{Path: true, Sent: false, Detail: "machine did not reconnect before deadline"}
-			}
-		}
-		return nil, err
+		return nil, s.attributeRelayTimeout(ctx, callID, false, c.TimeoutCause, err)
 	}
-	return &Relayed{Status: head.Status, Header: head.Header, Body: relayBody(rctx, stop, chunks)}, nil
+	return &Relayed{
+		Status: head.Status,
+		Header: head.Header,
+		Body:   s.relayBody(ctx, rctx, stop, callID, c.TimeoutCause, chunks),
+	}, nil
+}
+
+type queuedCancelResult struct {
+	dispatched bool
+	wantSend   bool
+	ended      bool
+	outcome    domain.Outcome
+	machineID  kernel.MachineID
+	hv         domain.HolderView
+}
+
+// attributeRelayTimeout checks one bounded read-only snapshot when Relay
+// exits on ctx cancellation whose winning cause matches the caller's own
+// attempt timer. Ordinary cancellations skip this path completely so they
+// never wait on storage or WS I/O. Before returning Sent=false for an
+// unended queued call, it commits the cancel in storage so DispatchQueued
+// cannot dispatch the call after the caller treats it as unsent.
+func (s *Service) attributeRelayTimeout(ctx context.Context, callID domain.CallID, headReceived bool, timeoutCause *atomic.Pointer[error], err error) error {
+	if err == nil || timeoutCause == nil {
+		return err
+	}
+	tc := timeoutCause.Load()
+	if tc == nil || *tc == nil || context.Cause(ctx) != *tc {
+		return err
+	}
+	if err != *tc && !errors.Is(err, ctx.Err()) {
+		return err
+	}
+	dctx, done := s.cancelContext(ctx, cancelTimeout)
+	defer done()
+	var (
+		call *domain.Call
+		hv   domain.HolderView
+	)
+	serr := s.read.Snapshot(dctx, func(r Reader) error {
+		call, hv = nil, domain.HolderView{}
+		c, _, err := r.GetCall(dctx, callID)
+		if err != nil {
+			return err
+		}
+		m, _, err := r.GetMachine(dctx, c.MachineID())
+		if err != nil {
+			return err
+		}
+		_, v, err := s.view(dctx, r, m)
+		if err != nil {
+			return err
+		}
+		call, hv = c, v
+		return nil
+	})
+	if serr != nil {
+		if !errors.Is(serr, ErrNotFound) {
+			slog.WarnContext(ctx, "machine: attribute relay timeout", "call_id", callID, "err", serr)
+		}
+		return err
+	}
+	if call.Ended() {
+		o := call.Outcome()
+		// An async cancelDetached racing ahead of this snapshot can end a
+		// queued call with CancelRequested; fall through to inspect machine
+		// connectivity and WasDispatched instead of misreporting it as sent.
+		if !(o.Kind == domain.OutcomeCancelled && o.Cancel == domain.CancelRequested) {
+			if re := domain.RelayFailure(o, headReceived); re != nil {
+				return re
+			}
+			return err
+		}
+		if hv.State != domain.StateConnected {
+			if !call.WasDispatched() {
+				return &domain.RelayError{Path: true, Sent: false, InGrace: hv.State == domain.StateGrace, Detail: "machine did not reconnect before deadline"}
+			}
+			return &domain.RelayError{Path: true, Sent: true, Detail: "machine disconnected"}
+		}
+		return err
+	}
+	if hv.State == domain.StateConnected {
+		return err
+	}
+	if call.WasDispatched() {
+		return &domain.RelayError{Path: true, Sent: true, Detail: "machine disconnected"}
+	}
+	res, cerr := s.confirmQueuedCancel(dctx, callID)
+	if cerr != nil {
+		if !errors.Is(cerr, ErrNotFound) {
+			slog.WarnContext(ctx, "machine: confirm queued relay cancel", "call_id", callID, "err", cerr)
+		}
+		return err
+	}
+	if res.ended && !(res.outcome.Kind == domain.OutcomeCancelled && res.outcome.Cancel == domain.CancelRequested) {
+		if re := domain.RelayFailure(res.outcome, headReceived); re != nil {
+			return re
+		}
+		return err
+	}
+	if res.dispatched {
+		if res.wantSend {
+			go s.sendCancelDetached(ctx, res.machineID, callID)
+		}
+		if res.hv.State != domain.StateConnected {
+			return &domain.RelayError{Path: true, Sent: true, Detail: "machine disconnected"}
+		}
+		return err
+	}
+	return &domain.RelayError{
+		Path:    true,
+		Sent:    false,
+		InGrace: res.hv.State == domain.StateGrace || res.hv.State == domain.StateConnected,
+		Detail:  "machine did not reconnect before deadline",
+	}
+}
+
+// confirmQueuedCancel commits cancellation of callID in storage without doing
+// synchronous WS I/O, retrying optimistic version conflicts so a racing
+// DispatchQueued or cancelDetached resolves cleanly.
+func (s *Service) confirmQueuedCancel(ctx context.Context, id domain.CallID) (queuedCancelResult, error) {
+	var res queuedCancelResult
+	var err error
+	for range 3 {
+		err = s.doWithStore(ctx, func(tx Tx, stx store.Tx) error {
+			c, ver, err := tx.GetCall(ctx, id)
+			if err != nil {
+				return err
+			}
+			before := c.State()
+			_, wantSend := c.Cancel(s.clock.Now())
+			changed := c.State() != before
+			m, _, err := tx.GetMachine(ctx, c.MachineID())
+			if err != nil {
+				return err
+			}
+			_, hv, err := s.view(ctx, tx, m)
+			if err != nil {
+				return err
+			}
+			out := queuedCancelResult{
+				dispatched: c.WasDispatched(),
+				wantSend:   changed && wantSend,
+				ended:      c.Ended(),
+				outcome:    c.Outcome(),
+				machineID:  c.MachineID(),
+				hv:         hv,
+			}
+			stx.OnCommit(func() {
+				res = out
+			})
+			if !changed {
+				return nil
+			}
+			tx.Emit(CallTopic(id))
+			if wantSend {
+				tx.Emit(MachineTopic(c.MachineID()))
+			}
+			return tx.SaveCall(c, ver)
+		})
+		if !errors.Is(err, ErrConflict) {
+			break
+		}
+	}
+	return res, err
+}
+
+func (s *Service) sendCancelDetached(ctx context.Context, machine kernel.MachineID, id domain.CallID) {
+	c, done := s.cancelContext(ctx, cancelTimeout)
+	defer done()
+	if err := s.sendCancel(c, machine, id); err != nil {
+		slog.WarnContext(ctx, "machine: send cancel after queued race", "call_id", id, "err", err)
+	}
 }
 
 // relayChunk is one item of the call's stream; ok is false once it ended.
@@ -124,27 +246,24 @@ type relayChunk struct {
 
 // pumpRelay runs the call on its own goroutine, so a reader that stops
 // reading, or whose ctx ends, never strands it: ctx ending stops the
-// pump, and invoke owns cancelling the call if it leaves before End.
-func (s *Service) pumpRelay(ctx context.Context, req InvokeRequest, out chan<- relayChunk, opt invokeOpt) (deliveredEnd bool) {
+// pump, and Invoke owns cancelling the call asynchronously if it leaves
+// before End.
+func (s *Service) pumpRelay(ctx context.Context, req InvokeRequest, out chan<- relayChunk) {
 	defer close(out)
-	for ch, err := range s.invoke(ctx, req, opt) {
+	for ch, err := range s.Invoke(ctx, req) {
 		select {
 		case out <- relayChunk{ch, err}:
-			if ch.End != nil {
-				deliveredEnd = true
-			}
 		case <-ctx.Done():
-			return false
+			return
 		}
 		if err != nil || ch.End != nil {
-			return deliveredEnd
+			return
 		}
 	}
-	return deliveredEnd
 }
 
 // relayHead reads chunks until the head: the first one with data.
-func relayHead(ctx context.Context, chunks <-chan relayChunk, headReceived *atomic.Bool) (domain.RelayHead, error) {
+func relayHead(ctx context.Context, chunks <-chan relayChunk) (domain.RelayHead, error) {
 	for {
 		var c relayChunk
 		var ok bool
@@ -162,7 +281,6 @@ func relayHead(ctx context.Context, chunks <-chan relayChunk, headReceived *atom
 			}
 			return domain.RelayHead{}, c.err
 		case len(c.ch.Data) > 0:
-			headReceived.Store(true)
 			return parseHead(c.ch.Data)
 		case c.ch.End != nil:
 			return domain.RelayHead{}, domain.RelayFailure(*c.ch.End, false)
@@ -188,7 +306,8 @@ func parseHead(data []byte) (domain.RelayHead, error) {
 
 // relayBody yields the chunks after the head. It is one pass: leaving it,
 // or ctx ending, stops the call.
-func relayBody(ctx context.Context, stop context.CancelFunc, chunks <-chan relayChunk) iter.Seq2[[]byte, error] {
+func (s *Service) relayBody(ctx, rctx context.Context, stop context.CancelFunc, callID domain.CallID,
+	timeoutCause *atomic.Pointer[error], chunks <-chan relayChunk) iter.Seq2[[]byte, error] {
 	return func(yield func([]byte, error) bool) {
 		defer stop()
 		for {
@@ -196,16 +315,20 @@ func relayBody(ctx context.Context, stop context.CancelFunc, chunks <-chan relay
 			var ok bool
 			select {
 			case c, ok = <-chunks:
-			case <-ctx.Done():
-				yield(nil, context.Cause(ctx))
+			case <-rctx.Done():
+				yield(nil, s.attributeRelayTimeout(ctx, callID, true, timeoutCause, context.Cause(rctx)))
 				return
 			}
 			switch {
 			case !ok:
-				yield(nil, unfinished(ctx))
+				yield(nil, s.attributeRelayTimeout(ctx, callID, true, timeoutCause, unfinished(rctx)))
 				return
 			case c.err != nil:
-				yield(nil, c.err)
+				err := c.err
+				if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+					err = context.Cause(ctx)
+				}
+				yield(nil, s.attributeRelayTimeout(ctx, callID, true, timeoutCause, err))
 				return
 			}
 			if len(c.ch.Data) > 0 && !yield(c.ch.Data, nil) {

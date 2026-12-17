@@ -83,8 +83,14 @@ func (s *MachineSender) Send(ctx context.Context, t egress.Target, r egress.Requ
 	}
 	h := domain.CleanHeader(r.Header)
 	r.Auth.Apply(h)
-	c := machineapp.RelayCall{Owner: t.Owner, Machine: t.Machine, Header: h, Deadline: s.deadline(ctx),
-		Request: machinedomain.RelayRequest{Method: r.Method, URL: r.URL, Body: r.Body}}
+	c := machineapp.RelayCall{
+		Owner:        t.Owner,
+		Machine:      t.Machine,
+		Header:       h,
+		Deadline:     s.deadline(ctx),
+		Request:      machinedomain.RelayRequest{Method: r.Method, URL: r.URL, Body: r.Body},
+		TimeoutCause: egress.ObservationFrom(ctx).TimeoutCause(),
+	}
 	if t.Caller != nil {
 		c.Caller = *t.Caller
 	}
@@ -105,30 +111,41 @@ func (s *MachineSender) deadline(ctx context.Context) time.Time {
 
 // machineFailure classifies a relay failure. Only a refusal before the
 // call was made, or the daemon's word that no connection was made,
-// proves nothing was sent.
+// proves nothing was sent. Classified machine-path RelayErrors (busy,
+// caller lost, offline before dispatch, executor lost) are preserved even
+// when ctx has been cancelled by an internal attempt timer; parent user
+// cancellation is still handled first by model/app.
 func machineFailure(ctx context.Context, err error) error {
 	var re *machinedomain.RelayError
+	if errors.As(err, &re) {
+		switch {
+		case re.Busy:
+			return domain.Refuse(domain.ReasonMachineBusy, re.Detail)
+		case re.CallerLost:
+			return wrap(domain.Refuse(domain.ReasonCallerLost, ""), err)
+		case re.Path && !re.Sent && re.InGrace:
+			return domain.Refuse(domain.ReasonDispatchTimeout, re.Detail)
+		case re.Path && !re.Sent:
+			return domain.Refuse(domain.ReasonMachineOffline, re.Detail)
+		case re.Path && re.Sent:
+			return wrap(domain.Refuse(domain.ReasonExecutorLost, ""), err)
+		case ctx.Err() != nil:
+			return &domain.Error{Kind: domain.KindInterrupted, MaybeSent: true, Err: err}
+		case !re.Sent:
+			return &domain.Error{Kind: domain.KindUnreachable, Err: err}
+		default:
+			return &domain.Error{Kind: domain.KindInterrupted, MaybeSent: true, Err: err}
+		}
+	}
 	switch {
-	case errors.As(err, &re) && re.Path && !re.Sent && !re.Busy && !re.CallerLost:
-		return domain.Refuse(domain.ReasonMachineOffline, re.Detail)
-	case ctx.Err() != nil:
-		return &domain.Error{Kind: domain.KindInterrupted, MaybeSent: true, Err: err}
 	case errors.Is(err, machinedomain.ErrNotOwner), errors.Is(err, machinedomain.ErrMachineRevoked):
 		return domain.Refuse(domain.ReasonMachineRevoked, "")
 	case errors.Is(err, machinedomain.ErrMachineOffline):
 		return domain.Refuse(domain.ReasonMachineOffline, "")
 	case errors.Is(err, machinedomain.ErrCapabilityMissing):
 		return domain.Refuse(domain.ReasonMachineNoRelay, "")
-	case !errors.As(err, &re):
+	case ctx.Err() != nil:
 		return &domain.Error{Kind: domain.KindInterrupted, MaybeSent: true, Err: err}
-	case re.Busy:
-		return domain.Refuse(domain.ReasonMachineBusy, re.Detail)
-	case re.CallerLost:
-		return wrap(domain.Refuse(domain.ReasonCallerLost, ""), err)
-	case re.Path && re.Sent:
-		return wrap(domain.Refuse(domain.ReasonExecutorLost, ""), err)
-	case !re.Sent:
-		return &domain.Error{Kind: domain.KindUnreachable, Err: err}
 	}
 	return &domain.Error{Kind: domain.KindInterrupted, MaybeSent: true, Err: err}
 }

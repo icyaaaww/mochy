@@ -14,7 +14,6 @@ import (
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/egress"
 	"github.com/mochyai/mochy/internal/model/domain"
 )
 
@@ -71,6 +70,7 @@ type call struct {
 	slowNotified        bool // slow-TTFT notice already emitted for the current aggregate pass
 	machineRetry        bool // a computer path failed and the next retry announces its reconnect phases
 	machineRecovering   bool
+	awaitingReconnect   bool // true only for the immediate retry attempt following ExecutorLost
 	tools               []*schema.ToolInfo
 	salvage             *Salvage
 	hadPersistedCalls   bool
@@ -197,6 +197,13 @@ func (c *call) enter(now time.Time) {
 	c.slowNotified = false
 	c.quiet = false
 	c.retryBudget = 0
+	c.awaitingReconnect = false
+}
+
+func (c *call) isAwaitingReconnect() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.awaitingReconnect
 }
 
 // next is the candidate of this attempt: the same one after a retry, which
@@ -289,6 +296,7 @@ func (c *call) before(ctx context.Context, cand domain.Candidate) error {
 		delay = 0
 		c.machineRetry = false
 		c.machineRecovering = true
+		c.awaitingReconnect = true
 	}
 	maxRetries := c.retryBudget
 	if maxRetries == 0 {
@@ -399,10 +407,7 @@ func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failu
 func (c *call) failedSplit(ctx context.Context, cand domain.Candidate, f domain.Failure, err error, split *StreamSplit) error {
 	now := c.r.opts.clock.Now()
 	c.mu.Lock()
-	var transportErr *egress.Error
-	if errors.As(err, &transportErr) && transportErr.Reason == egress.ReasonExecutorLost {
-		c.machineRetry = true
-	}
+	c.awaitingReconnect = false
 	public := c.Candidates[c.At]
 	if !f.Skipped && c.skip.take(public.Key) {
 		f.FaultBeforeSkip = f.ChannelFault()
@@ -499,7 +504,11 @@ func (c *call) failedSplit(ctx context.Context, cand domain.Candidate, f domain.
 	}
 	dest, user := c.destLocked(f.Skipped, path)
 	d := c.Judge(f, dest, now)
-	if d.Verdict != domain.Retry {
+	if d.Verdict == domain.Retry {
+		if f.ExecutorLost || f.InGrace {
+			c.machineRetry = true
+		}
+	} else {
 		c.machineRetry = false
 		c.machineRecovering = false
 	}
@@ -667,6 +676,7 @@ func (c *call) servedOrSkipped(ctx context.Context, cand, public domain.Candidat
 	c.skip.take("")
 	recovered := c.machineRecovering
 	c.machineRecovering = false
+	c.awaitingReconnect = false
 	if c.warmKeys == nil {
 		c.warmKeys = map[string]bool{}
 	}

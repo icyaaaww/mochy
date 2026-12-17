@@ -2,6 +2,7 @@ package domain
 
 import (
 	"testing"
+	"time"
 
 	egressdomain "github.com/mochyai/mochy/internal/egress/domain"
 )
@@ -249,5 +250,103 @@ func TestDecideFirstFrameTimeout(t *testing.T) {
 	skipHard := Failure{Class: FailInterrupted, HardTimeout: true, Skipped: true}
 	if d := Decide(skipHard, Chain{Calls: 1, Budget: MaxRetries, Manual: true, Next: true}); d.Verdict != Switch || !d.Blame || d.Path || d.Reason != ReasonSkipped {
 		t.Fatalf("skip wins over hard_timeout: %+v", d)
+	}
+}
+
+// Mid-flight machine disconnect during a hard first-frame timeout enters
+// reconnect retry in automatic mode (with or without a backup channel), stops
+// unblamed in manual mode, skips further local backoff retries once reconnect
+// grace expires, and never retries non-idempotent sent calls or caller-lease
+// loss.
+func TestDecideHardTimeoutExecutorAndCallerLost(t *testing.T) {
+	lost := Failure{Class: FailUnavailable, HardTimeout: true, Path: ReasonRetriesExhausted, ExecutorLost: true}
+	if d := Decide(lost, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Verdict != Retry || d.Blame {
+		t.Fatalf("executor lost with backup: %+v, want unblamed Retry", d)
+	}
+	if d := Decide(lost, Chain{Calls: 1, Budget: MaxRetries, Next: false}); d.Verdict != Retry || d.Blame {
+		t.Fatalf("executor lost without backup: %+v, want unblamed Retry", d)
+	}
+	if d := Decide(lost, Chain{Calls: MaxRetries + 1, Budget: MaxRetries, Next: true}); d.Verdict != Switch || d.Blame || !d.Path || d.Reason != ReasonRetriesExhausted {
+		t.Fatalf("executor lost budget spent with backup: %+v, want unblamed Path Switch", d)
+	}
+	if d := Decide(lost, Chain{Calls: MaxRetries + 1, Budget: MaxRetries, Next: false}); d.Verdict != Stop || d.Stop != StopAllChannels || d.Blame || !d.Path || d.Reason != ReasonRetriesExhausted {
+		t.Fatalf("executor lost budget spent: %+v, want StopAllChannels", d)
+	}
+	if d := Decide(lost, Chain{Calls: 1, Budget: MaxRetries, Manual: true, Next: true}); d.Verdict != Stop || d.Stop != StopChannelFailed || d.Blame || !d.Path {
+		t.Fatalf("executor lost manual with backup: %+v, want StopChannelFailed unblamed", d)
+	}
+	if d := Decide(lost, Chain{Calls: 1, Budget: MaxRetries, Manual: true, Next: false}); d.Verdict != Stop || d.Stop != StopAllChannels || d.Blame || !d.Path {
+		t.Fatalf("executor lost manual without backup: %+v, want StopAllChannels unblamed", d)
+	}
+
+	graceExpired := Failure{Class: FailUnavailable, Path: ReasonMachineUnavailable, GraceExpired: true}
+	if d := Decide(graceExpired, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Verdict != Switch || d.Blame || !d.Path || d.Reason != ReasonMachineUnavailable {
+		t.Fatalf("grace expired with backup: %+v, want immediate unblamed Path Switch", d)
+	}
+	if d := Decide(graceExpired, Chain{Calls: 1, Budget: MaxRetries, Next: false}); d.Verdict != Stop || d.Stop != StopAllChannels || d.Blame || !d.Path || d.Reason != ReasonMachineUnavailable {
+		t.Fatalf("grace expired without backup: %+v, want immediate unblamed StopAllChannels", d)
+	}
+	if d := Decide(graceExpired, Chain{Calls: 1, Budget: MaxRetries, Manual: true, Next: true}); d.Verdict != Stop || d.Stop != StopChannelFailed || d.Blame || !d.Path || d.Reason != ReasonMachineUnavailable {
+		t.Fatalf("grace expired manual: %+v, want immediate unblamed StopChannelFailed", d)
+	}
+
+	inGrace := Failure{Class: FailUnavailable, HardTimeout: true, Path: ReasonMachineUnavailable, InGrace: true}
+	if d := Decide(inGrace, Chain{Calls: 2, Budget: MaxRetries, Next: true}); d.Verdict != Retry || d.Blame {
+		t.Fatalf("in-grace hard timeout with backup: %+v, want unblamed Retry", d)
+	}
+	if d := Decide(inGrace, Chain{Calls: 2, Budget: MaxRetries, Manual: true, Next: true}); d.Verdict != Stop || d.Stop != StopChannelFailed || d.Blame || !d.Path {
+		t.Fatalf("in-grace hard timeout manual: %+v, want StopChannelFailed", d)
+	}
+	// RouteCursor lifts FastRetries cap to MaxRetries on mid-flight disconnect or in-grace timeout.
+	now := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+	cur := RouteCursor{
+		Candidates: []Candidate{
+			{Channel: "a", Upstream: "u1"},
+			{Channel: "b", Upstream: "u2"},
+		},
+		Failures: map[string]time.Time{},
+		Spent:    map[string]bool{},
+		Policy:   DefaultRetryPolicy(),
+	}
+	cur.Enter(now, true) // cold with healthy backup -> Budget = FastRetries (2)
+	for range FastRetries {
+		if d := cur.Judge(Failure{Class: FailUnavailable}, 1, now); d.Verdict != Retry {
+			t.Fatalf("prior 503 retry: %+v", d)
+		}
+	}
+	if d := cur.Judge(lost, 1, now); d.Verdict != Retry || d.Blame || d.Quiet {
+		t.Fatalf("cold channel after FastRetries prior 503s hitting executor lost: %+v, want non-quiet Retry", d)
+	}
+	if d := cur.Judge(inGrace, 1, now); d.Verdict != Retry || d.Blame || d.Quiet {
+		t.Fatalf("cold channel continuing in-grace reconnect: %+v, want non-quiet Retry", d)
+	}
+
+	nonIdem := lost
+	nonIdem.NonIdempotent = true
+	nonIdem.Sent = true
+	if d := Decide(nonIdem, Chain{Calls: 1, Budget: MaxRetries, Next: false}); d.Verdict != End || d.Blame {
+		t.Fatalf("non-idempotent sent executor lost: %+v, want End", d)
+	}
+	if d := Decide(nonIdem, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Verdict != End || d.Blame {
+		t.Fatalf("non-idempotent sent executor lost with backup: %+v, want End", d)
+	}
+
+	for _, f := range []Failure{
+		{Class: FailInterrupted, CallerLost: true},
+		{Class: FailUnavailable, HardTimeout: true, CallerLost: true},
+		{Class: FailInterrupted, CallerLost: true, Skipped: true},
+	} {
+		if f.ChannelFault() {
+			t.Fatalf("CallerLost ChannelFault = true for %+v", f)
+		}
+		for _, ch := range []Chain{
+			{Calls: 1, Budget: MaxRetries, Next: true},
+			{Calls: 1, Budget: MaxRetries, Next: false},
+			{Calls: 1, Budget: MaxRetries, Manual: true, Next: true},
+		} {
+			if d := Decide(f, ch); d.Verdict != End || d.Blame {
+				t.Fatalf("CallerLost (%+v, %+v) = %+v, want End unblamed", f, ch, d)
+			}
+		}
 	}
 }

@@ -68,10 +68,11 @@ var ErrRelay = errors.New("machine: relay failed")
 // Sent: the request may have reached the upstream. Path: the machine or
 // its connection failed, not the upstream: the daemon was lost or over
 // its limit, or the caller's lease went. Busy is the daemon's stream
-// limit; CallerLost the caller's lease taken over.
+// limit; CallerLost the caller's lease taken over; InGrace marks a queued
+// call canceled while the machine is still inside its reconnect grace window.
 type RelayError struct {
-	Sent, Path, Busy, CallerLost bool
-	Detail                       string
+	Sent, Path, Busy, CallerLost, InGrace bool
+	Detail                                string
 }
 
 func (e *RelayError) Error() string {

@@ -233,30 +233,145 @@ func TestMachineReady(t *testing.T) {
 	}
 }
 
-// When ctx cancels before response headers, a never-dispatched machine relay
-// error (Path=true, Sent=false) still classifies as a non-sent machine path
-// refusal rather than an interrupted upstream send; a dispatched cancellation
-// stays KindInterrupted with MaybeSent=true.
+// When ctx cancels before response headers or during body streaming,
+// machine-path RelayErrors (busy, caller lost, offline before dispatch,
+// executor lost) classify as their path reasons rather than being masked by
+// ctx.Err(); a non-path cancellation stays KindInterrupted with MaybeSent=true.
 func TestMachineSendCanceledCtxClassifiesNotSentPathBeforeCancel(t *testing.T) {
 	sentinel := errors.New("first-frame redline")
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cancel(sentinel)
 
-	t.Run("queued in reconnect grace before cancel", func(t *testing.T) {
-		f := &fakeMachines{err: &machinedomain.RelayError{Path: true, Sent: false, Detail: "machine did not reconnect before deadline"}}
-		_, err := NewMachineSender(f, machineGuard, fixedClock{}).Send(ctx, machineTarget(), machineRequest())
+	for _, tc := range []struct {
+		name      string
+		err       error
+		kind      egress.Kind
+		reason    egress.Reason
+		maybeSent bool
+	}{
+		{
+			name:      "queued in reconnect grace before cancel",
+			err:       &machinedomain.RelayError{Path: true, Sent: false, InGrace: true, Detail: "machine did not reconnect before deadline"},
+			kind:      egress.KindNotReady,
+			reason:    egress.ReasonDispatchTimeout,
+			maybeSent: false,
+		},
+		{
+			name:      "queued after reconnect grace expired before cancel",
+			err:       &machinedomain.RelayError{Path: true, Sent: false, Detail: "machine did not reconnect before deadline"},
+			kind:      egress.KindNotReady,
+			reason:    egress.ReasonMachineOffline,
+			maybeSent: false,
+		},
+		{
+			name:      "mid-flight disconnect before head",
+			err:       &machinedomain.RelayError{Path: true, Sent: true, Detail: "machine disconnected"},
+			kind:      egress.KindInterrupted,
+			reason:    egress.ReasonExecutorLost,
+			maybeSent: true,
+		},
+		{
+			name:      "caller lease lost",
+			err:       &machinedomain.RelayError{Path: true, Sent: true, CallerLost: true, Detail: "caller lost"},
+			kind:      egress.KindInterrupted,
+			reason:    egress.ReasonCallerLost,
+			maybeSent: true,
+		},
+		{
+			name:      "machine busy",
+			err:       &machinedomain.RelayError{Path: true, Busy: true, Detail: "at stream limit"},
+			kind:      egress.KindNotReady,
+			reason:    egress.ReasonMachineBusy,
+			maybeSent: false,
+		},
+		{
+			name:      "pre-call offline sentinel under canceled ctx",
+			err:       fmt.Errorf("await startup: %w", machinedomain.ErrMachineOffline),
+			kind:      egress.KindNotReady,
+			reason:    egress.ReasonMachineOffline,
+			maybeSent: false,
+		},
+		{
+			name:      "pre-call revoked sentinel under canceled ctx",
+			err:       machinedomain.ErrMachineRevoked,
+			kind:      egress.KindNotReady,
+			reason:    egress.ReasonMachineRevoked,
+			maybeSent: false,
+		},
+		{
+			name:      "pre-call not owner sentinel under canceled ctx",
+			err:       machinedomain.ErrNotOwner,
+			kind:      egress.KindNotReady,
+			reason:    egress.ReasonMachineRevoked,
+			maybeSent: false,
+		},
+		{
+			name:      "pre-call capability missing sentinel under canceled ctx",
+			err:       machinedomain.ErrCapabilityMissing,
+			kind:      egress.KindNotReady,
+			reason:    egress.ReasonMachineNoRelay,
+			maybeSent: false,
+		},
+		{
+			name:      "dispatched request canceled before head",
+			err:       sentinel,
+			kind:      egress.KindInterrupted,
+			reason:    "",
+			maybeSent: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeMachines{err: tc.err}
+			_, err := NewMachineSender(f, machineGuard, fixedClock{}).Send(ctx, machineTarget(), machineRequest())
+			var e *egress.Error
+			if !errors.As(err, &e) || e.Kind != tc.kind || e.Reason != tc.reason || e.MaybeSent != tc.maybeSent {
+				t.Fatalf("err = %v (%+v), want kind=%s reason=%q maybeSent=%v", err, e, tc.kind, tc.reason, tc.maybeSent)
+			}
+			if tc.reason == "" && !errors.Is(err, sentinel) {
+				t.Fatalf("err = %v, want wrapping sentinel", err)
+			}
+		})
+	}
+
+	t.Run("mid-flight disconnect during body under canceled ctx preserves executor lost", func(t *testing.T) {
+		bctx, bcancel := context.WithCancelCause(context.Background())
+		defer bcancel(nil)
+		f := &fakeMachines{body: []error{&machinedomain.RelayError{Path: true, Sent: true, Detail: "machine disconnected"}}}
+		resp, err := NewMachineSender(f, machineGuard, fixedClock{}).Send(bctx, machineTarget(), machineRequest())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		var last error
+		for chunk, err := range resp.Body {
+			if err != nil {
+				last = err
+				break
+			}
+			got = append(got, string(chunk))
+			bcancel(sentinel)
+		}
 		var e *egress.Error
-		if !errors.As(err, &e) || e.Kind != egress.KindNotReady || e.Reason != egress.ReasonMachineOffline || e.MaybeSent {
-			t.Fatalf("err = %v (%+v), want KindNotReady ReasonMachineOffline MaybeSent=false", err, e)
+		if len(got) != 1 || !errors.As(last, &e) || e.Kind != egress.KindInterrupted || e.Reason != egress.ReasonExecutorLost || !e.MaybeSent {
+			t.Fatalf("body %q end %v (%+v), want ReasonExecutorLost", got, last, e)
 		}
 	})
 
-	t.Run("dispatched request canceled before head", func(t *testing.T) {
-		f := &fakeMachines{err: sentinel}
-		_, err := NewMachineSender(f, machineGuard, fixedClock{}).Send(ctx, machineTarget(), machineRequest())
-		var e *egress.Error
-		if !errors.As(err, &e) || e.Kind != egress.KindInterrupted || e.Reason != "" || !e.MaybeSent || !errors.Is(err, sentinel) {
-			t.Fatalf("err = %v (%+v), want KindInterrupted MaybeSent=true wrapping sentinel", err, e)
+	t.Run("observation timeout cause forwards to RelayCall", func(t *testing.T) {
+		f := &fakeMachines{}
+		obs := new(egress.Observation)
+		obs.SetTimeoutCause(sentinel)
+		_, err := NewMachineSender(f, machineGuard, fixedClock{}).Send(
+			egress.WithObservation(context.Background(), obs), machineTarget(), machineRequest())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.got == nil || f.got.TimeoutCause == nil {
+			t.Fatalf("RelayCall.TimeoutCause = %v, want non-nil pointer", f.got)
+		}
+		got := f.got.TimeoutCause.Load()
+		if got == nil || *got != sentinel {
+			t.Fatalf("RelayCall.TimeoutCause = %v, want %v", got, sentinel)
 		}
 	})
 }

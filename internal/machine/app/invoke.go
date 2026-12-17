@@ -26,44 +26,27 @@ type InvokeRequest struct {
 	Deadline time.Time
 }
 
-type invokeOpt struct {
-	onRoute  func(waitGrace bool)
-	onStart  func()
-	onCancel func()
-}
-
 // Invoke runs a call and streams its body. Chunks carry daemon seqs; the
 // last one carries End. When this process holds the connection the call is
 // sent directly; otherwise its row is queued and the machine's holder is
 // hinted.
 func (s *Service) Invoke(ctx context.Context, req InvokeRequest) iter.Seq2[domain.BodyChunk, error] {
-	return s.invoke(ctx, req, invokeOpt{})
-}
-
-func (s *Service) invoke(ctx context.Context, req InvokeRequest, opt invokeOpt) iter.Seq2[domain.BodyChunk, error] {
 	return func(yield func(domain.BodyChunk, error) bool) {
 		wake, unsubscribe := s.wake.Subscribe(ctx, CallTopic(req.CallID))
 		defer unsubscribe()
-		w, err := s.start(ctx, req, opt.onRoute)
+		w, err := s.start(ctx, req)
 		if err != nil {
 			yield(domain.BodyChunk{}, err)
 			return
 		}
-		if opt.onStart != nil {
-			opt.onStart()
-		}
 		// A call the consumer leaves before its End, its ctx ended or it
 		// stopped reading, is cancelled on the machine whatever its op, so a
-		// long poll does not hold the machine until its deadline (main
-		// #160). The cancel never makes the caller wait: on a silent
-		// connection it may block up to its own timeout.
+		// long poll does not hold the machine until its deadline. The cancel
+		// never makes the caller wait: on a silent connection it may block up
+		// to its own timeout.
 		ended := false
 		defer func() {
 			if ended {
-				return
-			}
-			if opt.onCancel != nil {
-				opt.onCancel()
 				return
 			}
 			go s.cancelDetached(context.WithoutCancel(ctx), req.CallID)
@@ -147,16 +130,14 @@ func (s *Service) cancelContext(ctx context.Context, d time.Duration) (context.C
 var errAttach = errors.New("machine: attach to existing call")
 
 // start creates the call and, for a Local route, sends it. It returns the
-// memory waiter of a Local call (else nil). When onRoute is non-nil it is
-// called with route.Wait before startRemote writes a queued call row and with
-// false after startLocal finishes sending.
-func (s *Service) start(ctx context.Context, req InvokeRequest, onRoute func(waitGrace bool)) (*waiter, error) {
+// memory waiter of a Local call (else nil).
+func (s *Service) start(ctx context.Context, req InvokeRequest) (*waiter, error) {
 	var err error
 	for range 2 { // one retry when the holder changes under us
 		var w *waiter
-		w, err = s.startOnce(ctx, req, onRoute)
+		w, err = s.startOnce(ctx, req)
 		if errors.Is(err, domain.ErrMachineOffline) && s.awaitStartup(ctx, req) {
-			w, err = s.startOnce(ctx, req, onRoute)
+			w, err = s.startOnce(ctx, req)
 		}
 		if errors.Is(err, errAttach) {
 			return nil, nil
@@ -207,7 +188,7 @@ func (s *Service) awaitStartup(ctx context.Context, req InvokeRequest) bool {
 // and the wall clock counts awake time only.
 const startupPoll = time.Second
 
-func (s *Service) startOnce(ctx context.Context, req InvokeRequest, onRoute func(waitGrace bool)) (*waiter, error) {
+func (s *Service) startOnce(ctx context.Context, req InvokeRequest) (*waiter, error) {
 	if ctx.Err() != nil {
 		return nil, context.Cause(ctx)
 	}
@@ -235,14 +216,7 @@ func (s *Service) startOnce(ctx context.Context, req InvokeRequest, onRoute func
 		return nil, err
 	}
 	if route.Kind == domain.RouteLocal {
-		w, err := s.startLocal(ctx, req, m, conn, route)
-		if err == nil && onRoute != nil {
-			onRoute(false)
-		}
-		return w, err
-	}
-	if onRoute != nil {
-		onRoute(route.Wait)
+		return s.startLocal(ctx, req, m, conn, route)
 	}
 	// Held elsewhere, in Grace, or taken here but not in the table yet: the
 	// row is queued, and the holder dispatches it on the hint.
