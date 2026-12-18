@@ -20,6 +20,7 @@ import type {
 } from '@/features/chat/types'
 
 import type { ContextStart, ConversationActivity, TreeActivity, UsageBefore } from '../wire'
+import type { ParsedContextState } from '../composables/agUiCustomGuards'
 import {
   buildActivityStreamParams,
   hydrateLedgerFromCache,
@@ -234,14 +235,14 @@ export const useChatStore = defineStore('chat', () => {
   const activityStreamParams = () =>
     buildActivityStreamParams(treeActivities.value, activityWindowTail.value)
   const messages = ref<Record<string, Message[]>>({})
-  // Active epoch/delta instructions SHA-256 hex digest per conversation (absent if unknown).
-  const instructionsHashes = ref<Record<string, string>>({})
-  const setInstructionsHash = (conversationId: string, hash: string | undefined): void => {
-    if (hash) {
-      instructionsHashes.value = { ...instructionsHashes.value, [conversationId]: hash }
-    } else if (conversationId in instructionsHashes.value) {
-      const { [conversationId]: _, ...rest } = instructionsHashes.value
-      instructionsHashes.value = rest
+  // Active epoch/delta context state per conversation (absent if unknown).
+  const contextStates = ref<Record<string, ParsedContextState>>({})
+  const setContextState = (conversationId: string, state: ParsedContextState | undefined): void => {
+    if (state?.instructionsHash) {
+      contextStates.value = { ...contextStates.value, [conversationId]: state }
+    } else if (conversationId in contextStates.value) {
+      const { [conversationId]: _, ...rest } = contextStates.value
+      contextStates.value = rest
     }
   }
   const activeConversationId = ref<string | null>(null)
@@ -566,7 +567,7 @@ export const useChatStore = defineStore('chat', () => {
     delete hasMoreMessages.value[id]
     delete usageBefore.value[id]
     delete loadingOlderMessages.value[id]
-    setInstructionsHash(id, undefined)
+    setContextState(id, undefined)
     delete activities.value[id]
     delete branchTreeIds.value[id]
     endedRuns.delete(id)
@@ -868,7 +869,7 @@ export const useChatStore = defineStore('chat', () => {
     hasMoreMessages.value = {}
     usageBefore.value = {}
     loadingOlderMessages.value = {}
-    instructionsHashes.value = {}
+    contextStates.value = {}
     activeConversationId.value = null
     isLoadingSessions.value = false
     isLoadingMessages.value = false
@@ -919,8 +920,8 @@ export const useChatStore = defineStore('chat', () => {
     pinEntry,
     conversations,
     messages,
-    instructionsHashes,
-    setInstructionsHash,
+    contextStates,
+    setContextState,
     activeConversationId,
     needsHistoryReload,
     viewOf,

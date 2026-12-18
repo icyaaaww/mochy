@@ -11,6 +11,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 // Req is the attempt a contribution is asked for. FirstOfRun is true only
@@ -61,15 +62,30 @@ type EpochReq struct {
 	// memory, that of the epoch it continues.
 	MemorySections []string
 	MemoryReadOnly bool
+	// GateVerified is true only when the loop evaluated EpochEnabled in the
+	// current round and got (true, nil), so ContributeEpoch can skip re-checking
+	// settings without bypassing authorization.
+	GateVerified bool
+}
+
+// EpochScopeReq identifies the owner and run source checked at a round
+// boundary before deciding whether an EpochContributor is active.
+type EpochScopeReq struct {
+	Owner      kernel.OwnerID
+	SourceKind string
+	SourceID   string
 }
 
 // EpochContributor returns static fragments to pin into a newly opened
-// ContextEpoch. The epoch's fragments show in its snapshot: the one
-// user-role <system-reminder> at the head of the request, after the
-// epoch's frozen prose. Contributors are invoked only when opening an
-// Epoch, never on steady-state or Delta rounds, keeping the request prefix
-// stable throughout the Epoch. An error does not fail the attempt: the loop
-// logs it and proceeds without that contributor's fragments.
+// ContextEpoch and reports whether it is currently enabled for an owner and
+// run source. When sn is non-nil, EpochEnabled reads inside that shared read
+// snapshot without opening a new transaction. The epoch's fragments show in
+// its snapshot: the one user-role <system-reminder> at the head of the
+// request, after the epoch's frozen prose. ContributeEpoch is invoked only
+// when opening an Epoch, never on steady-state or Delta rounds, keeping the
+// request prefix stable throughout the Epoch. An error does not fail the
+// attempt: the loop logs it and proceeds without that contributor's fragments.
 type EpochContributor interface {
+	EpochEnabled(ctx context.Context, sn store.Snapshot, r EpochScopeReq) (bool, error)
 	ContributeEpoch(ctx context.Context, r EpochReq) ([]string, error)
 }

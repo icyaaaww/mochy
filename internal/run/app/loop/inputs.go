@@ -14,6 +14,7 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/runevent"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 // pending reads the inbox items claimable at a round boundary; what
@@ -186,12 +187,52 @@ func (a *attempt) liveCloudSpace(ctx context.Context) (wire.CloudSpaceState, err
 	return wire.CloudSpaceState{Available: true, SpaceID: id, HostScope: a.d.hostScope}, nil
 }
 
-// epochFragments asks every EpochContributor for static system fragments to
-// freeze into a newly opened ContextEpoch. One that fails is logged and
-// skipped so a transient memory outage does not block the conversation.
-func (a *attempt) epochFragments(ctx context.Context, hasCloudSpace bool, tools []string, env wire.EnvState) []string {
+// activeEpochContributors evaluates every registered EpochContributor inside sn
+// (when non-nil) and returns those enabled for this run. A transient error logs
+// a warning and returns (nil, err) so the caller keeps the current epoch
+// without rebaking while hiding unverified memory.
+func (a *attempt) activeEpochContributors(ctx context.Context, sn store.Snapshot) ([]inject.EpochContributor, error) {
 	if len(a.d.epochContrib) == 0 {
-		return nil
+		return nil, nil
+	}
+	req := inject.EpochScopeReq{
+		Owner:      a.spec.Owner,
+		SourceKind: a.spec.SourceKind,
+		SourceID:   a.spec.SourceID,
+	}
+	var active []inject.EpochContributor
+	for _, ec := range a.d.epochContrib {
+		on, err := ec.EpochEnabled(ctx, sn, req)
+		if err != nil {
+			a.d.log.WarnContext(ctx, "epoch gate check failed; keeping current epoch state", "run", a.spec.Run, "err", err)
+			return nil, err
+		}
+		if on {
+			active = append(active, ec)
+		}
+	}
+	return active, nil
+}
+
+// shouldHideMemory reports whether memory fragments on folded must be omitted
+// from the compiled request: chat mode, gate read error, memory disabled, or a
+// memory scope mismatch (sections or guide tier changed while a rebake is
+// deferred or before compaction opens a new Epoch).
+func (a *attempt) shouldHideMemory(folded domain.FoldedState, want domain.MemoryScope, gateErr error) bool {
+	if a.spec.Config.Mode == wire.ModeChat || gateErr != nil || !want.Enabled {
+		return true
+	}
+	return !folded.Memory.Equal(want)
+}
+
+// epochFragments asks verified-enabled EpochContributors for static system
+// fragments to freeze into a newly opened ContextEpoch, setting
+// GateVerified=true so each contributor skips re-querying settings. failed
+// reports that a contributor errored so the caller clears persisted memory
+// scope and avoids rebaking during a sustained outage.
+func (a *attempt) epochFragments(ctx context.Context, hasCloudSpace bool, tools []string, env wire.EnvState, active []inject.EpochContributor) (frags []string, failed bool) {
+	if len(active) == 0 {
+		return nil, false
 	}
 	req := inject.EpochReq{
 		Owner:          a.spec.Owner,
@@ -204,17 +245,18 @@ func (a *attempt) epochFragments(ctx context.Context, hasCloudSpace bool, tools 
 		Tools:          tools,
 		MemorySections: env.MemorySections,
 		MemoryReadOnly: env.MemoryReadOnly,
+		GateVerified:   true,
 	}
-	var out []string
-	for _, ec := range a.d.epochContrib {
-		frags, err := ec.ContributeEpoch(ctx, req)
+	for _, ec := range active {
+		got, err := ec.ContributeEpoch(ctx, req)
 		if err != nil {
 			a.d.log.WarnContext(ctx, "epoch contributor failed; skipped", "run", a.spec.Run, "err", err)
+			failed = true
 			continue
 		}
-		out = append(out, frags...)
+		frags = append(frags, got...)
 	}
-	return out
+	return frags, failed
 }
 
 func hasToolSnapshot(snaps []wire.ToolSnapshot, name string) bool {

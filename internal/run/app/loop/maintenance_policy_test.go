@@ -16,6 +16,7 @@ import (
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/runevent"
+	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/toolrt/pathpolicytest"
@@ -59,6 +60,10 @@ func TestPathPolicyResolverContract(t *testing.T) {
 type sourceAwareEpochContrib struct {
 	seen  []inject.EpochReq
 	calls int
+}
+
+func (c *sourceAwareEpochContrib) EpochEnabled(context.Context, store.Snapshot, inject.EpochScopeReq) (bool, error) {
+	return true, nil
 }
 
 func (c *sourceAwareEpochContrib) ContributeEpoch(_ context.Context, req inject.EpochReq) ([]string, error) {

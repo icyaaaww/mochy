@@ -18,6 +18,7 @@ const snapshotLayout = 1
 type RebakeInput struct {
 	Folded       FoldedState
 	Segment      *convdomain.SegmentView
+	Mode         string
 	DesiredTools []wire.ToolSnapshot
 	Instructions string
 	Env          wire.EnvState
@@ -30,46 +31,16 @@ type RebakePolicy func(RebakeInput) (reason string, ok bool)
 // NoRebake is the default RebakePolicy: it never forces an extra re-bake.
 func NoRebake(RebakeInput) (string, bool) { return "", false }
 
-// ScopeRebakePolicy triggers an Epoch re-bake when the active memory/storage
-// scope changes (HostScope changes or mounted cloud SpaceID switches), when
-// the run's agent loads another set of memory sections than the epoch was
-// opened for, in any order, or when the epoch holds the memory guide for a
-// run that can write files and this one cannot, or the other way round.
-func ScopeRebakePolicy(in RebakeInput) (string, bool) {
-	prev, live := in.Folded.CloudSpace, in.Env.CloudSpace
-	if prev.HostScope != live.HostScope {
-		return "memory_scope_changed", true
-	}
-	if !slices.Equal(in.Folded.MemorySections, normalizeSections(in.Env.MemorySections)) ||
-		in.Folded.MemoryReadOnly != in.Env.MemoryReadOnly {
-		return "memory_scope_changed", true
-	}
-	if live.Available && live.SpaceID != "" && prev.LastSpaceID != "" && prev.LastSpaceID != live.SpaceID {
-		return "memory_scope_changed", true
-	}
-	return "", false
-}
-
-// LiveMemory is the memory a run of mode holds the branch to: the sections
-// its agent loads and whether it cannot write files. A chat run reads no
-// memory, so it keeps the epoch's: a switch between agent and chat opens no
-// new epoch, and an epoch a chat run opens holds the memory, guide included,
-// the agent runs around it see.
-func LiveMemory(mode string, folded FoldedState, sections []string, readOnly bool) ([]string, bool) {
-	if mode == wire.ModeChat {
-		return slices.Clone(folded.MemorySections), folded.MemoryReadOnly
-	}
-	return sections, readOnly
-}
-
 // ReconcileInput is everything the pure-domain Reconciler needs to decide
 // whether to open a new ContextEpoch, append a ContextDelta, or do nothing.
 type ReconcileInput struct {
-	Entries      []wire.PathEntry
-	Segment      *convdomain.SegmentView
-	Snapshots    map[string]wire.ToolSnapshot
-	DesiredTools []wire.ToolSnapshot
-	Instructions string
+	Entries           []wire.PathEntry
+	Segment           *convdomain.SegmentView
+	Mode              string
+	Snapshots         map[string]wire.ToolSnapshot
+	DesiredTools      []wire.ToolSnapshot
+	Instructions      string
+	ModelInstructions string
 	// MemoryFragments are frozen into ContextEpoch.MemoryFragments when a new
 	// Epoch opens. Delta and Noop paths ignore this field, so callers consult
 	// NeedsEpoch before querying Epoch-only contributors.
@@ -97,6 +68,7 @@ type ReconcileInput struct {
 // they are frozen into a new epoch, never compared.
 func sanitizeReconcileInput(in ReconcileInput) ReconcileInput {
 	in.Instructions = kernel.SanitizeText(in.Instructions)
+	in.ModelInstructions = kernel.SanitizeText(in.ModelInstructions)
 	in.Env = wire.SanitizedEnv(in.Env)
 	return in
 }
@@ -188,6 +160,7 @@ func needsEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, in Reconc
 		if reason, ok := in.Policy(RebakeInput{
 			Folded:       folded,
 			Segment:      activeSeg,
+			Mode:         clean.Mode,
 			DesiredTools: clean.DesiredTools,
 			Instructions: clean.Instructions,
 			Env:          clean.Env,
@@ -320,14 +293,13 @@ func openEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, segIdx int
 		imageModels = normalizeImageModels(in.Env.ImageModels)
 	}
 	env := wire.EnvState{
-		Skills:         skills,
-		SavedAgents:    savedAgents,
-		ImageModels:    imageModels,
-		CloudSpace:     cs,
-		WebMonth:       webMonth,
-		MemorySections: normalizeSections(in.Env.MemorySections),
-		MemoryReadOnly: in.Env.MemoryReadOnly,
+		Skills:      skills,
+		SavedAgents: savedAgents,
+		ImageModels: imageModels,
+		CloudSpace:  cs,
+		WebMonth:    webMonth,
 	}
+	EnvMemoryScope(in.Env).ApplyTo(&env)
 	var memFrags []string
 	for _, frag := range in.MemoryFragments {
 		if frag != "" {
@@ -356,17 +328,18 @@ func openEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, segIdx int
 		}
 	}
 	ep := wire.ContextEpoch{
-		SegmentID:        currentSegID,
-		Tools:            epochTools,
-		DisabledTools:    disabledTools,
-		Instructions:     in.Instructions,
-		InstructionsHash: wire.InstructionsHash(in.Instructions),
-		MemoryFragments:  memFrags,
-		Env:              env,
-		Notes:            desiredNotes(len(epochTools) > 0),
-		Reason:           reason,
-		RecoveredSkills:  wireRecovered,
-		Layout:           ContextLayout,
+		SegmentID:         currentSegID,
+		Tools:             epochTools,
+		DisabledTools:     disabledTools,
+		Instructions:      in.Instructions,
+		InstructionsHash:  wire.InstructionsHash(in.Instructions),
+		ModelInstructions: in.ModelInstructions,
+		MemoryFragments:   memFrags,
+		Env:               env,
+		Notes:             desiredNotes(len(epochTools) > 0),
+		Reason:            reason,
+		RecoveredSkills:   wireRecovered,
+		Layout:            ContextLayout,
 	}
 	prevCS, schemasUpdated := carriedNotes(in.Entries[start:], folded.CloudSpace, cs)
 	schemasUpdated = schemasUpdated || reason == wire.EpochReasonCompatVersion
@@ -417,6 +390,7 @@ func reconcileDelta(folded FoldedState, in ReconcileInput) ReconcileResult {
 		delta.SetInstructions = &s
 		delta.InstructionsHash = newInstrHash
 	}
+	delta.SetModelInstructions = diffModelInstructions(folded, in.ModelInstructions)
 
 	if desired[toolsdomain.ToolActivateSkill] {
 		delta.SkillsAdded, delta.SkillsUpdated, delta.SkillsRemoved = diffSkills(folded.Skills, normalizeSkills(in.Env.Skills))
@@ -446,6 +420,18 @@ func reconcileDelta(folded FoldedState, in ReconcileInput) ReconcileResult {
 			delta.AddNotes = append(delta.AddNotes, id)
 		}
 	}
+	return finishDelta(folded, delta, newSnaps, readCloud)
+}
+
+func diffModelInstructions(folded FoldedState, raw string) *string {
+	want := kernel.SanitizeText(raw)
+	if want == folded.ModelInstructions {
+		return nil
+	}
+	return &want
+}
+
+func finishDelta(folded FoldedState, delta wire.ContextDelta, newSnaps []wire.ToolSnapshot, readCloud bool) ReconcileResult {
 	if isDeltaEmpty(delta) {
 		return ReconcileResult{Kind: ReconcileNoop, Folded: cloneFolded(folded)}
 	}
@@ -465,17 +451,22 @@ func reconcileDelta(folded FoldedState, in ReconcileInput) ReconcileResult {
 	}
 }
 
+// PlanModelInstructionsDelta emits a SetModelInstructions-only ContextDelta
+// when an Epoch rebake is deferred (such as waiting on a transient compacted
+// skill load error), so model-instruction edits or clears still apply on this
+// round without recording env state that would silence the pending rebake.
+func PlanModelInstructionsDelta(folded FoldedState, modelInstructions string) ReconcileResult {
+	if !folded.HasEpoch {
+		return ReconcileResult{Kind: ReconcileNoop, Folded: cloneFolded(folded)}
+	}
+	return finishDelta(folded, wire.ContextDelta{
+		SetModelInstructions: diffModelInstructions(folded, modelInstructions),
+	}, nil, false)
+}
+
 // foldWithNext is the state after the epoch ep, not yet committed, joins
 // the timeline at index idx.
 func foldWithNext(prev FoldedState, ep wire.ContextEpoch, idx int, rendered string) FoldedState {
-	disabled := map[string]bool{}
-	for _, name := range ep.DisabledTools {
-		disabled[name] = true
-	}
-	notes := map[string]bool{}
-	for _, id := range ep.Notes {
-		notes[id] = true
-	}
 	hist := make(map[string]wire.ToolRef, len(prev.HistoricalTools)+len(ep.Tools))
 	for k, v := range prev.HistoricalTools {
 		hist[k] = v
@@ -483,29 +474,7 @@ func foldWithNext(prev FoldedState, ep wire.ContextEpoch, idx int, rendered stri
 	for _, ref := range ep.Tools {
 		hist[ref.Name] = ref
 	}
-	st := FoldedState{
-		HasEpoch:         true,
-		Notes:            notes,
-		HasAmbientNote:   rendered != "" || len(ep.MemoryFragments) > 0,
-		EpochIndex:       idx,
-		HeaderCutIndex:   idx,
-		SegmentID:        ep.SegmentID,
-		Layout:           ep.Layout,
-		Tools:            slices.Clone(ep.Tools),
-		DisabledTools:    disabled,
-		Instructions:     ep.Instructions,
-		InstructionsHash: ep.InstructionsHash,
-		Skills:           slices.Clone(ep.Env.Skills),
-		SavedAgents:      slices.Clone(ep.Env.SavedAgents),
-		ImageModels:      slices.Clone(ep.Env.ImageModels),
-		CloudSpace:       ep.Env.CloudSpace,
-		WebMonth:         ep.Env.WebMonth,
-		MemorySections:   slices.Clone(ep.Env.MemorySections),
-		MemoryReadOnly:   ep.Env.MemoryReadOnly,
-		HistoricalTools:  hist,
-	}
-	st.ReadCloudHinted = epochReadCloudHinted(st)
-	return st
+	return foldEpochState(ep, wire.NodeRef{}, idx, rendered, ep.InstructionsHash, hist)
 }
 
 // carriedNotes reads the epochs and deltas in visible, the entries a new

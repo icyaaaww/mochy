@@ -30,9 +30,11 @@ const (
 	ContextStateName = "context_state"
 )
 
-// ContextState is the value of context_state.
+// ContextState is the value of context_state. EpochHasMemory is omitted when
+// false so memory-off streams keep their single-field JSON wire shape.
 type ContextState struct {
 	InstructionsHash string `json:"instructions_hash"`
+	EpochHasMemory   bool   `json:"epoch_has_memory,omitempty"`
 }
 
 // resultMedia stores the images of a tool result by key and returns them

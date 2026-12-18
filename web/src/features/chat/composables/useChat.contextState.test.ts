@@ -50,15 +50,29 @@ describe('useChat instructions_hash tracking', () => {
     fetchMessages.mockResolvedValueOnce({
       messages: [nativeRow({ no: 1, role: 'user', text: 'hi', branch_id: 'sess_1' })],
       instructions_hash: HASH_A,
+      epoch_has_memory: true,
     })
     await loadSessionMessages('sess_1', { force: true })
-    expect(store.instructionsHashes['sess_1']).toBe(HASH_A)
+    expect(store.contextStates['sess_1']).toEqual({
+      instructionsHash: HASH_A,
+      epochHasMemory: true,
+    })
+
+    fetchMessages.mockResolvedValueOnce({
+      messages: [nativeRow({ no: 1, role: 'user', text: 'hi', branch_id: 'sess_1' })],
+      instructions_hash: HASH_A,
+    })
+    await loadSessionMessages('sess_1', { force: true })
+    expect(store.contextStates['sess_1']).toEqual({
+      instructionsHash: HASH_A,
+      epochHasMemory: false,
+    })
 
     fetchMessages.mockResolvedValueOnce({
       messages: [nativeRow({ no: 1, role: 'user', text: 'hi', branch_id: 'sess_1' })],
     })
     await loadSessionMessages('sess_1', { force: true })
-    expect(store.instructionsHashes['sess_1']).toBeUndefined()
+    expect(store.contextStates['sess_1']).toBeUndefined()
   })
 
   it('updates instructions_hash live on CUSTOM context_state stream event before run completes', async () => {
@@ -66,7 +80,7 @@ describe('useChat instructions_hash tracking', () => {
     const { conversations, activeConversationId, sendMessage } = useChat()
     conversations.value.push({ id: 'sess_live', title: 'Live', updatedAt: 0, unreadCount: 0 })
     activeConversationId.value = 'sess_live'
-    store.setInstructionsHash('sess_live', HASH_A)
+    store.setContextState('sess_live', { instructionsHash: HASH_A, epochHasMemory: false })
 
     let markEmitted!: () => void
     const emitted = new Promise<void>((resolve) => {
@@ -88,7 +102,7 @@ describe('useChat instructions_hash tracking', () => {
         profile2(callbacks)({
           type: 'CUSTOM',
           name: 'context_state',
-          value: { instructions_hash: HASH_B },
+          value: { instructions_hash: HASH_B, epoch_has_memory: true },
         })
         markEmitted()
         await streamHold
@@ -100,14 +114,21 @@ describe('useChat instructions_hash tracking', () => {
     fetchMessages.mockResolvedValue({
       messages: [nativeRow({ no: 1, role: 'user', text: 'next', branch_id: 'sess_live' })],
       instructions_hash: HASH_B,
+      epoch_has_memory: true,
     })
 
     const sendPromise = sendMessage({ text: 'next' })
     await emitted
-    expect(store.instructionsHashes['sess_live']).toBe(HASH_B)
+    expect(store.contextStates['sess_live']).toEqual({
+      instructionsHash: HASH_B,
+      epochHasMemory: true,
+    })
 
     releaseStream()
     await sendPromise
-    expect(store.instructionsHashes['sess_live']).toBe(HASH_B)
+    expect(store.contextStates['sess_live']).toEqual({
+      instructionsHash: HASH_B,
+      epochHasMemory: true,
+    })
   })
 })

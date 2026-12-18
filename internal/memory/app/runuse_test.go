@@ -20,6 +20,10 @@ import (
 // fakeEpochContributor is a test implementation of inject.EpochContributor.
 type fakeEpochContributor func(context.Context, inject.EpochReq) ([]string, error)
 
+func (f fakeEpochContributor) EpochEnabled(context.Context, store.Snapshot, inject.EpochScopeReq) (bool, error) {
+	return true, nil
+}
+
 func (f fakeEpochContributor) ContributeEpoch(ctx context.Context, r inject.EpochReq) ([]string, error) {
 	return f(ctx, r)
 }

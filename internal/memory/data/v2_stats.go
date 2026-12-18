@@ -92,7 +92,7 @@ FROM memory_card_stats WHERE owner = ? AND scope_id = ? ORDER BY rel_path ASC`,
 }
 
 // SettingsEnabled reports whether memory is currently enabled for o in
-// memory_settings (default true when absent, matching domain.NewSettings).
+// memory_settings (default false when absent, matching domain.NewSettings).
 func (s *V2Store) SettingsEnabled(_ context.Context, o kernel.OwnerID) (bool, error) {
 	var enabled bool
 	err := s.q().QueryRow(`SELECT enabled FROM memory_settings WHERE owner = ?`, string(o)).Scan(&enabled)

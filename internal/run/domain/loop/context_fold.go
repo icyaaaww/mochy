@@ -29,17 +29,22 @@ type FoldedState struct {
 	DisabledTools    map[string]bool
 	Instructions     string
 	InstructionsHash string
-	Skills           []wire.SkillSummary
-	SavedAgents      []wire.PresetSummary
-	ImageModels      []wire.ImageModelSummary
-	CloudSpace       wire.CloudSpaceState
-	ReadCloudHinted  bool
-	WebMonth         string
-	// MemorySections are the sorted memory sections the epoch was opened
-	// for, none for an epoch older than them; MemoryReadOnly says its memory
-	// guide is the one for a run that cannot write files.
-	MemorySections []string
-	MemoryReadOnly bool
+	// EpochModelInstructions is the active epoch's frozen header model
+	// instructions (never mutated by mid-epoch deltas); ModelInstructions is
+	// the effective value after applying subsequent SetModelInstructions deltas.
+	EpochModelInstructions string
+	ModelInstructions      string
+	Skills                 []wire.SkillSummary
+	SavedAgents            []wire.PresetSummary
+	ImageModels            []wire.ImageModelSummary
+	CloudSpace             wire.CloudSpaceState
+	ReadCloudHinted        bool
+	WebMonth               string
+	// EpochHasMemory reports whether the active epoch carries non-empty
+	// MemoryFragments. Memory holds the normalized MemoryScope the epoch was
+	// opened for (zero when disabled).
+	EpochHasMemory bool
+	Memory         MemoryScope
 	// HistoricalTools maps tool name -> most recent ToolRef seen in any
 	// non-superseded ContextEpoch or ContextDelta along the entire path.
 	// Compaction and fork_uncompacted Re-bake consult it first so visible
@@ -109,47 +114,8 @@ func FoldContext(entries []wire.PathEntry) FoldedState {
 		}
 	}
 	instrHash, _ := wire.EntryInstructionsHash(entries[epochIdx].Entry)
-	disabled := map[string]bool{}
-	for _, name := range ep.DisabledTools {
-		disabled[name] = true
-	}
 	epText, _ := entryFrozenText(entries[epochIdx].Entry)
-	notes := map[string]bool{}
-	if len(ep.Notes) > 0 {
-		for _, id := range ep.Notes {
-			notes[id] = true
-		}
-	} else if hasLegacyUntrustedNote(epText) {
-		notes[wire.ContextNoteUntrustedData] = true
-	}
-	headerCut := epochIdx
-	if ep.Reason == wire.EpochReasonLegacyBaseline &&
-		epText == "" && len(ep.MemoryFragments) == 0 && len(ep.Tools) == 0 && ep.Instructions == "" {
-		headerCut = -1
-	}
-	st := FoldedState{
-		HasEpoch:         true,
-		Notes:            notes,
-		HasAmbientNote:   epText != "" || len(ep.MemoryFragments) > 0,
-		EpochID:          entries[epochIdx].Ref,
-		EpochIndex:       epochIdx,
-		HeaderCutIndex:   headerCut,
-		SegmentID:        ep.SegmentID,
-		Layout:           ep.Layout,
-		Tools:            slices.Clone(ep.Tools),
-		DisabledTools:    disabled,
-		Instructions:     ep.Instructions,
-		InstructionsHash: instrHash,
-		Skills:           normalizeSkills(ep.Env.Skills),
-		SavedAgents:      normalizePresets(ep.Env.SavedAgents),
-		ImageModels:      normalizeImageModels(ep.Env.ImageModels),
-		CloudSpace:       normalizeCloudSpace(ep.Env.CloudSpace),
-		WebMonth:         ep.Env.WebMonth,
-		MemorySections:   slices.Clone(ep.Env.MemorySections),
-		MemoryReadOnly:   ep.Env.MemoryReadOnly,
-		HistoricalTools:  hist,
-	}
-	st.ReadCloudHinted = epochReadCloudHinted(st)
+	st := foldEpochState(ep, entries[epochIdx].Ref, epochIdx, epText, instrHash, hist)
 	for off, e := range entries[epochIdx+1:] {
 		if superseded(e.Entry) {
 			continue
@@ -169,6 +135,56 @@ func FoldContext(entries []wire.PathEntry) FoldedState {
 			}
 		}
 	}
+	return st
+}
+
+// foldEpochState initializes a FoldedState from a single ContextEpoch entry.
+// Both FoldContext (committed history) and foldWithNext (just-planned epoch)
+// call this single source of truth so live and re-folded states never diverge.
+func foldEpochState(ep wire.ContextEpoch, ref wire.NodeRef, idx int, epText, instrHash string, hist map[string]wire.ToolRef) FoldedState {
+	disabled := map[string]bool{}
+	for _, name := range ep.DisabledTools {
+		disabled[name] = true
+	}
+	notes := map[string]bool{}
+	if len(ep.Notes) > 0 {
+		for _, id := range ep.Notes {
+			notes[id] = true
+		}
+	} else if hasLegacyUntrustedNote(epText) {
+		notes[wire.ContextNoteUntrustedData] = true
+	}
+	hasMemory := wire.EpochHasMemory(ep)
+	headerCut := idx
+	if ep.Reason == wire.EpochReasonLegacyBaseline &&
+		epText == "" && !hasMemory && len(ep.Tools) == 0 && ep.Instructions == "" && ep.ModelInstructions == "" {
+		headerCut = -1
+	}
+	st := FoldedState{
+		HasEpoch:               true,
+		Notes:                  notes,
+		HasAmbientNote:         epText != "" || hasMemory,
+		EpochID:                ref,
+		EpochIndex:             idx,
+		HeaderCutIndex:         headerCut,
+		SegmentID:              ep.SegmentID,
+		Layout:                 ep.Layout,
+		Tools:                  slices.Clone(ep.Tools),
+		DisabledTools:          disabled,
+		Instructions:           ep.Instructions,
+		InstructionsHash:       instrHash,
+		EpochModelInstructions: ep.ModelInstructions,
+		ModelInstructions:      ep.ModelInstructions,
+		Skills:                 normalizeSkills(ep.Env.Skills),
+		SavedAgents:            normalizePresets(ep.Env.SavedAgents),
+		ImageModels:            normalizeImageModels(ep.Env.ImageModels),
+		CloudSpace:             normalizeCloudSpace(ep.Env.CloudSpace),
+		WebMonth:               ep.Env.WebMonth,
+		EpochHasMemory:         hasMemory,
+		Memory:                 EpochMemoryScope(ep),
+		HistoricalTools:        hist,
+	}
+	st.ReadCloudHinted = epochReadCloudHinted(st)
 	return st
 }
 
@@ -199,6 +215,9 @@ func applyContextDelta(st *FoldedState, d wire.ContextDelta) {
 		} else {
 			st.InstructionsHash = wire.InstructionsHash(st.Instructions)
 		}
+	}
+	if d.SetModelInstructions != nil {
+		st.ModelInstructions = *d.SetModelInstructions
 	}
 	if len(d.SkillsAdded) > 0 || len(d.SkillsUpdated) > 0 || len(d.SkillsRemoved) > 0 {
 		byName := map[string]wire.SkillSummary{}
@@ -300,23 +319,12 @@ func cloneFolded(f FoldedState) FoldedState {
 	out.Skills = slices.Clone(f.Skills)
 	out.SavedAgents = slices.Clone(f.SavedAgents)
 	out.ImageModels = slices.Clone(f.ImageModels)
-	out.MemorySections = slices.Clone(f.MemorySections)
+	out.Memory.Sections = slices.Clone(f.Memory.Sections)
 	out.HistoricalTools = maps.Clone(f.HistoricalTools)
 	if out.HistoricalTools == nil {
 		out.HistoricalTools = map[string]wire.ToolRef{}
 	}
 	return out
-}
-
-// normalizeSections is a set of memory sections in its one form: sorted,
-// each once, nil for none.
-func normalizeSections(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := slices.Clone(in)
-	slices.Sort(out)
-	return slices.Compact(out)
 }
 
 func normalizeSkills(in []wire.SkillSummary) []wire.SkillSummary {
@@ -503,6 +511,7 @@ func isDeltaEmpty(d wire.ContextDelta) bool {
 		len(d.DisableTools) == 0 &&
 		len(d.EnableTools) == 0 &&
 		d.SetInstructions == nil &&
+		d.SetModelInstructions == nil &&
 		len(d.SkillsAdded) == 0 &&
 		len(d.SkillsUpdated) == 0 &&
 		len(d.SkillsRemoved) == 0 &&

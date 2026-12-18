@@ -814,8 +814,8 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
           const machineId = (event.value as { machine_id?: unknown } | null)?.machine_id
           if (typeof machineId === 'string') config.onMachineMount?.(machineId)
         } else if (name === 'context_state') {
-          const instructionsHash = customGuards.parseContextStateHash(event.value)
-          if (instructionsHash) config.onContextState?.(instructionsHash)
+          const contextState = customGuards.parseContextState(event.value)
+          if (contextState) config.onContextState?.(contextState)
         } else if (name === 'inbox_withdrawn' && Array.isArray(event.value)) {
           const entries = event.value.filter(isInboxEntry).map(normalizeInboxEntry)
           if (entries.length > 0) config.onInboxWithdrawn?.(entries)

@@ -230,7 +230,8 @@ Pure Compiler 拆成两层，严格遵守 `archtest` 的 `domain` 纯 Go 规则�
 
 {背景上下文禁述提示}
 </system-reminder>` 时剥出正文，接上记忆片段，补一次禁述提示，再经 `WrapSystemReminder` 包一次（转义记忆里的标签）；外壳不符时冻结文本原样保留，记忆作为同一条消息的第二个 `<system-reminder>` part；只有记忆时同样带一次禁述提示。
-     - **Chat run 不显示记忆**（负责人 12-04 定）：`CompileInput.Mode` 是本 run 的模式，Chat 时快照不带记忆片段，主请求和压缩摘要请求一样；这条规则只在渲染这一处，对哪种 epoch（原生、旧格式节点、部署已关记忆时留下的）都成立。同一个 epoch 在 Agent run 里显示记忆、在 Chat run 里不显示，所以互切不 rebake；Chat run 的 live Env 沿用当前 epoch 的常驻分区集合和指南档位（`LiveMemory`），不让 `ScopeRebakePolicy` 把互切误判为换了分区。指南档位烤进 epoch（`EnvState.MemoryReadOnly`）：Agent run 没有 Write、Edit 时为只读，否则可写；`ScopeRebakePolicy` 连同分区集合一起比较它，所以 Chat 开的 epoch 保留前一个 Agent 的档位，能写文件的 Agent 回到只读档的 epoch 时开新 epoch。
+     - **Chat run 不显示记忆**（负责人 12-04 定）：`CompileInput.Mode` 是本 run 的模式，Chat 时快照不带记忆片段，主请求和压缩摘要请求一样；这条规则只在渲染这一处，对哪种 epoch（原生、旧格式节点、部署已关记忆时留下的）都成立。同一个 epoch 在 Agent run 里显示记忆、在 Chat run 里不显示，所以互切不 rebake；Chat run 在已有 epoch 上沿用当前 epoch 的记忆作用域（`ResolveMemoryScope`），不让 `ScopeRebakePolicy` 把互切或在 Chat 下开关记忆误判为换了作用域。记忆启用状态（`EnvState.MemoryEnabled`，经 L0 接缝 `inject.EpochContributor.EpochEnabled` 在每次 `StepCall` 边界的共享只读快照内实时检查，并在开新 Epoch 时将本轮已确认的结果传给贡献器避免重复查库）与分区集合、指南档位（`EnvState.MemoryReadOnly`：Agent run 没有 Write、Edit 时为只读，否则可写）统一归一化为 `MemoryScope`：未启用记忆时后两项恒归零且被 `ScopeRebakePolicy` 忽略（切只读/可写预设或带分区的预设绝不误触发 rebake）；记忆启用状态在 Agent 轮发生开/关切换，或记忆启用期间分区/读写档位变化时，才触发 `memory_scope_changed` 开新 epoch。旧 epoch 没有 `MemoryEnabled` 字段时按 `len(MemoryFragments) > 0` 兼容折回。
+     - **模型级补充指令（`ModelInstructions`）**：随开局冻结进 `ContextEpoch.ModelInstructions` 并纳入 Layer-1 `CanonicalPrefixHash` 守卫（物化层只读 `CompiledPlan.ModelInstructions`，不再直读活配置）；同一 Epoch 内中途变更或清空模型补充指令时，不改写请求头，而是在队尾追加一条 `ContextDelta.SetModelInstructions`（`<system-reminder>` 内带 `<model_instructions>` 更新或失效声明），保持头部缓存前缀和 `HeaderCutIndex` 纹丝不动；后续压缩或重烤开新 Epoch 时再将当前生效值烤入新头部。
      - 含图片的旧格式 Epoch 节点按存储原样作为快照，和 `Body` 在**同一次**图片投影里处理（`CompiledPlan.ProjectionBody`：共享张数与字节预算、逻辑去重，`warmImageSizes` 一并取尺寸），记忆在投影之后追加为最后一个 part。
      - 快照放在 Handoff 之前：压缩时两者一起变；段内非压缩 rebake 只换快照，Handoff 随之失去缓存但很短。
      - 有压缩段时，任何原因开的 Epoch 都重新规划这一段找回的技能（`openEpoch` 与 `boundary.go` 不再只看 `compaction`），每个 Epoch 自给自足；`ElideDuplicateSkill` 只看当前 Epoch（与 `FoldContext` 同一规则：最后一个未被 superseded 的 Epoch）。
@@ -353,8 +354,9 @@ type EnvState struct {
     SavedAgents []PresetSummary `json:"saved_agents,omitempty"`
     CloudSpace  CloudSpaceState `json:"cloud_space"`
     WebMonth    string          `json:"web_month,omitempty"`
-    // 本 epoch 载入摘要的记忆分区（排序去重的集合）和记忆指南的档位：
-    // MemoryReadOnly 为真时指南说记忆只读，旧 epoch 没有此字段，按可写折回。
+    // MemoryEnabled 记录本 epoch 开启时记忆是否启用（旧 epoch 缺失时按 MemoryFragments 非空判定）；
+    // 仅在启用时记录常驻记忆分区（排序去重）与指南档位（MemoryReadOnly 为真时只读），关闭时三者皆为零值。
+    MemoryEnabled  bool     `json:"memory_enabled,omitempty"`
     MemorySections []string `json:"memory_sections,omitempty"`
     MemoryReadOnly bool     `json:"memory_read_only,omitempty"`
 }
@@ -366,32 +368,34 @@ type RecoveredSkill struct {
 }
 
 type ContextEpoch struct {
-    SegmentID        string           `json:"segment_id,omitempty"` // 绑定于哪个 Segment；未压缩为空
-    Tools            []ToolRef        `json:"tools,omitempty"`
-    DisabledTools    []string         `json:"disabled_tools,omitempty"`
-    Instructions     string           `json:"instructions,omitempty"`
-    InstructionsHash string           `json:"instructions_hash"` // sha256 hex of Instructions（空串亦非空）
-    MemoryFragments  []string         `json:"memory_fragments,omitempty"`
-    Env              EnvState         `json:"env"`
-    Reason           string           `json:"reason,omitempty"` // initial | compaction | fork_uncompacted | compat_version | layout_upgrade | legacy_baseline，或 RebakePolicy 给的原因
-    RecoveredSkills  []RecoveredSkill `json:"recovered_skills,omitempty"`
-    Layout           int              `json:"layout,omitempty"` // 按哪一版请求布局开的；旧 Epoch 为 0
+    SegmentID         string           `json:"segment_id,omitempty"` // 绑定于哪个 Segment；未压缩为空
+    Tools             []ToolRef        `json:"tools,omitempty"`
+    DisabledTools     []string         `json:"disabled_tools,omitempty"`
+    Instructions      string           `json:"instructions,omitempty"`
+    InstructionsHash  string           `json:"instructions_hash"` // sha256 hex of Instructions（空串亦非空）
+    ModelInstructions string           `json:"model_instructions,omitempty"`
+    MemoryFragments   []string         `json:"memory_fragments,omitempty"`
+    Env               EnvState         `json:"env"`
+    Reason            string           `json:"reason,omitempty"` // initial | compaction | fork_uncompacted | compat_version | layout_upgrade | legacy_baseline，或 RebakePolicy 给的原因
+    RecoveredSkills   []RecoveredSkill `json:"recovered_skills,omitempty"`
+    Layout            int              `json:"layout,omitempty"` // 按哪一版请求布局开的；旧 Epoch 为 0
 }
 
 type ContextDelta struct {
-    AddTools         []ToolRef        `json:"add_tools,omitempty"`
-    DisableTools     []string         `json:"disable_tools,omitempty"`
-    EnableTools      []string         `json:"enable_tools,omitempty"`
-    SetInstructions  *string          `json:"set_instructions,omitempty"`
-    InstructionsHash string           `json:"instructions_hash,omitempty"`
-    SkillsAdded      []SkillSummary   `json:"skills_added,omitempty"`
-    SkillsUpdated    []SkillSummary   `json:"skills_updated,omitempty"`
-    SkillsRemoved    []string         `json:"skills_removed,omitempty"`
-    AgentsAdded      []PresetSummary  `json:"agents_added,omitempty"`
-    AgentsUpdated    []PresetSummary  `json:"agents_updated,omitempty"`
-    AgentsRemoved    []string         `json:"agents_removed,omitempty"`
-    CloudSpace       *CloudSpaceState `json:"cloud_space,omitempty"`
-    WebMonth         string           `json:"web_month,omitempty"`
+    AddTools             []ToolRef        `json:"add_tools,omitempty"`
+    DisableTools         []string         `json:"disable_tools,omitempty"`
+    EnableTools          []string         `json:"enable_tools,omitempty"`
+    SetInstructions      *string          `json:"set_instructions,omitempty"`
+    InstructionsHash     string           `json:"instructions_hash,omitempty"`
+    SetModelInstructions *string          `json:"set_model_instructions,omitempty"`
+    SkillsAdded          []SkillSummary   `json:"skills_added,omitempty"`
+    SkillsUpdated        []SkillSummary   `json:"skills_updated,omitempty"`
+    SkillsRemoved        []string         `json:"skills_removed,omitempty"`
+    AgentsAdded          []PresetSummary  `json:"agents_added,omitempty"`
+    AgentsUpdated        []PresetSummary  `json:"agents_updated,omitempty"`
+    AgentsRemoved        []string         `json:"agents_removed,omitempty"`
+    CloudSpace           *CloudSpaceState `json:"cloud_space,omitempty"`
+    WebMonth             string           `json:"web_month,omitempty"`
 }
 ```
 
@@ -611,14 +615,16 @@ CREATE TABLE files_spaces (
 ### 7.2 暴露 `instructions_hash` 与前端非阻塞提示
 
 - **后端暴露**：
-  - `conversation/domain.History`（及 `BranchRows`）在折叠分支时计算当前活跃有效指令的 `InstructionsHash`（从最新 `ContextEpoch` + 后续 `ContextDelta.InstructionsHash` 折叠得到；无 Epoch 时为空字符串；有 Epoch 时即使指令为 `""` 也返回 `sha256("")` 64 位 hex，确保从空指令改为非空指令同样被检测到）。
-  - 在 `GET /v1/sessions/{id}`（`host/compat/sessions/history.go` 的 `sessionResponse`）和原生 `GET /branches/{id}/history` 响应中增加可选字段 `instructions_hash?: string`（`omitempty`）。
-  - 当一轮写入新 Epoch 或 `SetInstructions` Delta 时，在执行流上发送轻量自定义事件 `context_state`（含 `{instructions_hash}`），让当前打开的会话实时更新本地记录，无需重拉历史。
+  - `conversation/domain.History`（及 `BranchRows`）在折叠分支时计算当前活跃有效指令的 `InstructionsHash`（从最新 `ContextEpoch` + 后续 `ContextDelta.InstructionsHash` 折叠得到；无 Epoch 时为空字符串；有 Epoch 时即使指令为 `""` 也返回 `sha256("")` 64 位 hex，确保从空指令改为非空指令同样被检测到），并同步返回当前活跃 Epoch 是否携带非空记忆片段（`EpochHasMemory`）。
+  - 在 `GET /v1/sessions/{id}`（`host/compat/sessions/history.go` 的 `sessionResponse`）、`GET /branches/{id}/messages` 和原生 `GET /branches/{id}/history` 响应中增加可选字段 `instructions_hash?: string` 与 `epoch_has_memory?: boolean`（均为 `omitempty`，无记忆时不输出字段）。
+  - 当一轮写入新 Epoch 或 `SetInstructions` Delta 时，在执行流上发送轻量自定义事件 `context_state`（含 `{instructions_hash, epoch_has_memory?}`），让当前打开的会话实时更新本地记录，无需重拉历史。
 - **前端交互**：
-  - 在 `AgentChatCard.vue` 中维护当前分支的 `activeInstructionsHash`（来自会话历史响应与流事件更新）。
+  - 在 `AgentChatCard.vue`（经 `cacheRebuildNotice.ts`）中维护当前分支的 `activeInstructionsHash` 与 `activeEpochHasMemory`（来自会话历史响应与流事件更新）。
   - 计算当前 composer 有效指令的 SHA-256（实现轻量纯 JS SHA-256 工具函数，兼容 HTTP 非安全上下文与 Vitest/jsdom，不强依赖 `crypto.subtle`）。
-  - 触发条件：`hasHistory`（当前分支已有至少一条消息）且 `activeInstructionsHash !== ''` 且 `sha256(effectiveDraftInstruction) !== activeInstructionsHash`（覆盖在 `ComposerResponder.vue` 切换 Agent 预设、修改草稿指令、以及 Agent/Chat 切换导致有效 `system_prompt` 变化的所有路径）。
-  - UI 表现：在输入区上方/工具栏旁展示一条柔和的**非阻塞提示条**（例如：“提示词已变更，下次发送将重建上下文缓存”），不弹窗、不禁用发送按钮、不影响用户输入节奏。
+  - 触发条件：`hasHistory`（当前分支已有至少一条消息）且 `activeInstructionsHash !== ''` 且以下任一成立：
+    1. `sha256(effectiveDraftInstruction) !== activeInstructionsHash`（覆盖切换 Agent 预设、修改草稿指令、以及 Agent/Chat 切换导致有效 `system_prompt` 变化）；
+    2. `activeEpochHasMemory === true` 且草稿模式与分支最后一条助手消息的模式不同（`Agent <-> Chat` 互切增减请求头记忆快照，即使两侧均为空提示词也会提醒）。
+  - UI 表现：在输入区上方/工具栏旁展示一条柔和的**非阻塞提示条**（例如：“提示词已变更，下次发送将重建上下文缓存”或“模式切换将变更记忆上下文，下次发送将重建上下文缓存”），不弹窗、不禁用发送按钮、不影响用户输入节奏。
 
 ---
 

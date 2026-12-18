@@ -29,6 +29,7 @@ type historyJSON struct {
 	Entries          []entryJSON `json:"entries"`
 	Next             string      `json:"next,omitempty"`
 	InstructionsHash string      `json:"instructions_hash,omitempty"`
+	EpochHasMemory   bool        `json:"epoch_has_memory,omitempty"`
 }
 
 // history serves GET /branches/{id}/history?before=<branch>:<seq>&limit=n,
@@ -82,11 +83,12 @@ func (h *handler) history(w http.ResponseWriter, r *http.Request) {
 			out.Next = wire.FormatRef(*next)
 		}
 		if cursor != nil {
-			hash, err := cursor.InstructionsHash(ctx, entries, next != nil)
+			hash, hasMemory, err := cursor.ContextState(ctx, entries, next != nil)
 			if err != nil {
 				return err
 			}
 			out.InstructionsHash = hash
+			out.EpochHasMemory = hasMemory
 		}
 		return nil
 	})

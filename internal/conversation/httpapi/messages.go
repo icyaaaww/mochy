@@ -155,6 +155,7 @@ type branchMessagesJSON struct {
 	More             bool                     `json:"more,omitempty"`
 	ContextStart     *contextStartJSON        `json:"context_start"`
 	InstructionsHash string                   `json:"instructions_hash,omitempty"`
+	EpochHasMemory   bool                     `json:"epoch_has_memory,omitempty"`
 	ContextNotices   []runevent.ContextNotice `json:"context_notices,omitempty"`
 }
 
@@ -240,6 +241,7 @@ func (h *handler) branchMessages(w http.ResponseWriter, r *http.Request) {
 		More:             more,
 		ContextStart:     cs,
 		InstructionsHash: hist.InstructionsHash,
+		EpochHasMemory:   hist.EpochHasMemory,
 		ContextNotices:   encodeContextNotices(windowNotices(hist.ContextNotices, hist.Rows, start, end)),
 	})
 }

@@ -20,6 +20,7 @@ import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { summarizeUsage } from '@/features/chat/usage'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { useCardAgentLifecycle } from './agent/useCardAgentLifecycle'
+import { resolveCacheRebuildNotice } from './agent/cacheRebuildNotice'
 
 import AgentSymbol from './AgentSymbol.vue'
 import type { HeaderNotice } from './notice/ChatHeaderNotice.vue'
@@ -359,20 +360,21 @@ const blocked = computed(
 // branch with history will diverge from the active epoch's instructions and rebuild cache.
 // Hidden while a view (a map node, an edit or a retry) shows over the branch, because the
 // next send will fork a new branch.
-const activeInstructionsHash = computed(() => {
+const activeContextState = computed(() => {
   const id = props.conversationId
-  if (!id || chatStore.showsView(id)) return ''
-  return chatStore.instructionsHashes[id] ?? ''
+  if (!id || chatStore.showsView(id)) return undefined
+  return chatStore.contextStates[id]
 })
-const hasHistory = computed(() => props.messages.length > 0)
 const draftInstructionsHash = computed(() => sha256Hex(effectiveInstruction.value))
 const cacheRebuildNotice = computed<HeaderNotice | null>(() =>
-  ready.value &&
-  hasHistory.value &&
-  activeInstructionsHash.value !== '' &&
-  draftInstructionsHash.value !== activeInstructionsHash.value.toLowerCase()
-    ? { kind: 'warning', message: '提示词已变更，下次发送将重建上下文缓存' }
-    : null
+  resolveCacheRebuildNotice({
+    ready: ready.value,
+    messages: props.messages,
+    activeInstructionsHash: activeContextState.value?.instructionsHash ?? '',
+    draftInstructionsHash: draftInstructionsHash.value,
+    activeEpochHasMemory: Boolean(activeContextState.value?.epochHasMemory),
+    draftMode: mode.value,
+  })
 )
 const headerNotice = computed<HeaderNotice | null>(() =>
   mapOpen.value && mapError.value

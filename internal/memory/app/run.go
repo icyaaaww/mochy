@@ -31,6 +31,41 @@ func isMaintenanceSource(kind, id string) bool {
 	return kind == string(agentdomain.RefBuiltin) && id == rundomain.MaintenancePresetID
 }
 
+// EpochEnabled reports whether foreground memory injection is currently active
+// for req.Owner and req's run source. When sn is non-nil it reads inside the
+// caller's shared read snapshot so steady-state rounds open zero extra
+// transactions.
+func (s *Service) EpochEnabled(ctx context.Context, sn store.Snapshot, req inject.EpochScopeReq) (bool, error) {
+	if !s.cfg.UseMemories || isMaintenanceSource(req.SourceKind, req.SourceID) {
+		return false, nil
+	}
+	if s.d.BindRead != nil {
+		if sn != nil {
+			return s.d.BindRead(sn).SettingsEnabled(ctx, req.Owner)
+		}
+		if s.d.DB != nil {
+			var on bool
+			err := s.d.DB.Read(ctx, func(ctx context.Context, sn store.Snapshot) error {
+				var rerr error
+				on, rerr = s.d.BindRead(sn).SettingsEnabled(ctx, req.Owner)
+				return rerr
+			})
+			return on, err
+		}
+	}
+	var on bool
+	err := s.tx.do(ctx, func(r Repos) error {
+		on = false
+		st, _, err := r.Settings.Get(ctx, req.Owner)
+		if err != nil {
+			return err
+		}
+		on = st.Enabled()
+		return nil
+	})
+	return on, err
+}
+
 // ContributeEpoch returns the L0 static memory fragment pinned into a newly
 // opened ContextEpoch: global/summary.md + the summaries of the sections the
 // run's agent loads + dynamically scanned Available Sections under
@@ -39,19 +74,18 @@ func isMaintenanceSource(kind, id string) bool {
 // epoch it continues holds: the loop leaves memory out of a chat run's
 // requests, and the same epoch shows it again once the branch runs as an agent.
 func (s *Service) ContributeEpoch(ctx context.Context, req inject.EpochReq) ([]string, error) {
-	if isMaintenanceSource(req.SourceKind, req.SourceID) {
+	if !s.cfg.UseMemories || isMaintenanceSource(req.SourceKind, req.SourceID) {
 		return nil, nil
 	}
-	var on bool
-	if err := s.tx.do(ctx, func(r Repos) error {
-		st, _, err := r.Settings.Get(ctx, req.Owner)
-		on = err == nil && st.Enabled()
-		return err
-	}); err != nil {
-		return nil, err
-	}
-	if !on || !s.cfg.UseMemories {
-		return nil, nil
+	if !req.GateVerified {
+		on, err := s.EpochEnabled(ctx, nil, inject.EpochScopeReq{
+			Owner:      req.Owner,
+			SourceKind: req.SourceKind,
+			SourceID:   req.SourceID,
+		})
+		if err != nil || !on {
+			return nil, err
+		}
 	}
 	var recent domain.RecentSessions
 	if slices.Contains(req.Tools, toolReadSessionName) {

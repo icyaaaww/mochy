@@ -162,7 +162,10 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
 
   it('stays hidden on a new conversation with no history even when switching presets or editing instructions', async () => {
     const store = useChatStore()
-    store.setInstructionsHash('branch_empty', sha256Hex(''))
+    store.setContextState('branch_empty', {
+      instructionsHash: sha256Hex(''),
+      epochHasMemory: false,
+    })
 
     const w = mountCard('branch_empty', [])
     await flushPromises()
@@ -185,7 +188,7 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
 
   it('shows a non-blocking top warning pill on preset switch and draft edits, clears when matching, and never blocks send', async () => {
     const store = useChatStore()
-    store.setInstructionsHash('branch_1', sha256Hex(''))
+    store.setContextState('branch_1', { instructionsHash: sha256Hex(''), epochHasMemory: false })
 
     const w = mountCard('branch_1', [HISTORY_MESSAGE])
     await flushPromises()
@@ -210,7 +213,10 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
     expect(w.emitted('send')?.length).toBe(1)
 
     // Live context_state update matching the new preset clears the banner immediately.
-    store.setInstructionsHash('branch_1', sha256Hex('You are a strict reviewer.'))
+    store.setContextState('branch_1', {
+      instructionsHash: sha256Hex('You are a strict reviewer.'),
+      epochHasMemory: false,
+    })
     await vi.waitFor(() => expect(headerNotice(w).exists()).toBe(false))
 
     // Live preset update in store (e.g. from SSE refresh) updates the banner immediately.
@@ -224,7 +230,10 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
     expect(headerNotice(w).exists()).toBe(true)
 
     // Matching the updated prompt clears the banner again.
-    store.setInstructionsHash('branch_1', sha256Hex('Updated reviewer prompt'))
+    store.setContextState('branch_1', {
+      instructionsHash: sha256Hex('Updated reviewer prompt'),
+      epochHasMemory: false,
+    })
     await vi.waitFor(() => expect(headerNotice(w).exists()).toBe(false))
 
     w.unmount()
@@ -233,7 +242,10 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
   it('ignores saved preset system_prompt in Chat mode and always hashes the trimmed default prompt', async () => {
     const store = useChatStore()
     const untrimmed = '  be concise  '
-    store.setInstructionsHash('branch_1', sha256Hex(untrimmed))
+    store.setContextState('branch_1', {
+      instructionsHash: sha256Hex(untrimmed),
+      epochHasMemory: false,
+    })
     agentApiMocks.fetchAgents.mockResolvedValueOnce({
       agents: [
         {
@@ -269,7 +281,10 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
     w.findComponent(ComposerResponder).vm.$emit('mode-change', 'agent')
     w.findComponent(ComposerResponder).vm.$emit('select', 'reviewer')
     await flushPromises()
-    store.setInstructionsHash('branch_1', sha256Hex('be concise'))
+    store.setContextState('branch_1', {
+      instructionsHash: sha256Hex('be concise'),
+      epochHasMemory: false,
+    })
     await flushPromises()
     expect(headerNotice(w).exists()).toBe(true)
 
@@ -282,7 +297,7 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
     w.unmount()
 
     // Empty default prompt: Chat matches builtin:chat empty hash sha256('') even when a saved preset is remembered.
-    store.setInstructionsHash('branch_2', sha256Hex(''))
+    store.setContextState('branch_2', { instructionsHash: sha256Hex(''), epochHasMemory: false })
     const wEmpty = mountCard('branch_2', [{ ...HISTORY_MESSAGE, conversationId: 'branch_2' }])
     await flushPromises()
     wEmpty.findComponent(ComposerResponder).vm.$emit('select', 'reviewer')
@@ -298,7 +313,7 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
   // A view over the branch (a map node, an edit, a retry): its send writes a new branch.
   it('hides the notice while a view (a historical map node) shows over the branch, and restores it when it goes', async () => {
     const store = useChatStore()
-    store.setInstructionsHash('branch_1', sha256Hex(''))
+    store.setContextState('branch_1', { instructionsHash: sha256Hex(''), epochHasMemory: false })
 
     const w = mountCard('branch_1', [HISTORY_MESSAGE])
     await flushPromises()
@@ -320,7 +335,7 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
   it('yields the top capsule slot to the offline banner and returns once back online', async () => {
     const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
     const store = useChatStore()
-    store.setInstructionsHash('branch_1', sha256Hex(''))
+    store.setContextState('branch_1', { instructionsHash: sha256Hex(''), epochHasMemory: false })
 
     const w = mountCard('branch_1', [HISTORY_MESSAGE])
     try {
@@ -389,7 +404,7 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
       },
     })
     const store = useChatStore()
-    store.setInstructionsHash('branch_1', sha256Hex(''))
+    store.setContextState('branch_1', { instructionsHash: sha256Hex(''), epochHasMemory: false })
 
     const w = mountCard('branch_1', [HISTORY_MESSAGE])
     try {
@@ -494,7 +509,7 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
   it('hides the persistent cache warning during share preview while keeping transient notices visible', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const store = useChatStore()
-    store.setInstructionsHash('branch_1', sha256Hex(''))
+    store.setContextState('branch_1', { instructionsHash: sha256Hex(''), epochHasMemory: false })
 
     const w = mountCard('branch_1', [HISTORY_MESSAGE])
     try {
@@ -528,5 +543,71 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
       vi.useRealTimers()
       w.unmount()
     }
+  })
+
+  it('warns on Agent <-> Chat mode switch with matching empty instructions only when the active epoch carries memory', async () => {
+    const store = useChatStore()
+    const agentReply: Message = {
+      id: 'm_asst_agent',
+      conversationId: 'branch_mem',
+      role: 'assistant',
+      mode: 'agent',
+      content: 'ready',
+      timestamp: 2,
+    }
+    const chatReply: Message = {
+      id: 'm_asst_chat',
+      conversationId: 'branch_mem',
+      role: 'assistant',
+      mode: 'chat',
+      content: 'chat reply',
+      timestamp: 3,
+    }
+
+    // 1. Without epoch memory, switching Agent -> Chat with identical empty instructions stays hidden.
+    store.setContextState('branch_mem', {
+      instructionsHash: sha256Hex(''),
+      epochHasMemory: false,
+    })
+    const w = mountCard('branch_mem', [
+      { ...HISTORY_MESSAGE, conversationId: 'branch_mem' },
+      agentReply,
+    ])
+    await flushPromises()
+    w.findComponent(ComposerResponder).vm.$emit('mode-change', 'chat')
+    await flushPromises()
+    expect(headerNotice(w).exists()).toBe(false)
+
+    // 2. With epoch memory active, Agent -> Chat triggers the mode-switch cache warning.
+    store.setContextState('branch_mem', {
+      instructionsHash: sha256Hex(''),
+      epochHasMemory: true,
+    })
+    await flushPromises()
+    expect(w.getComponent(ChatHeaderNotice).props('notice')).toEqual({
+      kind: 'warning',
+      message: '模式切换将变更记忆上下文，下次发送将重建上下文缓存',
+    })
+
+    // Switching back to Agent (matching lastRunMode) clears the warning immediately.
+    w.findComponent(ComposerResponder).vm.$emit('mode-change', 'agent')
+    await flushPromises()
+    expect(headerNotice(w).exists()).toBe(false)
+
+    // 3. After a Chat reply runs on the same memory-bearing epoch, staying in Chat hides the warning
+    //    and switching draft back to Agent shows it again.
+    await w.setProps({
+      messages: [{ ...HISTORY_MESSAGE, conversationId: 'branch_mem' }, agentReply, chatReply],
+    })
+    await flushPromises()
+    expect(w.getComponent(ChatHeaderNotice).props('notice')).toEqual({
+      kind: 'warning',
+      message: '模式切换将变更记忆上下文，下次发送将重建上下文缓存',
+    })
+    w.findComponent(ComposerResponder).vm.$emit('mode-change', 'chat')
+    await flushPromises()
+    expect(headerNotice(w).exists()).toBe(false)
+
+    w.unmount()
   })
 })

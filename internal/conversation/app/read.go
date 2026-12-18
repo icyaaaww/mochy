@@ -135,12 +135,13 @@ func (c *HistoryCursor) Read(ctx context.Context, limit int) ([]wire.PathEntry, 
 	return out, &next, nil
 }
 
-// InstructionsHash resolves the active Epoch/Delta instructions digest starting
-// from the already-read newest page and continuing backwards through c only
-// when newestPage holds no ContextEpoch. The pages read double in size from
-// one default page up to maxInstructionsPage, bounding both total reads and
-// peak per-batch memory.
-func (c *HistoryCursor) InstructionsHash(ctx context.Context, newestPage []wire.PathEntry, hasMore bool) (string, error) {
+// ContextState resolves the active Epoch/Delta instructions digest and whether
+// the active Epoch carries non-empty memory fragments, starting from the
+// already-read newest page and continuing backwards through c only when
+// newestPage holds no ContextEpoch. The pages read double in size from one
+// default page up to maxInstructionsPage, bounding both total reads and peak
+// per-batch memory.
+func (c *HistoryCursor) ContextState(ctx context.Context, newestPage []wire.PathEntry, hasMore bool) (hash string, epochHasMemory bool, err error) {
 	var scan domain.InstructionsHashScan
 	scanPage := func(entries []wire.PathEntry) bool {
 		for _, e := range slices.Backward(entries) {
@@ -151,19 +152,19 @@ func (c *HistoryCursor) InstructionsHash(ctx context.Context, newestPage []wire.
 		return false
 	}
 	if scanPage(newestPage) {
-		return scan.Hash(), nil
+		return scan.Hash(), scan.EpochHasMemory(), nil
 	}
 	for size := defaultPage; hasMore; size = min(size*2, maxInstructionsPage) {
 		page, next, err := c.Read(ctx, size)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		if scanPage(page) {
-			return scan.Hash(), nil
+			return scan.Hash(), scan.EpochHasMemory(), nil
 		}
 		hasMore = next != nil
 	}
-	return scan.Hash(), nil
+	return scan.Hash(), scan.EpochHasMemory(), nil
 }
 
 // FoldBranch folds a branch path for trusted in-process callers (run's loop

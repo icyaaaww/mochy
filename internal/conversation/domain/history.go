@@ -31,11 +31,14 @@ type SkillUpdateNotice struct {
 // ContextStart is 0. InstructionsHash is the hex sha256 of the effective system
 // instructions folded from the latest ContextEpoch and subsequent
 // ContextDelta entries on the path, or empty when the branch has no Epoch.
+// EpochHasMemory is true when that active ContextEpoch holds non-empty memory
+// fragments (which agent runs include and chat runs omit in the head snapshot).
 type History struct {
 	Rows             []Row
 	ContextStart     int64
 	ContextSummary   string
 	InstructionsHash string
+	EpochHasMemory   bool
 	ContextNotices   []SkillUpdateNotice
 }
 
@@ -62,11 +65,12 @@ func BranchHistory(m TreeMap, logs map[kernel.BranchID][]LogEntry, idx []IndexNo
 	path := x.paths[b]
 	bodies := map[NodeRef]bodyNode{}
 	var (
-		hasEpoch     bool
-		instrHash    string
-		seg          *wire.Segment
-		lastAnchorNo int64
-		notices      []SkillUpdateNotice
+		hasEpoch       bool
+		instrHash      string
+		epochHasMemory bool
+		seg            *wire.Segment
+		lastAnchorNo   int64
+		notices        []SkillUpdateNotice
 	)
 	for i, pr := range path {
 		es := logs[pr.Branch]
@@ -94,9 +98,10 @@ func BranchHistory(m TreeMap, logs map[kernel.BranchID][]LogEntry, idx []IndexNo
 				}
 				continue
 			}
-			if _, isEpoch := wire.ContextEpochOf(e); isEpoch {
+			if ep, isEpoch := wire.ContextEpochOf(e); isEpoch {
 				hasEpoch = true
 				instrHash, _ = wire.EntryInstructionsHash(e)
+				epochHasMemory = wire.EpochHasMemory(ep)
 			} else if hasEpoch {
 				if h, set := wire.EntryInstructionsHash(e); set {
 					instrHash = h
@@ -132,6 +137,7 @@ func BranchHistory(m TreeMap, logs map[kernel.BranchID][]LogEntry, idx []IndexNo
 		return oa.Compare(oc)
 	})
 	h.InstructionsHash = instrHash
+	h.EpochHasMemory = epochHasMemory
 	h.ContextNotices = notices
 	if seg == nil {
 		return h, nil
@@ -150,15 +156,17 @@ func BranchHistory(m TreeMap, logs map[kernel.BranchID][]LogEntry, idx []IndexNo
 	return h, nil
 }
 
-// InstructionsHashScan folds the active instructions_hash by scanning committed
-// entries backwards from newest to oldest. A ContextDelta only applies when an
-// older ContextEpoch exists on the path; Done becomes true as soon as the
-// latest ContextEpoch is reached. Superseded nodes are skipped.
+// InstructionsHashScan folds the active instructions_hash and epoch memory
+// presence by scanning committed entries backwards from newest to oldest. A
+// ContextDelta only applies when an older ContextEpoch exists on the path;
+// Done becomes true as soon as the latest ContextEpoch is reached. Superseded
+// nodes are skipped.
 type InstructionsHashScan struct {
-	deltaHash string
-	haveDelta bool
-	hash      string
-	done      bool
+	deltaHash      string
+	haveDelta      bool
+	hash           string
+	epochHasMemory bool
+	done           bool
 }
 
 // Step consumes the next older entry on the path and reports whether scanning
@@ -167,12 +175,13 @@ func (s *InstructionsHashScan) Step(e wire.Entry) bool {
 	if n, ok := e.(wire.Node); s.done || ok && n.Superseded {
 		return s.done
 	}
-	if _, ok := wire.ContextEpochOf(e); ok {
+	if ep, ok := wire.ContextEpochOf(e); ok {
 		if s.haveDelta {
 			s.hash = s.deltaHash
 		} else {
 			s.hash, _ = wire.EntryInstructionsHash(e)
 		}
+		s.epochHasMemory = wire.EpochHasMemory(ep)
 		s.done = true
 		return true
 	}
@@ -186,3 +195,6 @@ func (s *InstructionsHashScan) Step(e wire.Entry) bool {
 
 // Hash returns the resolved instructions hash, or "" when no ContextEpoch was seen.
 func (s *InstructionsHashScan) Hash() string { return s.hash }
+
+// EpochHasMemory reports whether the resolved ContextEpoch carries non-empty memory.
+func (s *InstructionsHashScan) EpochHasMemory() bool { return s.epochHasMemory }

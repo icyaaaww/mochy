@@ -18,6 +18,7 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 var errGiveUp = errors.New("process gave the attempt up")
@@ -216,6 +217,10 @@ func baseEpochDeveloper() string {
 
 // epochMemories is an EpochContributor's static fragments, counting its calls.
 type epochMemories struct{ calls *atomic.Int32 }
+
+func (e epochMemories) EpochEnabled(context.Context, store.Snapshot, inject.EpochScopeReq) (bool, error) {
+	return true, nil
+}
 
 func (e epochMemories) ContributeEpoch(context.Context, inject.EpochReq) ([]string, error) {
 	e.calls.Add(1)

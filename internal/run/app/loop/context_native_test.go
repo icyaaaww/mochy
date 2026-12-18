@@ -762,7 +762,7 @@ func TestReadHistoryNativeContextEntriesWireEncode(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			instrHash, err = cursor.InstructionsHash(ctx, page, more != nil)
+			instrHash, _, err = cursor.ContextState(ctx, page, more != nil)
 			return err
 		})
 		if err != nil {

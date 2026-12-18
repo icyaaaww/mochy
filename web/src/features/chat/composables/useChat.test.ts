@@ -2410,7 +2410,7 @@ describe('useChat', () => {
         expect(chat.activeConversationId.value).toBe(id)
         expect(store.viewOf(id)).toBeUndefined()
         expect(chat.messages.value[id]?.map((m) => m.dbId)).toEqual([101, 102])
-        expect(store.instructionsHashes[id]).toBe('hash-own')
+        expect(store.contextStates[id]?.instructionsHash).toBe('hash-own')
       }
     )
 

@@ -138,7 +138,7 @@ describe('useChat historical map views and selection guards', () => {
     expect(first.displayMessages('A')?.map((m) => m.dbId)).toEqual([101])
     expect(first.conversations.value.find((c) => c.id === 'A')?.sessionId).toBe('A')
     expect(first.messages.value.A?.map((m) => m.dbId)).toEqual([101, 102])
-    expect(firstStore.instructionsHashes.A).toBe('hash-a')
+    expect(firstStore.contextStates.A?.instructionsHash).toBe('hash-a')
 
     // Go back to the list and flush cache persistence, then simulate a full page reload.
     first.activeConversationId.value = null
@@ -228,7 +228,7 @@ describe('useChat historical map views and selection guards', () => {
     })
     await chat.selectConversation('A')
     expect(chat.messages.value.A?.map((m) => m.dbId)).toEqual([101, 102])
-    expect(store.instructionsHashes.A).toBe('hash-a')
+    expect(store.contextStates.A?.instructionsHash).toBe('hash-a')
 
     chat.selectMapTarget('A', {
       sessionId: 'B',
@@ -243,7 +243,7 @@ describe('useChat historical map views and selection guards', () => {
     expect(store.viewOf('A')).toBeUndefined()
     expect(chat.displayMessages('A')?.map((m) => m.dbId)).toEqual([101, 102])
     expect(chat.messages.value.A?.map((m) => m.dbId)).toEqual([101, 102])
-    expect(store.instructionsHashes.A).toBe('hash-a')
+    expect(store.contextStates.A?.instructionsHash).toBe('hash-a')
 
     // Reopening after connectivity returns retries even though canonical messages are non-empty.
     fetchHistory.mockResolvedValueOnce({
@@ -253,7 +253,7 @@ describe('useChat historical map views and selection guards', () => {
     chat.activeConversationId.value = null
     await chat.selectConversation('A')
     expect(chat.messages.value.A?.map((m) => m.dbId)).toEqual([101, 102, 103])
-    expect(store.instructionsHashes.A).toBe('hash-a2')
+    expect(store.contextStates.A?.instructionsHash).toBe('hash-a2')
 
     // Even when activitySignature still matches the unchanged run, syncActiveActivity retries
     // after a failed map-node restore once connectivity returns.
@@ -265,13 +265,13 @@ describe('useChat historical map views and selection guards', () => {
     })
     fetchHistory.mockRejectedValueOnce(new TypeError('Failed to fetch'))
     await chat.switchMessageBranch('A', 'A')
-    expect(store.instructionsHashes.A).toBe('hash-a2')
+    expect(store.contextStates.A?.instructionsHash).toBe('hash-a2')
     fetchHistory.mockResolvedValueOnce({
       instructions_hash: 'hash-a3',
       messages: rowsFor('A', [{ no: 103, text: 'synced' }]),
     })
     await expect(chat.syncActiveActivity()).resolves.toBe(false)
-    expect(store.instructionsHashes.A).toBe('hash-a3')
+    expect(store.contextStates.A?.instructionsHash).toBe('hash-a3')
 
     // A failed cold-start open never leaves an idle entry stuck at [] once sync retries.
     chat.conversations.value.unshift({
@@ -304,7 +304,7 @@ describe('useChat historical map views and selection guards', () => {
     })
     await expect(chat.syncActiveActivity()).resolves.toBe(false)
     expect(chat.messages.value.cold?.map((m) => m.dbId)).toEqual([101, 102])
-    expect(store.instructionsHashes.cold).toBe('hash-cold')
+    expect(store.contextStates.cold?.instructionsHash).toBe('hash-cold')
   })
 
   it('ignores stale in-flight fetchBranchLeaf and keeps map anchor while canonical loadSessionMessages completes beneath it', async () => {
@@ -354,7 +354,7 @@ describe('useChat historical map views and selection guards', () => {
     await expect(historyReload).resolves.toBe('loaded')
 
     expect(chat.messages.value.A?.map((m) => m.dbId)).toEqual([101, 102, 103])
-    expect(store.instructionsHashes.A).toBe('hash-tip')
+    expect(store.contextStates.A?.instructionsHash).toBe('hash-tip')
     expect(store.viewOf('A')?.anchor).toBe(101)
     expect(chat.displayMessages('A')?.map((m) => m.dbId)).toEqual([101])
 
@@ -433,7 +433,7 @@ describe('useChat historical map views and selection guards', () => {
     await expect(sync).resolves.toBe(false)
 
     expect(chat.messages.value.A?.map((m) => m.dbId)).toEqual([101, 102, 103])
-    expect(store.instructionsHashes.A).toBe('hash-a2')
+    expect(store.contextStates.A?.instructionsHash).toBe('hash-a2')
     expect(store.viewOf('A')?.anchor).toBe(101)
     expect(chat.displayMessages('A')?.map((m) => m.dbId)).toEqual([101])
 

@@ -118,7 +118,7 @@ func (f *fixture) ctxCursorHash(t *testing.T, b kernel.BranchID, limit int) stri
 		if err != nil {
 			return err
 		}
-		h, err = c.InstructionsHash(ctx, page, next != nil)
+		h, _, err = c.ContextState(ctx, page, next != nil)
 		return err
 	}); err != nil {
 		t.Fatal(err)

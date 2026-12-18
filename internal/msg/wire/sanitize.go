@@ -127,6 +127,7 @@ func sanitizeContextEpoch(e *ContextEpoch) *ContextEpoch {
 	c.DisabledTools = sanitizeStrings(c.DisabledTools)
 	c.Instructions = kernel.SanitizeText(c.Instructions)
 	c.InstructionsHash = kernel.SanitizeText(c.InstructionsHash)
+	c.ModelInstructions = kernel.SanitizeText(c.ModelInstructions)
 	c.MemoryFragments = sanitizeStrings(c.MemoryFragments)
 	c.Env = SanitizedEnv(c.Env)
 	c.Reason = kernel.SanitizeText(c.Reason)
@@ -147,6 +148,10 @@ func sanitizeContextDelta(d *ContextDelta) *ContextDelta {
 		c.SetInstructions = &s
 	}
 	c.InstructionsHash = kernel.SanitizeText(c.InstructionsHash)
+	if c.SetModelInstructions != nil {
+		s := kernel.SanitizeText(*c.SetModelInstructions)
+		c.SetModelInstructions = &s
+	}
 	c.SkillsAdded = sanitizeSkillSummaries(c.SkillsAdded)
 	c.SkillsUpdated = sanitizeSkillSummaries(c.SkillsUpdated)
 	c.SkillsRemoved = sanitizeStrings(c.SkillsRemoved)
@@ -174,6 +179,7 @@ func SanitizedEnv(e EnvState) EnvState {
 		ImageModels:    sanitizeImageModelSummaries(e.ImageModels),
 		CloudSpace:     sanitizeCloudSpace(e.CloudSpace),
 		WebMonth:       kernel.SanitizeText(e.WebMonth),
+		MemoryEnabled:  e.MemoryEnabled,
 		MemorySections: sanitizeStrings(e.MemorySections),
 		MemoryReadOnly: e.MemoryReadOnly,
 	}

@@ -57,6 +57,7 @@ type sessionResponse struct {
 	Messages         []message     `json:"messages"`
 	ContextStart     *contextStart `json:"context_start,omitempty"`
 	InstructionsHash string        `json:"instructions_hash,omitempty"`
+	EpochHasMemory   bool          `json:"epoch_has_memory,omitempty"`
 }
 
 // history answers the branch's whole visible path, ancestors included,
@@ -77,6 +78,7 @@ func (d *deps) history(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out.InstructionsHash = h.InstructionsHash
+	out.EpochHasMemory = h.EpochHasMemory
 	if h.ContextStart != 0 {
 		out.ContextStart = &contextStart{MessageID: h.ContextStart}
 		for _, m := range out.Messages {

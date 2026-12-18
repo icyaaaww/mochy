@@ -1,5 +1,6 @@
 import type { ContextStart, InboxEntry } from '@/features/chat/wire'
 import type { Message, ToolCallState } from '@/features/chat/types'
+import type { ParsedContextState } from './agUiCustomGuards'
 import type { ImageParams } from '@/shared/models/imageCapabilities'
 import type { AguiEvent, AguiEventOf } from '@/shared/types'
 
@@ -30,8 +31,8 @@ export interface StreamHandlerConfig {
   onInboxWithdrawn?: (entries: InboxEntry[]) => void
   /** The conversation's mounted machine changed during the run ('' = unmounted). */
   onMachineMount?: (machineId: string) => void
-  /** The active epoch/delta instructions hash updated during the run. */
-  onContextState?: (instructionsHash: string) => void
+  /** The active epoch/delta instructions hash and memory presence updated during the run. */
+  onContextState?: (state: ParsedContextState) => void
   /** The run entered (true) or left a non-generating step, e.g. context compaction. */
   onStep?: (stepName: string, active: boolean) => void
   /** Compaction started with its anticipated boundary message. */

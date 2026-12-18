@@ -45,7 +45,7 @@ func (a *attempt) boundary(ctx context.Context) (domain.Step, *domain.CompiledPl
 		a.activeTraits = activeTraits
 		a.mu.Unlock()
 
-		pending, presets, err := a.readBoundary(ctx, desiredSnaps)
+		pending, presets, activeContrib, gateErr, err := a.readBoundary(ctx, desiredSnaps)
 		if err != nil {
 			return domain.Step{}, nil, err
 		}
@@ -68,7 +68,7 @@ func (a *attempt) boundary(ctx context.Context) (domain.Step, *domain.CompiledPl
 		case s.Kind == domain.StepClaim:
 			err = a.claim(ctx, s.Claim)
 		case s.Kind == domain.StepCall:
-			plan, rerr := a.prepareCall(ctx, desiredSnaps, presets)
+			plan, rerr := a.prepareCall(ctx, desiredSnaps, presets, activeContrib, gateErr)
 			if rerr == nil {
 				return s, &plan, nil
 			}
@@ -115,32 +115,48 @@ func (a *attempt) nextStep(pending []domain.InputItem) domain.Step {
 }
 
 // readBoundary reads claimable inbox items and, on the same read-only DB
-// snapshot when pending is empty, NextStep is StepCall, and the Agent tool is
-// active, live saved-agent presets (zero extra transactions).
-func (a *attempt) readBoundary(ctx context.Context, desiredSnaps []wire.ToolSnapshot) ([]domain.InputItem, []wire.PresetSummary, error) {
+// snapshot when pending is empty and NextStep is StepCall, live saved-agent
+// presets (when Agent is active) and active EpochContributors (zero extra
+// transactions). gateErr is non-fatal when gate evaluation fails transiently.
+func (a *attempt) readBoundary(ctx context.Context, desiredSnaps []wire.ToolSnapshot) ([]domain.InputItem, []wire.PresetSummary, []inject.EpochContributor, error, error) {
 	if a.isPureImage() {
-		return nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 	needPresets := a.d.p.Catalog != nil && hasToolSnapshot(desiredSnaps, domain.ToolAgent)
+	needEpochGate := len(a.d.epochContrib) > 0
 	if a.d.p.DB == nil {
 		pending, err := a.pending(ctx)
 		if err != nil {
-			return nil, nil, fmt.Errorf("pending inputs: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("pending inputs: %w", err)
 		}
-		return pending, nil, nil
+		var (
+			active  []inject.EpochContributor
+			gateErr error
+		)
+		if len(pending) == 0 && needEpochGate {
+			a.mu.Lock()
+			step := a.nextStep(pending)
+			a.mu.Unlock()
+			if step.Kind == domain.StepCall {
+				active, gateErr = a.activeEpochContributors(ctx, nil)
+			}
+		}
+		return pending, nil, active, gateErr, nil
 	}
 	var (
 		pending []domain.InputItem
 		presets []wire.PresetSummary
+		active  []inject.EpochContributor
+		gateErr error
 	)
 	err := a.d.p.DB.Read(ctx, func(ctx context.Context, sn store.Snapshot) error {
-		pending, presets = nil, nil
+		pending, presets, active, gateErr = nil, nil, nil, nil
 		items, err := a.d.p.Inputs.ClaimableAt(sn, a.spec.Branch, inboxdomain.RoundBoundary)
 		if err != nil {
 			return fmt.Errorf("pending inputs: %w", err)
 		}
 		pending = inputItemsOf(items)
-		if len(pending) > 0 || !needPresets {
+		if len(pending) > 0 || (!needPresets && !needEpochGate) {
 			return nil
 		}
 		a.mu.Lock()
@@ -149,24 +165,29 @@ func (a *attempt) readBoundary(ctx context.Context, desiredSnaps []wire.ToolSnap
 		if step.Kind != domain.StepCall {
 			return nil
 		}
-		list, err := a.d.p.Catalog.ListPresetsAt(sn, a.spec.Owner)
-		if err != nil {
-			return fmt.Errorf("list presets: %w", err)
+		if needPresets {
+			list, err := a.d.p.Catalog.ListPresetsAt(sn, a.spec.Owner)
+			if err != nil {
+				return fmt.Errorf("list presets: %w", err)
+			}
+			presets = list
 		}
-		presets = list
+		if needEpochGate {
+			active, gateErr = a.activeEpochContributors(ctx, sn)
+		}
 		return nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return pending, presets, nil
+	return pending, presets, active, gateErr, nil
 }
 
 // prepareCall runs the Reconciler against live runtime state, batches any
 // Epoch/Delta, FileNotice, and run-start contributor (TodoReminder) nodes plus
 // new CAS tool snapshots into one fenced boundary Tx, then compiles the pure
 // model request plan from committed history alone.
-func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnapshot, presets []wire.PresetSummary) (domain.CompiledPlan, error) {
+func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnapshot, presets []wire.PresetSummary, activeContrib []inject.EpochContributor, gateErr error) (domain.CompiledPlan, error) {
 	if a.isPureImage() {
 		a.mu.Lock()
 		path := a.path(len(a.entries))
@@ -217,25 +238,38 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 	if !imageModelsLoaded && hasToolSnapshot(desiredSnaps, toolsdomain.ToolGenerateImage) {
 		imageModels = folded.ImageModels
 	}
-	sections, readOnly := domain.LiveMemory(a.spec.Config.Mode, folded, a.spec.Config.MemorySections,
-		!hasToolSnapshot(desiredSnaps, toolsdomain.ToolWrite) && !hasToolSnapshot(desiredSnaps, toolsdomain.ToolEdit))
+	gateFailed := len(a.d.epochContrib) > 0 && gateErr != nil
+	readOnly := !hasToolSnapshot(desiredSnaps, toolsdomain.ToolWrite) && !hasToolSnapshot(desiredSnaps, toolsdomain.ToolEdit)
+	var memScope domain.MemoryScope
+	if gateFailed {
+		// Transient gate failure in readBoundary: preserve the entire folded
+		// memory scope so preset/tool switches do not trigger a spurious rebake,
+		// while HideMemory omits memory until settings can be verified again.
+		memScope = folded.Memory
+	} else {
+		memScope = domain.ResolveMemoryScope(
+			a.spec.Config.Mode, folded, len(activeContrib) > 0, a.spec.Config.MemorySections, readOnly,
+		)
+	}
+	env := wire.EnvState{
+		Skills:      skills,
+		SavedAgents: presets,
+		ImageModels: imageModels,
+		CloudSpace:  cloudSpace,
+		WebMonth:    webMonth,
+	}
+	memScope.ApplyTo(&env)
 	recIn := domain.ReconcileInput{
-		Entries:      timeline,
-		Segment:      seg,
-		Snapshots:    snaps,
-		DesiredTools: desiredSnaps,
-		Instructions: a.spec.Config.Instructions,
-		Env: wire.EnvState{
-			Skills:         skills,
-			SavedAgents:    presets,
-			ImageModels:    imageModels,
-			CloudSpace:     cloudSpace,
-			WebMonth:       webMonth,
-			MemorySections: sections,
-			MemoryReadOnly: readOnly,
-		},
-		ReadCloudOff: !toolsdomain.HasGroup(a.spec.Config.Selection, toolsdomain.GroupFS),
-		Policy:       a.d.rebake,
+		Entries:           timeline,
+		Segment:           seg,
+		Mode:              a.spec.Config.Mode,
+		Snapshots:         snaps,
+		DesiredTools:      desiredSnaps,
+		Instructions:      a.spec.Config.Instructions,
+		ModelInstructions: a.spec.Config.ModelInstructions,
+		Env:               env,
+		ReadCloudOff:      !toolsdomain.HasGroup(a.spec.Config.Selection, toolsdomain.GroupFS),
+		Policy:            a.d.rebake,
 	}
 	reason, open := domain.NeedsEpoch(folded, recIn)
 	var skillsErr error
@@ -250,21 +284,45 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 		// Only the current epoch shows, and it already carries this
 		// segment's recovered skills: opening one on a partial load would
 		// drop the bodies the store failed to return. Keep it for this
-		// call and decide again at the next boundary. No delta either: it
-		// would record the live state the rebake answers, such as a new
-		// cloud space, and the policy would not ask again. A compat epoch
-		// cannot wait, as the declared schemas no longer match the tools.
-		res = domain.ReconcileResult{Kind: domain.ReconcileNoop, Folded: folded}
+		// call and decide again at the next boundary, emitting only a
+		// ModelInstructions Delta if supplemental model instructions
+		// changed (never recording env state that would silence the
+		// pending rebake). A compat epoch cannot wait, as the declared
+		// schemas no longer match the tools; if memory was disabled,
+		// CompileContext hides MemoryFragments for this call without
+		// dropping the epoch's recovered skills.
+		res = domain.PlanModelInstructionsDelta(folded, recIn.ModelInstructions)
 	default:
-		names := make([]string, 0, len(desiredSnaps))
-		for _, sn := range desiredSnaps {
-			names = append(names, sn.Name)
+		switch {
+		case gateFailed:
+			// Settings could not be verified: open without memory so recovery
+			// rebakes cleanly once settings are readable again.
+			domain.MemoryScope{}.ApplyTo(&recIn.Env)
+			reason, open = domain.NeedsEpoch(folded, recIn)
+		case memScope.Enabled:
+			names := make([]string, 0, len(desiredSnaps))
+			for _, sn := range desiredSnaps {
+				names = append(names, sn.Name)
+			}
+			var memFailed bool
+			recIn.MemoryFragments, memFailed = a.epochFragments(ctx, a.d.p.CloudSpace != nil, names, recIn.Env, activeContrib)
+			if memFailed {
+				// A contributor failed transiently: clear persisted memory scope
+				// so recovery retries later, and re-check NeedsEpoch so a
+				// sustained outage reuses an existing memory-free Epoch instead
+				// of rebaking every turn.
+				domain.MemoryScope{}.ApplyTo(&recIn.Env)
+				reason, open = domain.NeedsEpoch(folded, recIn)
+			}
 		}
-		recIn.MemoryFragments = a.epochFragments(ctx, a.d.p.CloudSpace != nil, names, recIn.Env)
-		if a.d.p.Tools != nil {
-			recIn.LookupFallback = a.d.p.Tools.Snapshot
+		if !open {
+			res = domain.PlanDelta(folded, recIn)
+		} else {
+			if a.d.p.Tools != nil {
+				recIn.LookupFallback = a.d.p.Tools.Snapshot
+			}
+			res = domain.OpenEpoch(folded, reason, recIn)
 		}
-		res = domain.OpenEpoch(folded, reason, recIn)
 	}
 
 	var extra []wire.Entry
@@ -294,7 +352,7 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 			return domain.CompiledPlan{}, err
 		}
 		if d, ok := wire.ContextDeltaOf(res.Entry); res.Kind == domain.ReconcileEpoch || ok && d.SetInstructions != nil {
-			a.emitContextState(res.Folded.InstructionsHash)
+			a.emitContextState(res.Folded.InstructionsHash, res.Folded.EpochHasMemory)
 		}
 		if res.Kind == domain.ReconcileDelta {
 			a.emitSkillNotice(got.Entries)
@@ -304,10 +362,11 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 
 	a.mu.Lock()
 	plan, err := domain.CompileContext(domain.CompileInput{
-		Entries:   a.timeline(),
-		Segment:   a.segment,
-		Snapshots: a.snapshots,
-		Mode:      a.spec.Config.Mode,
+		Entries:    a.timeline(),
+		Segment:    a.segment,
+		Snapshots:  a.snapshots,
+		Mode:       a.spec.Config.Mode,
+		HideMemory: a.shouldHideMemory(res.Folded, memScope, gateErr),
 	})
 	a.mu.Unlock()
 	if err != nil {

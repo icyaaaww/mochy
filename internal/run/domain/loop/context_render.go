@@ -71,7 +71,10 @@ func hasLegacyUntrustedNote(text string) bool {
 // reSystemReminderTag matches the start of an opening or closing
 // system-reminder tag in any case, with any whitespace inside it: Go's \s
 // leaves out the vertical tab and the Unicode spaces, so they are named.
-var reSystemReminderTag = regexp.MustCompile(`(?i)<([\s\v\p{Z}]*(?:/[\s\v\p{Z}]*)?system-reminder\b)`)
+var (
+	reSystemReminderTag    = regexp.MustCompile(`(?i)<([\s\v\p{Z}]*(?:/[\s\v\p{Z}]*)?system-reminder\b)`)
+	reModelInstructionsTag = regexp.MustCompile(`(?i)<([\s\v\p{Z}]*(?:/[\s\v\p{Z}]*)?model_instructions\b)`)
+)
 
 // WrapSystemReminder wraps non-empty ambient context or notice text in
 // <system-reminder> tags, escaping any embedded system-reminder tags so
@@ -111,6 +114,22 @@ func hasActiveCloudSurface(active map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+func renderModelInstructionsDelta(instr string) string {
+	if instr == "" {
+		return "Previous supplemental model instructions no longer apply."
+	}
+	return "Supplemental model instructions updated (apply these for subsequent turns, superseding earlier supplemental model instructions):\n<model_instructions>\n" +
+		reModelInstructionsTag.ReplaceAllString(instr, "&lt;$1") +
+		"\n</model_instructions>"
+}
+
+// TailModelInstructionsReminder renders a standalone <system-reminder> carrying
+// an effective ModelInstructions update or retraction when compaction truncates
+// past the Delta that recorded it.
+func TailModelInstructionsReminder(instr string) string {
+	return WrapSystemReminder(renderModelInstructionsDelta(instr))
 }
 
 func renderWebMonth(month string) string {
@@ -170,6 +189,9 @@ func renderEpochText(ep wire.ContextEpoch, recovered []PlannedRecoveredSkill, om
 // ambientContextNote when the epoch had none yet.
 func renderDeltaText(d wire.ContextDelta, prevCS wire.CloudSpaceState, readActive, needReadCloudHint, needAmbient bool) string {
 	var sections []string
+	if d.SetModelInstructions != nil {
+		sections = append(sections, renderModelInstructionsDelta(*d.SetModelInstructions))
+	}
 	if len(d.AddTools) > 0 {
 		names := make([]string, len(d.AddTools))
 		for i, ref := range d.AddTools {

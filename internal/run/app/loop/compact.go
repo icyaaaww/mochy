@@ -15,6 +15,7 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/runevent"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
 // PurposeCompaction is the usage purpose of a summary request.
@@ -155,13 +156,21 @@ func (a *attempt) summarize(ctx context.Context, cut int) (string, error) {
 	if b.Release != nil {
 		defer b.Release()
 	}
+	activeContrib, gateErr := a.activeEpochContributors(ctx, nil)
 	a.mu.Lock()
+	entries := a.timeline()
+	folded := domain.FoldContext(entries)
+	_, hasWrite := a.activeTraits[toolsdomain.ToolWrite]
+	_, hasEdit := a.activeTraits[toolsdomain.ToolEdit]
+	wantMem := domain.ResolveMemoryScope(a.spec.Config.Mode, folded, len(activeContrib) > 0, a.spec.Config.MemorySections, !hasWrite && !hasEdit)
 	plan, err := domain.CompileContext(domain.CompileInput{
-		Entries:   a.timeline(),
-		Segment:   a.segment,
-		Snapshots: a.snapshots,
-		Cut:       cut,
-		Mode:      a.spec.Config.Mode,
+		Entries:               entries,
+		Segment:               a.segment,
+		Snapshots:             a.snapshots,
+		Cut:                   cut,
+		Mode:                  a.spec.Config.Mode,
+		HideMemory:            a.shouldHideMemory(folded, wantMem, gateErr),
+		LiveModelInstructions: &a.spec.Config.ModelInstructions,
 	})
 	a.mu.Unlock()
 	if err != nil {
@@ -173,6 +182,9 @@ func (a *attempt) summarize(ctx context.Context, cut int) (string, error) {
 	var base []*schema.Message
 	base, _, err = a.materializeWith(&plan, b.LinksImages, true)
 	if err == nil {
+		if plan.TailModelInstructions != nil {
+			base = append(base, msg.DeveloperMessage(domain.TailModelInstructionsReminder(*plan.TailModelInstructions)))
+		}
 		msgs = append(base, msg.DeveloperMessage(domain.CompactionPrompt))
 	}
 	budget := a.view.Budget()

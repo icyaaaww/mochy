@@ -398,6 +398,8 @@ export interface SessionMessagesResponse {
   context_notices?: NativeContextNotice[]
   /** Active epoch/delta instructions SHA-256 hex digest; absent until an epoch is written. */
   instructions_hash?: string
+  /** True when the active epoch holds non-empty memory fragments. */
+  epoch_has_memory?: boolean
 }
 
 // Session inbox: a turn queued while the conversation runs, delivered at the

@@ -90,6 +90,7 @@ type V2ReadRepo interface {
 	GetState(o kernel.OwnerID, scopeID string) (domain.MemoryState, bool, error)
 	GetCursors(o kernel.OwnerID, scopeID string, branches []kernel.BranchID) (map[kernel.BranchID]domain.Cursor, error)
 	LegacyDisabledBranches(o kernel.OwnerID, branches []kernel.BranchID) (map[kernel.BranchID]bool, error)
+	SettingsEnabled(ctx context.Context, o kernel.OwnerID) (bool, error)
 }
 
 // V2Repo is the transactional Memory v2 lightweight state repository bound to
@@ -116,7 +117,6 @@ type V2Repo interface {
 	TouchCardUsed(o kernel.OwnerID, scopeID, relPath string, usedAt, createdAt time.Time) error
 	DeleteCardStatsForPaths(o kernel.OwnerID, scopeID string, paths []string, olderThan time.Time) error
 	ListCardStats(o kernel.OwnerID, scopeID string) ([]domain.CardStats, error)
-	SettingsEnabled(ctx context.Context, o kernel.OwnerID) (bool, error)
 	// MoveGlobalRows re-keys the scope's card stats, vectors and summary
 	// baselines from the old global directory to global/, and points the
 	// baseline summaries' links there, fenced by reset_epoch ==

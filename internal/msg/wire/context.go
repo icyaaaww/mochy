@@ -98,17 +98,19 @@ type CloudSpaceState struct {
 
 // EnvState is the structured environment snapshot folded across an Epoch and
 // its Deltas so Reconciler diffs live state deterministically without parsing
-// model-visible prose. MemorySections are the memory sections the run's
-// agent loads, sorted, and MemoryReadOnly says the epoch's memory guide is
-// the one for a run that cannot write files: both are only compared, to
-// open a new epoch when they change, never shown. An epoch without them
-// loaded no section and holds the guide for a run that can write.
+// model-visible prose. MemoryEnabled records whether long-term memory was on
+// for the epoch (older epochs without it had memory on iff MemoryFragments is
+// non-empty). When memory is off, MemorySections and MemoryReadOnly are zero
+// and ignored; when memory is on, MemorySections are the sorted sections the
+// run's agent loads and MemoryReadOnly says the epoch's memory guide is the
+// one for a run that cannot write files.
 type EnvState struct {
 	Skills         []SkillSummary      `json:"skills,omitempty"`
 	SavedAgents    []PresetSummary     `json:"saved_agents,omitempty"`
 	ImageModels    []ImageModelSummary `json:"image_models,omitempty"`
 	CloudSpace     CloudSpaceState     `json:"cloud_space"`
 	WebMonth       string              `json:"web_month,omitempty"`
+	MemoryEnabled  bool                `json:"memory_enabled,omitempty"`
 	MemorySections []string            `json:"memory_sections,omitempty"`
 	MemoryReadOnly bool                `json:"memory_read_only,omitempty"`
 }
@@ -120,18 +122,22 @@ type EnvState struct {
 // request-layout version the epoch was opened for (0 before head snapshots
 // existed): only pre-snapshot epochs (< 1) upgrade via layout_upgrade; new
 // system rules and prose changes never force an epoch replacement.
+// ModelInstructions freezes the per-model supplemental developer instructions
+// in effect when the epoch opened; mid-epoch changes append a tail ContextDelta
+// instead of mutating the request header.
 type ContextEpoch struct {
-	SegmentID        string           `json:"segment_id,omitempty"`
-	Tools            []ToolRef        `json:"tools,omitempty"`
-	DisabledTools    []string         `json:"disabled_tools,omitempty"`
-	Instructions     string           `json:"instructions,omitempty"`
-	InstructionsHash string           `json:"instructions_hash"`
-	MemoryFragments  []string         `json:"memory_fragments,omitempty"`
-	Env              EnvState         `json:"env"`
-	Notes            []string         `json:"notes,omitempty"`
-	Reason           string           `json:"reason,omitempty"`
-	RecoveredSkills  []RecoveredSkill `json:"recovered_skills,omitempty"`
-	Layout           int              `json:"layout,omitempty"`
+	SegmentID         string           `json:"segment_id,omitempty"`
+	Tools             []ToolRef        `json:"tools,omitempty"`
+	DisabledTools     []string         `json:"disabled_tools,omitempty"`
+	Instructions      string           `json:"instructions,omitempty"`
+	InstructionsHash  string           `json:"instructions_hash"`
+	ModelInstructions string           `json:"model_instructions,omitempty"`
+	MemoryFragments   []string         `json:"memory_fragments,omitempty"`
+	Env               EnvState         `json:"env"`
+	Notes             []string         `json:"notes,omitempty"`
+	Reason            string           `json:"reason,omitempty"`
+	RecoveredSkills   []RecoveredSkill `json:"recovered_skills,omitempty"`
+	Layout            int              `json:"layout,omitempty"`
 }
 
 // ContextDelta is an append-only structured state patch committed at the tail
@@ -139,23 +145,24 @@ type ContextEpoch struct {
 // in older history, whose Parts freeze the prose (nil when only
 // SetInstructions changed).
 type ContextDelta struct {
-	AddTools           []ToolRef           `json:"add_tools,omitempty"`
-	DisableTools       []string            `json:"disable_tools,omitempty"`
-	EnableTools        []string            `json:"enable_tools,omitempty"`
-	SetInstructions    *string             `json:"set_instructions,omitempty"`
-	InstructionsHash   string              `json:"instructions_hash,omitempty"`
-	SkillsAdded        []SkillSummary      `json:"skills_added,omitempty"`
-	SkillsUpdated      []SkillSummary      `json:"skills_updated,omitempty"`
-	SkillsRemoved      []string            `json:"skills_removed,omitempty"`
-	AgentsAdded        []PresetSummary     `json:"agents_added,omitempty"`
-	AgentsUpdated      []PresetSummary     `json:"agents_updated,omitempty"`
-	AgentsRemoved      []string            `json:"agents_removed,omitempty"`
-	ImageModelsAdded   []ImageModelSummary `json:"image_models_added,omitempty"`
-	ImageModelsUpdated []ImageModelSummary `json:"image_models_updated,omitempty"`
-	ImageModelsRemoved []string            `json:"image_models_removed,omitempty"`
-	CloudSpace         *CloudSpaceState    `json:"cloud_space,omitempty"`
-	WebMonth           string              `json:"web_month,omitempty"`
-	AddNotes           []string            `json:"add_notes,omitempty"`
+	AddTools             []ToolRef           `json:"add_tools,omitempty"`
+	DisableTools         []string            `json:"disable_tools,omitempty"`
+	EnableTools          []string            `json:"enable_tools,omitempty"`
+	SetInstructions      *string             `json:"set_instructions,omitempty"`
+	InstructionsHash     string              `json:"instructions_hash,omitempty"`
+	SetModelInstructions *string             `json:"set_model_instructions,omitempty"`
+	SkillsAdded          []SkillSummary      `json:"skills_added,omitempty"`
+	SkillsUpdated        []SkillSummary      `json:"skills_updated,omitempty"`
+	SkillsRemoved        []string            `json:"skills_removed,omitempty"`
+	AgentsAdded          []PresetSummary     `json:"agents_added,omitempty"`
+	AgentsUpdated        []PresetSummary     `json:"agents_updated,omitempty"`
+	AgentsRemoved        []string            `json:"agents_removed,omitempty"`
+	ImageModelsAdded     []ImageModelSummary `json:"image_models_added,omitempty"`
+	ImageModelsUpdated   []ImageModelSummary `json:"image_models_updated,omitempty"`
+	ImageModelsRemoved   []string            `json:"image_models_removed,omitempty"`
+	CloudSpace           *CloudSpaceState    `json:"cloud_space,omitempty"`
+	WebMonth             string              `json:"web_month,omitempty"`
+	AddNotes             []string            `json:"add_notes,omitempty"`
 }
 
 // ContextEpochEntry is a ContextEpoch stored as a log entry of its own: a
@@ -237,6 +244,12 @@ func ContextText(e Entry) string {
 		return c.Text
 	}
 	return ""
+}
+
+// EpochHasMemory reports whether ep carries at least one non-empty memory
+// fragment that an agent run renders into its head snapshot.
+func EpochHasMemory(ep ContextEpoch) bool {
+	return slices.ContainsFunc(ep.MemoryFragments, func(f string) bool { return f != "" })
 }
 
 // EntryInstructionsHash resolves the instructions digest e defines: an

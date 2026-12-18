@@ -19,6 +19,11 @@ describe('agUiStreamHandler context_state custom event', () => {
       name: 'context_state',
       value: { instructions_hash: validHash },
     })
+    handler.handleEvent({
+      type: 'CUSTOM',
+      name: 'context_state',
+      value: { instructions_hash: validHash, epoch_has_memory: true },
+    })
 
     // Malformed or empty values must be ignored cleanly.
     handler.handleEvent({ type: 'CUSTOM', name: 'context_state', value: null })
@@ -34,7 +39,14 @@ describe('agUiStreamHandler context_state custom event', () => {
       value: { instructions_hash: 42 },
     })
 
-    expect(onContextState).toHaveBeenCalledTimes(1)
-    expect(onContextState).toHaveBeenCalledWith(validHash)
+    expect(onContextState).toHaveBeenCalledTimes(2)
+    expect(onContextState).toHaveBeenNthCalledWith(1, {
+      instructionsHash: validHash,
+      epochHasMemory: false,
+    })
+    expect(onContextState).toHaveBeenNthCalledWith(2, {
+      instructionsHash: validHash,
+      epochHasMemory: true,
+    })
   })
 })

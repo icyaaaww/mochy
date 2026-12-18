@@ -15,6 +15,7 @@ import {
   selectionPresetId,
 } from '@/features/chat/composables/chatRunHelpers'
 import { machineMountHooks } from '@/features/chat/composables/machineMountHooks'
+import { parseContextState } from '@/features/chat/composables/agUiCustomGuards'
 import { createCompactRunner } from '@/features/chat/composables/useCompactRun'
 import { isEphemeralConversationId } from '@/shared/utils/conversationId'
 import { randomUUID } from '@/shared/utils/randomUUID'
@@ -310,7 +311,7 @@ export function useChat() {
         const currentConv = conv ?? conversations.value.find((c) => c.id === conversationId)
         if (currentConv) currentConv.treeId = response.tree_id
       }
-      chatStore.setInstructionsHash(conversationId, response.instructions_hash || undefined)
+      chatStore.setContextState(conversationId, parseContextState(response))
       inbox.settleFromHistory(conversationId, response.messages)
       void inbox.reconcile(conversationId)
       const loaded = mapBranchHistoryMessages(response, conversationId)
@@ -485,7 +486,7 @@ export function useChat() {
       onInboxWithdrawn: (entries) => inbox.onWithdrawn(conversationId, entries),
       onMachineMount: (machineId) =>
         machineMountHooks()?.applyServerMount(conversationId, machineId),
-      onContextState: (hash) => chatStore.setInstructionsHash(conversationId, hash),
+      onContextState: (state) => chatStore.setContextState(conversationId, state),
       ...createCompactionHooks(chatStore, (fn) => requestId !== null && fn(requestId)),
       onRunStarted: (event) => {
         if (requestId !== null) {
@@ -943,7 +944,7 @@ export function useChat() {
       onInboxWithdrawn: (entries) => inbox.onWithdrawn(streamConversationId, entries),
       onMachineMount: (machineId) =>
         machineMountHooks()?.applyServerMount(streamConversationId, machineId),
-      onContextState: (hash) => chatStore.setInstructionsHash(streamConversationId, hash),
+      onContextState: (state) => chatStore.setContextState(streamConversationId, state),
       ...createCompactionHooks(chatStore, onRun),
       // The run is the one the 202 admitted: a stop from here on cancels the run, not
       // the admission.

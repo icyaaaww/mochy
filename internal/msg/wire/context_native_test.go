@@ -113,3 +113,65 @@ func TestLegacyPayloadIgnoresText(t *testing.T) {
 		t.Fatalf("legacy payload kept text: %s", back.Body)
 	}
 }
+
+func TestEpochHasMemoryAndOptionalFieldsRoundTrip(t *testing.T) {
+	if EpochHasMemory(ContextEpoch{}) {
+		t.Fatal("empty epoch reported memory")
+	}
+	if EpochHasMemory(ContextEpoch{MemoryFragments: []string{""}}) {
+		t.Fatal("blank-only fragment reported memory")
+	}
+	if !EpochHasMemory(ContextEpoch{MemoryFragments: []string{"", "m1"}}) {
+		t.Fatal("non-empty fragment did not report memory")
+	}
+
+	// Zero optional fields stay omitted on the wire.
+	zeroEp := ContextEpochEntry{ContextEpoch: ContextEpoch{InstructionsHash: "h"}}
+	rawZero, err := Encode(zeroEp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"model_instructions"`, `"memory_enabled"`, `"memory_sections"`, `"memory_read_only"`} {
+		if strings.Contains(string(rawZero.Body), key) {
+			t.Fatalf("zero epoch unexpectedly serialized %s: %s", key, rawZero.Body)
+		}
+	}
+
+	// Non-zero optional fields round-trip cleanly through Encode/Upcast.
+	ep := ContextEpochEntry{
+		ContextEpoch: ContextEpoch{
+			InstructionsHash:  "h",
+			ModelInstructions: "use patch",
+			Env:               EnvState{MemoryEnabled: true, MemorySections: []string{"work"}, MemoryReadOnly: true},
+		},
+		Text: "env",
+	}
+	rawEp, err := Encode(ep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotEp, err := Upcast(rawEp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotEp, ep) {
+		t.Fatalf("epoch round-trip = %#v, want %#v", gotEp, ep)
+	}
+
+	empty := ""
+	d := ContextDeltaEntry{
+		ContextDelta: ContextDelta{SetModelInstructions: &empty},
+		Text:         "retracted",
+	}
+	rawD, err := Encode(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotD, err := Upcast(rawD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotD, d) {
+		t.Fatalf("delta round-trip = %#v, want %#v", gotD, d)
+	}
+}

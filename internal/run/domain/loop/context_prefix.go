@@ -12,15 +12,19 @@ import (
 )
 
 // PrefixState captures the Layer-1 orthogonal hashes (per-tool canonical
-// content digests, snapshot hash, instructions hash, and independent
-// rolling message prefix hashes) so the next round can mechanically verify
-// every invariant even across allowed tool additions or instruction switches.
+// content digests, snapshot hash, instructions hash, epoch-frozen model
+// instructions hash, and independent rolling message prefix hashes) so the
+// next round can mechanically verify every invariant even across allowed tool
+// additions or instruction switches.
 type PrefixState struct {
-	EpochID          wire.NodeRef
-	ToolHashes       [][32]byte
-	InstructionsHash string
-	SnapshotHash     [32]byte
-	PrefixHashes     [][32]byte
+	EpochID               wire.NodeRef
+	ToolHashes            [][32]byte
+	InstructionsHash      string
+	ModelInstructionsHash string
+	SnapshotHash          [32]byte
+	BaseSnapshotHash      [32]byte
+	MemoryHidden          bool
+	PrefixHashes          [][32]byte
 }
 
 // PrefixState returns the Layer-1 prefix guard state for p.
@@ -29,12 +33,20 @@ func (p CompiledPlan) PrefixState() PrefixState {
 	for i, t := range p.Tools {
 		toolHashes[i] = hashCanonicalTool(t)
 	}
+	snapHash := HashSnapshot(p.Snapshot)
+	baseSnapHash := p.BaseSnapshotHash
+	if baseSnapHash == ([32]byte{}) {
+		baseSnapHash = snapHash
+	}
 	return PrefixState{
-		EpochID:          p.EpochID,
-		ToolHashes:       toolHashes,
-		InstructionsHash: p.InstructionsHash,
-		SnapshotHash:     HashSnapshot(p.Snapshot),
-		PrefixHashes:     slices.Clone(p.PrefixHashes),
+		EpochID:               p.EpochID,
+		ToolHashes:            toolHashes,
+		InstructionsHash:      p.InstructionsHash,
+		ModelInstructionsHash: wire.InstructionsHash(p.ModelInstructions),
+		SnapshotHash:          snapHash,
+		BaseSnapshotHash:      baseSnapHash,
+		MemoryHidden:          p.MemoryHidden,
+		PrefixHashes:          slices.Clone(p.PrefixHashes),
 	}
 }
 
@@ -46,6 +58,7 @@ const (
 	PrefixAllowedNewEpoch     PrefixDriftReason = "new_epoch"
 	PrefixAllowedToolsAdded   PrefixDriftReason = "tools_added"
 	PrefixAllowedInstructions PrefixDriftReason = "instructions_changed"
+	PrefixAllowedMemoryHidden PrefixDriftReason = "memory_hidden"
 	PrefixUnexpectedDrift     PrefixDriftReason = "unexpected_drift"
 )
 
@@ -91,10 +104,10 @@ func CanonicalPrefixHash(plan CompiledPlan, entries []wire.PathEntry) (header [3
 		toolsHash = HashTools(plan.Tools)
 	}
 	h := sha256.New()
-	_, _ = h.Write([]byte("v1|tools_hash:"))                              // hash.Hash.Write never fails
-	_, _ = h.Write(toolsHash[:])                                          // hash.Hash.Write never fails
-	_, _ = h.Write([]byte("|sys:"))                                       // hash.Hash.Write never fails
-	_, _ = h.Write(canonicalSystemJSON(plan.Instructions, plan.Snapshot)) // hash.Hash.Write never fails
+	_, _ = h.Write([]byte("v1|tools_hash:"))                                                      // hash.Hash.Write never fails
+	_, _ = h.Write(toolsHash[:])                                                                  // hash.Hash.Write never fails
+	_, _ = h.Write([]byte("|sys:"))                                                               // hash.Hash.Write never fails
+	_, _ = h.Write(canonicalSystemJSON(plan.Instructions, plan.ModelInstructions, plan.Snapshot)) // hash.Hash.Write never fails
 	header = [32]byte(h.Sum(nil))
 
 	msgCount := len(plan.Body)
@@ -144,7 +157,8 @@ func CheckPrefixDrift(prev, curr PrefixState) PrefixCheck {
 		msgDrifted := len(curr.PrefixHashes) < len(prev.PrefixHashes) ||
 			!slices.Equal(curr.PrefixHashes[:len(prev.PrefixHashes)], prev.PrefixHashes)
 		base.Drifted = msgDrifted || !slices.Equal(prev.ToolHashes, curr.ToolHashes) ||
-			prev.SnapshotHash != curr.SnapshotHash || prev.InstructionsHash != curr.InstructionsHash
+			prev.SnapshotHash != curr.SnapshotHash || prev.InstructionsHash != curr.InstructionsHash ||
+			prev.ModelInstructionsHash != curr.ModelInstructionsHash
 		base.Allowed = true
 		base.Reason = PrefixAllowedNewEpoch
 		return base
@@ -165,12 +179,28 @@ func CheckPrefixDrift(prev, curr PrefixState) PrefixCheck {
 			return base
 		}
 	}
-	if curr.SnapshotHash != prev.SnapshotHash {
+	if curr.BaseSnapshotHash != prev.BaseSnapshotHash {
+		base.Drifted = true
+		base.Allowed = false
+		base.Reason = PrefixUnexpectedDrift
+		base.PrevHash = prev.BaseSnapshotHash
+		base.CurrHash = curr.BaseSnapshotHash
+		return base
+	}
+	if curr.SnapshotHash != prev.SnapshotHash && curr.MemoryHidden == prev.MemoryHidden {
 		base.Drifted = true
 		base.Allowed = false
 		base.Reason = PrefixUnexpectedDrift
 		base.PrevHash = prev.SnapshotHash
 		base.CurrHash = curr.SnapshotHash
+		return base
+	}
+	if curr.ModelInstructionsHash != prev.ModelInstructionsHash {
+		base.Drifted = true
+		base.Allowed = false
+		base.Reason = PrefixUnexpectedDrift
+		base.PrevHash = sha256.Sum256([]byte(prev.ModelInstructionsHash))
+		base.CurrHash = sha256.Sum256([]byte(curr.ModelInstructionsHash))
 		return base
 	}
 	if len(curr.ToolHashes) < len(prev.ToolHashes) ||
@@ -196,6 +226,14 @@ func CheckPrefixDrift(prev, curr PrefixState) PrefixCheck {
 		base.Reason = PrefixAllowedInstructions
 		base.PrevHash = sha256.Sum256([]byte(prev.InstructionsHash))
 		base.CurrHash = sha256.Sum256([]byte(curr.InstructionsHash))
+		return base
+	}
+	if curr.SnapshotHash != prev.SnapshotHash {
+		base.Drifted = true
+		base.Allowed = true
+		base.Reason = PrefixAllowedMemoryHidden
+		base.PrevHash = prev.SnapshotHash
+		base.CurrHash = curr.SnapshotHash
 		return base
 	}
 	base.Drifted = false
@@ -245,14 +283,16 @@ func canonicalToolsJSON(tools []wire.ToolSnapshot) []byte {
 }
 
 type canonicalSystem struct {
-	Instructions string            `json:"instructions"`
-	Snapshot     *canonicalMessage `json:"snapshot,omitempty"`
+	Instructions      string            `json:"instructions"`
+	ModelInstructions string            `json:"model_instructions,omitempty"`
+	Snapshot          *canonicalMessage `json:"snapshot,omitempty"`
 }
 
-func canonicalSystemJSON(instructions string, s *Snapshot) []byte {
+func canonicalSystemJSON(instructions, modelInstructions string, s *Snapshot) []byte {
 	return mustMarshalCanonical(canonicalSystem{
-		Instructions: instructions,
-		Snapshot:     canonicalSnapshotOf(s),
+		Instructions:      instructions,
+		ModelInstructions: modelInstructions,
+		Snapshot:          canonicalSnapshotOf(s),
 	})
 }
 

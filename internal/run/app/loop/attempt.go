@@ -210,11 +210,14 @@ func (a *attempt) emit(ev ...runevent.Event) {
 
 // emitContextState sends the live context_state custom event after an Epoch
 // or SetInstructions Delta commits. Caller holds mu (or owns a alone).
-func (a *attempt) emitContextState(instructionsHash string) {
+func (a *attempt) emitContextState(instructionsHash string, epochHasMemory bool) {
 	if instructionsHash == "" {
 		return
 	}
-	ev, err := runevent.NewCustom(ContextStateName, ContextState{InstructionsHash: instructionsHash})
+	ev, err := runevent.NewCustom(ContextStateName, ContextState{
+		InstructionsHash: instructionsHash,
+		EpochHasMemory:   epochHasMemory,
+	})
 	if err != nil {
 		a.d.log.Warn("context_state not encodable; not sent", "run", a.spec.Run, "err", err)
 		return
@@ -322,13 +325,13 @@ func (a *attempt) mergeSnapshots(snaps []wire.ToolSnapshot) {
 func (a *attempt) exec(k domain.CallKey) kernel.ExecID { return domain.ExecOf(a.spec.Run, k) }
 
 // materialize builds the model request messages from a pure CompiledPlan:
-// the instructions as system prompt, the context snapshot, the summary
-// handoff, then Body. One Stage 1 stateless read-time image projection
-// covers the snapshot's own images and Body together, so they share the
-// image budget; links is the bound model's LinksImages. It also returns how
-// many history images the request leaves out as too large to inline.
-// Pure-image runs emit only the admitted user message with zero system
-// prompt. Caller holds mu.
+// the instructions as system prompt, optional epoch-frozen ModelInstructions
+// as developer prompt, the context snapshot, the summary handoff, then Body.
+// One Stage 1 stateless read-time image projection covers the snapshot's own
+// images and Body together, so they share the image budget; links is the bound
+// model's LinksImages. It also returns how many history images the request
+// leaves out as too large to inline. Pure-image runs emit only the admitted
+// user message with zero system prompt. Caller holds mu.
 func (a *attempt) materialize(p *domain.CompiledPlan, links bool) ([]*schema.Message, int, error) {
 	return a.materializeWith(p, links, false)
 }
@@ -358,8 +361,8 @@ func (a *attempt) materializeWith(p *domain.CompiledPlan, links, disableReadHint
 	if p.Instructions != "" {
 		out = append(out, schema.SystemMessage(p.Instructions))
 	}
-	if a.spec.Config.ModelInstructions != "" {
-		out = append(out, msg.DeveloperMessage(a.spec.Config.ModelInstructions))
+	if p.ModelInstructions != "" {
+		out = append(out, msg.DeveloperMessage(p.ModelInstructions))
 	}
 	body := proj.Entries
 	if s := p.Snapshot; s != nil {

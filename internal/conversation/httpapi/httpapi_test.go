@@ -147,8 +147,32 @@ func TestHistoryIncludesInstructionsHash(t *testing.T) {
 	if got.InstructionsHash != "hash-epoch-1" {
 		t.Fatalf("instructions_hash = %q, want %q", got.InstructionsHash, "hash-epoch-1")
 	}
+	if got.EpochHasMemory || strings.Contains(rec.Body.String(), `"epoch_has_memory"`) {
+		t.Fatalf("memory-free epoch unexpectedly exposed epoch_has_memory: %s", rec.Body.String())
+	}
 	if len(got.Entries) != 1 || got.Next != "r:5" {
 		t.Fatalf("page = (%d entries, next=%q), want (1 entry, next=r:5)", len(got.Entries), got.Next)
+	}
+
+	// An epoch carrying non-empty memory fragments exposes epoch_has_memory: true on page 1.
+	f.logs["r"][2] = encode(wire.ContextEpochEntry{
+		ContextEpoch: wire.ContextEpoch{
+			Instructions:     "be helpful",
+			InstructionsHash: "hash-epoch-1",
+			MemoryFragments:  []string{"pinned memory"},
+			Reason:           wire.EpochReasonInitial,
+		},
+	})
+	recMem := serve(f, "o", "GET", "/branches/r/history?limit=1", "")
+	if recMem.Code != http.StatusOK {
+		t.Fatalf("memory history status = %d, body = %s", recMem.Code, recMem.Body.String())
+	}
+	var gotMem historyJSON
+	if err := json.Unmarshal(recMem.Body.Bytes(), &gotMem); err != nil {
+		t.Fatal(err)
+	}
+	if !gotMem.EpochHasMemory || gotMem.InstructionsHash != "hash-epoch-1" {
+		t.Fatalf("memory history = (%q, epoch_has_memory=%v), want (hash-epoch-1, true)", gotMem.InstructionsHash, gotMem.EpochHasMemory)
 	}
 
 	// An orphan delta without any preceding ContextEpoch yields empty instructions_hash.

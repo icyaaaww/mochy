@@ -56,7 +56,7 @@ func strip(v any) any {
 			case "id", "parent_id", "session", "session_id", "tree_id", "message_id", "created_at", "updated_at",
 				"_message_uid", "path_end", "read_up_to", "version", "final_message_id", "run_id", "latest_run",
 				"unread_runs", "has_unread", "client_run_id", "openai-request-id", "response_meta",
-				"instructions_hash", "_reply_run", "_content_timing", "_speaker_model":
+				"instructions_hash", "epoch_has_memory", "_reply_run", "_content_timing", "_speaker_model":
 				continue
 			}
 			value := strip(e)

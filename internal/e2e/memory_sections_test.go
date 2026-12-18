@@ -205,6 +205,78 @@ func TestPresetMemorySectionsOverHTTP(t *testing.T) {
 	if eps := branchEpochs(d.client, adm.Branch); len(eps) != 2 {
 		t.Fatalf("chat runs opened epochs: %+v", eps)
 	}
+
+	// Branch history, messages, and compat session endpoints all report epoch_has_memory=true.
+	for _, path := range []string{
+		"/api/branches/" + adm.Branch + "/history",
+		"/api/branches/" + adm.Branch + "/messages",
+		"/api/v1/sessions/" + adm.Branch,
+	} {
+		var state struct {
+			EpochHasMemory bool `json:"epoch_has_memory"`
+		}
+		d.call(http.MethodGet, path, nil, http.StatusOK, &state)
+		if !state.EpochHasMemory {
+			t.Fatalf("GET %s epoch_has_memory = false, want true", path)
+		}
+	}
+}
+
+// When memory is disabled (default), switching between writable and read-only
+// agent presets with different MemorySections never opens a second Epoch, and
+// history endpoints omit epoch_has_memory.
+func TestMemoryOffPresetSwitchDoesNotRebakeOverHTTP(t *testing.T) {
+	if !supported() {
+		t.Skip("desktop is built for darwin and linux only")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SKILLS_DIRS", "")
+	t.Setenv("MOCHY_MEMORIES_DIR", "")
+
+	up := fakeoai.New(t, fakeoai.Text("writable ok"), fakeoai.Text("readonly ok"))
+	d := startDesktop(t, filepath.Join(t.TempDir(), "state"))
+	modelID := configureModel(d.client, up, "memory-off-switch")
+
+	newPreset := func(id string, groups, sections []string) string {
+		t.Helper()
+		var out struct {
+			ID string `json:"id"`
+		}
+		d.call(http.MethodPost, "/api/agents", map[string]any{
+			"id": id,
+			"spec": map[string]any{
+				"name":            id,
+				"instructions":    "Be brief.",
+				"model":           modelID,
+				"mode":            "agent",
+				"tool_groups":     groups,
+				"skills":          []string{},
+				"memory_sections": sections,
+			},
+		}, http.StatusCreated, &out)
+		return out.ID
+	}
+	writable := newPreset("writer-off", []string{"fs"}, []string{"work"})
+	readOnly := newPreset("reader-off", []string{}, []string{"home"})
+
+	adm := d.newTree(writable, "turn 1")
+	es1 := d.follow(adm, "").toEnd(t)
+	if text(es1) != "writable ok" {
+		t.Fatalf("turn 1 = %q (%s)", text(es1), types(es1))
+	}
+	es2 := d.follow(d.send(adm.Branch, readOnly, "turn 2"), "").toEnd(t)
+	if text(es2) != "readonly ok" {
+		t.Fatalf("turn 2 = %q (%s)", text(es2), types(es2))
+	}
+	if eps := branchEpochs(d.client, adm.Branch); len(eps) != 1 {
+		t.Fatalf("memory-off preset switch opened extra epochs: %+v", eps)
+	}
+	var msgs map[string]any
+	d.call(http.MethodGet, "/api/branches/"+adm.Branch+"/messages", nil, http.StatusOK, &msgs)
+	if _, present := msgs["epoch_has_memory"]; present {
+		t.Fatalf("memory-off /messages unexpectedly included epoch_has_memory: %v", msgs)
+	}
 }
 
 // A memory root left by the release that kept the global part in _global/

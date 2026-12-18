@@ -67,8 +67,17 @@ export const parseContextNotice = (value: unknown): NativeContextNotice | undefi
   }
 }
 
-export const parseContextStateHash = (value: unknown): string | undefined => {
+export interface ParsedContextState {
+  instructionsHash: string
+  epochHasMemory: boolean
+}
+
+export const parseContextState = (value: unknown): ParsedContextState | undefined => {
   if (!isRecord(value)) return undefined
   const hash = value.instructions_hash
-  return typeof hash === 'string' && hash.length > 0 ? hash : undefined
+  if (typeof hash !== 'string' || hash.length === 0) return undefined
+  return {
+    instructionsHash: hash,
+    epochHasMemory: value.epoch_has_memory === true,
+  }
 }

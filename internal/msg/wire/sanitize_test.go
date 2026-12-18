@@ -12,6 +12,7 @@ import (
 func nulNode() Node {
 	const nul = "a\x00b"
 	instr := nul
+	modelInstr := nul
 	return Node{ID: "n", Role: RoleTool, ClientID: nul, FinishReason: nul,
 		Parts: Parts{ToolResult{CallID: "c1", Name: nul, Content: nul, File: &tool.FileState{Path: nul}},
 			Text{Text: nul}, Reasoning{Text: nul, Signature: nul}, File{Key: "k", Name: nul},
@@ -20,17 +21,19 @@ func nulNode() Node {
 		Notices: []tool.FileNotice{{Path: nul, Text: nul}},
 		Display: json.RawMessage(`{"x":"a\u0000b"}`),
 		ContextEpoch: &ContextEpoch{
-			SegmentID:        nul,
-			Tools:            []ToolRef{{Name: nul, Hash: nul}},
-			DisabledTools:    []string{nul},
-			Instructions:     nul,
-			InstructionsHash: nul,
-			MemoryFragments:  []string{nul},
+			SegmentID:         nul,
+			Tools:             []ToolRef{{Name: nul, Hash: nul}},
+			DisabledTools:     []string{nul},
+			Instructions:      nul,
+			InstructionsHash:  nul,
+			ModelInstructions: nul,
+			MemoryFragments:   []string{nul},
 			Env: EnvState{
 				Skills:         []SkillSummary{{Name: nul, Description: nul}},
 				SavedAgents:    []PresetSummary{{ID: nul, Name: nul, Description: nul}},
 				CloudSpace:     CloudSpaceState{Available: true, SpaceID: nul, LastSpaceID: nul, HostScope: nul},
 				WebMonth:       nul,
+				MemoryEnabled:  true,
 				MemorySections: []string{nul},
 			},
 			Reason: nul,
@@ -39,18 +42,19 @@ func nulNode() Node {
 			},
 		},
 		ContextDelta: &ContextDelta{
-			AddTools:         []ToolRef{{Name: nul, Hash: nul}},
-			DisableTools:     []string{nul},
-			EnableTools:      []string{nul},
-			SetInstructions:  &instr,
-			InstructionsHash: nul,
-			SkillsAdded:      []SkillSummary{{Name: nul, Description: nul}},
-			SkillsUpdated:    []SkillSummary{{Name: nul, Description: nul}},
-			SkillsRemoved:    []string{nul},
-			AgentsAdded:      []PresetSummary{{ID: nul, Name: nul, Description: nul}},
-			AgentsUpdated:    []PresetSummary{{ID: nul, Name: nul, Description: nul}},
-			AgentsRemoved:    []string{nul},
-			CloudSpace:       &CloudSpaceState{Available: true, SpaceID: nul, LastSpaceID: nul, HostScope: nul},
+			AddTools:             []ToolRef{{Name: nul, Hash: nul}},
+			DisableTools:         []string{nul},
+			EnableTools:          []string{nul},
+			SetInstructions:      &instr,
+			InstructionsHash:     nul,
+			SetModelInstructions: &modelInstr,
+			SkillsAdded:          []SkillSummary{{Name: nul, Description: nul}},
+			SkillsUpdated:        []SkillSummary{{Name: nul, Description: nul}},
+			SkillsRemoved:        []string{nul},
+			AgentsAdded:          []PresetSummary{{ID: nul, Name: nul, Description: nul}},
+			AgentsUpdated:        []PresetSummary{{ID: nul, Name: nul, Description: nul}},
+			AgentsRemoved:        []string{nul},
+			CloudSpace:           &CloudSpaceState{Available: true, SpaceID: nul, LastSpaceID: nul, HostScope: nul},
 		},
 	}
 }
@@ -93,6 +97,7 @@ func TestSanitizedEnvKeepsEveryField(t *testing.T) {
 		ImageModels:    []ImageModelSummary{{ID: "im", Name: "Img", Description: "d"}},
 		CloudSpace:     CloudSpaceState{Available: true, SpaceID: "sp", LastSpaceID: "sp", HostScope: "h", ReadCloudOff: true},
 		WebMonth:       "May 2026",
+		MemoryEnabled:  true,
 		MemorySections: []string{"home", "work"},
 		MemoryReadOnly: true,
 	}

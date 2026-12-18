@@ -60,18 +60,18 @@ func TestChatSnapshotShowsNoMemory(t *testing.T) {
 func TestMemorySectionsRebakeOnAnotherSet(t *testing.T) {
 	snaps := map[string]wire.ToolSnapshot{}
 	in := func(es []wire.PathEntry, sections ...string) ReconcileInput {
-		return ReconcileInput{Entries: es, Snapshots: snaps, Env: wire.EnvState{MemorySections: sections}, Policy: ScopeRebakePolicy}
+		return ReconcileInput{Entries: es, Snapshots: snaps, Env: wire.EnvState{MemoryEnabled: true, MemorySections: sections}, Policy: ScopeRebakePolicy}
 	}
 	es := timeline(wUser("u1", "hi"))
 	first := reconcile(in(es, "work", "home", "work"))
 	if first.Kind != ReconcileEpoch || !slices.Equal(epochOf(t, first).Env.MemorySections, []string{"home", "work"}) {
 		t.Fatalf("first epoch sections = %v", epochOf(t, first).Env.MemorySections)
 	}
-	if !slices.Equal(first.Folded.MemorySections, []string{"home", "work"}) {
-		t.Fatalf("folded with next = %v", first.Folded.MemorySections)
+	if !slices.Equal(first.Folded.Memory.Sections, []string{"home", "work"}) {
+		t.Fatalf("folded with next = %v", first.Folded.Memory.Sections)
 	}
 	es = commitReconcile(t, es, snaps, first)
-	if got := FoldContext(es).MemorySections; !slices.Equal(got, []string{"home", "work"}) {
+	if got := FoldContext(es).Memory.Sections; !slices.Equal(got, []string{"home", "work"}) {
 		t.Fatalf("folded sections = %v", got)
 	}
 	es = push(es, wAsst("a1", "ok"), wUser("u2", "more"))
@@ -88,13 +88,17 @@ func TestMemorySectionsRebakeOnAnotherSet(t *testing.T) {
 		t.Fatalf("clearing the set = kind %v reason %q", r.Kind, r.Reason)
 	}
 
-	old := push(timeline(wUser("u1", "hi")), wire.ContextEpochEntry{ContextEpoch: wire.ContextEpoch{Layout: ContextLayout}, Text: envText("env")})
+	// Legacy memory-on epoch (no Env.MemoryEnabled field, non-empty MemoryFragments).
+	old := push(timeline(wUser("u1", "hi")), wire.ContextEpochEntry{
+		ContextEpoch: wire.ContextEpoch{Layout: ContextLayout, MemoryFragments: []string{"m1"}},
+		Text:         envText("env"),
+	})
 	old = push(old, wAsst("a1", "ok"), wUser("u2", "more"))
 	if r := reconcile(in(old)); r.Kind == ReconcileEpoch {
-		t.Fatalf("older epoch without sections re-baked: %q", r.Reason)
+		t.Fatalf("older memory-on epoch without sections re-baked: %q", r.Reason)
 	}
 	if r := reconcile(in(old, "work")); r.Kind != ReconcileEpoch || r.Reason != scopeChanged {
-		t.Fatalf("older epoch with a set = kind %v reason %q", r.Kind, r.Reason)
+		t.Fatalf("older memory-on epoch with a set = kind %v reason %q", r.Kind, r.Reason)
 	}
 }
 
@@ -115,13 +119,85 @@ func TestScopeRebakePolicyComparesSectionSets(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reason, ok := ScopeRebakePolicy(RebakeInput{
-				Folded: FoldedState{MemorySections: tc.prev},
-				Env:    wire.EnvState{MemorySections: tc.live},
+				Folded: FoldedState{Memory: NewMemoryScope(true, tc.prev, false)},
+				Env:    wire.EnvState{MemoryEnabled: true, MemorySections: tc.live},
 			})
 			if ok != tc.want || ok && reason != scopeChanged {
 				t.Fatalf("ScopeRebakePolicy = (%q, %v), want ok=%v", reason, ok, tc.want)
 			}
 		})
+	}
+}
+
+// When memory is disabled, switching between writable and read-only tools or
+// changing preset MemorySections never triggers a re-bake; toggling memory on
+// or off in agent mode does, while steady-state chat preserves the epoch.
+func TestMemoryOffIgnoresToolTierAndSectionsAndDetectsToggle(t *testing.T) {
+	snaps := map[string]wire.ToolSnapshot{}
+	in := func(es []wire.PathEntry, mode string, enabled, readOnly bool, own ...string) ReconcileInput {
+		var env wire.EnvState
+		ResolveMemoryScope(mode, FoldContext(es), enabled, own, readOnly).ApplyTo(&env)
+		return ReconcileInput{Entries: es, Mode: mode, Snapshots: snaps, Env: env, Policy: ScopeRebakePolicy}
+	}
+
+	// 1. Memory off: writable -> read-only -> preset with sections -> no rebake.
+	es := timeline(wUser("u1", "hi"))
+	first := reconcile(in(es, wire.ModeAgent, false, false))
+	ep1 := epochOf(t, first)
+	if ep1.Env.MemoryEnabled || ep1.Env.MemoryReadOnly || len(ep1.Env.MemorySections) != 0 {
+		t.Fatalf("memory-off epoch recorded memory fields: %+v", ep1.Env)
+	}
+	es = commitReconcile(t, es, snaps, first)
+	es = push(es, wAsst("a1", "ok"), wUser("u2", "read-only preset"))
+	if r := reconcile(in(es, wire.ModeAgent, false, true, "work")); r.Kind == ReconcileEpoch {
+		t.Fatalf("memory-off switch to read-only preset with sections re-baked: %q", r.Reason)
+	}
+
+	// 2. Toggling memory on while in chat does not rebake an existing epoch.
+	if r := reconcile(in(es, wire.ModeChat, true, true)); r.Kind == ReconcileEpoch {
+		t.Fatalf("steady-state chat re-baked on memory toggle: %q", r.Reason)
+	}
+
+	// 3. Toggling memory on in agent mode rebakes and enables memory scope.
+	onRes := reconcile(in(es, wire.ModeAgent, true, true, "work"))
+	if onRes.Kind != ReconcileEpoch || onRes.Reason != scopeChanged {
+		t.Fatalf("memory off->on = kind %v reason %q, want Epoch %q", onRes.Kind, onRes.Reason, scopeChanged)
+	}
+	ep2 := epochOf(t, onRes)
+	if !ep2.Env.MemoryEnabled || !ep2.Env.MemoryReadOnly || !slices.Equal(ep2.Env.MemorySections, []string{"work"}) {
+		t.Fatalf("memory-on epoch env = %+v", ep2.Env)
+	}
+	es = commitReconcile(t, es, snaps, onRes)
+	es = push(es, wAsst("a2", "ok"), wUser("u3", "turn memory off"))
+
+	// 4. Toggling memory off in agent mode rebakes and clears memory scope.
+	offRes := reconcile(in(es, wire.ModeAgent, false, true, "work"))
+	if offRes.Kind != ReconcileEpoch || offRes.Reason != scopeChanged {
+		t.Fatalf("memory on->off = kind %v reason %q, want Epoch %q", offRes.Kind, offRes.Reason, scopeChanged)
+	}
+	if ep3 := epochOf(t, offRes); ep3.Env.MemoryEnabled || ep3.Env.MemoryReadOnly || len(ep3.Env.MemorySections) != 0 {
+		t.Fatalf("memory-off rebaked epoch env = %+v", ep3.Env)
+	}
+
+	// 5. Legacy pre-field epoch with no MemoryFragments and MemoryReadOnly=true
+	// (written by older server with memory off on a read-only preset) folds as
+	// memory-off and does not rebake when memory stays off.
+	legacyOff := push(timeline(wUser("u1", "hi")), wire.ContextEpochEntry{
+		ContextEpoch: wire.ContextEpoch{
+			Layout: ContextLayout,
+			Env:    wire.EnvState{MemoryReadOnly: true, MemorySections: []string{"stale"}},
+		},
+		Text: envText("env"),
+	})
+	legacyOff = push(legacyOff, wAsst("a1", "ok"), wUser("u2", "writable preset"))
+	if got := FoldContext(legacyOff).Memory; got.Enabled || got.ReadOnly || len(got.Sections) != 0 {
+		t.Fatalf("legacy memory-off folded = %+v", got)
+	}
+	if r := reconcile(in(legacyOff, wire.ModeAgent, false, false)); r.Kind == ReconcileEpoch {
+		t.Fatalf("legacy memory-off epoch re-baked when memory stayed off: %q", r.Reason)
+	}
+	if r := reconcile(in(legacyOff, wire.ModeAgent, true, false)); r.Kind != ReconcileEpoch || r.Reason != scopeChanged {
+		t.Fatalf("legacy memory-off epoch did not rebake when memory enabled: kind=%v reason=%q", r.Kind, r.Reason)
 	}
 }
 
@@ -132,8 +208,9 @@ func TestScopeRebakePolicyComparesSectionSets(t *testing.T) {
 func TestChatRunKeepsTheEpochsMemory(t *testing.T) {
 	snaps := map[string]wire.ToolSnapshot{}
 	in := func(es []wire.PathEntry, mode string, readOnly bool, own ...string) ReconcileInput {
-		live, ro := LiveMemory(mode, FoldContext(es), own, readOnly)
-		return ReconcileInput{Entries: es, Snapshots: snaps, Env: wire.EnvState{MemorySections: live, MemoryReadOnly: ro}, Policy: ScopeRebakePolicy}
+		var env wire.EnvState
+		ResolveMemoryScope(mode, FoldContext(es), true, own, readOnly).ApplyTo(&env)
+		return ReconcileInput{Entries: es, Mode: mode, Snapshots: snaps, Env: env, Policy: ScopeRebakePolicy}
 	}
 	es := timeline(wUser("u1", "hi"))
 	es = commitReconcile(t, es, snaps, reconcile(in(es, wire.ModeAgent, false, "work")))
@@ -151,8 +228,11 @@ func TestChatRunKeepsTheEpochsMemory(t *testing.T) {
 	if r := reconcile(in(es, wire.ModeAgent, true, "work")); r.Kind != ReconcileEpoch || r.Reason != scopeChanged {
 		t.Fatalf("an agent without file tools over a writable guide = kind %v reason %q", r.Kind, r.Reason)
 	}
-	if got, ro := LiveMemory(wire.ModeChat, FoldedState{}, []string{"x"}, true); len(got) != 0 || ro {
-		t.Fatalf("chat run over an epoch without memory state holds %v, read-only %v", got, ro)
+	if got := ResolveMemoryScope(wire.ModeChat, FoldedState{}, true, []string{"x"}, true); !got.Enabled || len(got.Sections) != 0 || got.ReadOnly {
+		t.Fatalf("chat turn 1 with memory on = %+v, want enabled writable with no sections", got)
+	}
+	if got := ResolveMemoryScope(wire.ModeChat, FoldedState{}, false, []string{"x"}, true); got.Enabled || len(got.Sections) != 0 || got.ReadOnly {
+		t.Fatalf("chat turn 1 with memory off = %+v, want zero", got)
 	}
 }
 
@@ -162,12 +242,13 @@ func TestChatRunKeepsTheEpochsMemory(t *testing.T) {
 func TestChatOpenedEpochHoldsTheAgentsGuide(t *testing.T) {
 	snaps := map[string]wire.ToolSnapshot{}
 	in := func(es []wire.PathEntry, mode string, readOnly bool, own ...string) ReconcileInput {
-		live, ro := LiveMemory(mode, FoldContext(es), own, readOnly)
-		return ReconcileInput{Entries: es, Snapshots: snaps, Env: wire.EnvState{MemorySections: live, MemoryReadOnly: ro}, Policy: ScopeRebakePolicy}
+		var env wire.EnvState
+		ResolveMemoryScope(mode, FoldContext(es), true, own, readOnly).ApplyTo(&env)
+		return ReconcileInput{Entries: es, Mode: mode, Snapshots: snaps, Env: env, Policy: ScopeRebakePolicy}
 	}
 	es := timeline(wUser("u1", "hi"))
 	es = commitReconcile(t, es, snaps, reconcile(in(es, wire.ModeAgent, true)))
-	if got := FoldContext(es); !got.MemoryReadOnly {
+	if got := FoldContext(es).Memory; !got.ReadOnly {
 		t.Fatalf("read-only guide not folded back: %+v", got)
 	}
 	es = push(es, wAsst("a1", "ok"), wUser("u2", "as a chat"))
