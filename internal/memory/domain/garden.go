@@ -205,12 +205,11 @@ Priority 1 — Repair and size compliance:
 - Trim or split cards flagged as > 6 KiB (%[13]d bytes) large cards into concise, focused evergreen cards (aiming for the <= %[8]d-token target when trimming or splitting). Do not rewrite healthy cards already under 6 KiB solely because of estimated token counts.
 
 Priority 2 — Active section architecture (%[12]s/ vs. %[4]s<section>/):
-- Independently evaluate the whole directory rather than waiting for user requests, and plan section placement BEFORE rewriting %[12]s/ cards in place.
-- %[1]s%[3]s<slug>.md holds universally applicable user profile, communication/workflow preferences, shared machines/environment, personal life/health context, and standalone cross-project basics.
-- %[1]s%[4]s<section>/%[6]s/<slug>.md (lowercase ASCII + hyphens) holds domain-scoped cards for a distinct ongoing project, product, persona, bot, subsystem, or area.
-- Whenever 2+ cards in %[12]s/ (or a sustained operational cluster) belong to one distinct ongoing project, bot, persona, or subsystem — distinct from universal user profile, shared machines, personal life/health, or standalone topics — write any trimmed or updated versions directly to %[4]s<section>/%[6]s/<slug>.md, Read to verify, and Delete the old %[3]s paths in one pass (Write -> Read to verify -> Delete, preserving each card's id and updating links). Do this even if %[12]s/ already has <= %[9]d cards or individual cards are already under 6 KiB.
-- Merge or empty redundant non-global sections (deleting all cards in a non-global section lets the system reclaim its %[5]s). Prefer reusing existing section names rather than renaming them, since agent presets may pin sections by name.
-- Keep each section (including %[12]s/) within the soft cap of <= %[9]d cards and keep each fact in one place without duplicating across %[12]s/ and sections.
+- Evaluate the whole directory proactively and plan section placement BEFORE rewriting %[12]s/ cards in place.
+- %[1]s%[3]s<slug>.md holds universal user profile, communication/workflow preferences, shared machines/environment, personal life/health context, and standalone cross-project basics.
+- %[1]s%[4]s<section>/%[6]s/<slug>.md (lowercase ASCII + hyphens) holds domain-scoped cards for one distinct ongoing project, product, persona, bot, subsystem, or area.
+- Whenever 2+ cards in %[12]s/ (or a sustained operational cluster) belong to one such domain, migrate them in one pass via Write -> Read to verify -> Delete (writing trimmed/updated cards directly to %[4]s<section>/%[6]s/<slug>.md, preserving card id and updating links), even when %[12]s/ has <= %[9]d cards or cards are under 6 KiB.
+- Merge or empty redundant non-global sections (deleting all cards in a non-global section lets the system reclaim its %[5]s); reuse existing section names since presets may pin them. Keep each section (including %[12]s/) within <= %[9]d cards without duplicating facts across %[12]s/ and sections.
 
 Priority 3 — Prune clutter and deduplicate:
 - Merge overlapping cards, tighten verbose logs into concise evergreen facts, and Delete obsolete one-off lookup Q&A or throwaway image/tool tests.
@@ -344,7 +343,7 @@ func BuildGardenUserPrompt(cards []GardenCardObservation) string {
 		}
 	}
 
-	b.WriteString("\nPlan section placement before rewriting global/ cards in place (write trimmed or moved domain clusters directly to sections/<section>/cards/, Read to verify, then Delete old paths). Always Read full card contents before modifying, migrating, or deleting any card, and never delete based on the one-line inventory alone. If no edits are warranted, make no file changes and reply \"No changes.\"\n")
+	b.WriteString("\nRead full cards before any edit, move, or delete; if no changes are warranted, reply \"No changes.\"\n")
 	return b.String()
 }
 

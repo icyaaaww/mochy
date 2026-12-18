@@ -492,20 +492,18 @@ func buildMaintenancePrompt(p *pullPlan, explicitDiffs []string) string {
 	var b strings.Builder
 	b.WriteString("Perform incremental memory maintenance.\n\n")
 	if len(explicitDiffs) > 0 {
-		b.WriteString("## Explicit Manual Summary Edits (highest priority — update cards to match the user's intent)\n")
+		b.WriteString("## Explicit Manual Summary Edits\n")
 		for _, d := range explicitDiffs {
 			b.WriteString(d)
 			b.WriteString("\n\n")
 		}
 	}
 	if p == nil {
-		b.WriteString("There is no new conversation to extract in this pass; apply the edits above, then reply with one line saying what changed.\n")
+		b.WriteString("No new conversation range in this pass.\n")
 		return b.String()
 	}
 	fmt.Fprintf(&b, "## New Conversation Range\nsource: {tree_id: %s, session_id: %s, from_seq: %d, to_seq: %d}\n\n"+
-		"Use ReadSession(session_id: %q, from_seq: %d, to_seq: %d, includeContext: true) to pull this range (follow nextCursor while hasMore is true; pass includeOutputs: true when full tool outputs matter).\n"+
-		"If this range contains nothing worth retaining long-term (and there are no manual edits above), do not inspect or modify any memory files — reply `No changes.`\n"+
-		"Otherwise, inspect relevant existing cards with Glob/Read; if existing cards already cover the facts with no substantive delta, make no edits and reply `No changes.` If you do update cards, reply with one concise line saying what changed.\n",
+		"Pull with ReadSession(session_id: %q, from_seq: %d, to_seq: %d, includeContext: true).\n",
 		p.Tree, p.branch, p.FromSeq, p.ToSeq, p.branch, p.FromSeq, p.ToSeq)
 	return b.String()
 }

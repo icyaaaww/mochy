@@ -46,3 +46,35 @@ func TestUnifiedDiffUniformFormat(t *testing.T) {
 		t.Fatalf("large rewrite did not produce unified diff:\n%s", bigDiff)
 	}
 }
+
+func TestIsHardCorruptSummary(t *testing.T) {
+	corruptCases := map[string][]byte{
+		"nil":                 nil,
+		"empty":               {},
+		"ascii whitespace":    []byte("   \t\r\n\n "),
+		"unicode whitespace":  []byte("\u3000\u00a0\n"),
+		"invalid utf8 bytes":  {0xff, 0xfe, 0x80},
+		"truncated utf8 rune": []byte("记忆")[:4],
+		"mixed invalid utf8":  []byte("## Active Cards\n- ok\xff\n"),
+		"single nul byte":     {0x00},
+		"embedded nul byte":   []byte("## Active Cards\n- [A](global/cards/a.md)\x00garbage\n"),
+	}
+	for name, raw := range corruptCases {
+		if !IsHardCorruptSummary(raw) {
+			t.Errorf("%s: IsHardCorruptSummary(%q) = false, want true", name, raw)
+		}
+	}
+
+	validCases := map[string][]byte{
+		"card summary":       []byte("## Active Cards\n- [A](global/cards/a.md) — Uses Go\n"),
+		"rule reversal":      []byte("Never use Go; strictly use Rust for all new services.\n"),
+		"cjk note":           []byte("偏好简洁回复\n"),
+		"git conflict text":  []byte("<<<<<<< HEAD\n- A\n=======\n- B\n>>>>>>> main\n"),
+		"mid-link truncated": []byte("## Active Cards\n- [A](global/car"),
+	}
+	for name, raw := range validCases {
+		if IsHardCorruptSummary(raw) {
+			t.Errorf("%s: IsHardCorruptSummary(%q) = true, want false", name, raw)
+		}
+	}
+}

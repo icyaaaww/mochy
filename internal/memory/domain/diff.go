@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -29,6 +30,15 @@ type diffLine struct {
 func CanonicalText(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	return strings.TrimRight(s, "\n")
+}
+
+// IsHardCorruptSummary reports whether a summary file's raw bytes are blank
+// (empty or whitespace-only) or contain invalid UTF-8 or NUL binary bytes.
+func IsHardCorruptSummary(raw []byte) bool {
+	if bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
+		return true
+	}
+	return strings.TrimSpace(string(raw)) == ""
 }
 
 // UnifiedDiff computes a standard unified diff between before and after for

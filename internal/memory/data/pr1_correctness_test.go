@@ -615,84 +615,100 @@ func TestCrossRunManualEditOversizeTruncateAndRollbackCompat(t *testing.T) {
 	})
 }
 
-// Regression test for adopted titleless summary cleared by user + failed run:
-// clearing an adopted titleless summary and failing the maintenance pass MUST
-// preserve the AdoptedToken marker so Refresh does NOT overwrite the empty file
-// and the next AbsorbManualEdits still delivers the full A -> "" diff.
+// Regression test for adopted titleless summary edited/cleared by user + failed
+// run: failing a follow-up maintenance pass over an adopted titleless summary
+// MUST preserve the AdoptedToken marker so Refresh does NOT overwrite the
+// unhanded edit and the next AbsorbManualEdits still delivers the full diff
+// against the adopted titleless text (both disabled-memory A -> "" clear and
+// enabled-memory with-card A -> B replacement).
 func TestTitlelessAdoptedSummaryClearedAndRunFailsPreservesClear(t *testing.T) {
 	t.Parallel()
-	runMatrix(t, func(t *testing.T, db store.DB) {
-		f, _ := fenceFx(t, db)
-		editPutCards(f, domain.GlobalCardsPrefix, "alpha")
-		editRefresh(f, domain.GlobalSectionID)
+	runCase := func(t *testing.T, disableMemory bool, followupText, wantAddedLine string) {
+		t.Helper()
+		t.Parallel()
+		runMatrix(t, func(t *testing.T, db store.DB) {
+			f, _ := fenceFx(t, db)
+			if disableMemory {
+				f.enable(false)
+			}
+			editPutCards(f, domain.GlobalCardsPrefix, "alpha")
+			editRefresh(f, domain.GlobalSectionID)
 
-		// 1. User writes a titleless summary A (no ActiveCardsHeading) and a run adopts it.
-		titlelessA := "raw personal notes without any card heading\nsecond line\n"
-		f.putFile(domain.GlobalSummaryRelPath, []byte(titlelessA))
-		diffs1, handed1 := editAbsorbWithHanded(f)
-		if len(diffs1) != 1 || len(handed1) != 1 {
-			t.Fatalf("absorb A = (%q, %+v)", diffs1, handed1)
-		}
-		run1 := fenceRun("adopt-titleless")
-		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run1, domain.ActiveTarget{}, handed1, 0)
-			return err
+			// 1. User writes a titleless summary A (no ActiveCardsHeading) and a run adopts it.
+			titlelessA := "raw personal notes without any card heading\nsecond line\n"
+			f.putFile(domain.GlobalSummaryRelPath, []byte(titlelessA))
+			diffs1, handed1 := editAbsorbWithHanded(f)
+			if len(diffs1) != 1 || len(handed1) != 1 {
+				t.Fatalf("absorb A = (%q, %+v)", diffs1, handed1)
+			}
+			run1 := fenceRun("adopt-titleless")
+			f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
+				_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run1, domain.ActiveTarget{}, handed1, 0)
+				return err
+			})
+			must(t, "adopt A run end", fenceEnd(f, fenceLibrarian(f, run1, true)))
+			st1 := f.state()
+			tokA := st1.LastTokens[domain.GlobalSummaryRelPath]
+			if !st1.HandedEdits[domain.GlobalSummaryRelPath].IsAdopted(tokA) {
+				t.Fatalf("expected Adopted for %q, got %+v", tokA, st1.HandedEdits)
+			}
+
+			// 2. Follow-up edit over adopted titleless A; run fails.
+			f.putFile(domain.GlobalSummaryRelPath, []byte(followupText))
+			checkDiff := func(label string, diffs []string) {
+				t.Helper()
+				if len(diffs) != 1 || !strings.Contains(diffs[0], "-raw personal notes") || (wantAddedLine != "" && !strings.Contains(diffs[0], wantAddedLine)) {
+					t.Fatalf("%s diff = %q, want removal of titleless A", label, diffs)
+				}
+			}
+			diffs2, handed2 := editAbsorbWithHanded(f)
+			checkDiff("absorb followup", diffs2)
+			run2 := fenceRun("followup-fail")
+			f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
+				_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run2, domain.ActiveTarget{}, handed2, 0)
+				return err
+			})
+			if h := f.state().HandedEdits[domain.GlobalSummaryRelPath]; h.Adopted || h.AdoptedToken != tokA {
+				t.Fatalf("in-flight follow-up over adopted base = %+v, want Adopted=false AdoptedToken=%q", h, tokA)
+			}
+			must(t, "failed followup run end", fenceEnd(f, fenceLibrarian(f, run2, false)))
+			if st := f.state(); !st.HandedEdits[domain.GlobalSummaryRelPath].IsAdopted(tokA) {
+				t.Fatalf("failed run lost Adopted marker for %q: %+v", tokA, st.HandedEdits)
+			}
+
+			// 3. Refresh MUST NOT overwrite the unhanded follow-up edit.
+			editRefresh(f, domain.GlobalSectionID)
+			if got := editSummary(f, domain.GlobalSummaryRelPath); got != followupText {
+				t.Fatalf("Refresh overwrote user's follow-up edit after failed run:\n%s", got)
+			}
+
+			// 4. Next AbsorbManualEdits MUST still deliver the full diff against A.
+			diffs3, handed3 := editAbsorbWithHanded(f)
+			checkDiff("re-absorb followup", diffs3)
+
+			// 5. Once a run succeeds and adopts followupText, Refresh publishes the
+			// card-only summary and retires the Adopted marker.
+			run3 := fenceRun("followup-ok")
+			f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
+				_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run3, domain.ActiveTarget{}, handed3, 0)
+				return err
+			})
+			must(t, "succeeded followup run end", fenceEnd(f, fenceLibrarian(f, run3, true)))
+			editRefresh(f, domain.GlobalSectionID)
+			if got := editSummary(f, domain.GlobalSummaryRelPath); !strings.Contains(got, "c-alpha") {
+				t.Fatalf("after adoption + Refresh expected card-only summary, got:\n%s", got)
+			}
+			if st := f.state(); len(st.HandedEdits) != 0 {
+				t.Fatalf("expected retired HandedEdits after Refresh publish, got %+v", st.HandedEdits)
+			}
 		})
-		must(t, "adopt A run end", fenceEnd(f, fenceLibrarian(f, run1, true)))
-		st1 := f.state()
-		tokA := st1.LastTokens[domain.GlobalSummaryRelPath]
-		if !st1.HandedEdits[domain.GlobalSummaryRelPath].IsAdopted(tokA) {
-			t.Fatalf("expected Adopted for %q, got %+v", tokA, st1.HandedEdits)
-		}
+	}
 
-		// 2. User clears global/summary.md to empty string ""; Absorb hands A -> "".
-		f.putFile(domain.GlobalSummaryRelPath, []byte(""))
-		diffs2, handed2 := editAbsorbWithHanded(f)
-		if len(diffs2) != 1 || !strings.Contains(diffs2[0], "-raw personal notes") {
-			t.Fatalf("absorb clear diff = %q, want removal of titleless A", diffs2)
-		}
-		// Run starts (carrying AdoptedToken=tokA with Adopted=false for N-1
-		// rollback safety) and FAILS.
-		run2 := fenceRun("clear-fail")
-		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run2, domain.ActiveTarget{}, handed2, 0)
-			return err
-		})
-		if h := f.state().HandedEdits[domain.GlobalSummaryRelPath]; h.Adopted || h.AdoptedToken != tokA {
-			t.Fatalf("in-flight follow-up over adopted base = %+v, want Adopted=false AdoptedToken=%q", h, tokA)
-		}
-		must(t, "failed clear run end", fenceEnd(f, fenceLibrarian(f, run2, false)))
-		if st := f.state(); !st.HandedEdits[domain.GlobalSummaryRelPath].IsAdopted(tokA) {
-			t.Fatalf("failed run lost Adopted marker for %q: %+v", tokA, st.HandedEdits)
-		}
-
-		// 3. Refresh MUST NOT overwrite the user's cleared empty file!
-		editRefresh(f, domain.GlobalSectionID)
-		if got := editSummary(f, domain.GlobalSummaryRelPath); got != "" {
-			t.Fatalf("Refresh overwrote user's cleared summary after failed run:\n%s", got)
-		}
-
-		// 4. Next AbsorbManualEdits MUST still deliver the full A -> "" diff.
-		diffs3, handed3 := editAbsorbWithHanded(f)
-		if len(diffs3) != 1 || !strings.Contains(diffs3[0], "-raw personal notes") {
-			t.Fatalf("re-absorb clear diff = %q, want full A -> empty diff", diffs3)
-		}
-
-		// 5. Once a run succeeds and adopts "", Refresh publishes card-only summary
-		// and retires the Adopted marker.
-		run3 := fenceRun("clear-ok")
-		f.inTx(func(_ context.Context, _ store.Tx, r app.Repos) error {
-			_, err := r.V2.TryAcquireActiveRun(f.owner, domain.DefaultScopeID, run3, domain.ActiveTarget{}, handed3, 0)
-			return err
-		})
-		must(t, "succeeded clear run end", fenceEnd(f, fenceLibrarian(f, run3, true)))
-		editRefresh(f, domain.GlobalSectionID)
-		if got := editSummary(f, domain.GlobalSummaryRelPath); !strings.Contains(got, "c-alpha") {
-			t.Fatalf("after adoption + Refresh expected card-only summary, got:\n%s", got)
-		}
-		if st := f.state(); len(st.HandedEdits) != 0 {
-			t.Fatalf("expected retired HandedEdits after Refresh publish, got %+v", st.HandedEdits)
-		}
+	t.Run("disabled_memory_clear_to_empty", func(t *testing.T) {
+		runCase(t, true, "", "")
+	})
+	t.Run("with_cards_followup_edit_preserves_adopted_base", func(t *testing.T) {
+		runCase(t, false, "replacement note only\n", "+replacement note only")
 	})
 }
 

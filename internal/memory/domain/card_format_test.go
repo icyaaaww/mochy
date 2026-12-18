@@ -188,6 +188,13 @@ func TestLibrarianSystemPromptRulesAreGeneric(t *testing.T) {
 		"not docs/README",
 		"never temporary tasks or transient project status",
 		"normal rotation/truncation is never treated as a user deletion",
+		"accidental corruption rather than user intent",
+		"ending mid-sentence or mid-link",
+		"Git/sync conflict markers",
+		"ignore it and do not modify or hide any cards",
+		"post-run Refresh will restore summary.md from existing cards",
+		"coherent factual edits, entry deletions, and rule reversals",
+		"without second-guessing authorship",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("LibrarianSystemPrompt missing %q", want)

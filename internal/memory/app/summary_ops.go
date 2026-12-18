@@ -23,6 +23,7 @@ var errHealedReanchor = errors.New("memory: healed pending summary requires re-a
 
 type summaryObservation struct {
 	exists        bool
+	corrupt       bool
 	curText       string
 	curTok        string
 	baseText      string
@@ -169,18 +170,20 @@ func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID,
 			return summaryObservation{}, rerr
 		}
 		curText := string(curBytes)
+		hardCorrupt := exists && domain.IsHardCorruptSummary(curBytes)
 
 		var (
 			lastTok     string
 			lastText    string
 			hasBaseline bool
 			adopted     bool
+			memEnabled  bool
 			stale       bool
 			healed      bool
 			healedText  string
 		)
 		if err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-			lastTok, lastText, hasBaseline, adopted, stale, healed, healedText = "", "", false, false, false, false, ""
+			lastTok, lastText, hasBaseline, adopted, memEnabled, stale, healed, healedText = "", "", false, false, false, false, false, ""
 			r := s.d.Bind(tx)
 			if err := r.V2.LockScope(o, scopeID); err != nil {
 				return err
@@ -202,6 +205,12 @@ func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID,
 			_, hasPend = st.PendingPublish[sumPath]
 			hasBaseline = hasTok || hasSum || hasPend
 			adopted = st.HandedEdits[sumPath].IsAdopted(lastTok)
+			if hardCorrupt {
+				memEnabled, err = r.V2.SettingsEnabled(ctx, o)
+				if err != nil {
+					return err
+				}
+			}
 
 			if pending, hasPending := st.PendingPublish[sumPath]; hasPending {
 				if pending.ResetEpoch != expectedEpoch {
@@ -274,6 +283,16 @@ func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID,
 		if curTok != "" && curTok == lastTok && (adopted || domain.CanonicalText(lastText) == domain.CanonicalText(base)) {
 			return obs, nil
 		}
+		if hardCorrupt && memEnabled {
+			hasValid, err := s.sectionHasValidCard(ctx, o, section, prior)
+			if err != nil {
+				return summaryObservation{}, err
+			}
+			if hasValid {
+				obs.corrupt = true
+				return obs, nil
+			}
+		}
 		diffBase := base
 		if adopted {
 			diffBase = lastText
@@ -302,6 +321,34 @@ func (s *Service) inspectSummary(ctx context.Context, o kernel.OwnerID, scopeID,
 		return obs, nil
 	}
 	return summaryObservation{}, ErrConflict
+}
+
+func (s *Service) sectionHasValidCard(ctx context.Context, o kernel.OwnerID, section string, prior sectionCards) (bool, error) {
+	listed, err := s.d.Cloud.List(ctx, o)
+	if err != nil {
+		return false, err
+	}
+	for i, e := range prior.entries {
+		if file, ok := listed[e.RelPath]; ok && file.Token != "" && prior.tokens[i] == file.Token {
+			return true, nil
+		}
+	}
+	for p := range listed {
+		if !domain.IsCardRelPath(p) || domain.SectionOfRelPath(p) != section {
+			continue
+		}
+		raw, _, rerr := s.d.Cloud.Read(ctx, o, p)
+		if errors.Is(rerr, fs.ErrNotExist) {
+			continue
+		}
+		if rerr != nil {
+			return false, rerr
+		}
+		if _, perr := domain.ParseCard(raw); perr == nil {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (s *Service) loadStatsMap(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) (map[string]domain.CardStats, error) {
@@ -388,10 +435,10 @@ func (s *Service) absorbManualEditsWithListed(ctx context.Context, o kernel.Owne
 	}
 
 	var (
-		explicitDiffs  []string
-		handed         map[string]domain.HandedEdit
-		usedBytes      int
-		missingSummary bool
+		explicitDiffs []string
+		handed        map[string]domain.HandedEdit
+		usedBytes     int
+		needRefresh   bool
 	)
 	for _, sec := range slices.Sorted(maps.Keys(sections)) {
 		sumPath := domain.SummaryRelPathOfSection(sec)
@@ -401,8 +448,12 @@ func (s *Service) absorbManualEditsWithListed(ctx context.Context, o kernel.Owne
 		}
 		if !obs.exists {
 			if hasCards[sec] {
-				missingSummary = true
+				needRefresh = true
 			}
+			continue
+		}
+		if obs.corrupt {
+			needRefresh = true
 			continue
 		}
 		if obs.diff == "" {
@@ -426,7 +477,7 @@ func (s *Service) absorbManualEditsWithListed(ctx context.Context, o kernel.Owne
 			ObservedText:  domain.TruncateUTF8Lines(obs.curText, domain.MaxInlineObservedSummaryBytes),
 		}
 	}
-	if missingSummary && s.d.Work != nil {
+	if needRefresh && s.d.Work != nil {
 		now := s.d.Clock.Now()
 		if err := s.inEpoch(ctx, o, scopeID, expectedEpoch, func(ctx context.Context, tx store.Tx, _ Repos) error {
 			return s.scheduleRefreshTx(ctx, tx, o, scopeID, expectedEpoch, now)
@@ -442,7 +493,7 @@ func formatManualDiff(sumPath, diffText string) (string, int) {
 		return diffText, len(diffText)
 	}
 	chunk := domain.TruncateUTF8Lines(diffText, domain.MaxManualDiffPageBytes)
-	hint := fmt.Sprintf("\n[... diff truncated (%d of %d bytes shown); use Read on %s to inspect the full file and align cards with the user's intent.]", len(chunk), len(diffText), sumPath)
+	hint := fmt.Sprintf("\n[... diff truncated (%d of %d bytes shown); use Read on %s to inspect the full file.]", len(chunk), len(diffText), sumPath)
 	return strings.TrimSuffix(chunk, "\n") + hint, len(chunk)
 }
 
@@ -575,7 +626,7 @@ func (s *Service) refreshSectionWithCards(ctx context.Context, o kernel.OwnerID,
 	if err != nil {
 		return false, err
 	}
-	if obs.healedPending {
+	if obs.healedPending || (obs.corrupt && len(cards.entries) == 0) {
 		return false, errHealedReanchor
 	}
 	if obs.baseTok != anchoredBase {
@@ -595,7 +646,7 @@ func (s *Service) refreshSectionWithCards(ctx context.Context, o kernel.OwnerID,
 	joinedStats := normalizeStatsForCards(statsMap, cards.entries, s.d.Cloud.LocalRoot() != "")
 	active := domain.SelectActiveCards(cards.entries, joinedStats, s.d.Clock.Now(), defaultActiveCardCap)
 	rendered := domain.RenderSummary(active, domain.SummaryMaxTokens, domain.SummaryMaxLines)
-	if obs.exists && domain.CanonicalText(obs.curText) == domain.CanonicalText(rendered) {
+	if obs.exists && (!obs.corrupt || obs.curText == rendered) && domain.CanonicalText(obs.curText) == domain.CanonicalText(rendered) {
 		if obs.adopted || obs.baseTok != obs.curTok || domain.CanonicalText(obs.baseText) != domain.CanonicalText(rendered) {
 			if err := s.selfHealBaseline(ctx, o, scopeID, sumPath, obs.baseTok, obs.curTok, rendered, expectedEpoch); err != nil {
 				return false, err
