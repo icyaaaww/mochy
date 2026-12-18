@@ -16,18 +16,26 @@ var balancePaths = map[string]string{
 	domain.BalanceDeepSeek:      "/user/balance",
 	domain.BalanceMoonshot:      "/users/me/balance",
 	domain.BalanceOpenRouterKey: "/key",
+	domain.BalanceSiliconFlow:   "/user/info",
 }
 
-// Balance reads c's balance alone.
-func (r *Reader) Balance(ctx context.Context, c app.ProbeChannel) (*domain.ChannelBalance, error) {
-	if !c.HasPreset || balancePaths[c.Preset.Balance] == "" {
-		return nil, domain.ErrNoBalance
+// Balance reads c's balance alone and reports any newly detected custom-relay
+// balance adapter.
+func (r *Reader) Balance(ctx context.Context, c app.ProbeChannel) (*domain.ChannelBalance, string, error) {
+	if c.HasPreset {
+		if balancePaths[c.Preset.Balance] == "" {
+			return nil, "", domain.ErrNoBalance
+		}
+		b, res := r.balance(ctx, c)
+		if res.Err != nil {
+			return nil, "", res.Err
+		}
+		return b, "", nil
 	}
-	b, res := r.balance(ctx, c)
-	if res.Err != nil {
-		return nil, res.Err
+	if c.Key.Reveal() == "" {
+		return nil, "", domain.ErrNoBalance
 	}
-	return b, nil
+	return r.readRelayBalance(ctx, c)
 }
 
 // balance reads c's balance; the result says whether the key worked.
@@ -48,6 +56,8 @@ func (r *Reader) balance(ctx context.Context, c app.ProbeChannel) (*domain.Chann
 		b, err = parseMoonshotBalance(res.body, c.Preset.Currency)
 	case domain.BalanceOpenRouterKey:
 		b, err = parseOpenRouterKey(res.body)
+	case domain.BalanceSiliconFlow:
+		b, err = parseSiliconFlowBalance(res.body, c.Preset.Currency)
 	}
 	if err != nil {
 		// The key worked; only the answer is not understood.
@@ -141,6 +151,37 @@ func parseOpenRouterKey(body []byte) (*domain.ChannelBalance, error) {
 		b.FreeRequestsLeft = d.FreeModelDailyRequests.Remaining
 	}
 	return b, nil
+}
+
+// parseSiliconFlowBalance reads GET /user/info, rejecting status == false
+// and keeping the trimmed totalBalance text as reported.
+func parseSiliconFlowBalance(body []byte, currency string) (*domain.ChannelBalance, error) {
+	var v struct {
+		Status *bool `json:"status"`
+		Data   *struct {
+			TotalBalance json.RawMessage `json:"totalBalance"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &v); err != nil || v.Data == nil || len(v.Data.TotalBalance) == 0 {
+		return nil, errShape
+	}
+	if v.Status != nil && !*v.Status {
+		return nil, errShape
+	}
+	var text string
+	if err := json.Unmarshal(v.Data.TotalBalance, &text); err != nil {
+		var n float64
+		if err := json.Unmarshal(v.Data.TotalBalance, &n); err != nil || !finite(n) {
+			return nil, errShape
+		}
+		text = money(n)
+	}
+	text = strings.TrimSpace(text)
+	amount, err := strconv.ParseFloat(text, 64)
+	if err != nil || !finite(amount) {
+		return nil, errShape
+	}
+	return &domain.ChannelBalance{Kind: domain.BalanceAccount, Amount: text, Currency: currency, Low: amount <= 0}, nil
 }
 
 // money is an amount as text to two decimals.

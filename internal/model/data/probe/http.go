@@ -20,22 +20,25 @@ import (
 // maxBody bounds an upstream's answer.
 const maxBody = 16 << 20
 
-// result is one GET's outcome; body is set when OK.
+// result is one request's outcome; body is set when OK.
 type result struct {
 	domain.ProbeOutcome
-	body []byte
+	body   []byte
+	header http.Header
 }
 
 func failed(keyed bool, kind domain.ProbeKind, status int) result {
 	return result{ProbeOutcome: domain.ProbeOutcome{Keyed: keyed, Err: &domain.ProbeError{Kind: kind, Status: status}}}
 }
 
-// request is one GET to a channel. auth carries the key, when the read
+// request is one HTTP call to a channel. auth carries the key, when the read
 // sends one; public marks a read that is the same for everyone and
 // carries none of the channel's headers.
 type request struct {
 	// url is sent within bound, the base it was joined to.
 	url, bound string
+	method     string
+	body       []byte
 	header     map[string]string
 	auth       egress.Auth
 	keyed      bool
@@ -46,7 +49,14 @@ type request struct {
 // answer judges the key) only when it was meant to and c has a key.
 func (rd *Reader) get(ctx context.Context, c app.ProbeChannel, r request) result {
 	keyed := r.keyed && c.Key.Reveal() != ""
+	method := r.method
+	if method == "" {
+		method = http.MethodGet
+	}
 	h := http.Header{"Accept": {"application/json"}}
+	if len(r.body) > 0 {
+		h.Set("Content-Type", "application/json")
+	}
 	if !r.public {
 		for k, v := range c.Header {
 			h[k] = append([]string(nil), v...)
@@ -59,8 +69,8 @@ func (rd *Reader) get(ctx context.Context, c app.ProbeChannel, r request) result
 	if r.public {
 		t = egress.Target{Location: egress.LocationServer}
 	}
-	resp, err := rd.sender.Send(ctx, t, egress.Request{ID: kernel.RequestID("probe_" + rand.Text()), Method: http.MethodGet,
-		URL: r.url, Bound: r.bound, Header: h, Auth: r.auth, Attempt: egress.Attempt{ChannelID: string(c.Channel.ID())}})
+	resp, err := rd.sender.Send(ctx, t, egress.Request{ID: kernel.RequestID("probe_" + rand.Text()), Method: method,
+		URL: r.url, Bound: r.bound, Header: h, Body: r.body, Auth: r.auth, Attempt: egress.Attempt{ChannelID: string(c.Channel.ID())}})
 	if err != nil {
 		return failed(keyed, domain.ProbeNetwork, 0)
 	}
@@ -71,9 +81,9 @@ func (rd *Reader) get(ctx context.Context, c app.ProbeChannel, r request) result
 	case err != nil:
 		return failed(keyed, domain.ProbeNetwork, 0)
 	case resp.Status >= 200 && resp.Status < 300:
-		return result{ProbeOutcome: domain.ProbeOutcome{Keyed: keyed, OK: true}, body: body}
+		return result{ProbeOutcome: domain.ProbeOutcome{Keyed: keyed, OK: true}, body: body, header: resp.Header}
 	}
-	return result{ProbeOutcome: domain.ProbeOutcome{Keyed: keyed, Err: domain.ClassifyProbe(resp.Status, body)}}
+	return result{ProbeOutcome: domain.ProbeOutcome{Keyed: keyed, Err: domain.ClassifyProbe(resp.Status, body)}, header: resp.Header}
 }
 
 // read is resp's body up to maxBody; over when it is longer.

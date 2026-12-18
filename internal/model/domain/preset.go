@@ -78,6 +78,7 @@ const (
 	BalanceDeepSeek      = "deepseek"
 	BalanceMoonshot      = "moonshot"
 	BalanceOpenRouterKey = "openrouter_key"
+	BalanceSiliconFlow   = "siliconflow"
 )
 
 // SiteURL is the placeholder a header value takes for this deployment's

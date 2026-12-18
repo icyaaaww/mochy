@@ -98,3 +98,98 @@ func TestNativeStrictInputsRejectLegacyAliasesAndDeadFields(t *testing.T) {
 		t.Fatalf("patched channel = %+v", ch)
 	}
 }
+
+func TestBalanceAdapterAndUsedTotalHTTP(t *testing.T) {
+	f := newFakes()
+	used := 12.5
+	lim := 50.0
+	rd := &customReader{
+		probeRes: domain.ProbeResult{
+			Auth:           domain.AuthOK,
+			Models:         []domain.ChannelModel{},
+			BalanceAdapter: domain.BalanceAdapterNewAPIToken,
+			Balance: &domain.ChannelBalance{
+				Kind:      domain.BalanceKeyRemaining,
+				Amount:    "37.50",
+				Currency:  "USD",
+				Limit:     &lim,
+				UsedTotal: &used,
+				Adapter:   domain.BalanceAdapterNewAPIToken,
+			},
+		},
+		balance: &domain.ChannelBalance{
+			Kind:      domain.BalanceTotalUsed,
+			Amount:    "12.50",
+			Currency:  "USD",
+			UsedTotal: &used,
+			Adapter:   domain.BalanceAdapterLiteLLMKey,
+		},
+	}
+	s := f.services
+	s.Remote = app.NewProbe(f.channels, f.creds, rd, nil)
+	h := newTestMux(s)
+
+	// Invalid balance_adapter on create -> 400 invalid_balance_adapter.
+	w := do(t, h, alice, "POST", "/channels",
+		`{"name":"r","base_url":"https://relay.example.com/v1","formats":["openai"],"location":{"kind":"server"},"no_key":true,"balance_adapter":"nope"}`)
+	if w.Code != http.StatusBadRequest || errorOf(t, w).Code != "invalid_balance_adapter" {
+		t.Fatalf("invalid create adapter = %d %s", w.Code, w.Body)
+	}
+
+	// Create with valid balance_adapter -> echoed in channelJSON.
+	w = do(t, h, alice, "POST", "/channels",
+		`{"name":"r","base_url":"https://relay.example.com/v1","formats":["openai"],"location":{"kind":"server"},"key":{"plain":"sk-test"},"balance_adapter":"litellm_key"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", w.Code, w.Body)
+	}
+	created := jsonOf[channelJSON](t, w)
+	if created.BalanceAdapter != domain.BalanceAdapterLiteLLMKey {
+		t.Fatalf("created balance_adapter = %q", created.BalanceAdapter)
+	}
+
+	// PATCH rejects balance_adapter as unknown field; changing endpoint clears cached adapter.
+	w = do(t, h, alice, "PATCH", "/channels/"+string(created.ID),
+		`{"version":1,"balance_adapter":"crs_stats"}`)
+	if w.Code != http.StatusBadRequest || errorOf(t, w).Code != "bad_request" {
+		t.Fatalf("patch balance_adapter = %d %s, want 400 bad_request", w.Code, w.Body)
+	}
+	w = do(t, h, alice, "PATCH", "/channels/"+string(created.ID),
+		`{"version":1,"endpoint":{"base_url":"https://relay2.example.com/v1"}}`)
+	if w.Code != http.StatusOK || jsonOf[channelJSON](t, w).BalanceAdapter != "" {
+		t.Fatalf("patch endpoint should clear balance_adapter = %d %s", w.Code, w.Body)
+	}
+
+	// Draft probe returns balance_adapter and balance.used_total.
+	w = do(t, h, alice, "POST", "/channels/probe",
+		`{"base_url":"https://relay.example.com/v1","api_key":"sk-test"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("draft probe = %d %s", w.Code, w.Body)
+	}
+	pr := jsonOf[probeResultJSON](t, w)
+	if pr.BalanceAdapter != domain.BalanceAdapterNewAPIToken || pr.Balance == nil ||
+		pr.Balance.UsedTotal == nil || *pr.Balance.UsedTotal != 12.5 ||
+		pr.Balance.BalanceAdapter != domain.BalanceAdapterNewAPIToken {
+		t.Fatalf("draft probe result = %+v", pr)
+	}
+
+	// Saved channel probe persists detected adapter when empty.
+	w = do(t, h, alice, "POST", "/channels/probe",
+		`{"channel":"`+string(created.ID)+`"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("saved probe = %d %s", w.Code, w.Body)
+	}
+	stored, err := f.channels.Get(t.Context(), domain.OwnerScope("own_alice"), created.ID)
+	if err != nil || stored.BalanceAdapter() != domain.BalanceAdapterNewAPIToken {
+		t.Fatalf("persisted adapter = %q, err = %v", stored.BalanceAdapter(), err)
+	}
+
+	// GET /channels/{id}/balance returns used_total and balance_adapter.
+	w = do(t, h, alice, "GET", "/channels/"+string(created.ID)+"/balance", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("balance = %d %s", w.Code, w.Body)
+	}
+	bj := jsonOf[balanceJSON](t, w)
+	if bj.Kind != domain.BalanceTotalUsed || bj.UsedTotal == nil || *bj.UsedTotal != 12.5 || bj.BalanceAdapter != domain.BalanceAdapterLiteLLMKey {
+		t.Fatalf("balance json = %+v", bj)
+	}
+}

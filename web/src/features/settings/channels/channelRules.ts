@@ -409,17 +409,31 @@ export const keyLink = (p: ChannelPreset) =>
       ? { url: p.links.console, label: named('还没有 Key？去{name}控制台', p.name) }
       : null
 
-/** A known channel's links, in a fixed order; at most these three. */
-export const presetLinks = (p: ChannelPreset) =>
-  [
+/** A known channel's links, in a fixed order; at most these four. */
+export const presetLinks = (p: ChannelPreset) => {
+  const billing =
+    p.links.billing && p.links.billing !== p.links.console && p.links.billing !== p.links.apiKey
+      ? p.links.billing
+      : undefined
+  return [
     { label: '获取 Key', url: p.links.apiKey },
+    { label: '账单', url: billing },
     { label: '控制台', url: p.links.console },
     { label: '文档', url: p.links.docs },
   ].filter((l): l is { label: string; url: string } => !!l.url)
+}
 
 // --- What a channel's balance and models say ---------------------------------------
 
 const SYMBOLS: Record<string, string> = { CNY: '¥', USD: '$' }
+const isSpendKind = (k: ChannelBalance['kind']) => k === 'month_used' || k === 'total_used'
+const KEY_SCOPED_ADAPTERS = new Set([
+  'openrouter_key',
+  'newapi_token',
+  'litellm_key',
+  'crs_stats',
+  'billing_compat',
+])
 
 /** An amount in its currency: ¥79.37, $7.60; one the channel gave as text is kept as it is. */
 export const money = (amount: number | string, currency: string, whole = false) => {
@@ -430,13 +444,14 @@ export const money = (amount: number | string, currency: string, whole = false) 
 
 /** Whether a balance is spent: as the channel says, or nothing left. */
 export const balanceLow = (b: ChannelBalance) =>
-  !!b.low || (b.kind !== 'month_used' && Number(b.amount) <= 0)
+  !!b.low || (!isSpendKind(b.kind) && Number(b.amount) <= 0)
 
-/** A balance in a few words: 余额 ¥79.37, Key 剩余 $7.60, 本月已用 $2.40. */
+/** A balance in a few words: 余额 ¥79.37, Key 剩余 $7.60, 本月已用 $2.40, 累计已用 $12.40. */
 export const balanceSegment = (b: ChannelBalance) => {
   const amount = money(b.amount, b.currency)
   if (b.kind === 'account') return `余额 ${amount}`
   if (b.kind === 'key_remaining') return `Key 剩余 ${amount}`
+  if (b.kind === 'total_used') return `累计已用 ${amount}`
   return `本月已用 ${amount}`
 }
 
@@ -462,7 +477,7 @@ export interface RowBalance {
  * without a limit) is no balance and is not shown there; the channel's card says it.
  */
 export const rowBalance = (b: ChannelBalance): RowBalance | undefined => {
-  if (b.kind === 'month_used') return undefined
+  if (isSpendKind(b.kind)) return undefined
   const text = money(b.amount, b.currency)
   const low = balanceLow(b)
   return { text, low, label: low ? `余额不足 ${text}` : balanceSegment(b) }
@@ -473,8 +488,13 @@ export const rowBalance = (b: ChannelBalance): RowBalance | undefined => {
  * balance: a key's limit or an account's; a key read to have none says what it spent.
  */
 export const balanceTitle = (adapter: string | undefined, b: ChannelBalance | null) => {
-  if (b?.kind === 'month_used') return '本月已用'
-  return adapter === 'openrouter_key' ? 'Key 剩余额度' : '账户余额'
+  if (b) {
+    if (b.kind === 'month_used') return '本月已用'
+    if (b.kind === 'total_used') return '累计已用'
+    if (b.kind === 'key_remaining') return 'Key 剩余额度'
+    return '账户余额'
+  }
+  return adapter && KEY_SCOPED_ADAPTERS.has(adapter) ? 'Key 剩余额度' : '账户余额'
 }
 
 /** How long ago a read was, in a few words. */
@@ -487,12 +507,14 @@ export const agoText = (ms: number) => {
 
 /** The line under a balance: where it is from and when, or what it is out of. */
 export const balanceNote = (b: ChannelBalance, channel: string, agoMs: number) => {
-  if (b.kind === 'account')
-    return balanceLow(b) ? '余额不足' : `${named('来自{name}', channel)} · ${agoText(agoMs)}更新`
+  const updated = `${named('来自{name}', channel)} · ${agoText(agoMs)}更新`
+  if (b.kind === 'account') return balanceLow(b) ? '余额不足' : updated
   if (b.kind === 'key_remaining') {
-    const parts = b.limit !== undefined ? [`上限 ${money(b.limit, b.currency, true)}`] : []
+    const parts: string[] = []
+    if (b.limit !== undefined) parts.push(`上限 ${money(b.limit, b.currency, true)}`)
     if (b.usedMonth !== undefined) parts.push(`本月已用 ${money(b.usedMonth, b.currency)}`)
-    return parts.join(' · ')
+    if (b.usedTotal !== undefined) parts.push(`累计已用 ${money(b.usedTotal, b.currency)}`)
+    return parts.length ? parts.join(' · ') : updated
   }
   return '这把 Key 没设额度上限'
 }

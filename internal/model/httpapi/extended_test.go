@@ -21,10 +21,11 @@ import (
 )
 
 type customReader struct {
-	probeRes   domain.ProbeResult
-	balance    *domain.ChannelBalance
-	balanceErr error
-	lastTarget app.ProbeChannel
+	probeRes       domain.ProbeResult
+	balance        *domain.ChannelBalance
+	balanceAdapter string
+	balanceErr     error
+	lastTarget     app.ProbeChannel
 }
 
 func (r *customReader) Probe(_ context.Context, c app.ProbeChannel) domain.ProbeResult {
@@ -32,9 +33,9 @@ func (r *customReader) Probe(_ context.Context, c app.ProbeChannel) domain.Probe
 	return r.probeRes
 }
 
-func (r *customReader) Balance(_ context.Context, c app.ProbeChannel) (*domain.ChannelBalance, error) {
+func (r *customReader) Balance(_ context.Context, c app.ProbeChannel) (*domain.ChannelBalance, string, error) {
 	r.lastTarget = c
-	return r.balance, r.balanceErr
+	return r.balance, r.balanceAdapter, r.balanceErr
 }
 
 func TestExtendedErrorMappings(t *testing.T) {

@@ -62,6 +62,7 @@ var statusOf = []struct {
 	{domain.ErrInvalidFormats, http.StatusBadRequest, "invalid_formats"},
 	{domain.ErrBindingFormatsNotSubset, http.StatusBadRequest, "invalid_binding_formats"},
 	{domain.ErrInvalidRoutingPolicy, http.StatusBadRequest, "invalid_routing_policy"},
+	{domain.ErrInvalidBalanceAdapter, http.StatusBadRequest, "invalid_balance_adapter"},
 	{app.ErrInvalid, http.StatusBadRequest, "invalid"},
 }
 

@@ -20,6 +20,7 @@ func TestChannels(t *testing.T) {
 		{"DeleteByVersion", channelDelete},
 		{"ListByScope", channelList},
 		{"RoutingOverrides", channelRoutingOverrides},
+		{"BalanceAdapter", channelBalanceAdapter},
 		{"KeyRotatedClearsFailures", channelKeyRotatedClearsFailures},
 	})
 }

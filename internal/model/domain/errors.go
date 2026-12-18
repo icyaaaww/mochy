@@ -35,6 +35,7 @@ var (
 	ErrBindingFormatsNotSubset    = errors.New("model: binding formats must be a subset of channel formats")
 	ErrInvalidEndpoints           = errors.New("model: invalid endpoints")
 	ErrInvalidRoutingPolicy       = errors.New("model: invalid routing policy")
+	ErrInvalidBalanceAdapter      = errors.New("model: invalid balance adapter")
 	// ErrUnknownChannel: a switch names a provider with no channel for the
 	// call's model; ErrNoOtherChannel: no channel is left to switch to.
 	ErrUnknownChannel = errors.New("该渠道不能提供当前模型")

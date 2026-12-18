@@ -58,10 +58,16 @@ func TestBalance(t *testing.T) {
 			domain.ChannelBalance{Kind: domain.BalanceMonthUsed, Amount: "12.40", Currency: "USD"}},
 		{"openrouter spent", "openrouter", "/v1/key", orKeySpent,
 			domain.ChannelBalance{Kind: domain.BalanceKeyRemaining, Amount: "0.00", Currency: "USD", Limit: fp(10), UsedMonth: fp(10), Low: true}},
+		{"siliconflow funded", "siliconflow-cn", "/v1/user/info",
+			`{"code":20000,"message":"Ok","status":true,"data":{"totalBalance":" 18.45 "}}`,
+			domain.ChannelBalance{Kind: domain.BalanceAccount, Amount: "18.45", Currency: "CNY"}},
+		{"siliconflow zero", "siliconflow-cn", "/v1/user/info",
+			`{"status":true,"data":{"totalBalance":"0.00"}}`,
+			domain.ChannelBalance{Kind: domain.BalanceAccount, Amount: "0.00", Currency: "CNY", Low: true}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			u := newUpstream(t, map[string]reply{tt.path: {200, tt.body}})
-			b, err := newReader(&sender{}).Balance(t.Context(), channel(t, u, tt.id, "sk-test"))
+			b, _, err := newReader(&sender{}).Balance(t.Context(), channel(t, u, tt.id, "sk-test"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -79,20 +85,26 @@ func TestBalance(t *testing.T) {
 func TestBalanceErrors(t *testing.T) {
 	u := newUpstream(t, map[string]reply{"/v1/key": {401, fixture(t, "or_key_nokey.json")}})
 	r := newReader(&sender{})
-	if _, err := r.Balance(t.Context(), channel(t, u, "siliconflow-cn", "k")); !errors.Is(err, domain.ErrNoBalance) {
+	if _, _, err := r.Balance(t.Context(), channel(t, u, "zhipuai", "k")); !errors.Is(err, domain.ErrNoBalance) {
 		t.Fatalf("no balance: %v", err)
 	}
-	if _, err := r.Balance(t.Context(), channel(t, u, "", "k")); !errors.Is(err, domain.ErrNoBalance) {
-		t.Fatalf("unknown channel: %v", err)
+	if _, adapter, err := r.Balance(t.Context(), channel(t, u, "", "k")); !errors.Is(err, domain.ErrNoBalance) || adapter != domain.BalanceAdapterNone {
+		t.Fatalf("unknown channel: err=%v adapter=%q", err, adapter)
 	}
-	_, err := r.Balance(t.Context(), channel(t, u, "openrouter", "k"))
+	_, _, err := r.Balance(t.Context(), channel(t, u, "openrouter", "k"))
 	var pe *domain.ProbeError
 	if !errors.As(err, &pe) || pe.Kind != domain.ProbeAuth || pe.Status != 401 {
 		t.Fatalf("refused: %v", err)
 	}
-	u = newUpstream(t, map[string]reply{"/v1/user/balance": {200, `{"unexpected":true}`}})
-	if _, err := r.Balance(t.Context(), channel(t, u, "deepseek", "k")); !errors.As(err, &pe) || pe.Kind != domain.ProbeHTTP {
+	u = newUpstream(t, map[string]reply{
+		"/v1/user/balance": {200, `{"unexpected":true}`},
+		"/v1/user/info":    {200, `{"status":false,"data":{"totalBalance":"10.00"}}`},
+	})
+	if _, _, err := r.Balance(t.Context(), channel(t, u, "deepseek", "k")); !errors.As(err, &pe) || pe.Kind != domain.ProbeHTTP {
 		t.Fatalf("unreadable: %v", err)
+	}
+	if _, _, err := r.Balance(t.Context(), channel(t, u, "siliconflow-cn", "k")); !errors.As(err, &pe) || pe.Kind != domain.ProbeHTTP {
+		t.Fatalf("status false: %v", err)
 	}
 }
 

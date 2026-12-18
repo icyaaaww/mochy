@@ -20,23 +20,25 @@ const (
 // Version is the stored version the next Save compares against; a
 // repository calls MarkSaved after a successful Save.
 type Channel struct {
-	id        ChannelID
-	scope     Scope
-	clientKey string
-	name      string
-	baseURL   string
-	format    Format
-	formats   []Format
-	inline    bool
-	params    DialectParams
-	endpoints Endpoints
-	routing   RoutingOverrides
-	unlinked  []UnlinkedBinding
-	loc       Location
-	cred      Credential
-	state     ChannelState
-	version   int
-	events    []Event
+	id                  ChannelID
+	scope               Scope
+	clientKey           string
+	name                string
+	baseURL             string
+	format              Format
+	formats             []Format
+	inline              bool
+	params              DialectParams
+	endpoints           Endpoints
+	routing             RoutingOverrides
+	balanceAdapter      string
+	balanceAdapterDirty bool
+	unlinked            []UnlinkedBinding
+	loc                 Location
+	cred                Credential
+	state               ChannelState
+	version             int
+	events              []Event
 }
 
 // NewChannel validates every invariant; id is minted by app.
@@ -73,6 +75,10 @@ func (c *Channel) setEndpoint(baseURL string, f Format, params DialectParams) er
 		c.formats[i] = f
 	} else if !slices.Contains(c.formats, f) {
 		c.formats = append([]Format{f}, c.formats...)
+	}
+	if c.baseURL != "" && u != c.baseURL {
+		c.balanceAdapter = ""
+		c.balanceAdapterDirty = true
 	}
 	c.baseURL, c.format, c.params = u, f, params.clone()
 	return nil
@@ -205,6 +211,22 @@ func (c *Channel) SetRoutingOverrides(ov RoutingOverrides) error {
 	return nil
 }
 
+// SetBalanceAdapter pins the balance adapter for a custom channel, or clears
+// it with "" so the next read detects again.
+func (c *Channel) SetBalanceAdapter(a string) error {
+	if err := c.live(); err != nil {
+		return err
+	}
+	v, err := ParseBalanceAdapter(a)
+	if err != nil {
+		return err
+	}
+	c.balanceAdapter = v
+	c.balanceAdapterDirty = true
+	c.record(func(e ChannelEvent) Event { return ChannelUpdated{e} })
+	return nil
+}
+
 // ClearKey removes the key; resolution skips the channel until a key is
 // set again.
 func (c *Channel) ClearKey() error {
@@ -212,6 +234,8 @@ func (c *Channel) ClearKey() error {
 		return err
 	}
 	c.cred = NoCredential()
+	c.balanceAdapter = ""
+	c.balanceAdapterDirty = true
 	c.record(func(e ChannelEvent) Event { return ChannelKeyRotated{e} })
 	return nil
 }
@@ -269,8 +293,13 @@ func (c *Channel) SetLocation(loc Location) error {
 	if err := c.deployFixed(loc != c.loc); err != nil {
 		return err
 	}
+	changed := loc != c.loc
 	if err := c.setLocation(loc); err != nil {
 		return err
+	}
+	if changed {
+		c.balanceAdapter = ""
+		c.balanceAdapterDirty = true
 	}
 	c.record(func(e ChannelEvent) Event { return ChannelUpdated{e} })
 	return nil
@@ -284,6 +313,8 @@ func (c *Channel) RotateKey(cred Credential) error {
 		return err
 	}
 	c.cred = cred
+	c.balanceAdapter = ""
+	c.balanceAdapterDirty = true
 	c.record(func(e ChannelEvent) Event { return ChannelKeyRotated{e} })
 	return nil
 }

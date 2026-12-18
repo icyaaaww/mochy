@@ -29,6 +29,7 @@ func (r *Channels) Save(ctx context.Context, c *domain.Channel) error {
 		_, ok := e.(domain.ChannelKeyRotated)
 		return ok
 	})
+	adapterChanged := c.BalanceAdapterDirty()
 	err := write(ctx, r.db, func(tx store.Tx) error {
 		switch {
 		case s.State == domain.StateDeleted:
@@ -44,11 +45,13 @@ func (r *Channels) Save(ctx context.Context, c *domain.Channel) error {
 		if err != nil {
 			return err
 		}
+		args := append(vals[:len(vals)-1], boolInt(adapterChanged), s.BalanceAdapter, s.Version+1, string(s.ID), s.Version)
 		res, err := query.Of(tx).Exec(`UPDATE model_channels SET owner = ?, name = ?, base_url = ?, format = ?,
 			params = ?, loc_kind = ?, machine_id = ?, key_kind = ?, key_id = ?, key_payload = ?,
-			key_hint = ?, state = ?, client_key = ?, formats = ?, inline_images = ?, endpoints = ?, routing_policy = ?, version = ?
+			key_hint = ?, state = ?, client_key = ?, formats = ?, inline_images = ?, endpoints = ?, routing_policy = ?,
+			balance_adapter = CASE WHEN ? = 1 THEN ? ELSE balance_adapter END, version = ?
 			WHERE id = ? AND version = ?`,
-			append(vals, s.Version+1, string(s.ID), s.Version)...)
+			args...)
 		if err := cas(res, err, "channel", s.ID); err != nil {
 			return err
 		}
@@ -111,7 +114,7 @@ func insertChannel(tx store.Tx, s domain.ChannelSnapshot, version int) error {
 		return err
 	}
 	res, err := query.Of(tx).Exec(`INSERT INTO model_channels (`+channelCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
 		append(append([]any{string(s.ID)}, vals...), version)...)
 	if err := cas(res, err, "channel", s.ID); err != nil {
 		return err
@@ -119,7 +122,7 @@ func insertChannel(tx store.Tx, s domain.ChannelSnapshot, version int) error {
 	return writeUnlinked(tx, s)
 }
 
-// channelValues are the columns from owner through routing_policy, in
+// channelValues are the columns from owner through balance_adapter, in
 // channelCols order without id and version.
 func channelValues(s domain.ChannelSnapshot) ([]any, error) {
 	params, err := json.Marshal(s.Params)
@@ -144,7 +147,7 @@ func channelValues(s domain.ChannelSnapshot) ([]any, error) {
 	}
 	return []any{ownerCol(s.Scope), s.Name, s.BaseURL, string(s.Format), string(params),
 		string(s.Location.Kind), string(s.Location.Machine), string(s.Cred.Ref.Kind), s.Cred.Ref.KeyID,
-		s.Cred.Ref.Payload, s.Cred.Hint, string(s.State), key, string(formats), boolInt(s.InlineImages), endpoints, routingPolicy}, nil
+		s.Cred.Ref.Payload, s.Cred.Hint, string(s.State), key, string(formats), boolInt(s.InlineImages), endpoints, routingPolicy, s.BalanceAdapter}, nil
 }
 
 func boolInt(b bool) int64 {
@@ -165,7 +168,7 @@ func scanChannel(sc scanner) (domain.ChannelSnapshot, error) {
 	)
 	err := sc.Scan(&id, &owner, &s.Name, &s.BaseURL, &format, &params, &locKind, &mach,
 		&keyKind, &s.Cred.Ref.KeyID, &s.Cred.Ref.Payload, &s.Cred.Hint, &state,
-		&s.ClientKey, &formats, &inline, &endpoints, &routingRaw, &version)
+		&s.ClientKey, &formats, &inline, &endpoints, &routingRaw, &s.BalanceAdapter, &version)
 	if err != nil {
 		return s, err
 	}

@@ -35,6 +35,11 @@ func applyCompat(c *domain.Channel, in CreateChannelInput) error {
 			return err
 		}
 	}
+	if in.BalanceAdapter != "" {
+		if err := c.SetBalanceAdapter(in.BalanceAdapter); err != nil {
+			return err
+		}
+	}
 	if in.Disabled {
 		return c.Disable()
 	}

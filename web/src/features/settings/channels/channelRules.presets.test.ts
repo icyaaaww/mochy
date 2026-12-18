@@ -340,10 +340,53 @@ describe('a known channel’s settings on a channel', () => {
     expect(keyLink(zhipu)).toBeNull()
   })
 
-  it('presetLinks: only the ones it has, in the order 获取 Key, 控制台, 文档', () => {
+  it('presetLinks: only the ones it has, in the order 获取 Key, 账单, 控制台, 文档', () => {
     expect(presetLinks(deepseek).map((l) => l.label)).toEqual(['控制台', '文档'])
     expect(presetLinks(openrouter).map((l) => l.label)).toEqual(['获取 Key', '文档'])
     expect(presetLinks(zhipu)).toEqual([])
+    const withBilling = preset({
+      id: 'b',
+      name: 'B',
+      links: {
+        apiKey: 'https://b.example/keys',
+        billing: 'https://b.example/billing',
+        console: 'https://b.example/console',
+        docs: 'https://b.example/docs',
+      },
+    })
+    expect(presetLinks(withBilling).map((l) => l.label)).toEqual([
+      '获取 Key',
+      '账单',
+      '控制台',
+      '文档',
+    ])
+    // Duplicate billing URL matching console or apiKey is omitted.
+    expect(
+      presetLinks(
+        preset({
+          id: 'dup-console',
+          name: 'DupConsole',
+          links: {
+            apiKey: 'https://b.example/keys',
+            billing: 'https://b.example/console',
+            console: 'https://b.example/console',
+          },
+        })
+      ).map((l) => l.label)
+    ).toEqual(['获取 Key', '控制台'])
+    expect(
+      presetLinks(
+        preset({
+          id: 'dup-key',
+          name: 'DupKey',
+          links: {
+            apiKey: 'https://b.example/keys',
+            billing: 'https://b.example/keys',
+            docs: 'https://b.example/docs',
+          },
+        })
+      ).map((l) => l.label)
+    ).toEqual(['获取 Key', '文档'])
   })
 
   it('unreadReason: a channel that lists no models says so, with no retry', () => {
@@ -365,6 +408,7 @@ describe('balances', () => {
     usedMonth: 2.4,
   }
   const used = { kind: 'month_used' as const, amount: '12.40', currency: 'USD' }
+  const totalUsed = { kind: 'total_used' as const, amount: '18.50', currency: 'USD' }
   const official = (balance: number | null): OfficialChannel => ({
     id: 'official',
     name: '官方渠道',
@@ -395,12 +439,15 @@ describe('balances', () => {
     expect(balanceLow({ ...account, amount: '-1.20' })).toBe(true)
     expect(balanceLow({ ...remaining, amount: '0.00' })).toBe(true)
     expect(balanceLow({ ...used, amount: '0.00' })).toBe(false)
+    expect(balanceLow({ ...totalUsed, amount: '0.00' })).toBe(false)
+    expect(balanceLow({ ...totalUsed, low: true })).toBe(true)
   })
 
   it('balanceSegment: a balance in a few words', () => {
     expect(balanceSegment(account)).toBe('余额 ¥79.37')
     expect(balanceSegment(remaining)).toBe('Key 剩余 $7.60')
     expect(balanceSegment({ ...used, amount: '2.40' })).toBe('本月已用 $2.40')
+    expect(balanceSegment(totalUsed)).toBe('累计已用 $18.50')
   })
 
   it('officialBalance: the server’s channel as an account in CNY, spent when used up', () => {
@@ -428,6 +475,7 @@ describe('balances', () => {
 
   it('rowBalance: spending is no balance, and the row shows none', () => {
     expect(rowBalance(used)).toBeUndefined()
+    expect(rowBalance(totalUsed)).toBeUndefined()
   })
 
   it('rowBalance: the server’s channel reads as any account, used up as 余额不足', () => {
@@ -446,13 +494,23 @@ describe('balances', () => {
   it('balanceTitle: known from the kind of balance before it is read', () => {
     expect(balanceTitle('deepseek', null)).toBe('账户余额')
     expect(balanceTitle('moonshot', null)).toBe('账户余额')
+    expect(balanceTitle('sub2api_usage', null)).toBe('账户余额')
+    expect(balanceTitle(undefined, null)).toBe('账户余额')
     expect(balanceTitle('openrouter_key', null)).toBe('Key 剩余额度')
+    expect(balanceTitle('newapi_token', null)).toBe('Key 剩余额度')
+    expect(balanceTitle('litellm_key', null)).toBe('Key 剩余额度')
+    expect(balanceTitle('crs_stats', null)).toBe('Key 剩余额度')
+    expect(balanceTitle('billing_compat', null)).toBe('Key 剩余额度')
     expect(balanceTitle('deepseek', account)).toBe('账户余额')
+    expect(balanceTitle('newapi_token', account)).toBe('账户余额')
     expect(balanceTitle('openrouter_key', remaining)).toBe('Key 剩余额度')
+    expect(balanceTitle('sub2api_usage', remaining)).toBe('Key 剩余额度')
   })
 
   it('balanceTitle: a key read to have no limit says what it spent', () => {
     expect(balanceTitle('openrouter_key', used)).toBe('本月已用')
+    expect(balanceTitle('newapi_token', totalUsed)).toBe('累计已用')
+    expect(balanceTitle(undefined, totalUsed)).toBe('累计已用')
   })
 
   it('balanceNote: where it is from and when, or what it is out of', () => {
@@ -460,7 +518,21 @@ describe('balances', () => {
     expect(balanceNote(account, 'DeepSeek', 10_000)).toBe('来自 DeepSeek · 刚刚更新')
     expect(balanceNote({ ...account, low: true }, 'DeepSeek', 0)).toBe('余额不足')
     expect(balanceNote(remaining, 'OpenRouter', 0)).toBe('上限 $10 · 本月已用 $2.40')
+    expect(balanceNote({ ...remaining, usedTotal: 5.6 }, 'OpenRouter', 0)).toBe(
+      '上限 $10 · 本月已用 $2.40 · 累计已用 $5.60'
+    )
+    expect(
+      balanceNote(
+        { kind: 'key_remaining', amount: '7.60', currency: 'USD', limit: 10, usedTotal: 2.4 },
+        'Relay',
+        0
+      )
+    ).toBe('上限 $10 · 累计已用 $2.40')
+    expect(
+      balanceNote({ kind: 'key_remaining', amount: '7.60', currency: 'USD' }, 'Relay', 2 * 60_000)
+    ).toBe('来自 Relay · 2 分钟前更新')
     expect(balanceNote(used, 'OpenRouter', 0)).toBe('这把 Key 没设额度上限')
+    expect(balanceNote(totalUsed, 'Relay', 0)).toBe('这把 Key 没设额度上限')
   })
 })
 

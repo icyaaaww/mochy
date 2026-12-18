@@ -10,7 +10,13 @@ vi.mock('@/shared/api/base', () => ({
   },
 }))
 
-import { fetchBalance, fetchProviderPresets, fetchProviders, probeChannel } from './providerApi'
+import {
+  createProvider,
+  fetchBalance,
+  fetchProviderPresets,
+  fetchProviders,
+  probeChannel,
+} from './providerApi'
 import { ChannelReadError, fetchProviderModels } from './fetchProviderModels'
 import { remoteModelsError } from '../composables/useRemoteModels'
 
@@ -37,13 +43,31 @@ beforeEach(() => {
 })
 
 describe('a channel the server knows', () => {
-  it('carries the known channel’s id the server worked out, and none when it is no known one', async () => {
+  it('carries presetId and balanceAdapter when set, and omits them otherwise', async () => {
     mockGet.mockResolvedValue({
-      data: [apiChannel({ preset_id: 'deepseek' }), apiChannel({ id: 'ch_2', key: 'p2' })],
+      data: [
+        apiChannel({ preset_id: 'deepseek', balance_adapter: 'newapi_token' }),
+        apiChannel({ id: 'ch_2', key: 'p2' }),
+      ],
     })
     const [known, other] = await fetchProviders()
     expect(known!.presetId).toBe('deepseek')
+    expect(known!.balanceAdapter).toBe('newapi_token')
     expect(other).not.toHaveProperty('presetId')
+    expect(other).not.toHaveProperty('balanceAdapter')
+  })
+
+  it('forwards balance_adapter on createProvider', async () => {
+    mockPost.mockResolvedValue({ data: apiChannel({ balance_adapter: 'newapi_token' }) })
+    const created = await createProvider({
+      id: 'p1',
+      name: 'Relay',
+      base_url: 'https://relay.example/v1',
+      supported_formats: ['openai'],
+      balance_adapter: 'newapi_token',
+    })
+    expect(mockPost.mock.lastCall![1]).toMatchObject({ balance_adapter: 'newapi_token' })
+    expect(created.balanceAdapter).toBe('newapi_token')
   })
 })
 
@@ -160,8 +184,10 @@ describe('probeChannel', () => {
         currency: 'USD',
         limit: 10,
         used_month: 2.4,
+        used_total: 4.8,
         free_requests_left: 37,
       },
+      balance_adapter: 'newapi_token',
     })
     const r = await probeChannel({ providerId: 'p1' })
     expect(r.models[0]).toEqual({
@@ -181,9 +207,11 @@ describe('probeChannel', () => {
       currency: 'USD',
       limit: 10,
       usedMonth: 2.4,
+      usedTotal: 4.8,
       freeRequestsLeft: 37,
       low: undefined,
     })
+    expect(r.balanceAdapter).toBe('newapi_token')
   })
 
   it('reads a missing model list as an empty one', async () => {
@@ -205,10 +233,34 @@ describe('fetchBalance', () => {
       currency: 'CNY',
       limit: undefined,
       usedMonth: undefined,
+      usedTotal: undefined,
       freeRequestsLeft: undefined,
       low: false,
     })
     expect(mockGet).toHaveBeenCalledWith(`/api/channels/${encodeURIComponent('a/b')}/balance`)
+  })
+
+  it('maps total_used, used_total, and balance_adapter fields from relay balance responses', async () => {
+    mockGet.mockResolvedValue({
+      data: {
+        kind: 'total_used',
+        amount: '12.40',
+        currency: 'USD',
+        used_total: 12.4,
+        balance_adapter: 'newapi_token',
+      },
+    })
+    expect(await fetchBalance('ch_relay')).toEqual({
+      kind: 'total_used',
+      amount: '12.40',
+      currency: 'USD',
+      limit: undefined,
+      usedMonth: undefined,
+      usedTotal: 12.4,
+      freeRequestsLeft: undefined,
+      low: undefined,
+      balanceAdapter: 'newapi_token',
+    })
   })
 })
 

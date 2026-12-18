@@ -150,6 +150,8 @@ export interface Provider {
   updatedAt: string
   /** The known channel its address is, worked out by the server; unset for any other. */
   presetId?: string
+  /** Balance adapter resolved by the server; 'none' when confirmed unsupported. */
+  balanceAdapter?: string
   /** Per-channel routing policy overrides; absent when inheriting user defaults. */
   routingPolicy?: RoutingPolicyOverride
 }
@@ -249,17 +251,19 @@ export interface ChannelModel {
 
 /**
  * What a channel's balance endpoint says. account: the account's balance; key_remaining:
- * what is left of the key's limit; month_used: the key has no limit, this month's spend.
- * The amount is text, shown as it is: DeepSeek's as it gives it, any other's to two places.
+ * what is left of the key's limit; month_used / total_used: the key has no limit, its
+ * monthly or cumulative spend. The amount is text, shown as it is.
  */
 export interface ChannelBalance {
-  kind: 'account' | 'key_remaining' | 'month_used'
+  kind: 'account' | 'key_remaining' | 'month_used' | 'total_used'
   amount: string
   currency: string
   limit?: number
   usedMonth?: number
+  usedTotal?: number
   freeRequestsLeft?: number
   low?: boolean
+  balanceAdapter?: string
 }
 
 /** One read of a channel: whether its key works, its models, and its balance. */
@@ -269,6 +273,7 @@ export interface ProbeResult {
   models: ChannelModel[]
   modelsError?: ProbeError
   balance?: ChannelBalance
+  balanceAdapter?: string
 }
 
 /** What is read: a saved channel (with its stored key unless one is given), or a draft. */

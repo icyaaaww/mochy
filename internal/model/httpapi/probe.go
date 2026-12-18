@@ -47,16 +47,19 @@ type balanceJSON struct {
 	Currency         string             `json:"currency"`
 	Limit            *float64           `json:"limit,omitempty"`
 	UsedMonth        *float64           `json:"used_month,omitempty"`
+	UsedTotal        *float64           `json:"used_total,omitempty"`
 	FreeRequestsLeft *int               `json:"free_requests_left,omitempty"`
 	Low              bool               `json:"low,omitempty"`
+	BalanceAdapter   string             `json:"balance_adapter,omitempty"`
 }
 
 type probeResultJSON struct {
-	Auth        domain.ProbeAuthResult `json:"auth"`
-	Error       *probeErrJSON          `json:"error,omitempty"`
-	Models      []remoteModelJSON      `json:"models"`
-	ModelsError *probeErrJSON          `json:"models_error,omitempty"`
-	Balance     *balanceJSON           `json:"balance,omitempty"`
+	Auth           domain.ProbeAuthResult `json:"auth"`
+	Error          *probeErrJSON          `json:"error,omitempty"`
+	Models         []remoteModelJSON      `json:"models"`
+	ModelsError    *probeErrJSON          `json:"models_error,omitempty"`
+	Balance        *balanceJSON           `json:"balance,omitempty"`
+	BalanceAdapter string                 `json:"balance_adapter,omitempty"`
 }
 
 func probeErrOut(e *domain.ProbeError) *probeErrJSON {
@@ -69,14 +72,15 @@ func probeErrOut(e *domain.ProbeError) *probeErrJSON {
 func balanceOut(b domain.ChannelBalance) balanceJSON {
 	return balanceJSON{
 		Kind: b.Kind, Amount: b.Amount, Currency: b.Currency, Limit: b.Limit,
-		UsedMonth: b.UsedMonth, FreeRequestsLeft: b.FreeRequestsLeft, Low: b.Low,
+		UsedMonth: b.UsedMonth, UsedTotal: b.UsedTotal, FreeRequestsLeft: b.FreeRequestsLeft, Low: b.Low,
+		BalanceAdapter: b.Adapter,
 	}
 }
 
 func probeResultOut(r domain.ProbeResult) probeResultJSON {
 	out := probeResultJSON{
 		Auth: r.Auth, Error: probeErrOut(r.Error), ModelsError: probeErrOut(r.ModelsError),
-		Models: make([]remoteModelJSON, len(r.Models)),
+		Models: make([]remoteModelJSON, len(r.Models)), BalanceAdapter: r.BalanceAdapter,
 	}
 	for i, m := range r.Models {
 		out.Models[i] = remoteModelJSON{

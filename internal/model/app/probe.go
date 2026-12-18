@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -28,10 +29,11 @@ type ProbeChannel struct {
 
 // ChannelReader reads channels' model lists, keys and balances through
 // egress (model/data/probe). Balance answers domain.ErrNoBalance for a
-// channel without one, or a *domain.ProbeError when the read failed.
+// channel without one, or a *domain.ProbeError when the read failed; it
+// also returns any newly detected custom-relay balance adapter to cache.
 type ChannelReader interface {
 	Probe(ctx context.Context, c ProbeChannel) domain.ProbeResult
-	Balance(ctx context.Context, c ProbeChannel) (*domain.ChannelBalance, error)
+	Balance(ctx context.Context, c ProbeChannel) (*domain.ChannelBalance, string, error)
 }
 
 // ProbeTarget is the channel to read: a saved one of Scope (its stored key
@@ -79,7 +81,9 @@ func (p *Probe) Probe(ctx context.Context, owner kernel.OwnerID, t ProbeTarget) 
 	if err != nil {
 		return domain.ProbeResult{}, err
 	}
-	return p.reader.Probe(ctx, c), nil
+	res := p.reader.Probe(ctx, c)
+	p.persistBalanceAdapter(ctx, t, c, res.BalanceAdapter)
+	return res, nil
 }
 
 // Balance reads the target's balance alone: domain.ErrNoBalance for a
@@ -94,7 +98,25 @@ func (p *Probe) Balance(ctx context.Context, owner kernel.OwnerID, t ProbeTarget
 	if c.Key.Reveal() == "" {
 		return nil, domain.ErrNoBalance
 	}
-	return p.reader.Balance(ctx, c)
+	b, adapter, err := p.reader.Balance(ctx, c)
+	p.persistBalanceAdapter(ctx, t, c, adapter)
+	return b, err
+}
+
+func (p *Probe) persistBalanceAdapter(ctx context.Context, t ProbeTarget, c ProbeChannel, adapter string) {
+	if t.Draft != nil || t.Key.Reveal() != "" || c.HasPreset || adapter == "" || c.Channel.BalanceAdapter() != "" {
+		return
+	}
+	v, err := domain.ParseBalanceAdapter(adapter)
+	if err != nil {
+		slog.WarnContext(ctx, "model: ignoring invalid balance adapter",
+			"channel", c.Channel.ID(), "adapter", adapter, "err", err)
+		return
+	}
+	if err := p.repo.SetBalanceAdapter(ctx, t.Scope, c.Channel.ID(), c.Channel.Version(), v); err != nil {
+		slog.WarnContext(ctx, "model: persist balance adapter failed",
+			"channel", c.Channel.ID(), "adapter", v, "err", err)
+	}
 }
 
 // Models is a saved channel's model list (the native remote-models route): the

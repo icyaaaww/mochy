@@ -81,10 +81,25 @@ func (f *fakeChannels) Save(_ context.Context, c *domain.Channel) error {
 		delete(f.rows, c.ID())
 	} else {
 		s := c.Snapshot()
+		if ok && !c.BalanceAdapterDirty() {
+			s.BalanceAdapter = cur.BalanceAdapter
+		}
 		s.Version++
 		f.rows[c.ID()] = s
 	}
 	c.MarkSaved()
+	return nil
+}
+
+func (f *fakeChannels) SetBalanceAdapter(_ context.Context, scope domain.Scope, id domain.ChannelID, version int, adapter string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, ok := f.rows[id]
+	if !ok || s.Scope != scope || s.Version != version || s.BalanceAdapter != "" {
+		return nil
+	}
+	s.BalanceAdapter = adapter
+	f.rows[id] = s
 	return nil
 }
 

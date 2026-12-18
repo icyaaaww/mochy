@@ -25,6 +25,7 @@ type Reader struct {
 	mu        sync.Mutex
 	catalog   map[string]catalogEntry
 	catalogAt time.Time
+	statuses  map[statusKey]statusEntry
 }
 
 var _ app.ChannelReader = (*Reader)(nil)
@@ -77,6 +78,9 @@ func (r *Reader) Probe(ctx context.Context, c app.ProbeChannel) domain.ProbeResu
 		all = append(all, bal.ProbeOutcome)
 	}
 	out.Auth, out.Error = domain.JudgeProbe(all)
+	if keyed && !c.HasPreset && mayProbeRelayBalance(out.Auth, hasList, list) {
+		out.Balance, out.BalanceAdapter = r.probeRelayBalance(ctx, c, list.header, out.Auth == domain.AuthOK)
+	}
 	return out
 }
 

@@ -15,7 +15,7 @@ import (
 const sealedBatch = 200
 
 const channelCols = `id, owner, name, base_url, format, params, loc_kind, machine_id,
-	key_kind, key_id, key_payload, key_hint, state, client_key, formats, inline_images, endpoints, routing_policy, version`
+	key_kind, key_id, key_payload, key_hint, state, client_key, formats, inline_images, endpoints, routing_policy, balance_adapter, version`
 
 // Channels implements app.ChannelRepo.
 type Channels struct{ db store.DB }
@@ -127,4 +127,17 @@ func (r *Channels) sealedAfter(ctx context.Context, after string) ([]app.SealedK
 		return rows.Err()
 	})
 	return out, err
+}
+
+// SetBalanceAdapter caches a custom channel's detected balance adapter without
+// advancing version. Matching version and an empty balance_adapter ensures a
+// concurrent endpoint/location/key edit or earlier pin is never overwritten.
+func (r *Channels) SetBalanceAdapter(ctx context.Context, scope domain.Scope, id domain.ChannelID, version int, adapter string) error {
+	return write(ctx, r.db, func(tx store.Tx) error {
+		_, err := query.Of(tx).Exec(
+			`UPDATE model_channels SET balance_adapter = ? WHERE id = ? AND owner = ? AND version = ? AND balance_adapter = ''`,
+			adapter, string(id), ownerCol(scope), version,
+		)
+		return err
+	})
 }

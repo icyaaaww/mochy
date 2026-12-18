@@ -12,10 +12,11 @@
     "links": {
       "api_key": "https://openrouter.ai/settings/keys",
       "docs": "https://openrouter.ai/docs",
-      "models": "https://openrouter.ai/models"
+      "models": "https://openrouter.ai/models",
+      "billing": "https://openrouter.ai/settings/credits"
     },
     "headers": {"HTTP-Referer": "{site_url}", "X-OpenRouter-Title": "Mochy"},
-    "verified_at": "2026-11-03"
+    "verified_at": "2026-12-18"
   },
   {
     "id": "aihubmix",
@@ -42,11 +43,14 @@
     "base_url": "https://api.siliconflow.cn/v1",
     "formats": ["openai"],
     "model_list": "openai",
+    "balance": "siliconflow",
+    "currency": "CNY",
     "links": {
       "api_key": "https://cloud.siliconflow.cn/account/ak",
+      "console": "https://cloud.siliconflow.cn",
       "models": "https://cloud.siliconflow.cn/models"
     },
-    "verified_at": "2026-11-03"
+    "verified_at": "2026-12-18"
   },
   {
     "id": "deepseek",
@@ -74,8 +78,11 @@
     "model_list": "openai",
     "balance": "moonshot",
     "currency": "CNY",
-    "links": {"console": "https://platform.kimi.com"},
-    "verified_at": "2026-11-03"
+    "links": {
+      "console": "https://platform.kimi.com",
+      "billing": "https://platform.kimi.com/console/recharge"
+    },
+    "verified_at": "2026-12-18"
   },
   {
     "id": "zhipuai",
@@ -104,8 +111,11 @@
         "text": "这是百炼 Coding Plan 的 Key。阿里云条款只允许在编程工具里使用，用在这里有被停用的风险。按量付费的 Key 以 sk- 开头。"
       }
     ],
-    "links": {"console": "https://bailian.console.aliyun.com"},
-    "verified_at": "2026-11-03"
+    "links": {
+      "console": "https://bailian.console.aliyun.com",
+      "billing": "https://billing-cost.console.aliyun.com/"
+    },
+    "verified_at": "2026-12-18"
   },
   {
     "id": "minimax-cn",
@@ -117,8 +127,11 @@
     "model_list": "openai",
     "key_prefixes": ["sk-api-", "sk-cp-"],
     "key_hints": [{"prefix": "sk-cp-", "level": "info", "text": "这是 M Plan 订阅 Key，用量计入套餐额度。"}],
-    "links": {"api_key": "https://platform.minimax.cn/console/keys"},
-    "verified_at": "2026-11-03"
+    "links": {
+      "api_key": "https://platform.minimax.cn/console/keys",
+      "billing": "https://platform.minimax.cn/console/recharge-records"
+    },
+    "verified_at": "2026-12-18"
   },
   {
     "id": "openai",
@@ -144,8 +157,12 @@
     "formats": ["anthropic"],
     "model_list": "anthropic",
     "key_prefixes": ["sk-ant-"],
-    "links": {"api_key": "https://platform.claude.com/settings/keys", "docs": "https://platform.claude.com/docs"},
-    "verified_at": "2026-11-03"
+    "links": {
+      "api_key": "https://platform.claude.com/settings/keys",
+      "docs": "https://platform.claude.com/docs",
+      "billing": "https://platform.claude.com/spending/billing"
+    },
+    "verified_at": "2026-12-18"
   },
   {
     "id": "google",
@@ -156,8 +173,12 @@
     "formats": ["google"],
     "model_list": "gemini",
     "key_prefixes": ["AIza", "AQ."],
-    "links": {"api_key": "https://aistudio.google.com/api-keys", "docs": "https://aistudio.google.com/docs"},
-    "verified_at": "2026-11-03"
+    "links": {
+      "api_key": "https://aistudio.google.com/api-keys",
+      "docs": "https://aistudio.google.com/docs",
+      "billing": "https://aistudio.google.com/spend"
+    },
+    "verified_at": "2026-12-18"
   },
   {
     "id": "xai",
@@ -168,7 +189,11 @@
     "formats": ["openai-response", "openai"],
     "model_list": "openai",
     "key_prefixes": ["xai-"],
-    "links": {"api_key": "https://console.x.ai/team/default/api-keys", "docs": "https://docs.x.ai/developers/models"},
-    "verified_at": "2026-11-03"
+    "links": {
+      "api_key": "https://console.x.ai/team/default/api-keys",
+      "console": "https://console.x.ai",
+      "docs": "https://docs.x.ai/developers/models"
+    },
+    "verified_at": "2026-12-18"
   }
 ]

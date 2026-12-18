@@ -64,7 +64,7 @@ func TestMatchOwnBaseURL(t *testing.T) {
 var (
 	date  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 	lists = []string{"openai", "openrouter", "aihubmix", "anthropic", "gemini", "none"}
-	bals  = []string{"", "deepseek", "moonshot", "openrouter_key"}
+	bals  = []string{"", "deepseek", "moonshot", "openrouter_key", "siliconflow"}
 )
 
 // The file holds what the channel creation and the readers rely on; every

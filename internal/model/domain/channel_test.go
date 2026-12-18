@@ -124,3 +124,94 @@ func TestFormatTraitsAndInline(t *testing.T) {
 		}
 	}
 }
+
+func TestBalanceAdapterLifecycle(t *testing.T) {
+	valid := []string{
+		"", BalanceAdapterNone, BalanceAdapterNewAPIToken, BalanceAdapterSub2APIUsage,
+		BalanceAdapterLiteLLMKey, BalanceAdapterCRSStats, BalanceAdapterUserBalance,
+		BalanceAdapterBillingCompat,
+	}
+	for _, a := range valid {
+		if got, err := ParseBalanceAdapter(a); err != nil || got != a {
+			t.Fatalf("ParseBalanceAdapter(%q) = %q, %v", a, got, err)
+		}
+	}
+	if _, err := ParseBalanceAdapter("bogus"); !errors.Is(err, ErrInvalidBalanceAdapter) {
+		t.Fatalf("ParseBalanceAdapter(bogus) = %v, want ErrInvalidBalanceAdapter", err)
+	}
+
+	ch, err := NewChannel("ch_ba", alice, "relay", "https://relay.example.com/v1", FormatOpenAI, server, sealed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ch.SetBalanceAdapter("bogus"); !errors.Is(err, ErrInvalidBalanceAdapter) {
+		t.Fatalf("invalid adapter: %v", err)
+	}
+	if err := ch.SetBalanceAdapter(BalanceAdapterNewAPIToken); err != nil {
+		t.Fatal(err)
+	}
+	if ch.BalanceAdapter() != BalanceAdapterNewAPIToken {
+		t.Fatalf("BalanceAdapter = %q", ch.BalanceAdapter())
+	}
+	if restored := RestoreChannel(ch.Snapshot()); restored.BalanceAdapter() != BalanceAdapterNewAPIToken {
+		t.Fatalf("restored BalanceAdapter = %q", restored.BalanceAdapter())
+	}
+
+	// Updating format/params on the same base URL preserves balance_adapter.
+	if err := ch.SetEndpoint("https://relay.example.com/v1/", FormatOpenAIResponses, DialectParams{"k": "v"}); err != nil {
+		t.Fatal(err)
+	}
+	if ch.BalanceAdapter() != BalanceAdapterNewAPIToken {
+		t.Fatalf("same base URL cleared BalanceAdapter: %q", ch.BalanceAdapter())
+	}
+
+	// Changing base URL clears cached balance_adapter.
+	if err := ch.SetEndpoint("https://other.example.com/v1", FormatOpenAI, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ch.BalanceAdapter() != "" {
+		t.Fatalf("changed base URL kept BalanceAdapter = %q, want empty", ch.BalanceAdapter())
+	}
+
+	// Changing execution location clears cached balance_adapter; same location keeps it.
+	if err := ch.SetBalanceAdapter(BalanceAdapterNone); err != nil {
+		t.Fatal(err)
+	}
+	if err := ch.SetLocation(server); err != nil {
+		t.Fatal(err)
+	}
+	if ch.BalanceAdapter() != BalanceAdapterNone {
+		t.Fatalf("same location cleared BalanceAdapter: %q", ch.BalanceAdapter())
+	}
+	if err := ch.SetLocation(Location{Kind: egressdomain.LocationMachine, Machine: "m1"}); err != nil {
+		t.Fatal(err)
+	}
+	if ch.BalanceAdapter() != "" {
+		t.Fatalf("changed location kept BalanceAdapter = %q, want empty", ch.BalanceAdapter())
+	}
+
+	// Rotating or clearing the key clears cached balance_adapter (including none).
+	if err := ch.SetBalanceAdapter(BalanceAdapterNone); err != nil {
+		t.Fatal(err)
+	}
+	if err := ch.RotateKey(sealed); err != nil {
+		t.Fatal(err)
+	}
+	if ch.BalanceAdapter() != "" {
+		t.Fatalf("RotateKey kept BalanceAdapter = %q, want empty", ch.BalanceAdapter())
+	}
+	if err := ch.SetBalanceAdapter(BalanceAdapterNewAPIToken); err != nil {
+		t.Fatal(err)
+	}
+	if err := ch.ClearKey(); err != nil {
+		t.Fatal(err)
+	}
+	if ch.BalanceAdapter() != "" {
+		t.Fatalf("ClearKey kept BalanceAdapter = %q, want empty", ch.BalanceAdapter())
+	}
+
+	ch.Delete()
+	if err := ch.SetBalanceAdapter(BalanceAdapterNone); !errors.Is(err, ErrChannelDeleted) {
+		t.Fatalf("deleted channel SetBalanceAdapter = %v, want ErrChannelDeleted", err)
+	}
+}

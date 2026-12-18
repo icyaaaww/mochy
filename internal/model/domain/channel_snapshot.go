@@ -11,11 +11,12 @@ type ChannelSnapshot struct {
 	BaseURL   string
 	Format    Format
 	// Formats is the listed formats; nil restores as [Format].
-	Formats      []Format
-	InlineImages bool
-	Params       DialectParams
-	Endpoints    Endpoints
-	Routing      RoutingOverrides
+	Formats        []Format
+	InlineImages   bool
+	Params         DialectParams
+	Endpoints      Endpoints
+	Routing        RoutingOverrides
+	BalanceAdapter string
 	// Unlinked is sorted by upstream.
 	Unlinked []UnlinkedBinding
 	Location Location
@@ -37,14 +38,14 @@ func RestoreChannel(s ChannelSnapshot) *Channel {
 	}
 	return &Channel{id: s.ID, scope: s.Scope, clientKey: key, name: s.Name, baseURL: s.BaseURL,
 		format: s.Format, formats: fs, inline: s.InlineImages, params: s.Params.clone(), endpoints: s.Endpoints.clone(),
-		routing: s.Routing.clone(), unlinked: slices.Clone(s.Unlinked), loc: s.Location,
+		routing: s.Routing.clone(), balanceAdapter: s.BalanceAdapter, unlinked: slices.Clone(s.Unlinked), loc: s.Location,
 		cred: s.Cred, state: s.State, version: s.Version}
 }
 
 func (c *Channel) Snapshot() ChannelSnapshot {
 	return ChannelSnapshot{ID: c.id, Scope: c.scope, ClientKey: c.clientKey, Name: c.name, BaseURL: c.baseURL,
 		Format: c.format, Formats: slices.Clone(c.formats), InlineImages: c.inline, Params: c.params.clone(),
-		Endpoints: c.Endpoints(), Routing: c.routing.clone(), Unlinked: slices.Clone(c.unlinked), Location: c.loc, Cred: c.cred, State: c.state, Version: c.version}
+		Endpoints: c.Endpoints(), Routing: c.routing.clone(), BalanceAdapter: c.balanceAdapter, Unlinked: slices.Clone(c.unlinked), Location: c.loc, Cred: c.cred, State: c.state, Version: c.version}
 }
 
 func (c *Channel) ID() ChannelID                      { return c.id }
@@ -57,6 +58,8 @@ func (c *Channel) InlineImages() bool                 { return c.inline }
 func (c *Channel) ClientKey() string                  { return c.clientKey }
 func (c *Channel) Params() DialectParams              { return c.params.clone() }
 func (c *Channel) RoutingOverrides() RoutingOverrides { return c.routing.clone() }
+func (c *Channel) BalanceAdapter() string             { return c.balanceAdapter }
+func (c *Channel) BalanceAdapterDirty() bool          { return c.balanceAdapterDirty }
 func (c *Channel) Location() Location                 { return c.loc }
 func (c *Channel) Ref() CredentialRef                 { return c.cred.Ref }
 func (c *Channel) KeyHint() string                    { return c.cred.Hint }
@@ -70,4 +73,5 @@ func (c *Channel) Events() []Event { return c.events }
 func (c *Channel) MarkSaved() {
 	c.version++
 	c.events = nil
+	c.balanceAdapterDirty = false
 }

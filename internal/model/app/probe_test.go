@@ -1,11 +1,14 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,9 +23,9 @@ type readerFunc func(ctx context.Context, c ProbeChannel) domain.ProbeResult
 
 func (f readerFunc) Probe(ctx context.Context, c ProbeChannel) domain.ProbeResult { return f(ctx, c) }
 
-func (f readerFunc) Balance(ctx context.Context, c ProbeChannel) (*domain.ChannelBalance, error) {
-	f(ctx, c)
-	return &domain.ChannelBalance{Kind: domain.BalanceAccount, Amount: "1", Currency: "CNY"}, nil
+func (f readerFunc) Balance(ctx context.Context, c ProbeChannel) (*domain.ChannelBalance, string, error) {
+	res := f(ctx, c)
+	return &domain.ChannelBalance{Kind: domain.BalanceAccount, Amount: "1", Currency: "CNY"}, res.BalanceAdapter, nil
 }
 
 // ownedMachines: every machine in it is the owner's.
@@ -206,5 +209,110 @@ func TestProbeModels(t *testing.T) {
 	var pe *domain.ProbeError
 	if _, err := p.Models(context.Background(), owner, alice, "a"); !errors.As(err, &pe) || pe.Kind != domain.ProbeAuth {
 		t.Fatalf("refused: %v", err)
+	}
+}
+
+type failAdapterRepo struct {
+	*fakeChannels
+	setErr error
+}
+
+func (f *failAdapterRepo) SetBalanceAdapter(ctx context.Context, scope domain.Scope, id domain.ChannelID, version int, adapter string) error {
+	if f.setErr != nil {
+		return f.setErr
+	}
+	return f.fakeChannels.SetBalanceAdapter(ctx, scope, id, version, adapter)
+}
+
+func TestProbePersistsCustomBalanceAdapter(t *testing.T) {
+	ctx := context.Background()
+	alice := domain.OwnerScope(owner)
+	repo := newFakeChannels()
+	seedAt(t, repo, "custom", "https://relay.example.com/v1", "sk-relay", serverLoc)
+	seedAt(t, repo, "preset", "https://api.deepseek.com", "sk-preset", serverLoc)
+
+	detected := domain.BalanceAdapterNewAPIToken
+	reader := readerFunc(func(_ context.Context, _ ProbeChannel) domain.ProbeResult {
+		return domain.ProbeResult{Auth: domain.AuthOK, BalanceAdapter: detected}
+	})
+	p := NewProbe(repo, keyring{"k1": true}, reader, ownedMachines{})
+
+	// Draft and key-override must NOT persist to repo.
+	if _, err := p.Probe(ctx, owner, ProbeTarget{Scope: alice, Draft: &ProbeDraft{
+		BaseURL: "https://relay.example.com/v1", Location: serverLoc, Key: kernel.NewSecret("sk-draft"),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Probe(ctx, owner, ProbeTarget{Scope: alice, Channel: "custom", Key: kernel.NewSecret("sk-override")}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := repo.Get(ctx, alice, "custom"); c.BalanceAdapter() != "" {
+		t.Fatalf("override persisted adapter = %q", c.BalanceAdapter())
+	}
+
+	// Preset channel must NOT persist.
+	if _, err := p.Probe(ctx, owner, ProbeTarget{Scope: alice, Channel: "preset"}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := repo.Get(ctx, alice, "preset"); c.BalanceAdapter() != "" {
+		t.Fatalf("preset persisted adapter = %q", c.BalanceAdapter())
+	}
+
+	// Saved custom channel persists on first Probe without bumping version.
+	if _, err := p.Probe(ctx, owner, ProbeTarget{Scope: alice, Channel: "custom"}); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := repo.Get(ctx, alice, "custom")
+	if c.BalanceAdapter() != domain.BalanceAdapterNewAPIToken || c.Version() != 1 {
+		t.Fatalf("after first probe: adapter=%q version=%d", c.BalanceAdapter(), c.Version())
+	}
+
+	// Once cached, subsequent Probe or Balance never overwrites existing adapter.
+	detected = domain.BalanceAdapterCRSStats
+	if _, err := p.Probe(ctx, owner, ProbeTarget{Scope: alice, Channel: "custom"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Balance(ctx, owner, ProbeTarget{Scope: alice, Channel: "custom"}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := repo.Get(ctx, alice, "custom"); c.BalanceAdapter() != domain.BalanceAdapterNewAPIToken {
+		t.Fatalf("subsequent probe overwrote adapter: %q", c.BalanceAdapter())
+	}
+
+	// Standalone Balance persists on empty adapter too.
+	seedAt(t, repo, "custom2", "https://relay2.example.com/v1", "sk-r2", serverLoc)
+	detected = domain.BalanceAdapterNone
+	if _, err := p.Balance(ctx, owner, ProbeTarget{Scope: alice, Channel: "custom2"}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := repo.Get(ctx, alice, "custom2"); c.BalanceAdapter() != domain.BalanceAdapterNone {
+		t.Fatalf("standalone Balance did not persist none: %q", c.BalanceAdapter())
+	}
+
+	// Invalid adapter from reader is rejected with warning and never written.
+	seedAt(t, repo, "custom3", "https://relay3.example.com/v1", "sk-r3", serverLoc)
+	var logs bytes.Buffer
+	prevLog := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prevLog) })
+	detected = "bogus"
+	pLog := NewProbe(repo, keyring{"k1": true}, reader, ownedMachines{})
+	if _, err := pLog.Probe(ctx, owner, ProbeTarget{Scope: alice, Channel: "custom3"}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := repo.Get(ctx, alice, "custom3"); c.BalanceAdapter() != "" || !strings.Contains(logs.String(), "invalid balance adapter") {
+		t.Fatalf("invalid adapter: stored=%q logs=%q", c.BalanceAdapter(), logs.String())
+	}
+
+	// Persistence error logs a warning and does not fail Probe.
+	logs.Reset()
+	detected = domain.BalanceAdapterCRSStats
+	fr := &failAdapterRepo{fakeChannels: repo, setErr: errors.New("db busy")}
+	pWarn := NewProbe(fr, keyring{"k1": true}, reader, ownedMachines{})
+	if _, err := pWarn.Probe(ctx, owner, ProbeTarget{Scope: alice, Channel: "custom3"}); err != nil {
+		t.Fatalf("Probe should succeed when adapter persist warns: %v", err)
+	}
+	if !strings.Contains(logs.String(), "db busy") {
+		t.Fatalf("expected warning log, got %q", logs.String())
 	}
 }

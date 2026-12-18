@@ -102,7 +102,7 @@
 
     <section v-if="balanceShown" class="ms-group" aria-label="余额">
       <BalanceCard
-        :title="balanceTitle(preset?.balance, balance)"
+        :title="balanceTitle(preset?.balance ?? provider.balanceAdapter, balance)"
         :value="balance ? money(balance.amount, balance.currency) : ''"
         :loading="balanceEntry?.loading"
         :low="!!balance && balanceLow(balance)"
@@ -331,11 +331,19 @@ const balanceEntry = computed(() =>
   provider.value ? store.balances[provider.value.id] : undefined
 )
 const balance = computed(() => balanceEntry.value?.value ?? null)
-// Read when the page opens, and again once a new key is saved.
+// Read when the page opens, and again once a key or address change is saved.
 watch(
-  [balanceShown, () => provider.value?.hasApiKey],
+  [balanceShown, () => provider.value?.version],
   ([shown]) => {
     if (shown && provider.value) void store.loadBalance(provider.value)
+  },
+  { immediate: true }
+)
+// Silently probe legacy unprobed custom channels once to discover relay balance support.
+watch(
+  [() => provider.value?.id, () => provider.value?.version, () => provider.value?.hasApiKey],
+  () => {
+    if (provider.value) void store.detectCustomBalance(provider.value)
   },
   { immediate: true }
 )

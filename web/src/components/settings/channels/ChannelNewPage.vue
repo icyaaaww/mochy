@@ -90,6 +90,17 @@
     </template>
     <template v-else>
       <p class="ms-lead">勾选要通过此渠道使用的模型，添加渠道时一并保存。</p>
+      <p
+        v-if="customBalanceLine"
+        class="ms-probe mx-2 -mt-3 mb-4"
+        :data-tone="customBalanceLine.tone"
+        role="status"
+        aria-live="polite"
+      >
+        <Check v-if="customBalanceLine.tone === 'ok'" :size="12" class="shrink-0" />
+        <AlertCircle v-else :size="12" class="shrink-0" />
+        <span class="min-w-0">{{ customBalanceLine.text }}</span>
+      </p>
       <ChannelModelList
         ref="listEl"
         :channel="{ name: channelName(draft, '此渠道'), bindings }"
@@ -164,6 +175,8 @@ import ChannelForm from './ChannelForm.vue'
 import ChannelModelList from './ChannelModelList.vue'
 import {
   autoSelect,
+  balanceLow,
+  balanceSegment,
   channelName,
   draftOf,
   draftProblem,
@@ -360,6 +373,18 @@ const sendFromMachine = () => {
   if (!draft.value.machineId) draft.value.machineId = preferredMachine(machineStore.machines)
 }
 
+// Balance detected for a custom channel when entering step 2.
+const customBalanceLine = computed(() => {
+  if (preset.value || listState.value.loading || keyRejected.value) return null
+  const b = probe.result.value?.balance
+  if (!b) return null
+  const seg = balanceSegment(b)
+  if (balanceLow(b)) return { tone: 'warn' as const, text: `余额不足 · ${seg}` }
+  const prefix =
+    b.kind === 'account' ? '已识别余额' : b.kind === 'key_remaining' ? '已识别额度' : '已识别用量'
+  return { tone: 'ok' as const, text: `${prefix} · ${seg}` }
+})
+
 // Said once the list is read; not for a rejected key, which the check line already says.
 const summary = computed(() => {
   if (!preset.value || !draft.value.apiKey || listState.value.loading || keyRejected.value)
@@ -438,13 +463,15 @@ const create = async () => {
       d.apiKey,
       { mode: d.executionMode, machineId: d.machineId, inlineImages: false },
       keptEndpoints(d.formats, d.endpoints),
-      keptRoutingPolicy(d.routingPolicy)
+      keptRoutingPolicy(d.routingPolicy),
+      probe.result.value?.balanceAdapter
     )
   } catch (err) {
     saving.value = false
     return (error.value = errorText('未能添加渠道', err))
   }
   const id = created.value.id
+  if (probe.result.value?.balance) store.seedBalance(id, probe.result.value.balance)
   // A retry skips the ones already saved.
   const saved = created.value.bindings
   const failed: string[] = []

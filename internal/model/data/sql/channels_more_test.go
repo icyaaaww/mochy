@@ -114,3 +114,80 @@ func TestSealedKeys(t *testing.T) {
 		}
 	}}})
 }
+
+func channelBalanceAdapter(t *testing.T, db store.DB) {
+	r := NewChannels(db)
+	scope := domain.OwnerScope(owner())
+	c := newChannel(t, scope, "relay")
+	if err := r.Save(t.Context(), c); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got, err := r.Get(t.Context(), scope, c.ID())
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.BalanceAdapter() != "" {
+		t.Fatalf("default BalanceAdapter = %q, want empty", got.BalanceAdapter())
+	}
+	v0 := got.Version()
+
+	// Mismatched version or scope does not write.
+	if err := r.SetBalanceAdapter(t.Context(), scope, c.ID(), v0+1, domain.BalanceAdapterCRSStats); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetBalanceAdapter(t.Context(), domain.OwnerScope(owner()), c.ID(), v0, domain.BalanceAdapterCRSStats); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = r.Get(t.Context(), scope, c.ID())
+	if got.BalanceAdapter() != "" {
+		t.Fatalf("mismatched scope/version wrote adapter: %q", got.BalanceAdapter())
+	}
+
+	// Capture an in-flight rename loaded before SetBalanceAdapter writes.
+	staleRename, _ := r.Get(t.Context(), scope, c.ID())
+
+	// Matching row writes when empty without bumping version.
+	if err := r.SetBalanceAdapter(t.Context(), scope, c.ID(), v0, domain.BalanceAdapterNewAPIToken); err != nil {
+		t.Fatalf("SetBalanceAdapter: %v", err)
+	}
+	got, err = r.Get(t.Context(), scope, c.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.BalanceAdapter() != domain.BalanceAdapterNewAPIToken || got.Version() != v0 {
+		t.Fatalf("after first set: adapter=%q version=%d (want %d)", got.BalanceAdapter(), got.Version(), v0)
+	}
+
+	// Second call does not overwrite an existing adapter.
+	if err := r.SetBalanceAdapter(t.Context(), scope, c.ID(), v0, domain.BalanceAdapterCRSStats); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = r.Get(t.Context(), scope, c.ID())
+	if got.BalanceAdapter() != domain.BalanceAdapterNewAPIToken {
+		t.Fatalf("second SetBalanceAdapter overwrote adapter: %q", got.BalanceAdapter())
+	}
+
+	// Concurrent rename Save loaded at v0 preserves DB balance_adapter instead of wiping it.
+	if err := staleRename.Rename("renamed-relay"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Save(t.Context(), staleRename); err != nil {
+		t.Fatalf("staleRename Save: %v", err)
+	}
+	got, _ = r.Get(t.Context(), scope, c.ID())
+	if got.BalanceAdapter() != domain.BalanceAdapterNewAPIToken || got.Name() != "renamed-relay" || got.Version() != v0+1 {
+		t.Fatalf("after concurrent rename: name=%q adapter=%q version=%d", got.Name(), got.BalanceAdapter(), got.Version())
+	}
+
+	// Save persists explicit SetBalanceAdapter changes and endpoint-change clearing.
+	if err := got.SetBalanceAdapter(domain.BalanceAdapterLiteLLMKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Save(t.Context(), got); err != nil {
+		t.Fatal(err)
+	}
+	saved, _ := r.Get(t.Context(), scope, c.ID())
+	if saved.BalanceAdapter() != domain.BalanceAdapterLiteLLMKey || saved.Version() != v0+2 {
+		t.Fatalf("after Save: adapter=%q version=%d", saved.BalanceAdapter(), saved.Version())
+	}
+}

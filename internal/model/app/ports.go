@@ -35,6 +35,7 @@ type ChannelRepo interface {
 	List(ctx context.Context, scope domain.Scope) ([]*domain.Channel, error)
 	SealedKeys(ctx context.Context) iter.Seq2[SealedKey, error]
 	Save(ctx context.Context, c *domain.Channel) error
+	SetBalanceAdapter(ctx context.Context, scope domain.Scope, id domain.ChannelID, version int, adapter string) error
 }
 
 type SealedKey struct {

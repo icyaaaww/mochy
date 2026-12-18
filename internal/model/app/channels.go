@@ -29,6 +29,7 @@ type ChannelView struct {
 	// Endpoints is never nil; Unlinked is sorted by upstream.
 	Endpoints        domain.Endpoints
 	RoutingOverrides domain.RoutingOverrides
+	BalanceAdapter   string
 	Unlinked         []domain.UnlinkedBinding
 	Version          int
 }
@@ -36,7 +37,7 @@ type ChannelView struct {
 func viewOf(c *domain.Channel) ChannelView {
 	return ChannelView{ID: c.ID(), Key: c.ClientKey(), Scope: c.Scope(), Name: c.Name(), BaseURL: c.BaseURL(),
 		Format: c.Format(), Formats: c.Formats(), InlineImages: c.InlineImages(), HasKey: c.HasKey(), Params: c.Params(), Location: c.Location(), KeyKind: c.Ref().Kind, KeyHint: c.KeyHint(),
-		State: c.State(), Endpoints: c.Endpoints(), RoutingOverrides: c.RoutingOverrides(), Unlinked: c.Unlinked(), Version: c.Version()}
+		State: c.State(), Endpoints: c.Endpoints(), RoutingOverrides: c.RoutingOverrides(), BalanceAdapter: c.BalanceAdapter(), Unlinked: c.Unlinked(), Version: c.Version()}
 }
 
 // Key is a new channel key: a plaintext to seal, or the name of an
@@ -77,6 +78,7 @@ type CreateChannelInput struct {
 	Disabled         bool
 	Endpoints        domain.Endpoints
 	RoutingOverrides domain.RoutingOverrides
+	BalanceAdapter   string
 }
 
 // Create mints the id first so the key is sealed against its final Binding

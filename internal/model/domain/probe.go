@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -117,34 +118,61 @@ type ChannelModel struct {
 }
 
 // BalanceKind is what a balance counts: the account's balance, what is
-// left of the key's limit, or (a key without one) this month's spend.
+// left of the key's limit, this month's spend, or total spend.
 type BalanceKind string
 
 const (
 	BalanceAccount      BalanceKind = "account"
 	BalanceKeyRemaining BalanceKind = "key_remaining"
 	BalanceMonthUsed    BalanceKind = "month_used"
+	BalanceTotalUsed    BalanceKind = "total_used"
 )
 
+// Custom-relay balance adapters cached on a channel.
+const (
+	BalanceAdapterNone          = "none"
+	BalanceAdapterNewAPIToken   = "newapi_token"
+	BalanceAdapterSub2APIUsage  = "sub2api_usage"
+	BalanceAdapterLiteLLMKey    = "litellm_key"
+	BalanceAdapterCRSStats      = "crs_stats"
+	BalanceAdapterUserBalance   = "user_balance"
+	BalanceAdapterBillingCompat = "billing_compat"
+)
+
+// ParseBalanceAdapter validates a custom-relay balance adapter name; "" clears
+// the cached adapter so the next probe detects again.
+func ParseBalanceAdapter(s string) (string, error) {
+	switch s {
+	case "", BalanceAdapterNone, BalanceAdapterNewAPIToken, BalanceAdapterSub2APIUsage,
+		BalanceAdapterLiteLLMKey, BalanceAdapterCRSStats, BalanceAdapterUserBalance,
+		BalanceAdapterBillingCompat:
+		return s, nil
+	}
+	return "", fmt.Errorf("%w: %q", ErrInvalidBalanceAdapter, s)
+}
+
 // ChannelBalance is what a channel's balance endpoint says. Amount is text
-// to show as it is: the channel's own when it gives text (DeepSeek), else
-// its number to two decimals.
+// to show as it is: the channel's own when it gives text, else its number
+// to two decimals.
 type ChannelBalance struct {
 	Kind             BalanceKind
 	Amount           string
 	Currency         string
 	Limit            *float64
 	UsedMonth        *float64
+	UsedTotal        *float64
 	FreeRequestsLeft *int
 	Low              bool
+	Adapter          string
 }
 
 // ProbeResult is one read of a channel: whether its key works, its models
-// (never nil) and its balance.
+// (never nil), its balance and any detected custom-relay balance adapter.
 type ProbeResult struct {
-	Auth        ProbeAuthResult
-	Error       *ProbeError
-	Models      []ChannelModel
-	ModelsError *ProbeError
-	Balance     *ChannelBalance
+	Auth           ProbeAuthResult
+	Error          *ProbeError
+	Models         []ChannelModel
+	ModelsError    *ProbeError
+	Balance        *ChannelBalance
+	BalanceAdapter string
 }

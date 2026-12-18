@@ -42,27 +42,28 @@ type channelBindingJSON struct {
 }
 
 type channelJSON struct {
-	ID            domain.ChannelID                   `json:"id"`
-	Scope         string                             `json:"scope"`
-	Name          string                             `json:"name"`
-	BaseURL       string                             `json:"base_url"`
-	Format        domain.Format                      `json:"format"`
-	Params        domain.DialectParams               `json:"params,omitempty"`
-	Location      locationJSON                       `json:"location"`
-	KeyKind       domain.RefKind                     `json:"key_kind"`
-	KeyHint       string                             `json:"key_hint,omitempty"`
-	State         domain.ChannelState                `json:"state"`
-	Version       int                                `json:"version"`
-	Key           string                             `json:"key"`
-	Formats       []domain.Format                    `json:"formats"`
-	InlineImages  bool                               `json:"inline_images"`
-	HasKey        bool                               `json:"has_api_key"`
-	Endpoints     map[domain.Format]endpointSpecJSON `json:"endpoints"`
-	Unlinked      []unlinkedJSON                     `json:"unlinked"`
-	Bindings      []channelBindingJSON               `json:"bindings"`
-	Position      int                                `json:"position"`
-	PresetID      string                             `json:"preset_id,omitempty"`
-	RoutingPolicy *domain.RoutingOverrides           `json:"routing_policy,omitempty"`
+	ID             domain.ChannelID                   `json:"id"`
+	Scope          string                             `json:"scope"`
+	Name           string                             `json:"name"`
+	BaseURL        string                             `json:"base_url"`
+	Format         domain.Format                      `json:"format"`
+	Params         domain.DialectParams               `json:"params,omitempty"`
+	Location       locationJSON                       `json:"location"`
+	KeyKind        domain.RefKind                     `json:"key_kind"`
+	KeyHint        string                             `json:"key_hint,omitempty"`
+	State          domain.ChannelState                `json:"state"`
+	Version        int                                `json:"version"`
+	Key            string                             `json:"key"`
+	Formats        []domain.Format                    `json:"formats"`
+	InlineImages   bool                               `json:"inline_images"`
+	HasKey         bool                               `json:"has_api_key"`
+	Endpoints      map[domain.Format]endpointSpecJSON `json:"endpoints"`
+	Unlinked       []unlinkedJSON                     `json:"unlinked"`
+	Bindings       []channelBindingJSON               `json:"bindings"`
+	Position       int                                `json:"position"`
+	PresetID       string                             `json:"preset_id,omitempty"`
+	RoutingPolicy  *domain.RoutingOverrides           `json:"routing_policy,omitempty"`
+	BalanceAdapter string                             `json:"balance_adapter,omitempty"`
 }
 
 // scopeName is "system" or "owner"; the owner is always the caller.
@@ -165,7 +166,7 @@ func channelWithMeta(v app.ChannelView, pos int, bindings []channelBindingJSON) 
 		KeyKind: v.KeyKind, KeyHint: v.KeyHint, State: v.State, Version: v.Version,
 		Key: v.Key, Formats: formats, InlineImages: v.InlineImages, HasKey: v.HasKey,
 		Endpoints: endpointsOut(v.Endpoints), Unlinked: unlinked, Bindings: bindings,
-		Position: pos, PresetID: presetID(v.BaseURL), RoutingPolicy: rp,
+		Position: pos, PresetID: presetID(v.BaseURL), RoutingPolicy: rp, BalanceAdapter: v.BalanceAdapter,
 	}
 }
 

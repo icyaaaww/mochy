@@ -146,10 +146,28 @@ func (m *memChannels) Save(_ context.Context, c *domain.Channel) error {
 	if s.State == domain.StateDeleted {
 		delete(m.rows, s.ID)
 	} else {
+		if ok && !c.BalanceAdapterDirty() {
+			s.BalanceAdapter = cur.BalanceAdapter
+		}
 		s.Version++
 		m.rows[s.ID] = s
 	}
 	c.MarkSaved()
+	return nil
+}
+
+func (m *memChannels) SetBalanceAdapter(_ context.Context, scope domain.Scope, id domain.ChannelID, version int, adapter string) error {
+	if err := m.saw(call{method: "SetBalanceAdapter", scope: scope, arg: [3]any{id, version, adapter}}); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.rows[id]
+	if !ok || s.Scope != scope || s.Version != version || s.BalanceAdapter != "" {
+		return nil
+	}
+	s.BalanceAdapter = adapter
+	m.rows[id] = s
 	return nil
 }
 
@@ -402,8 +420,8 @@ func (r *memReader) Probe(_ context.Context, c app.ProbeChannel) domain.ProbeRes
 	return domain.ProbeResult{Models: r.models}
 }
 
-func (r *memReader) Balance(_ context.Context, _ app.ProbeChannel) (*domain.ChannelBalance, error) {
-	return nil, domain.ErrNoBalance
+func (r *memReader) Balance(_ context.Context, _ app.ProbeChannel) (*domain.ChannelBalance, string, error) {
+	return nil, "", domain.ErrNoBalance
 }
 
 // envCreds resolves RefEnv credentials in tests.

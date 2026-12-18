@@ -70,6 +70,7 @@ interface ApiChannel {
   bindings?: ApiChannelBinding[] | null
   position?: number
   preset_id?: string
+  balance_adapter?: string
   routing_policy?: ApiRoutingPolicyOverride
 }
 
@@ -110,6 +111,7 @@ const fromApi = (c: ApiChannel): Provider => {
     createdAt: '',
     updatedAt: '',
     ...(c.preset_id ? { presetId: c.preset_id } : {}),
+    ...(c.balance_adapter ? { balanceAdapter: c.balance_adapter } : {}),
     ...(routingPolicy ? { routingPolicy } : {}),
   }
 }
@@ -133,6 +135,7 @@ export const createProvider = async (req: {
   supported_formats: string[]
   endpoints?: ProviderEndpoints
   routing_policy?: ApiRoutingPolicyOverride
+  balance_adapter?: string
 }): Promise<Provider> => {
   const body: Record<string, unknown> = {
     client_key: req.id,
@@ -144,6 +147,7 @@ export const createProvider = async (req: {
     ...(req.enabled !== undefined ? { enabled: req.enabled } : {}),
     ...(req.endpoints !== undefined ? { endpoints: req.endpoints } : {}),
     ...(req.routing_policy !== undefined ? { routing_policy: req.routing_policy } : {}),
+    ...(req.balance_adapter !== undefined ? { balance_adapter: req.balance_adapter } : {}),
     ...(req.api_key ? { key: { plain: req.api_key } } : { no_key: true }),
   }
   const { data } = await chatApiClient.post<ApiChannel>('/api/channels', body)
@@ -402,8 +406,10 @@ interface ApiBalance {
   currency: string
   limit?: number
   used_month?: number
+  used_total?: number
   free_requests_left?: number
   low?: boolean
+  balance_adapter?: string
 }
 
 const balanceFromApi = (b: ApiBalance): ChannelBalance => ({
@@ -412,8 +418,10 @@ const balanceFromApi = (b: ApiBalance): ChannelBalance => ({
   currency: b.currency,
   limit: b.limit,
   usedMonth: b.used_month,
+  usedTotal: b.used_total,
   freeRequestsLeft: b.free_requests_left,
   low: b.low,
+  ...(b.balance_adapter ? { balanceAdapter: b.balance_adapter } : {}),
 })
 
 interface ApiProbe {
@@ -432,6 +440,7 @@ interface ApiProbe {
   }[]
   models_error?: ProbeResult['modelsError']
   balance?: ApiBalance
+  balance_adapter?: string
 }
 
 // A draft's key goes in the body, never the URL.
@@ -470,6 +479,7 @@ export const probeChannel = async (t: ProbeTarget, signal?: AbortSignal): Promis
     })),
     modelsError: data.models_error,
     balance: data.balance ? balanceFromApi(data.balance) : undefined,
+    balanceAdapter: data.balance_adapter,
   }
 }
 

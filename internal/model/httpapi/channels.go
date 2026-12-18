@@ -187,19 +187,20 @@ func (h channelRoutes) list(r *http.Request, c caller) (int, any, error) {
 }
 
 type createChannelJSON struct {
-	ClientKey     string                             `json:"client_key"`
-	Name          string                             `json:"name"`
-	BaseURL       string                             `json:"base_url"`
-	Format        domain.Format                      `json:"format"`
-	Formats       []domain.Format                    `json:"formats"`
-	Endpoints     map[domain.Format]endpointSpecJSON `json:"endpoints"`
-	Params        domain.DialectParams               `json:"params"`
-	Location      locationJSON                       `json:"location"`
-	Key           keyJSON                            `json:"key"`
-	NoKey         bool                               `json:"no_key"`
-	InlineImages  bool                               `json:"inline_images"`
-	Enabled       *bool                              `json:"enabled"`
-	RoutingPolicy *domain.RoutingOverrides           `json:"routing_policy,omitempty"`
+	ClientKey      string                             `json:"client_key"`
+	Name           string                             `json:"name"`
+	BaseURL        string                             `json:"base_url"`
+	Format         domain.Format                      `json:"format"`
+	Formats        []domain.Format                    `json:"formats"`
+	Endpoints      map[domain.Format]endpointSpecJSON `json:"endpoints"`
+	Params         domain.DialectParams               `json:"params"`
+	Location       locationJSON                       `json:"location"`
+	Key            keyJSON                            `json:"key"`
+	NoKey          bool                               `json:"no_key"`
+	InlineImages   bool                               `json:"inline_images"`
+	Enabled        *bool                              `json:"enabled"`
+	RoutingPolicy  *domain.RoutingOverrides           `json:"routing_policy,omitempty"`
+	BalanceAdapter string                             `json:"balance_adapter,omitempty"`
 }
 
 func (h channelRoutes) create(r *http.Request, c caller) (int, any, error) {
@@ -224,6 +225,7 @@ func (h channelRoutes) create(r *http.Request, c caller) (int, any, error) {
 		Format: format, Params: in.Params, Location: in.Location.domain(), Key: in.Key.app(),
 		ClientKey: in.ClientKey, Formats: formats, InlineImages: in.InlineImages,
 		NoKey: in.NoKey, Disabled: disabled, Endpoints: endpointsIn(in.Endpoints),
+		BalanceAdapter: in.BalanceAdapter,
 	}
 	if in.RoutingPolicy != nil {
 		cmd.RoutingOverrides = *in.RoutingPolicy

@@ -1,5 +1,6 @@
 import { onScopeDispose, reactive, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
+import { normalizeApiError } from '@/shared/api/errors'
 import { debounce } from '@/shared/lib/debounce'
 import { onAccountReset } from '@/shared/lib/accountReset'
 import { readJsonCache, writeJsonCache } from '@/shared/lib/storage/jsonCache'
@@ -53,7 +54,7 @@ const executionFields = (execution: ProviderExecution) => ({
 
 // Bump when the cached Provider / requestFormats shape changes, so stale-schema
 // entries from older code are discarded instead of seeding partial objects.
-const CACHE_VERSION = 7
+const CACHE_VERSION = 8
 
 // A channel's balance is read again after this long.
 const BALANCE_TTL = 5 * 60_000
@@ -113,10 +114,12 @@ export const useProviderStore = defineStore('provider', () => {
   const presetOf = (id: string | undefined) =>
     id ? presets.value.find((x) => x.id === id) : undefined
 
-  // --- Balances: the known channels that report one, kept a few minutes ---
+  // --- Balances: channels that report one, kept a few minutes ---
   const balances = reactive<Record<string, BalanceEntry>>({})
-  /** Whether a channel reports a balance: a known one that does, with its key. */
-  const reportsBalance = (p: Provider) => p.hasApiKey && !!presetOf(p.presetId)?.balance
+  /** Whether a channel reports a balance: a known one that does, or a detected custom adapter. */
+  const reportsBalance = (p: Provider) =>
+    p.hasApiKey &&
+    (!!presetOf(p.presetId)?.balance || (!!p.balanceAdapter && p.balanceAdapter !== 'none'))
   const loadBalance = async (p: Provider, force = false) => {
     const old = balances[p.id]
     if (old?.loading) return
@@ -131,6 +134,38 @@ export const useProviderStore = defineStore('provider', () => {
       entry.failed = true
     } finally {
       entry.loading = false
+    }
+  }
+  const seedBalance = (id: string, value: ChannelBalance) => {
+    balances[id] = { value, at: Date.now(), loading: false, failed: false }
+  }
+  const detectingBalance = new Map<string, number | undefined>()
+  /** Silently probes an unprobed custom channel once to discover relay balance support. */
+  const detectCustomBalance = async (p: Provider) => {
+    if (p.presetId || !p.hasApiKey || p.balanceAdapter) return
+    const snapVersion = p.version
+    if (detectingBalance.has(p.id) && detectingBalance.get(p.id) === snapVersion) return
+    detectingBalance.set(p.id, snapVersion)
+    const version = accountVersion
+    try {
+      const value = await fetchBalance(p.channelId ?? p.id)
+      if (version !== accountVersion) return
+      const current = providers.value.find((x) => x.id === p.id)
+      if (!current || current.version !== snapVersion || current.balanceAdapter) return
+      seedBalance(current.id, value)
+      if (value.balanceAdapter) current.balanceAdapter = value.balanceAdapter
+    } catch (err) {
+      if (version !== accountVersion) return
+      if (normalizeApiError(err).code === 'no_balance') {
+        const current = providers.value.find((x) => x.id === p.id)
+        if (current && current.version === snapVersion && !current.balanceAdapter) {
+          current.balanceAdapter = 'none'
+        }
+      }
+    } finally {
+      if (detectingBalance.has(p.id) && detectingBalance.get(p.id) === snapVersion) {
+        detectingBalance.delete(p.id)
+      }
     }
   }
 
@@ -193,7 +228,8 @@ export const useProviderStore = defineStore('provider', () => {
     apiKey?: string,
     execution: ProviderExecution = { mode: 'server', machineId: '', inlineImages: false },
     endpoints: ProviderEndpoints = {},
-    routingPolicyOverride?: RoutingPolicyOverride
+    routingPolicyOverride?: RoutingPolicyOverride,
+    balanceAdapter?: string
   ): Promise<Provider> => {
     const id = randomUUID()
     const created = await apiCreateProvider({
@@ -208,6 +244,7 @@ export const useProviderStore = defineStore('provider', () => {
       ...(routingPolicyOverride && hasRoutingOverrides(routingPolicyOverride)
         ? { routing_policy: routingOverrideToApi(routingPolicyOverride) }
         : {}),
+      ...(balanceAdapter ? { balance_adapter: balanceAdapter } : {}),
     })
     providers.value.push(created)
     return created
@@ -225,11 +262,13 @@ export const useProviderStore = defineStore('provider', () => {
   ) => {
     const provider = providers.value.find((p) => p.id === id)
     if (!provider) return
+    const nextBaseUrl = baseUrl || ''
+    const nextMachineId = execution.mode === 'machine' ? execution.machineId : ''
     const updated = await apiUpdateProvider(provider.channelId ?? id, {
       ...(provider.version !== undefined ? { version: provider.version } : {}),
       name,
       ...executionFields(execution),
-      base_url: baseUrl || '',
+      base_url: nextBaseUrl,
       api_key: apiKey || undefined,
       supported_formats: supportedFormats,
       endpoints,
@@ -237,8 +276,15 @@ export const useProviderStore = defineStore('provider', () => {
         ? { routing_policy: routingOverrideToApi(routingPolicyOverride) }
         : {}),
     })
-    // Another key, another balance.
-    if (apiKey) delete balances[id]
+    // Another key, endpoint or execution target may belong to a different account or relay.
+    if (
+      apiKey ||
+      nextBaseUrl !== provider.baseUrl ||
+      execution.mode !== provider.executionMode ||
+      nextMachineId !== provider.machineId
+    ) {
+      delete balances[id]
+    }
     replace(updated)
     // Changing a channel's formats can cascade onto its linked models and bump their versions.
     const hasLinkedBindings =
@@ -472,6 +518,7 @@ export const useProviderStore = defineStore('provider', () => {
     providers.value = []
     requestFormats.value = []
     for (const id of Object.keys(balances)) delete balances[id]
+    detectingBalance.clear()
     routingPolicyVersion++
     routingPolicyPromise = null
     routingPolicy.value = { ...DEFAULT_ROUTING_POLICY }
@@ -494,6 +541,8 @@ export const useProviderStore = defineStore('provider', () => {
     balances,
     reportsBalance,
     loadBalance,
+    seedBalance,
+    detectCustomBalance,
     loadFromApi,
     loadRequestFormats,
     addProvider,

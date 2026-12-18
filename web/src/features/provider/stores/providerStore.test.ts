@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useProviderStore } from './providerStore'
 import { useOfficialChannelStore } from './officialChannelStore'
 import { useModelCatalogStore } from './modelCatalogStore'
+import { ApiClientError } from '@/shared/api/errors'
 import { notifyAccountReset } from '@/shared/lib/accountReset'
 import {
   DEFAULT_ROUTING_POLICY,
@@ -24,6 +25,8 @@ const mockReplaceBinding = vi.fn()
 const mockUpdateBinding = vi.fn()
 const mockDeleteBinding = vi.fn()
 const mockFetchOfficialChannels = vi.fn()
+const mockFetchProviderPresets = vi.fn()
+const mockFetchBalance = vi.fn()
 const mockGetRoutingPolicy = vi.fn()
 const mockUpdateRoutingPolicy = vi.fn()
 
@@ -46,6 +49,8 @@ vi.mock('@/features/provider/api/providerApi', () => ({
   deleteBinding: (pid: unknown, mid: unknown, overrideApiId?: unknown, target?: unknown) =>
     mockDeleteBinding(pid, mid, overrideApiId, target),
   fetchOfficialChannels: () => mockFetchOfficialChannels(),
+  fetchProviderPresets: () => mockFetchProviderPresets(),
+  fetchBalance: (id: unknown) => mockFetchBalance(id),
   getRoutingPolicy: () => mockGetRoutingPolicy(),
   updateRoutingPolicy: (patch: unknown) => mockUpdateRoutingPolicy(patch),
 }))
@@ -73,6 +78,8 @@ function fakeProvider(overrides: Partial<Provider> = {}): Provider {
     position: overrides.position ?? 0,
     createdAt: '2025-01-01T00:00:00Z',
     updatedAt: '2025-01-01T00:00:00Z',
+    ...(overrides.presetId !== undefined ? { presetId: overrides.presetId } : {}),
+    ...(overrides.balanceAdapter !== undefined ? { balanceAdapter: overrides.balanceAdapter } : {}),
   }
 }
 
@@ -92,6 +99,7 @@ describe('useProviderStore', () => {
         hasApiKey: !!req.api_key,
         supportedFormats: req.supported_formats as string[],
         endpoints: req.endpoints as Provider['endpoints'],
+        balanceAdapter: req.balance_adapter as string | undefined,
       })
     )
     mockUpdateProvider.mockImplementation(async (id: string, req: Record<string, unknown>) =>
@@ -114,6 +122,8 @@ describe('useProviderStore', () => {
     mockReplaceBinding.mockResolvedValue({ from_version: 2, to_version: 2 })
     mockDeleteBinding.mockResolvedValue(undefined)
     mockFetchOfficialChannels.mockResolvedValue([])
+    mockFetchProviderPresets.mockResolvedValue([])
+    mockFetchBalance.mockResolvedValue({ kind: 'account', amount: '10.00', currency: 'USD' })
     mockFetchModels.mockResolvedValue([])
     mockGetRoutingPolicy.mockResolvedValue({
       stickyTtlSec: 300,
@@ -1003,6 +1013,179 @@ describe('useProviderStore', () => {
 
       expect(store.routingPolicy).toEqual(DEFAULT_ROUTING_POLICY)
       expect(store.routingPolicyLoaded).toBe(false)
+    })
+  })
+
+  describe('balance adapters and custom relay detection', () => {
+    it('reports balance for preset balance adapters and non-none custom adapters', () => {
+      const store = useProviderStore()
+      store.presets = [
+        {
+          id: 'deepseek',
+          name: 'DeepSeek',
+          group: 'cn',
+          match: ['api.deepseek.com'],
+          baseUrl: 'https://api.deepseek.com',
+          formats: ['openai'],
+          endpoints: {},
+          modelList: 'openai',
+          balance: 'deepseek',
+          keyPrefixes: [],
+          keyHints: [],
+          links: {},
+        },
+      ]
+
+      expect(store.reportsBalance(fakeProvider({ presetId: 'deepseek', hasApiKey: true }))).toBe(
+        true
+      )
+      expect(store.reportsBalance(fakeProvider({ presetId: 'deepseek', hasApiKey: false }))).toBe(
+        false
+      )
+      expect(
+        store.reportsBalance(fakeProvider({ hasApiKey: true, balanceAdapter: 'newapi_token' }))
+      ).toBe(true)
+      expect(
+        store.reportsBalance(fakeProvider({ hasApiKey: false, balanceAdapter: 'newapi_token' }))
+      ).toBe(false)
+      expect(store.reportsBalance(fakeProvider({ hasApiKey: true, balanceAdapter: 'none' }))).toBe(
+        false
+      )
+      expect(store.reportsBalance(fakeProvider({ hasApiKey: true }))).toBe(false)
+    })
+
+    it('threads balanceAdapter into addProvider, seeds balance via seedBalance, and clears cached balance on connection changes', async () => {
+      const store = useProviderStore()
+      const created = await store.addProvider(
+        'Relay',
+        ['openai'],
+        'https://relay.example/v1',
+        'sk-1',
+        undefined,
+        {},
+        undefined,
+        'newapi_token'
+      )
+      expect(mockCreateProvider.mock.lastCall![0]).toMatchObject({
+        balance_adapter: 'newapi_token',
+      })
+      expect(created.balanceAdapter).toBe('newapi_token')
+
+      const seeded = { kind: 'key_remaining' as const, amount: '9.00', currency: 'USD' }
+      store.seedBalance(created.id, seeded)
+      expect(store.balances[created.id]).toMatchObject({
+        value: seeded,
+        loading: false,
+        failed: false,
+      })
+
+      // Renaming alone preserves the cached balance.
+      await store.updateProvider(
+        created.id,
+        'Relay 2',
+        ['openai'],
+        'https://relay.example/v1',
+        undefined,
+        { mode: 'server', machineId: '', inlineImages: false }
+      )
+      expect(store.balances[created.id]).toBeDefined()
+
+      // Changing baseUrl clears the cached balance.
+      await store.updateProvider(
+        created.id,
+        'Relay 2',
+        ['openai'],
+        'https://other.example/v1',
+        undefined,
+        { mode: 'server', machineId: '', inlineImages: false }
+      )
+      expect(store.balances[created.id]).toBeUndefined()
+    })
+
+    it('detectCustomBalance applies balanceAdapter from GET balance without reloading providers, marks none only on no_balance, and leaves other errors retryable', async () => {
+      const store = useProviderStore()
+      const relay = fakeProvider({ id: 'relay-1', hasApiKey: true })
+      const plain = fakeProvider({ id: 'plain-1', hasApiKey: true })
+      const missing = fakeProvider({ id: 'missing-1', hasApiKey: true })
+      const flaky = fakeProvider({ id: 'flaky-1', hasApiKey: true })
+      store.providers = [relay, plain, missing, flaky]
+
+      const detected = {
+        kind: 'key_remaining' as const,
+        amount: '17.60',
+        currency: 'USD',
+        balanceAdapter: 'newapi_token',
+      }
+      mockFetchBalance.mockResolvedValueOnce(detected)
+
+      await store.detectCustomBalance(relay)
+      expect(store.balances['relay-1']?.value).toEqual(detected)
+      expect(relay.balanceAdapter).toBe('newapi_token')
+      expect(store.providers.find((p) => p.id === 'relay-1')?.balanceAdapter).toBe('newapi_token')
+      expect(mockFetchProviders).not.toHaveBeenCalled()
+
+      mockFetchBalance.mockRejectedValueOnce(
+        new ApiClientError({
+          kind: 'http',
+          status: 404,
+          code: 'no_balance',
+          message: 'Channel does not report a balance',
+        })
+      )
+      await store.detectCustomBalance(plain)
+      expect(plain.balanceAdapter).toBe('none')
+      expect(store.balances['plain-1']).toBeUndefined()
+
+      // Second call after marking 'none' is a no-op.
+      await store.detectCustomBalance(plain)
+      expect(mockFetchBalance).toHaveBeenCalledTimes(2)
+
+      // Generic 404 not_found does not permanently mark 'none'.
+      mockFetchBalance.mockRejectedValueOnce(
+        new ApiClientError({
+          kind: 'http',
+          status: 404,
+          code: 'not_found',
+          message: 'Channel not found',
+        })
+      )
+      await store.detectCustomBalance(missing)
+      expect(missing.balanceAdapter).toBeUndefined()
+
+      mockFetchBalance.mockRejectedValueOnce(new Error('network down'))
+      await store.detectCustomBalance(flaky)
+      expect(flaky.balanceAdapter).toBeUndefined()
+      expect(store.balances['flaky-1']).toBeUndefined()
+
+      // In-flight detection must not overwrite a provider edited while waiting,
+      // and the new version must immediately trigger its own detection instead of being deduped.
+      const edited = fakeProvider({ id: 'edited-1', hasApiKey: true, version: 1 })
+      store.providers = [...store.providers, edited]
+      let resolveOld!: (val: typeof detected) => void
+      const v2Balance = {
+        kind: 'account' as const,
+        amount: '99.00',
+        currency: 'USD',
+        balanceAdapter: 'sub2api_usage',
+      }
+      mockFetchBalance
+        .mockReturnValueOnce(
+          new Promise((r) => {
+            resolveOld = r
+          })
+        )
+        .mockResolvedValueOnce(v2Balance)
+      const pendingOld = store.detectCustomBalance(edited)
+      const editedV2 = store.providers.find((x) => x.id === 'edited-1')!
+      editedV2.version = 2
+      const pendingNew = store.detectCustomBalance(editedV2)
+      await pendingNew
+      expect(store.providers.find((x) => x.id === 'edited-1')?.balanceAdapter).toBe('sub2api_usage')
+      expect(store.balances['edited-1']?.value).toEqual(v2Balance)
+      resolveOld(detected)
+      await pendingOld
+      expect(store.providers.find((x) => x.id === 'edited-1')?.balanceAdapter).toBe('sub2api_usage')
+      expect(store.balances['edited-1']?.value).toEqual(v2Balance)
     })
   })
 })
