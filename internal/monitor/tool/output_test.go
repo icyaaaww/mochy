@@ -13,6 +13,7 @@ import (
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/monitor/domain"
+	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
@@ -103,15 +104,15 @@ func TestMonitorOutputReadsTheStream(t *testing.T) {
 		}
 
 		f.world.readErr = execenv.ErrNotFound
-		if got, want := read(7, 0), `{"task_id":"`+id+`","from":7,"to":7,"text":""}`; got != want {
+		if got, want := read(7, 0), `{"from":7,"to":7,"text":""}`; got != want {
 			t.Fatalf("a stream not started yet = %s, want %s", got, want)
 		}
 
 		f.world.readErr, f.world.data = nil, []byte("build 1 ok\nbuild 2 ok\n")
-		if got, want := read(0, 0), `{"task_id":"`+id+`","from":0,"to":22,"text":"build 1 ok\nbuild 2 ok\n"}`; got != want {
+		if got, want := read(0, 0), `{"from":0,"to":22,"text":"build 1 ok\nbuild 2 ok\n"}`; got != want {
 			t.Fatalf("a read = %s, want %s", got, want)
 		}
-		if got, want := read(11, 4), `{"task_id":"`+id+`","from":11,"to":15,"text":"buil"}`; got != want {
+		if got, want := read(11, 4), `{"from":11,"to":15,"text":"buil"}`; got != want {
 			t.Fatalf("a bounded read = %s, want %s", got, want)
 		}
 		read(0, 1<<20)
@@ -120,14 +121,20 @@ func TestMonitorOutputReadsTheStream(t *testing.T) {
 		}
 
 		f.world.data, f.world.base = []byte("tail\n"), 100
-		if got, want := read(40, 0), `{"task_id":"`+id+`","from":100,"to":105,"text":"tail\n","rotated_bytes":60}`; got != want {
+		if got, want := read(40, 0), `{"from":100,"to":105,"text":"tail\n","rotated_bytes":60}`; got != want {
 			t.Fatalf("a read of rotated output = %s, want %s", got, want)
 		}
 
 		f.end(id, domain.EndExited)
 		f.clock.AdvanceTo(start.Add(domain.ListEndedWithin - time.Second))
-		if got, want := read(100, 0), `{"task_id":"`+id+`","from":100,"to":105,"text":"tail\n"}`; got != want {
+		if got, want := read(100, 0), `{"from":100,"to":105,"text":"tail\n"}`; got != want {
 			t.Fatalf("an ended stream before its release = %s, want %s", got, want)
+		}
+
+		noShell := f.scope("o1", "t1", "b1")
+		noShell.Selection = tool.Selection{Mode: "agent", Groups: []string{}}
+		if res := f.exec(noShell, toolsdomain.ToolMonitorOutput, readArgs(id, 0, 0)); res.Err == nil {
+			t.Fatalf("non-shell agent run unexpectedly allowed MonitorOutput: %+v", res)
 		}
 	})
 }

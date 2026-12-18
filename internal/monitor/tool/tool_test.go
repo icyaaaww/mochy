@@ -57,9 +57,9 @@ func TestMonitorToolParameters(t *testing.T) {
 // Monitor is a shell tool that does not need a world by its traits: one
 // without a command runs on a branch with no environment; its
 // CompatVersion moved to 2 when a command alone became a stream and to 3
-// when cron came, so open epochs bake it again. MonitorList and
-// MonitorOutput, which only read, are in every run. All are safe to
-// dispatch again.
+// when cron came, so open epochs bake it again. MonitorList is in every
+// run; MonitorOutput stays in the shell group alongside Monitor. All are
+// safe to dispatch again.
 func TestMonitorToolTraits(t *testing.T) {
 	want := map[string]tool.Traits{
 		toolsdomain.ToolMonitor: {Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes,
@@ -67,7 +67,7 @@ func TestMonitorToolTraits(t *testing.T) {
 		toolsdomain.ToolMonitorList: {Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes,
 			Group: toolsapp.GroupShell, NoSpill: true, EveryRun: true},
 		toolsdomain.ToolMonitorOutput: {Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes,
-			Group: toolsapp.GroupShell, NoSpill: true, EveryRun: true},
+			Group: toolsapp.GroupShell, NoSpill: true},
 	}
 	tools := monitortool.Tools(nil)
 	if len(tools) != len(want) {
@@ -88,51 +88,109 @@ func TestMonitorToolTraits(t *testing.T) {
 	}
 }
 
-// The description carries every rule of the check command and the
-// schedule the model needs, and does not name timeout_ms, whose meaning in
-// other agents would expire a monitor within minutes.
+// The descriptions and parameter schemas carry every rule of the check
+// command, stream, schedule and output reader the model needs, never name
+// timeout_ms (whose meaning in other agents would expire a monitor within
+// minutes), and stay within their serialized byte budgets.
 func TestMonitorDescriptionCarriesItsRules(t *testing.T) {
-	desc := infoOf(t, toolsdomain.ToolMonitor).Desc
+	type serializedTool struct {
+		text  string
+		bytes int
+	}
+	inspect := func(name string) serializedTool {
+		t.Helper()
+		info := infoOf(t, name)
+		sc, err := info.ParamsOneOf.ToJSONSchema()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(struct {
+			Desc   string `json:"desc"`
+			Params any    `json:"params"`
+		}{Desc: info.Desc, Params: sc})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sb strings.Builder
+		sb.WriteString(info.Desc)
+		for pair := sc.Properties.Oldest(); pair != nil; pair = pair.Next() {
+			sb.WriteByte('\n')
+			sb.WriteString(pair.Value.Description)
+		}
+		return serializedTool{text: sb.String(), bytes: len(b)}
+	}
+
+	mon := inspect(toolsdomain.ToolMonitor)
 	for _, want := range []string{
 		"TaskStop(task_id)",
-		"must exit on its own: no loop, sleep or --watch",
-		"empty output (or only whitespace) means nothing happened",
-		"whatever the exit code",
-		"any output wakes you",
-		"stdout and stderr are merged",
+		"MonitorList",
+		"after compaction",
+		"never pass relative text",
+		"interval_ms",
+		"cron",
+		"time_zone_defaulted",
+		"next_fire_at",
+		"run `date`",
+		"recurring=false",
+		"kind=user_machine",
 		"curl -s",
-		"At most 1 MiB",
-		"identical to the last event is skipped until a tick with empty output comes between",
+		"2>/dev/null",
+		"60s",
+		"no loop, sleep, --watch",
+		"Empty/whitespace output",
+		"identical to the last event is skipped",
 		"not timestamps",
-		"interval_ms (repeating), at (once) or cron (a wall-clock rule): a clock",
-		"command alone, with none of interval_ms, at and cron: a stream",
+		"126/127",
+		"1 MiB",
+		"5 in a row",
 		"grep --line-buffered",
 		"fflush()",
-		"do not end the pipe with head",
-		"2>/dev/null",
-		"silence does not mean all is well",
-		"Do not use a stream to wait for one thing",
-		"MonitorOutput reads them",
-		"uses the settings of this conversation's last run",
-		"is a cron rule in the user's time zone",
-		"For one time, add recurring false",
-		"names the zone used, with time_zone_defaulted when the user has none set and UTC was taken, and the next fire time with its offset",
-		"at is for an absolute or relative instant",
-		"needs a larger expires_in_ms",
-		"run `date` before you use at",
-		"call MonitorList before creating one",
-		"Exit codes 126 and 127",
-		"kind=user_machine, the command runs directly on the user's real computer, not in a sandbox. It cannot be reset: ask the user before installing software, deleting files, or changing system or global configuration.",
+		"sed -u",
+		"head",
+		"at most 80 characters",
+		"reference active skills by name",
+		"600000",
+		"when repeating without command",
+		"RFC 3339",
+		"5-field wall-clock cron",
+		"IANA time zone",
+		"2592000000",
+		"604800000",
 	} {
-		if !strings.Contains(desc, want) {
-			t.Errorf("description lacks %q", want)
+		if !strings.Contains(mon.text, want) {
+			t.Errorf("Monitor schema lacks %q", want)
 		}
 	}
-	if strings.Contains(desc, "timeout_ms") {
-		t.Error("description names timeout_ms")
+	if strings.Contains(mon.text, "timeout_ms") {
+		t.Error("Monitor schema names timeout_ms")
 	}
-	if list := infoOf(t, toolsdomain.ToolMonitorList).Desc; !strings.Contains(list, "TaskStop") || !strings.Contains(list, "24 hours") {
-		t.Errorf("MonitorList description = %q", list)
+
+	list := inspect(toolsdomain.ToolMonitorList)
+	for _, want := range []string{"TaskStop", "24 hours", "status", "last error"} {
+		if !strings.Contains(list.text, want) {
+			t.Errorf("MonitorList schema lacks %q", want)
+		}
+	}
+
+	out := inspect(toolsdomain.ToolMonitorOutput)
+	for _, want := range []string{"byte offset", "{from, to, text}", "16384", "65536"} {
+		if !strings.Contains(out.text, want) {
+			t.Errorf("MonitorOutput schema lacks %q", want)
+		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		got      int
+		maxBytes int
+	}{
+		{toolsdomain.ToolMonitor, mon.bytes, 3580},
+		{toolsdomain.ToolMonitorList, list.bytes, 350},
+		{toolsdomain.ToolMonitorOutput, out.bytes, 560},
+	} {
+		if tc.got > tc.maxBytes {
+			t.Errorf("%s serialized schema = %d bytes, want <= %d", tc.name, tc.got, tc.maxBytes)
+		}
 	}
 }
 
@@ -325,9 +383,8 @@ func TestMonitorListShowsItsOwnTree(t *testing.T) {
 		got := ok(t, f.exec(agent, toolsdomain.ToolMonitorList, ""))
 		want := `{"monitors":[` +
 			`{"task_id":"` + a + `","description":"a","schedule":"every 10m","has_command":false,"status":"active","fires":0,` +
-			`"next_fire_at":"2026-12-04T09:10:00Z","expires_at":"2026-12-11T09:00:00Z","last_error":""},` +
-			`{"task_id":"` + b + `","description":"b","schedule":"at 2026-12-04T10:00:00Z","has_command":false,"status":"expired","fires":0,` +
-			`"next_fire_at":"2026-12-04T10:00:00Z","expires_at":"2026-12-11T09:00:00Z","last_error":""}]}`
+			`"next_fire_at":"2026-12-04T09:10:00Z","expires_at":"2026-12-11T09:00:00Z"},` +
+			`{"task_id":"` + b + `","description":"b","schedule":"at 2026-12-04T10:00:00Z","has_command":false,"status":"expired","fires":0}]}`
 		if got != want {
 			t.Fatalf("MonitorList = %s\nwant %s", got, want)
 		}

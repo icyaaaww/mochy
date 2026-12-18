@@ -22,9 +22,9 @@ import (
 )
 
 // outputTool is MonitorOutput: it reads a stream's output and changes
-// nothing, so it is safe to run again and runs beside anything. Every run
-// has it, as it has MonitorList: a notice that points at the output may
-// wake a run of any tool groups.
+// nothing, so it is safe to run again and runs beside anything. It lives
+// in the shell group alongside Monitor, since only shell runs can create
+// a stream monitor.
 type outputTool struct{ svc *app.Service }
 
 // outputArgs are MonitorOutput's arguments; a nil pointer is not given.
@@ -37,7 +37,6 @@ type outputArgs struct {
 // outputBody is MonitorOutput's result. RotatedBytes is set when the read
 // started later than asked, because that output was dropped.
 type outputBody struct {
-	TaskID       string `json:"task_id"`
 	From         int64  `json:"from"`
 	To           int64  `json:"to"`
 	Text         string `json:"text"`
@@ -46,17 +45,17 @@ type outputBody struct {
 
 func (outputTool) Traits() tool.Traits {
 	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes,
-		Group: toolsapp.GroupShell, NoSpill: true, EveryRun: true}
+		Group: toolsapp.GroupShell, NoSpill: true}
 }
 
 func (outputTool) Info(context.Context) (*schema.ToolInfo, error) {
 	return &schema.ToolInfo{Name: toolsdomain.ToolMonitorOutput, Desc: outputDescription,
 		ParamsOneOf: toolrt.Params(map[string]*schema.ParameterInfo{
-			"task_id": {Type: schema.String, Required: true, Desc: "The stream monitor's task_id."},
+			"task_id": {Type: schema.String, Required: true, Desc: "Stream monitor task_id."},
 			"from": {Type: schema.Integer, Required: true,
-				Desc: "The byte offset to read from, as a notice gives it, or the to of the last read."},
+				Desc: "Start byte offset from a notice or the previous read's to."},
 			"max_bytes": {Type: schema.Integer,
-				Desc: fmt.Sprintf("Read at most this many bytes. Default %d, at most %d.", domain.DefaultOutputRead, domain.MaxOutputRead)},
+				Desc: fmt.Sprintf("Max bytes to read (default %d, max %d).", domain.DefaultOutputRead, domain.MaxOutputRead)},
 		})}, nil
 }
 
@@ -84,7 +83,7 @@ func (t outputTool) InvokableRun(ctx context.Context, raw string, opts ...einoto
 	if err != nil {
 		return "", outputError(a.TaskID, *a.From, max, err)
 	}
-	return jsonText(outputBody{TaskID: a.TaskID, From: r.From, To: r.To, Text: r.Text, RotatedBytes: r.Rotated})
+	return jsonText(outputBody{From: r.From, To: r.To, Text: r.Text, RotatedBytes: r.Rotated})
 }
 
 // outputError is err, of a read of max bytes from from, as the model

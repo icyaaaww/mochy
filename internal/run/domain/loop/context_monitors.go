@@ -10,7 +10,7 @@ import (
 // MonitorFullRefreshNodes is the number of non-superseded conversation nodes
 // committed after a monitor's last full <monitor-task> notice in the current
 // Compaction Segment before the next delivery refreshes to the full notice.
-const MonitorFullRefreshNodes = 20
+const MonitorFullRefreshNodes = 48
 
 // MonitorTaskAge returns, for each monitor whose last full <monitor-task>
 // notice lies within the last MonitorFullRefreshNodes non-superseded nodes of

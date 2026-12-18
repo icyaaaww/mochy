@@ -169,7 +169,7 @@ Monitor{
 ### 2.6 已知代价
 
 - **空闲的流每分钟一次**：取消一次 `Read`，读一次行，查一次分支。在用户电脑上，取消一次长轮询还会多一个取消帧和一次写入。
-- **唤醒时的配置**：唤醒的 run 用这个对话上一个 run 的配置（已有规则，不改）。上一个 run 是 Chat 模式的话，被唤醒的 run 没有 shell 工具。工具描述只写这条通用规则（被唤醒的 run 沿用上一个 run 的配置），不提任何具体应用。
+- **唤醒时的配置**：唤醒的 run 用这个对话上一个 run 的配置（已有规则，不改）。上一个 run 是 Chat 模式的话，被唤醒的 run 没有 shell 工具（包括 `Monitor` 和 `MonitorOutput`）。
 
 ### 2.7 输出轮转（execenv 的通用能力）
 
@@ -191,7 +191,7 @@ Monitor{
 - Docker 的镜像由用户自选，写段只能用最通用的 sh。写段用 `dd` 循环，不用 `head -c`：实测 busybox 的 `head -c` 经 stdio 读管道，会吞掉读多了的字节（慢管道上 24000 字节只留下 21000 左右），`dd` 直接调 `read(2)`，在 busybox、Alpine、GNU 上都不丢。`dd` 会写出短块，但段名是段的真实起点，段长不齐不影响正确性；每次 `dd` 最多读到本段剩余的字节，所以一段最多超出一块（不超过段长的八分之一）。找最新一段要按数字比较，不能按字典序。封口后杀写入进程时，要连它的 `dd` 子进程一起杀。
 - 守护进程一侧读段时，打开失败（`ENOENT`，刚被删掉）要重新列段，不能照今天 `readAt` 的“文件不存在就当空”处理；否则封口后的记录可能一直读不到 `Exit`。
 - 不设 `Keep` 的记录（今后所有 `exec_command`，以及应用更新前起的进程）只有一个 `out`，读路径当作从 0 开始的一段。桌面版每次应用更新后，还在跑的旧 shim 都会走到这条路。
-- **旧守护进程**：用户电脑上的 `mochy` 不自动更新。旧版本收到不认识的 `Keep` 会直接丢掉，那台电脑上的流就不轮转，和今天所有后台执行一样输出不设上限，升级后自然生效。不为这段过渡期加握手能力和拒绝：影响的只是用户自己的磁盘，加了要改约 7 个文件、多一个错误码。工具文档里写明“轮转需要较新的 mochy”。桌面版是进程内的执行器，总是新的。
+- **旧守护进程**：用户电脑上的 `mochy` 不自动更新。旧版本收到不认识的 `Keep` 会直接丢掉，那台电脑上的流就不轮转，和今天所有后台执行一样输出不设上限，升级后自然生效。不为这段过渡期加握手能力和拒绝：影响的只是用户自己的磁盘，加了要改约 7 个文件、多一个错误码。文档里写明“轮转需要较新的 mochy”。桌面版是进程内的执行器，总是新的。
 
 规模：生产代码约 150–200 行，测试约 80–100 行。大头和风险都在 `docker/scripts.go`。`execenvtest` 加一个轮转用例，三个实现都跑。
 
@@ -200,16 +200,16 @@ Monitor{
 被跳过的行、被截断的长行，都要让模型能自己去看（负责人 12-05：“多余的模型依然可以自由选择查看”）。Claude Code 的做法是把输出文件路径告诉模型，让它用 Read 去读；但它在压制、停止的提示里并不给路径。这里不给路径：路径是 execenv 的内部布局，分段以后也不好读。改为加一个小工具：
 
 ```
-MonitorOutput{ task_id, from, max_bytes? }
+MonitorOutput{ task_id, from, max_bytes? } → { from, to, text, rotated_bytes? }
 ```
 
 - 只对流式 Monitor 有效。参数名 `task_id` 和 `MonitorList`、`TaskStop` 一致。
 - **按 owner 授权，不按树**：新对话目标（第 5 节）下，看到行的是开出来的新对话，Monitor 却属于原对话的树，按树授权的话新对话里查不了。`task_id` 是随机的，只出现在这个用户自己对话里的通知和列表里，所以同一个 owner 就能读。
 - `from` 必填，就是通知里给的字节偏移；需要读的场景只有通知里报告的范围，不提供“读最后一段”（execenv 也没有查末尾的操作）。`max_bytes` 默认 16 KiB，最多 64 KiB。
-- 返回这一段的文字、它的起止偏移；`from` 已被轮转掉时写明丢了多少字节。读到当前末尾就返回，不等新输出（`Read` 带一个短超时）。
+- 返回 JSON 为 `{from, to, text, rotated_bytes?}`（起止偏移和这一段的文字，不重复返回 `task_id`）；`from` 已被轮转掉时附带 `rotated_bytes` 写明丢了多少字节。读到当前末尾就返回，不等新输出（`Read` 带一个短超时）。
 - 机器离线时报“离线”。Monitor 结束后输出留到它离开 `MonitorList`（2.4），之后照实说明已释放。
 
-它只读、不改变 Monitor，所以不进 `TaskStop` 那一组。
+它只读、不改变 Monitor，归属 `shell` 组、不设 `EveryRun`（跟随 `shell` 组出现，不像 `MonitorList` 和 `TaskStop` 那样进入每个有工具的 run）。
 
 ## 3. B 墙钟规则和时区
 
@@ -357,7 +357,7 @@ MonitorOutput{ task_id, from, max_bytes? }
 
 令牌桶和攒着的行只在内存里（2.1、2.4），不加列。
 
-- **流的 `next_at` 和 `expires_at`**：这两列是 NOT NULL，旧代码按非指针读取。流没有下一拍，不过期时也没有过期时刻，所以存零时间作“没有”（`Monitor` 的注释本来就是“零时间是未设置的列”）。`View` 对零时间输出空。两个引擎都在 `storetest` 里补一条零时间往返的用例。
+- **流的 `next_at` 和 `expires_at`**：这两列是 NOT NULL，旧代码按非指针读取。流没有下一拍，不过期时也没有过期时刻，所以存零时间作“没有”（`Monitor` 的注释本来就是“零时间是未设置的列”）。`View` 对零时间输出空；给模型看的 `Receipt` 和 `MonitorList`（`Entry`）在 JSON 中省略空的 `next_fire_at`、`expires_at` 和 `last_error`，已结束的 Monitor 在 `MonitorList` 中也不输出 `next_fire_at` 和 `expires_at`。两个引擎都在 `storetest` 里补一条零时间往返的用例。
 - **源由已有列推出**：`at`、`interval_ms`、`cron` 都空就是流，不另加 `source` 列。
 - `exited` 只是结束原因的新取值。
 
@@ -385,7 +385,7 @@ MonitorOutput{ task_id, from, max_bytes? }
    - “`command` 必须自己退出，不要循环和 sleep”改成只对有时间的检查成立，超时被杀的报错文字同步改；
    - “用 `at` 前先跑 `date`”改写为墙钟时间走 `cron`（3.5）；
    - 写明进程流合并 stderr；
-   - 照 Claude Code 补上写命令的要点（用自己的话写）：管道的每一段都要按行刷新（`grep --line-buffered`，`awk` 加 `fflush()`，不要接 `head`）；过滤条件要覆盖失败的情况，安静不等于成功；只要一次通知的事别用常驻命令；量大时会被限流、被跳过的行用 `MonitorOutput` 看。
+   - 照 Claude Code 补上写命令的要点（用自己的话写）：管道的每一段都要按行刷新（`grep --line-buffered`，`awk` 加 `fflush()`，不要接 `head`）；过滤条件要覆盖失败的情况，安静不等于成功；只要一次通知的事别用常驻命令（优先用带检查命令的定时源）；被跳过或截断的流输出由通知提示并用 `MonitorOutput` 按偏移查看。
 3. **Monitor 工具的 `CompatVersion` 加 1，并新增 `MonitorOutput` 工具**（2.8）：已有对话下一个 run 开新 epoch，模型看到新的参数、描述和工具；那一次前缀缓存不命中。
 4. **通知**：前言按 `creator` 分成两种；进程流有自己的 `<monitor-output>`、`<monitor-held>`，以及新状态 `exited`。
 5. **monitor 的 HTTP**：多一个创建路由；错误体从 `{error}` 变成 `{code, error}`（多一个键，旧前端读 `error` 不受影响）。

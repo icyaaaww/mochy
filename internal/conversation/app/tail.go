@@ -44,8 +44,10 @@ func TailOf(ctx context.Context, r Reads, b kernel.BranchID) (domain.Tail, error
 
 // RecentSegmentNodes reads at most maxNodes non-superseded wire.Node entries
 // from the tail of b's current Compaction Segment, oldest first, stopping at
-// the active segment's UpTo boundary. Like TailOf, it reads backwards a page
-// at a time so cost is O(maxNodes) instead of folding the entire branch.
+// the active segment's UpTo boundary. It sizes each backward ReadRange step
+// from the remaining nodes needed (with a small slack for non-node or
+// superseded entries) so the common case completes in one query while keeping
+// cost O(maxNodes) instead of folding the entire branch.
 func RecentSegmentNodes(ctx context.Context, br BranchRepo, b kernel.BranchID, maxNodes int) ([]wire.Node, error) {
 	if maxNodes <= 0 {
 		return nil, nil
@@ -67,8 +69,9 @@ func RecentSegmentNodes(ctx context.Context, br BranchRepo, b kernel.BranchID, m
 			minSeq = stop.Seq + 1
 			hitStop = true
 		}
-		for hi := pr.UpTo; hi >= minSeq && len(rev) < maxNodes; hi -= tailPage {
-			lo := max(minSeq, hi-tailPage+1)
+		for hi := pr.UpTo; hi >= minSeq && len(rev) < maxNodes; {
+			step := max(tailPage, maxNodes-len(rev)+4)
+			lo := max(minSeq, hi-kernel.Seq(step)+1)
 			raw, err := br.ReadRange(ctx, pr.Branch, lo, hi)
 			if err != nil {
 				return nil, err
@@ -84,6 +87,7 @@ func RecentSegmentNodes(ctx context.Context, br BranchRepo, b kernel.BranchID, m
 				}
 				rev = append(rev, n)
 			}
+			hi = lo - 1
 		}
 		if hitStop {
 			break

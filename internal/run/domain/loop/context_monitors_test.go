@@ -135,7 +135,7 @@ func TestSlimMonitorFiresPreservePromptCachePrefixInvariance(t *testing.T) {
 }
 
 // Periodic full-notice refresh within a single long Compaction Segment:
-// < MonitorFullRefreshNodes nodes after the last full notice -> fresh (age 19),
+// < MonitorFullRefreshNodes nodes after the last full notice -> fresh (age MonitorFullRefreshNodes-1),
 // >= MonitorFullRefreshNodes nodes -> absent (refreshes to full),
 // < MonitorFullRefreshNodes nodes after that refresh -> fresh again (age 1).
 // Superseded nodes and non-Node context entries do not advance the counter.
@@ -152,7 +152,7 @@ func TestMonitorTaskAgePeriodicRefreshThreshold(t *testing.T) {
 			es = push(es, monitorNode(fmt.Sprintf("s%d", i), mon, "fired", slim))
 		}
 	}
-	// Superseded nodes and ContextDelta entries must not push elapsed to 20.
+	// Superseded nodes and ContextDelta entries must not push elapsed to MonitorFullRefreshNodes.
 	sup := wAsst("sup", "archived")
 	sup.Superseded = true
 	es = push(es, sup, wire.ContextDeltaEntry{Text: "<system-reminder>\ndelta\n</system-reminder>"})
@@ -160,7 +160,7 @@ func TestMonitorTaskAgePeriodicRefreshThreshold(t *testing.T) {
 		t.Fatalf("after %d nodes (< %d): age = (%d, %v), want (%d, true)", MonitorFullRefreshNodes-1, MonitorFullRefreshNodes, age, ok, MonitorFullRefreshNodes-1)
 	}
 
-	// One more real node reaches MonitorFullRefreshNodes (20) -> refresh to full!
+	// One more real node reaches MonitorFullRefreshNodes -> refresh to full!
 	es = push(es, wAsst("a-threshold", "ok"))
 	if _, ok := MonitorTaskAge(es, nil)[mon]; ok {
 		t.Fatalf("after %d nodes (>= %d): mon should refresh to full", MonitorFullRefreshNodes, MonitorFullRefreshNodes)

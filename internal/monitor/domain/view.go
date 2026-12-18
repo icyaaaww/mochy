@@ -54,15 +54,21 @@ type Entry struct {
 	HasCommand  bool   `json:"has_command"`
 	Status      string `json:"status"`
 	Fires       int    `json:"fires"`
-	NextFireAt  string `json:"next_fire_at"`
-	ExpiresAt   string `json:"expires_at"`
-	LastError   string `json:"last_error"`
+	NextFireAt  string `json:"next_fire_at,omitempty"`
+	ExpiresAt   string `json:"expires_at,omitempty"`
+	LastError   string `json:"last_error,omitempty"`
 }
 
-// Entry is m as MonitorList shows it.
+// Entry is m as MonitorList shows it. Ended monitors leave next_fire_at and
+// expires_at unset.
 func (m Monitor) Entry() Entry {
-	return Entry{TaskID: string(m.ID), Description: m.Description, Schedule: m.Schedule(), HasCommand: m.HasCommand(),
-		Status: m.Status(), Fires: m.Fires, NextFireAt: stamp(m.NextAt), ExpiresAt: stamp(m.ExpiresAt), LastError: m.LastError}
+	e := Entry{TaskID: string(m.ID), Description: m.Description, Schedule: m.Schedule(), HasCommand: m.HasCommand(),
+		Status: m.Status(), Fires: m.Fires, LastError: m.LastError}
+	if m.Active() {
+		e.NextFireAt = stamp(m.NextAt)
+		e.ExpiresAt = stamp(m.ExpiresAt)
+	}
+	return e
 }
 
 // Receipt is the Monitor tool's result: absolute times, since the model
@@ -72,8 +78,8 @@ func (m Monitor) Entry() Entry {
 // of any other.
 type Receipt struct {
 	TaskID            string `json:"task_id"`
-	NextFireAt        string `json:"next_fire_at"`
-	ExpiresAt         string `json:"expires_at"`
+	NextFireAt        string `json:"next_fire_at,omitempty"`
+	ExpiresAt         string `json:"expires_at,omitempty"`
 	TimeZone          string `json:"time_zone,omitempty"`
 	TimeZoneDefaulted bool   `json:"time_zone_defaulted,omitempty"`
 }

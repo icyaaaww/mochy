@@ -14,9 +14,7 @@ import (
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
-const listDescription = `Lists the monitors of this conversation: the active ones, then those that ended in the last 24 hours. Each has its task_id (stop it with TaskStop), description, schedule ("every …", "at …", "cron … in <zone>", or "stream" for a stream), whether it has a command (a check, or a stream's command), status (active, or why it ended: done, expired, cancelled, check_failing, environment_gone, branch_deleted, exited, failed), how often it fired, the next and the expiry time, and the last check error.
-
-Monitors outlive restarts and context compaction: list them before creating one, so you do not create it twice.`
+const listDescription = `Lists this conversation's active monitors and those ended in the last 24 hours (task_id for TaskStop, schedule, status, fire count, next/expiry times, and last error).`
 
 // listTool is MonitorList: every run has it, so the monitors can be found
 // and stopped whatever the run's tool groups.

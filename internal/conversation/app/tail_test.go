@@ -144,3 +144,99 @@ func TestRecentSegmentNodes(t *testing.T) {
 		t.Fatalf("forked tail = %+v, want [u21 u22 b0]", got)
 	}
 }
+
+type readRangeCall struct {
+	from, to kernel.Seq
+}
+
+type countingBranchRepo struct {
+	BranchRepo
+	ranges []readRangeCall
+}
+
+func (c *countingBranchRepo) ReadRange(ctx context.Context, b kernel.BranchID, from, to kernel.Seq) ([]wire.RawEntry, error) {
+	c.ranges = append(c.ranges, readRangeCall{from: from, to: to})
+	return c.BranchRepo.ReadRange(ctx, b, from, to)
+}
+
+func TestRecentSegmentNodesSingleQueryAndMultiStepFallback(t *testing.T) {
+	t.Run("single query for 48 nodes over more than 50 entries", func(t *testing.T) {
+		f := newFake()
+		openRoot(t, f, "t1", "a")
+		l := acquire(t, f, "a")
+		var es []wire.Entry
+		for i := range 60 {
+			es = append(es, user(fmt.Sprintf("u%d", i), fmt.Sprintf("msg %d", i)))
+		}
+		// Add 2 skipped entries in the tail window (within the +4 slack).
+		sup := answer("a-sup", "ignored", false)
+		sup.Superseded = true
+		es = append(es, sup, wire.ContextDeltaEntry{Text: "delta"})
+		if _, err := appendAs(f, "a", 1, &l, es...); err != nil {
+			t.Fatal(err)
+		}
+
+		cbr := &countingBranchRepo{BranchRepo: f.read().Branches()}
+		got, err := RecentSegmentNodes(context.Background(), cbr, "a", 48)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cbr.ranges) != 1 {
+			t.Fatalf("ReadRange calls = %d (%+v), want 1", len(cbr.ranges), cbr.ranges)
+		}
+		if len(got) != 48 {
+			t.Fatalf("len(got) = %d, want 48", len(got))
+		}
+		for i := range 48 {
+			wantID := kernel.NodeID(fmt.Sprintf("u%d", 12+i))
+			if got[i].ID != wantID {
+				t.Fatalf("got[%d].ID = %q, want %q", i, got[i].ID, wantID)
+			}
+		}
+	})
+
+	t.Run("multi-step fallback when more than 4 skipped entries sit in tail window", func(t *testing.T) {
+		f := newFake()
+		openRoot(t, f, "t1", "a")
+		l := acquire(t, f, "a")
+		var es []wire.Entry
+		for i := range 60 {
+			es = append(es, user(fmt.Sprintf("u%d", i), fmt.Sprintf("msg %d", i)))
+			// Interleave 7 skipped entries inside the tail window (u50..u59)
+			// so the first 52-entry range cannot satisfy all 48 nodes.
+			if i >= 50 && i < 57 {
+				if i%2 == 0 {
+					sup := answer(fmt.Sprintf("sup%d", i), "ignored", false)
+					sup.Superseded = true
+					es = append(es, sup)
+				} else {
+					es = append(es, wire.ContextDeltaEntry{Text: fmt.Sprintf("delta %d", i)})
+				}
+			}
+		}
+		if _, err := appendAs(f, "a", 1, &l, es...); err != nil {
+			t.Fatal(err)
+		}
+
+		cbr := &countingBranchRepo{BranchRepo: f.read().Branches()}
+		got, err := RecentSegmentNodes(context.Background(), cbr, "a", 48)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cbr.ranges) != 2 {
+			t.Fatalf("ReadRange calls = %d (%+v), want 2", len(cbr.ranges), cbr.ranges)
+		}
+		if cbr.ranges[1].to != cbr.ranges[0].from-1 {
+			t.Fatalf("non-contiguous ranges: %+v", cbr.ranges)
+		}
+		if len(got) != 48 {
+			t.Fatalf("len(got) = %d, want 48", len(got))
+		}
+		for i := range 48 {
+			wantID := kernel.NodeID(fmt.Sprintf("u%d", 12+i))
+			if got[i].ID != wantID {
+				t.Fatalf("got[%d].ID = %q, want %q", i, got[i].ID, wantID)
+			}
+		}
+	})
+}

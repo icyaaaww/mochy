@@ -60,6 +60,43 @@ func TestEntryAndReceipt(t *testing.T) {
 	}
 }
 
+func TestEntryOmitsEmptyAndEndedTimes(t *testing.T) {
+	active := admit(t, withCommand(every(10*time.Minute)))
+	wantActive := `{"task_id":"` + string(active.ID) + `","description":"watch CI","schedule":"every 10m","has_command":true,"status":"active",` +
+		`"fires":0,"next_fire_at":"2026-12-04T09:10:00Z","expires_at":"2026-12-11T09:00:00Z"}`
+	if got := jsonOf(t, active.Entry()); got != wantActive {
+		t.Fatalf("active entry without error\n%s\nwant\n%s", got, wantActive)
+	}
+
+	ended := admit(t, once(time.Hour))
+	ended = ended.Advance(domain.Outcome{Verdict: domain.NoCommand}, ended.NextAt).Row
+	wantEnded := `{"task_id":"` + string(ended.ID) + `","description":"remind","schedule":"at 2026-12-04T10:00:00Z","has_command":false,"status":"done","fires":1}`
+	if got := jsonOf(t, ended.Entry()); got != wantEnded {
+		t.Fatalf("ended entry\n%s\nwant\n%s", got, wantEnded)
+	}
+
+	failing := admit(t, withCommand(every(10*time.Minute)))
+	for range domain.MaxConsecutiveErrors {
+		failing = tick(failing, timedOut).Row
+	}
+	wantFailing := `{"task_id":"` + string(failing.ID) + `","description":"watch CI","schedule":"every 10m","has_command":true,"status":"check_failing",` +
+		`"fires":0,"last_error":` + jsonOf(t, failing.LastError) + `}`
+	if got := jsonOf(t, failing.Entry()); got != wantFailing {
+		t.Fatalf("ended entry with error\n%s\nwant\n%s", got, wantFailing)
+	}
+}
+
+func TestStreamReceiptOmitsEmptyTimes(t *testing.T) {
+	noExpiry := admit(t, stream(nil))
+	if got, want := jsonOf(t, noExpiry.Receipt()), `{"task_id":"`+string(noExpiry.ID)+`"}`; got != want {
+		t.Fatalf("stream receipt without expiry = %s, want %s", got, want)
+	}
+	withExpiry := admit(t, stream(func(r *domain.Request) { r.ExpiresInMS = msOf(time.Hour) }))
+	if got, want := jsonOf(t, withExpiry.Receipt()), `{"task_id":"`+string(withExpiry.ID)+`","expires_at":"2026-12-04T10:00:00Z"}`; got != want {
+		t.Fatalf("stream receipt with expiry = %s, want %s", got, want)
+	}
+}
+
 func TestSchedule(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		time.Minute:                        "every 1m",
