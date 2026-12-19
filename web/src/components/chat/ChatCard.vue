@@ -1327,12 +1327,10 @@ watch(
 // them (it shows at once, and the dots only trail the last row).
 watch(
   () => {
+    if (stallSnap.value) return true
+    if (!stallPill.visible.value) return false
     const lastRow = visibleRows.value.at(-1)
-    return (
-      stallSnap.value ||
-      (stallPill.visible.value &&
-        (!lastRow || (lastRow.kind === 'message' && lastRow.msg.role !== 'assistant')))
-    )
+    return !lastRow || (lastRow.kind === 'message' && lastRow.msg.role !== 'assistant')
   },
   (gone) => gone && stallPill.release(),
   { flush: 'sync' }

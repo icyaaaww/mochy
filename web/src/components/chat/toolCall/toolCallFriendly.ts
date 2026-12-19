@@ -20,7 +20,13 @@ import {
   type FriendlyImageGenView,
   type ImageGenMeta,
 } from '../image/imageToolView'
-import { getBooleanField, getNumberField, getStringField, isPlainObject } from './toolCallFormat'
+import {
+  formatValue,
+  getBooleanField,
+  getNumberField,
+  getStringField,
+  isPlainObject,
+} from './toolCallFormat'
 import {
   getUrlHost,
   getWebSearchResultsFromObject,
@@ -763,7 +769,7 @@ function buildListView(parsedArgs: unknown, parsedResult: unknown): FriendlyList
 // A failed tool reaches the model as {"error": msg} (the backend's toolErrorHandler),
 // shown as text the way the raw result view shows it.
 export function getToolResultError(parsedResult: unknown): string {
-  return extractToolResultError(parsedResult)
+  return formatValue(extractToolResultError(parsedResult))
 }
 
 /** A call's failure: its own error, else an {error} result (how the backend reports a tool error). */

@@ -170,7 +170,7 @@ describe('useChat', () => {
     expect(
       toolMessages.flatMap((message) => message.tool_calls?.map((toolCall) => toolCall.name) ?? [])
     ).toEqual([
-      'TodoWrite',
+      'update_plan',
       'exec_command',
       'Read',
       'Write',
