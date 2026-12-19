@@ -156,8 +156,6 @@ export interface BranchActivity extends RunState {
   session_id: string
   tree_id: string
   title: string
-  /** Replaced titles kept as sidebar search aliases, newest first. */
-  previous_titles?: string[]
   last_message: string
   pinned: boolean
   created_at?: string

@@ -40,37 +40,19 @@ type proc struct {
 const rootKey = "e2e-root-key"
 
 // startServer runs the server binary over dsn with its own state dir;
-// extra are further flags. Background title summarization is disabled by
-// default so existing tests asserting exact upstream call counts stay
-// deterministic; use startServerWithTitles to exercise the default-on flow.
+// extra are further flags.
 func startServer(t *testing.T, name, dsn, stateDir string, extra ...string) *proc {
 	t.Helper()
 	return startServerBin(t, bins.server, name, dsn, stateDir, extra...)
 }
 
-// startServerWithTitles runs the server binary with its real default title
-// summarization configuration (MOCHY_TITLE_SUMMARY unset -> enabled).
-func startServerWithTitles(t *testing.T, name, dsn, stateDir string, extra ...string) *proc {
-	t.Helper()
-	return startServerWithEnv(t, bins.server, name, dsn, stateDir, false, extra...)
-}
-
 // startServerBin is startServer with another build of the server.
 func startServerBin(t *testing.T, bin, name, dsn, stateDir string, extra ...string) *proc {
-	t.Helper()
-	return startServerWithEnv(t, bin, name, dsn, stateDir, true, extra...)
-}
-
-func startServerWithEnv(t *testing.T, bin, name, dsn, stateDir string, disableTitles bool, extra ...string) *proc {
 	t.Helper()
 	args := append([]string{"--dsn", dsn, "--state-dir", stateDir, "--listen", "127.0.0.1:0"}, extra...)
 	p := spawn(t, name, bin, args...)
 	p.dsn = dsn
-	env := append(withoutEnv(os.Environ(), "MOCHY_TITLE_SUMMARY"), "MOCHY_ROOT_KEY="+rootKey)
-	if disableTitles {
-		env = append(env, "MOCHY_TITLE_SUMMARY=off")
-	}
-	p.cmd.Env = env
+	p.cmd.Env = append(os.Environ(), "MOCHY_ROOT_KEY="+rootKey)
 	p.begin()
 	line := make(chan string, 1)
 	go func() {
@@ -106,24 +88,8 @@ const desktopToken = "e2e-desktop-launch-token-0123456789"
 // Desktop announces "listening on <addr>" on stderr only.
 func startDesktop(t *testing.T, stateDir string) *proc {
 	t.Helper()
-	return startDesktopWithEnv(t, stateDir, true)
-}
-
-// startDesktopWithTitles runs the desktop binary with its real default title
-// summarization configuration (MOCHY_TITLE_SUMMARY unset -> enabled).
-func startDesktopWithTitles(t *testing.T, stateDir string) *proc {
-	t.Helper()
-	return startDesktopWithEnv(t, stateDir, false)
-}
-
-func startDesktopWithEnv(t *testing.T, stateDir string, disableTitles bool) *proc {
-	t.Helper()
 	p := spawn(t, "desktop", bins.desktop, "--state-dir", stateDir, "--listen", "127.0.0.1:0", "--headless")
-	env := append(withoutEnv(os.Environ(), "MOCHY_MEMORIES_DIR", "SKILLS_DIRS", "MOCHY_TITLE_SUMMARY"), "MOCHY_LAUNCH_TOKEN="+desktopToken)
-	if disableTitles {
-		env = append(env, "MOCHY_TITLE_SUMMARY=off")
-	}
-	p.cmd.Env = env
+	p.cmd.Env = append(withoutEnv(os.Environ(), "MOCHY_MEMORIES_DIR", "SKILLS_DIRS"), "MOCHY_LAUNCH_TOKEN="+desktopToken)
 	p.begin()
 	go func() { _, _ = io.Copy(io.Discard, p.stdout) }()
 	const marker = "desktop: listening on "

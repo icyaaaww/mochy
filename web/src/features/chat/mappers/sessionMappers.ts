@@ -119,7 +119,6 @@ export const branchToConversation = (branch: BranchActivity): Conversation => {
     treeId: tree_id,
     sessionId: session_id,
     title,
-    ...(branch.previous_titles?.length ? { previousTitles: branch.previous_titles } : {}),
     pinned,
     updatedAt,
     unreadCount: 0,

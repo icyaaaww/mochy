@@ -80,7 +80,7 @@ func (g *lineGraph) node(b kernel.BranchID, no int64) *lineNode {
 	e := g.tree[b]
 	n := &lineNode{no: no, stop: -1}
 	if i, ok := slices.BinarySearchFunc(e.Turns, no, func(t TurnMark, no int64) int { return cmp.Compare(t.No, no) }); ok {
-		n.turn, n.title, n.turnBranch, n.turnSource = true, e.Turns[i].Title, b, e.Turns[i].Source
+		n.turn, n.title = true, e.Turns[i].Title
 	}
 	g.nodes[no] = n
 	parent := g.root

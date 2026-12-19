@@ -69,15 +69,6 @@ func (l *Listing) BranchVisible(ctx context.Context, owner kernel.OwnerID, b ker
 	return e.Owner == owner, nil
 }
 
-// InspectLine reads branch b's line-title target within l's transaction. When l
-// has no binder (bare unit tests), it reports false.
-func (l *Listing) InspectLine(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID) (domain.LineTitleTarget, bool, error) {
-	if l == nil || l.bind == nil {
-		return domain.LineTitleTarget{}, false, nil
-	}
-	return inspectLine(ctx, l.bind(l.tx), owner, b)
-}
-
 // Flush folds the changes added so far; a Tx that changed nothing in the
 // list touches no activity row.
 func (l *Listing) Flush(ctx context.Context) error {

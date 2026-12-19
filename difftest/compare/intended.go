@@ -244,11 +244,6 @@ var Registry = []Intended{
 		Path: "tools.defs.*", Old: "a legacy EveryRun tool", New: missing,
 		Same:  func(o, n string) bool { return o != missing && n == missing },
 		Where: onlyOldEveryRunTools},
-
-	// Main-session agent runs offer SetSessionTitle so the assistant can rename
-	// the conversation when asked or when the topic clearly shifts.
-	{ID: "set-session-title-tool", Decision: "session title summarization", Channel: "upstream/*",
-		Path: "tools.defs.SetSessionTitle", Old: missing, New: jsonFile("setsessiontitle.json")},
 }
 
 func (r Intended) matches(ch string, oldFrame, newFrame any, keys []seg, o, n string) bool {

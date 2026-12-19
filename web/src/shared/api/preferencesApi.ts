@@ -15,10 +15,6 @@ export interface UserPreferences {
   manual_channel_switch: boolean
   // Owner-wide fallback image model key for generate_image; '' auto-selects.
   default_image_model: string
-  // Auto-summarize and progressively update session titles in the background.
-  title_summary_enabled: boolean
-  // Owner-wide model key for background session title summarization; '' follows each conversation's model.
-  title_summary_model: string
 }
 
 export type PreferenceTopic = 'memory' | 'capture' | 'model' | '*'
@@ -88,15 +84,10 @@ export const updateExperienceConsent = async (enabled: boolean): Promise<boolean
   return requireBoolean(response.data?.enabled, 'enabled')
 }
 
-type ModelPreferences = Pick<
-  UserPreferences,
-  'manual_channel_switch' | 'default_image_model' | 'title_summary_enabled' | 'title_summary_model'
->
+type ModelPreferences = Pick<UserPreferences, 'manual_channel_switch' | 'default_image_model'>
 interface ModelSettingsBody {
   manual_channel_switch?: unknown
   default_image_model?: unknown
-  title_summary_enabled?: unknown
-  title_summary_model?: unknown
 }
 const modelPreferences = (data: ModelSettingsBody | undefined): Partial<ModelPreferences> => {
   const prefs: Partial<ModelPreferences> = {
@@ -104,12 +95,6 @@ const modelPreferences = (data: ModelSettingsBody | undefined): Partial<ModelPre
   }
   if (typeof data?.default_image_model === 'string') {
     prefs.default_image_model = data.default_image_model
-  }
-  if (typeof data?.title_summary_enabled === 'boolean') {
-    prefs.title_summary_enabled = data.title_summary_enabled
-  }
-  if (typeof data?.title_summary_model === 'string') {
-    prefs.title_summary_model = data.title_summary_model
   }
   return prefs
 }
@@ -122,23 +107,12 @@ export const getModelSettings = async (): Promise<Partial<ModelPreferences>> => 
 export const updateModelSettings = async (
   patch: Partial<ModelPreferences>
 ): Promise<Partial<ModelPreferences>> => {
-  const body: {
-    manual_channel_switch?: boolean
-    default_image_model?: string
-    title_summary_enabled?: boolean
-    title_summary_model?: string
-  } = {}
+  const body: { manual_channel_switch?: boolean; default_image_model?: string } = {}
   if (patch.manual_channel_switch !== undefined) {
     body.manual_channel_switch = patch.manual_channel_switch
   }
   if (patch.default_image_model !== undefined) {
     body.default_image_model = patch.default_image_model
-  }
-  if (patch.title_summary_enabled !== undefined) {
-    body.title_summary_enabled = patch.title_summary_enabled
-  }
-  if (patch.title_summary_model !== undefined) {
-    body.title_summary_model = patch.title_summary_model
   }
   const response = await chatApiClient.put<ModelSettingsBody>(MODEL_SETTINGS_PATH, body)
   return modelPreferences(response.data)
@@ -191,26 +165,9 @@ export const updatePreferences = async (
       updateExperienceConsent(enabled).then((v) => ({ experience_improvement_enabled: v }))
     )
   }
-  if (
-    prefs.manual_channel_switch !== undefined ||
-    prefs.default_image_model !== undefined ||
-    prefs.title_summary_enabled !== undefined ||
-    prefs.title_summary_model !== undefined
-  ) {
-    const {
-      manual_channel_switch,
-      default_image_model,
-      title_summary_enabled,
-      title_summary_model,
-    } = prefs
-    writes.push(
-      updateModelSettings({
-        manual_channel_switch,
-        default_image_model,
-        title_summary_enabled,
-        title_summary_model,
-      })
-    )
+  if (prefs.manual_channel_switch !== undefined || prefs.default_image_model !== undefined) {
+    const { manual_channel_switch, default_image_model } = prefs
+    writes.push(updateModelSettings({ manual_channel_switch, default_image_model }))
   }
   if (writes.length === 0) {
     throw new Error('No preference field set')

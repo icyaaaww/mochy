@@ -24,20 +24,20 @@ import (
 // order the groups are named in does not change it. Web without runner
 // still brings Read and Grep, after its own tools; an agent whose model
 // sees images gets Read in that same place for its attachment references,
-// with no file tools. TaskStop, write_stdin, AskUserQuestion, MonitorList and
-// SetSessionTitle are in every main agent run without needing their groups,
-// whereas chat mode sends zero tools and no system-reminder tool preamble.
-// Monitor and MonitorOutput come with the shell group; none has a place of its
-// own in the order, so they follow the rest.
+// with no file tools. TaskStop, write_stdin, AskUserQuestion and MonitorList
+// are in every agent run without needing their groups, whereas chat mode sends
+// zero tools and no system-reminder tool preamble. Monitor and MonitorOutput
+// come with the shell group; none has a place of its own in the order, so they
+// follow the rest.
 func TestRunToolOrder(t *testing.T) {
 	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		p, up := toolOrderRig(t, db, 11, memorydomain.Config{})
 		full := []string{"exec_command", "use_environment", "query_environments",
 			"Read", "Edit", "Write", "Delete", "Glob", "Grep", "TodoWrite", "cloud_pull", "cloud_push", "cloud_tree", "WebSearch", "WebFetch",
-			"activate_skill", "TaskStop", "write_stdin", "AskUserQuestion", "Monitor", "MonitorList", "MonitorOutput", "SetSessionTitle"}
+			"activate_skill", "TaskStop", "write_stdin", "AskUserQuestion", "Monitor", "MonitorList", "MonitorOutput"}
 		withS3 := slices.Insert(slices.Clone(full), slices.Index(full, "WebSearch"), "get_download_url", "get_object_info")
-		everyAgent := []string{"Read", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "SetSessionTitle"}
+		everyAgent := []string{"Read", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList"}
 		pdf := []string{"pdf"}
 		for i, tc := range []struct {
 			sel  tool.Selection
@@ -48,17 +48,17 @@ func TestRunToolOrder(t *testing.T) {
 			{tool.Selection{Mode: "agent", Groups: []string{"runner", "web"}, Skills: pdf}, full},
 			{tool.Selection{Mode: "agent", Groups: []string{"web", "s3", "runner"}, Skills: pdf}, withS3},
 			{tool.Selection{Mode: "agent", Groups: []string{"s3"}},
-				[]string{"get_download_url", "get_object_info", "Read", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "SetSessionTitle"}},
+				[]string{"get_download_url", "get_object_info", "Read", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList"}},
 			{tool.Selection{Mode: "agent", Groups: []string{"web"}, Skills: pdf},
-				[]string{"WebSearch", "WebFetch", "Read", "Grep", "activate_skill", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "SetSessionTitle"}},
+				[]string{"WebSearch", "WebFetch", "Read", "Grep", "activate_skill", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList"}},
 			{tool.Selection{Mode: "agent", Groups: []string{"shell"}},
 				[]string{"exec_command", "use_environment", "query_environments", "Read", "TaskStop", "write_stdin", "AskUserQuestion",
-					"Monitor", "MonitorList", "MonitorOutput", "SetSessionTitle"}},
+					"Monitor", "MonitorList", "MonitorOutput"}},
 			{tool.Selection{Mode: "agent", Groups: []string{"fs", "todo"}},
 				[]string{"Read", "Edit", "Write", "Delete", "Glob", "Grep", "TodoWrite", "cloud_pull", "cloud_push", "cloud_tree",
-					"TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "SetSessionTitle"}},
+					"TaskStop", "write_stdin", "AskUserQuestion", "MonitorList"}},
 			{tool.Selection{Mode: "agent", Groups: []string{"image"}},
-				[]string{"Read", "generate_image", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "SetSessionTitle"}},
+				[]string{"Read", "generate_image", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList"}},
 			{tool.Selection{Mode: "agent", Groups: []string{}}, everyAgent},
 			{tool.Selection{Mode: "chat", Groups: []string{}}, nil},
 		} {
@@ -115,7 +115,7 @@ func TestModeSwitchDisablesAndReenablesEveryRunTools(t *testing.T) {
 			t.Fatalf("upstream requests = %d, want 5", len(reqs))
 		}
 		// Tool declaration list remains frozen across the epoch.
-		wantTools := []string{"Read", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "SetSessionTitle"}
+		wantTools := []string{"Read", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList"}
 		for idx, r := range reqs {
 			var got []string
 			for _, tl := range r.Tools {
@@ -162,7 +162,7 @@ func TestRetiredMemoriesGroupStillRuns(t *testing.T) {
 		for _, tool := range upRequests(t, up)[0].Tools {
 			got = append(got, tool.Function.Name)
 		}
-		want := []string{"WebSearch", "WebFetch", "Read", "Grep", "activate_skill", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "SetSessionTitle"}
+		want := []string{"WebSearch", "WebFetch", "Read", "Grep", "activate_skill", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList"}
 		if !slices.Equal(got, want) {
 			t.Fatalf("got %v, want %v", got, want)
 		}

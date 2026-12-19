@@ -105,29 +105,10 @@ type Annotations struct {
 	Sources []SourceID `json:"sources,omitempty"`
 }
 
-// TitleSource tells a title the user or agent set from an automatic one.
+// TitleSource tells a title the user set from a generated one.
 type TitleSource string
 
 const (
 	TitleAuto TitleSource = "auto"
-	TitleTool TitleSource = "tool"
 	TitleUser TitleSource = "user"
 )
-
-// TitleSourceRank returns the write precedence of s: empty (0) < auto (1) <
-// tool (2) < user (3). Unknown non-empty sources rank as auto so older/newer
-// readers stay compatible.
-func TitleSourceRank(s TitleSource) int {
-	switch s {
-	case "":
-		return 0
-	case TitleAuto:
-		return 1
-	case TitleTool:
-		return 2
-	case TitleUser:
-		return 3
-	default:
-		return 1
-	}
-}

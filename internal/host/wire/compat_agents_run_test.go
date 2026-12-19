@@ -104,7 +104,7 @@ func TestCompatChatRequestConfig(t *testing.T) {
 		dep.Agent = DeployAgent{Instructions: "house rules", Thinking: "high"}
 		p := newCompatProcWith(t, db, Options{Deploy: dep, SkillsDirs: skillsDir(t, map[string]string{"demo": "Demo skill."})})
 		p.start()
-		everyAgent := []string{"Read", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "SetSessionTitle"}
+		everyAgent := []string{"Read", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList"}
 		cases := []struct {
 			name   string
 			props  map[string]any
@@ -120,7 +120,7 @@ func TestCompatChatRequestConfig(t *testing.T) {
 				"tools": []any{}, "skills": []any{}}}, "", everyAgent},
 			{"agent mode alone", map[string]any{"mode": "agent", "system_prompt": "P"}, "P", everyAgent},
 			{"prompt with skill", map[string]any{"mode": "agent", "agent_config": map[string]any{"system_prompt": "S",
-				"tools": []any{}, "skills": []any{"demo"}}}, "S", []string{"Read", "activate_skill", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "SetSessionTitle"}},
+				"tools": []any{}, "skills": []any{"demo"}}}, "S", []string{"Read", "activate_skill", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList"}},
 		}
 		for i, c := range cases {
 			fs := p.chatWith("run-cfg-"+string(rune('a'+i)), c.props)

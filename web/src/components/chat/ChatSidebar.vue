@@ -635,7 +635,6 @@ onBeforeUnmount(() => pinnedTimeObserver?.disconnect())
               :pin-animating="pinAnimationIds.has(item.conversation.id)"
               :pinned-time-width="pinnedTimeWidth"
               :starter="starter(item.conversation)"
-              :search-query="searching ? searchQuery : ''"
             />
             <!-- Laid over the place the row keeps for it (same chip), outside the row's button. -->
             <template v-if="!collapsed && item.place.line" #accessory>

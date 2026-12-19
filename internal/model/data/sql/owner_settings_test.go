@@ -20,8 +20,8 @@ func TestOwnerSettingsUpdateAndHint(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if st.ManualChannelSwitch || st.DefaultImageModel != "" || !st.TitleSummaryEnabled || st.TitleSummaryModel != "" {
-			t.Fatalf("initial OwnerSettings = %+v, want defaults with TitleSummaryEnabled=true", st)
+		if st.ManualChannelSwitch || st.DefaultImageModel != "" {
+			t.Fatalf("initial OwnerSettings = %+v, want zero", st)
 		}
 
 		sub := db.Hints().Subscribe(ctx, actdomain.PrefTopic)
@@ -31,7 +31,7 @@ func TestOwnerSettingsUpdateAndHint(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if st.ManualChannelSwitch || st.DefaultImageModel != img || !st.TitleSummaryEnabled || st.TitleSummaryModel != "" {
+		if st.ManualChannelSwitch || st.DefaultImageModel != img {
 			t.Fatalf("after set image = %+v", st)
 		}
 		select {
@@ -69,22 +69,8 @@ func TestOwnerSettingsUpdateAndHint(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !st.ManualChannelSwitch || st.DefaultImageModel != "" || !st.TitleSummaryEnabled {
+		if !st.ManualChannelSwitch || st.DefaultImageModel != "" {
 			t.Fatalf("after clear = %+v", st)
-		}
-
-		// Updating title_summary_enabled and title_summary_model preserves other fields.
-		off := false
-		tm := "fast-title-model"
-		st, err = s.UpdateOwnerSettings(ctx, owner, app.OwnerSettingsPatch{
-			TitleSummaryEnabled: &off,
-			TitleSummaryModel:   &tm,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !st.ManualChannelSwitch || st.TitleSummaryEnabled || st.TitleSummaryModel != tm {
-			t.Fatalf("after title settings update = %+v", st)
 		}
 	}}})
 }

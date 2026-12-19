@@ -358,34 +358,18 @@ func (m *memSettings) SetManualSwitchIn(store.Tx, kernel.OwnerID, bool) error { 
 func (m *memSettings) OwnerSettings(_ context.Context, owner kernel.OwnerID) (app.OwnerSettings, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if st, ok := m.owner[owner]; ok {
-		return st, nil
-	}
-	return app.DefaultOwnerSettings(), nil
-}
-
-func (m *memSettings) OwnerSettingsIn(_ store.Tx, owner kernel.OwnerID) (app.OwnerSettings, error) {
-	return m.OwnerSettings(context.Background(), owner)
+	return m.owner[owner], nil
 }
 
 func (m *memSettings) UpdateOwnerSettings(_ context.Context, owner kernel.OwnerID, patch app.OwnerSettingsPatch) (app.OwnerSettings, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	cur, ok := m.owner[owner]
-	if !ok {
-		cur = app.DefaultOwnerSettings()
-	}
+	cur := m.owner[owner]
 	if patch.ManualChannelSwitch != nil {
 		cur.ManualChannelSwitch = *patch.ManualChannelSwitch
 	}
 	if patch.DefaultImageModel != nil {
 		cur.DefaultImageModel = *patch.DefaultImageModel
-	}
-	if patch.TitleSummaryEnabled != nil {
-		cur.TitleSummaryEnabled = *patch.TitleSummaryEnabled
-	}
-	if patch.TitleSummaryModel != nil {
-		cur.TitleSummaryModel = *patch.TitleSummaryModel
 	}
 	m.owner[owner] = cur
 	return cur, nil

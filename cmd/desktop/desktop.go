@@ -114,7 +114,6 @@ func newDesktop(cfg config, env func() localExecEnv, ui hostui.UI) (*desktop, er
 		Deploy:            &wire.DeployConfig{},
 		SkillsDirs:        skillsDirs,
 		Memory:            memCfg,
-		Titles:            cfg.Titles,
 		DisableCloudSpace: true,
 		ModelCatalogURL:   cfg.ModelCatalogURL,
 		Frontend:          frontend(),

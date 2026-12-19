@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/host/domain"
-	titlesdomain "github.com/mochyai/mochy/internal/titles/domain"
 )
 
 // StateDirEnv overrides the default state directory.
@@ -28,9 +27,6 @@ const SkillsDirsEnv = "SKILLS_DIRS"
 
 // MemoriesDirEnv overrides the default local memory directory (~/.agents/memories).
 const MemoriesDirEnv = "MOCHY_MEMORIES_DIR"
-
-// TitleSummaryEnv controls background session title summarization ("on"/"off").
-const TitleSummaryEnv = "MOCHY_TITLE_SUMMARY"
 
 // config is the parsed command line.
 type config struct {
@@ -49,8 +45,6 @@ type config struct {
 	// ModelCatalogURL is the remote models.json URL for live preset updates;
 	// empty disables remote sync (e.g. in tests or when configured as "off").
 	ModelCatalogURL string
-	// Titles controls background session title summarization.
-	Titles titlesdomain.Config
 	// Headless serves without windows, as tests and scripted runs do.
 	Headless bool
 }
@@ -65,7 +59,6 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	skillsDirs := fs.String("skills-dirs", getenv(SkillsDirsEnv), "comma-separated local skill directories (env "+SkillsDirsEnv+"; default: ~/.agents/skills)")
 	memoriesDir := fs.String("memories-dir", getenv(MemoriesDirEnv), "local memory directory (env "+MemoriesDirEnv+"; default: ~/.agents/memories)")
 	modelCatalogURL := fs.String("model-catalog-url", getenv(ModelCatalogURLEnv), "remote models.json URL for live preset updates (env "+ModelCatalogURLEnv+"; empty uses default, 'off' disables)")
-	titleSummary := fs.String("title-summary", getenv(TitleSummaryEnv), "background session title summarization (env "+TitleSummaryEnv+"; empty or 'on' enables, 'off' disables)")
 	headless := fs.Bool("headless", false, "serve without windows")
 	t := domain.DesktopTimings()
 	for _, f := range []struct {
@@ -94,10 +87,6 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	if err := t.Validate(); err != nil {
 		return config{}, err
 	}
-	titlesEnabled, err := titlesdomain.ParseEnabled(*titleSummary)
-	if err != nil {
-		return config{}, fmt.Errorf("%w: %w", domain.ErrInvalidConfig, err)
-	}
 	return config{
 		StateDir:        *stateDir,
 		Listen:          *listen,
@@ -106,7 +95,6 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 		SkillsDirs:      *skillsDirs,
 		MemoriesDir:     *memoriesDir,
 		ModelCatalogURL: *modelCatalogURL,
-		Titles:          titlesdomain.Config{Enabled: titlesEnabled},
 		Headless:        *headless,
 	}, nil
 }

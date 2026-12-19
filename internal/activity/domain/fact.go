@@ -71,7 +71,6 @@ type MessageCommitted struct {
 type TitleSet struct {
 	Branch kernel.BranchID
 	Title  string
-	Source wire.TitleSource
 }
 
 type PinSet struct {

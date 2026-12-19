@@ -13,20 +13,18 @@ import (
 
 	"github.com/mochyai/mochy/internal/host/domain"
 	"github.com/mochyai/mochy/internal/identity/local"
-	titlesdomain "github.com/mochyai/mochy/internal/titles/domain"
 )
 
 func TestParseConfig(t *testing.T) {
 	def := domain.DesktopTimings()
 	short := domain.Timings{LivenessTTL: 3 * time.Second, DrainGrace: 4 * time.Second, DrainProbeDelay: 0}
 	tests := []struct {
-		name      string
-		args      []string
-		env       map[string]string
-		want      config
-		titlesOff bool
-		wantErr   error
-		anyErr    bool
+		name    string
+		args    []string
+		env     map[string]string
+		want    config
+		wantErr error
+		anyErr  bool
 	}{
 		{name: "flags", args: []string{"--state-dir", "/s", "--listen", "127.0.0.1:9"},
 			want: config{StateDir: "/s", Listen: "127.0.0.1:9", Timings: def}},
@@ -59,13 +57,6 @@ func TestParseConfig(t *testing.T) {
 		{name: "memories dir flag overrides env", args: []string{"--state-dir", "/s", "--memories-dir", "/m2"},
 			env:  map[string]string{"MOCHY_MEMORIES_DIR": "/m1"},
 			want: config{StateDir: "/s", Timings: def, MemoriesDir: "/m2"}},
-		{name: "title summary env off", env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_TITLE_SUMMARY": "off"},
-			want: config{StateDir: "/s", Timings: def}, titlesOff: true},
-		{name: "title summary flag overrides env", args: []string{"--state-dir", "/s", "--title-summary=on"},
-			env:  map[string]string{"MOCHY_TITLE_SUMMARY": "off"},
-			want: config{StateDir: "/s", Timings: def}},
-		{name: "title summary invalid rejected", args: []string{"--state-dir", "/s", "--title-summary=maybe"},
-			wantErr: domain.ErrInvalidConfig},
 		{name: "positional argument", args: []string{"--state-dir", "/s", "extra"}, anyErr: true},
 	}
 	for _, tt := range tests {
@@ -84,9 +75,6 @@ func TestParseConfig(t *testing.T) {
 				return
 			case err != nil:
 				t.Fatalf("err = %v", err)
-			}
-			if !tt.titlesOff {
-				tt.want.Titles = titlesdomain.DefaultConfig()
 			}
 			if got != tt.want {
 				t.Errorf("got %+v\nwant %+v", got, tt.want)

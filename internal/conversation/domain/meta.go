@@ -82,14 +82,13 @@ func (m BranchMeta) Title() *Title {
 	return &t
 }
 
-// SetTitle sets t. A lower-precedence source never replaces a higher one
-// (auto < tool < user): that write is ignored without an event. No event is
-// returned when nothing changes.
+// SetTitle sets t. An auto title never replaces a user title: that write is
+// ignored without an event. No event is returned when nothing changes.
 func (m *BranchMeta) SetTitle(t Title) (*wire.TitleSet, error) {
 	if m.deleted {
 		return nil, ErrBranchDeleted
 	}
-	if m.title != nil && wire.TitleSourceRank(t.Source) < wire.TitleSourceRank(m.title.Source) {
+	if t.Source == wire.TitleAuto && m.title != nil && m.title.Source == wire.TitleUser {
 		return nil, nil
 	}
 	if m.title != nil && *m.title == t {

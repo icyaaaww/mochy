@@ -23,7 +23,6 @@ import (
 	"github.com/mochyai/mochy/internal/identity/oidc"
 	"github.com/mochyai/mochy/internal/kernel"
 	memorydomain "github.com/mochyai/mochy/internal/memory/domain"
-	titlesdomain "github.com/mochyai/mochy/internal/titles/domain"
 )
 
 // ErrFormNotAvailable: this binary serves --form=single and --form=cloud.
@@ -64,8 +63,6 @@ type config struct {
 	SkillsDirs string
 	// Memory is the file's memories block over the defaults.
 	Memory memorydomain.Config
-	// Titles is the background session title summarization config.
-	Titles titlesdomain.Config
 	// LaunchToken is MOCHY_LAUNCH_TOKEN: the local identity token every
 	// process of one deployment shares; empty generates one per process.
 	// It is read from the environment only, so it stays out of argv.
@@ -162,7 +159,6 @@ var settings = []setting{
 	{"site-url", []string{"MOCHY_SITE_URL", "OIDC_FRONTEND_URL"}, func(f *deployFile) string { return f.Auth.FrontendURL }, false},
 	{"base-url", []string{"MOCHY_BASE_URL", "SERVER_BASE_URL"}, func(f *deployFile) string { return f.Server.BaseURL }, false},
 	{"model-catalog-url", []string{"MOCHY_MODEL_CATALOG_URL"}, func(f *deployFile) string { return f.Eino.ModelCatalogURL }, false},
-	{flag: "title-summary", env: []string{"MOCHY_TITLE_SUMMARY"}},
 	{"search-backend", []string{"MOCHY_SEARCH_BACKEND", "WEB_PROVIDER"}, func(f *deployFile) string { return f.Web.Provider }, false},
 	{"search-base-url", []string{"MOCHY_SEARCH_BASE_URL", "WEB_BASE_URL"}, func(f *deployFile) string { return f.Web.BaseURL }, false},
 	// New in this server; the old one fetched with its search backend.
@@ -237,7 +233,6 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 		hintBusURL              string
 		expBlob, expRetention   string
 		listen                  string
-		titleSummary            string
 		allowPrivate            bool
 		t                       = def
 		logMax, logBack, logAge int
@@ -266,7 +261,6 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	set.StringVar(&c.SiteURL, "site-url", "", "this deployment's site address, sent to OpenRouter as HTTP-Referer; empty sends none")
 	set.StringVar(&c.BaseURL, "base-url", DefaultBaseURL, "the backend's public address (the old server.base_url); the terminal accepts its origin")
 	set.StringVar(&c.ModelCatalogURL, "model-catalog-url", "", "remote models.json URL for live preset updates; empty uses the default URL, 'off' disables remote sync")
-	set.StringVar(&titleSummary, "title-summary", "", "background session title summarization: empty or 'on' enables, 'off' disables")
 	set.StringVar(&c.Search.Backend, "search-backend", "", "web search backend: brave, deepseek, exa, firecrawl or tavily (its key from web.api_key or MOCHY_SEARCH_API_KEY); empty is none")
 	set.StringVar(&c.Search.BaseURL, "search-base-url", "", "the search backend's API base URL; empty is its default")
 	set.StringVar(&c.Fetch.Backend, "fetch-backend", "", "web fetch backend: direct, deepseek, exa, firecrawl, jina or tavily (its key from web.fetch_api_key or MOCHY_FETCH_API_KEY); empty is the search backend when it fetches, else direct")
@@ -338,7 +332,6 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	if file != nil {
 		c.Warnings = append(c.Warnings, retryWarnings(file)...)
 		c.Warnings = append(c.Warnings, memoryWarnings(file)...)
-		c.Warnings = append(c.Warnings, titlesWarnings(file)...)
 		if err := applyOldSections(file, c.BaseURL, getenv); err != nil {
 			return config{}, err
 		}
@@ -362,9 +355,6 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 		c.SkillsDirs = skills
 	}
 	c.Memory = memoryOf(file)
-	if c.Titles, err = titlesOf(file, titleSummary); err != nil {
-		return config{}, err
-	}
 	c.Search.APIKey = searchAPIKey(getenv, file)
 	c.Fetch.APIKey = fetchAPIKey(getenv, file)
 	if blobURL != "" && !strings.HasPrefix(blobURL, "s3://") {

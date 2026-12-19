@@ -16,7 +16,6 @@ import (
 // referenced by any context entry on the path. Its entries are as stored;
 // a reader that shows them to a model converts them itself.
 type History struct {
-	Kind      wire.BranchKind
 	View      wire.PathView
 	Segment   *domain.SegmentView
 	Snapshots map[string]wire.ToolSnapshot
@@ -187,11 +186,7 @@ func (s *Service) LastActiveBranch(ctx context.Context, owner kernel.OwnerID, tr
 }
 
 func (s *Service) history(ctx context.Context, r Reads, b kernel.BranchID) (History, error) {
-	wv, err := r.Branches().WriteView(ctx, b)
-	if err != nil {
-		return History{}, err
-	}
-	v, err := foldPrefixes(ctx, r.Branches(), wv.Path)
+	v, err := NewFoldBranch(r.Branches()).Do(ctx, b)
 	if err != nil {
 		return History{}, err
 	}
@@ -202,5 +197,5 @@ func (s *Service) history(ctx context.Context, r Reads, b kernel.BranchID) (Hist
 			return History{}, err
 		}
 	}
-	return History{Kind: wv.Kind, View: v, Segment: SegmentOf(v), Snapshots: snaps}, nil
+	return History{View: v, Segment: SegmentOf(v), Snapshots: snaps}, nil
 }

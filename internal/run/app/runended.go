@@ -13,7 +13,3 @@ import (
 // tables or enqueues a work item through tx, opens no Tx and does no I/O;
 // an error rolls the run end back.
 type OnRunEnded func(ctx context.Context, tx store.Tx, e domain.RunEnded) error
-
-// OnRunStarted is the "run started" registration point. Reactions run in
-// admission's Tx after the input is written.
-type OnRunStarted func(ctx context.Context, tx store.Tx, e domain.RunStarted) error

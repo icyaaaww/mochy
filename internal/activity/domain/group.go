@@ -5,7 +5,6 @@ import (
 	"slices"
 
 	"github.com/mochyai/mochy/internal/kernel"
-	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
 // LineTurns is how many user turns a branch grows past where it forked
@@ -25,13 +24,9 @@ func lineTitle(text string) string {
 
 // lineMark is what grouping gives one listed entry.
 type lineMark struct {
-	group           string
-	primary         bool
-	title           string
-	firstTurnNo     int64
-	firstTurnBranch kernel.BranchID
-	firstTurnSource wire.TitleSource
-	primaryBranch   kernel.BranchID
+	group   string
+	primary bool
+	title   string
 }
 
 // regroup puts the tree's listed user entries into lines (old

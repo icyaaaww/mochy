@@ -3,7 +3,6 @@ package wire
 import (
 	"context"
 	memorydomain "github.com/mochyai/mochy/internal/memory/domain"
-	titlesdomain "github.com/mochyai/mochy/internal/titles/domain"
 	"io"
 	"io/fs"
 	"time"
@@ -58,10 +57,6 @@ type Options struct {
 	// Memory is the deployment's memory configuration; memory is off
 	// unless it has Enabled.
 	Memory memorydomain.Config
-	// Titles is the deployment's background session title summarization
-	// configuration; background summarization is off unless it has Enabled.
-	// The SetSessionTitle tool stays registered either way.
-	Titles titlesdomain.Config
 	// RetryBackoff replaces the wait before each retry of a model call; nil
 	// is the retry curve (model/domain.Backoff).
 	RetryBackoff func(attempt int) time.Duration

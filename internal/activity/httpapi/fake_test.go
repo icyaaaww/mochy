@@ -225,13 +225,9 @@ func (m *mem) Stamps(context.Context, kernel.OwnerID) ([]domain.TreeStamp, error
 func (m *mem) Search(_ context.Context, o kernel.OwnerID, q string, limit int) ([]domain.ListItem, error) {
 	lq := strings.ToLower(q)
 	items := slices.DeleteFunc(m.items(o, ""), func(it domain.ListItem) bool {
-		prevMatch := slices.ContainsFunc(it.PreviousTitles, func(pt string) bool {
-			return strings.Contains(strings.ToLower(pt), lq)
-		})
 		return !strings.Contains(strings.ToLower(it.Title), lq) &&
 			!strings.Contains(strings.ToLower(it.Preview.Text), lq) &&
-			!strings.Contains(strings.ToLower(it.LineTitle), lq) &&
-			!prevMatch
+			!strings.Contains(strings.ToLower(it.LineTitle), lq)
 	})
 	slices.SortFunc(items, domain.CompareItems)
 	return items[:min(limit, len(items))], nil

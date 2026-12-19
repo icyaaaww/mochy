@@ -24,25 +24,6 @@
           <MemoryModelSetting @save="saveFeature" />
         </div>
         <div class="ms-row justify-between gap-4">
-          <div class="min-w-0">
-            <span class="text-sm text-ink">会话标题总结</span>
-            <p class="mt-1 max-w-md text-xs text-ink-2">
-              首轮对话自动生成标题，后续随话题演进自动更新。
-            </p>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            class="ui-switch"
-            :aria-checked="titleSummaryEnabled"
-            aria-label="会话标题总结"
-            @click="saveFeature(preferenceStore.setTitleSummaryEnabled(!titleSummaryEnabled))"
-          />
-        </div>
-        <div class="ms-row justify-between gap-4">
-          <TitleModelSetting @save="saveFeature" />
-        </div>
-        <div class="ms-row justify-between gap-4">
           <ImageModelSetting @save="saveFeature" />
         </div>
       </div>
@@ -181,7 +162,6 @@ import { useAuth } from '@/features/auth/composables/useAuth'
 import PillToggle, { type PillOption } from '@/components/chat/PillToggle.vue'
 import NotificationSwitch from '../ui/NotificationSwitch.vue'
 import MemoryModelSetting from '../MemoryModelSetting.vue'
-import TitleModelSetting from '../TitleModelSetting.vue'
 import ImageModelSetting from '../ImageModelSetting.vue'
 import { useSettingsNav } from '../useSettingsNav'
 
@@ -189,7 +169,6 @@ const nav = useSettingsNav()
 const preferenceStore = usePreferenceStore()
 const {
   memoryEnabled,
-  titleSummaryEnabled,
   experienceImprovementEnabled,
   manualChannelSwitch,
   systemNotifications,

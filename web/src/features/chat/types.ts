@@ -453,7 +453,6 @@ export interface Conversation {
   treeId?: string
   sessionId?: string
   title: string
-  previousTitles?: string[]
   updatedAt: number
   unreadCount: number
   lastMessage?: Message

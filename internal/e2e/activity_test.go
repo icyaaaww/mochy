@@ -10,15 +10,14 @@ import (
 
 // listed is one branch of GET /activity/list.
 type listed struct {
-	Branch         string   `json:"branch_id"`
-	Tree           string   `json:"tree_id"`
-	Title          string   `json:"title"`
-	PreviousTitles []string `json:"previous_titles"`
-	LastMessage    string   `json:"last_message"`
-	Status         string   `json:"status"`
-	Running        bool     `json:"running"`
-	HasUnread      bool     `json:"has_unread"`
-	ActiveRun      *struct {
+	Branch      string `json:"branch_id"`
+	Tree        string `json:"tree_id"`
+	Title       string `json:"title"`
+	LastMessage string `json:"last_message"`
+	Status      string `json:"status"`
+	Running     bool   `json:"running"`
+	HasUnread   bool   `json:"has_unread"`
+	ActiveRun   *struct {
 		ID     string `json:"run_id"`
 		Status string `json:"status"`
 	} `json:"active_run"`
