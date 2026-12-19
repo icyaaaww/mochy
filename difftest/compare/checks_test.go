@@ -2,6 +2,7 @@ package compare
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -90,13 +91,24 @@ const skillsBlock = "<available_skills>\n  <skill>\n    <name>alpha</name>\n    
 func TestEpochNote(t *testing.T) {
 	first, reply := `{"role":"user","text":"hi"}`, `{"role":"assistant","text":"hello"}`
 	old := requests(first, reply)
-	for _, body := range []string{cloudSection, skillsBlock + "\n\n" + cloudSection + "\n\n" + monthSection, monthSection} {
+	for _, body := range []string{
+		cloudSection,
+		skillsBlock + "\n\n" + cloudSection + "\n\n" + monthSection,
+		monthSection,
+		todoSection,
+		cloudSection + "\n\n" + todoSection,
+		skillsBlock + "\n\n" + cloudSection + "\n\n" + monthSection + "\n\n" + todoSection,
+	} {
 		applied(t, Registry, old, requests(note(body), first, reply), 1)
 	}
 	badSkill := strings.Replace(skillsBlock, "    <name>alpha</name>\n", "", 1)
 	for name, n := range map[string]string{
 		"an unknown section":    note(cloudSection + "\n\nSaved agents: a1"),
 		"sections out of order": note(cloudSection + "\n\n" + skillsBlock),
+		"todo before month":     note(todoSection + "\n\n" + monthSection),
+		"todo before cloud":     note(todoSection + "\n\n" + cloudSection),
+		"todo twice":            note(todoSection + "\n\n" + todoSection),
+		"edited todo section":   note(todoSection + " Extra."),
 		"memory":                note(cloudSection + "\n\n- prefers tabs"),
 		"a section twice":       note(cloudSection + "\n\n" + cloudSection),
 		"no section":            note(""),
@@ -336,4 +348,250 @@ func TestExecCommandYieldBoundsDescription(t *testing.T) {
 	if o, n, marked := ApplyIntended(Registry, o, n); len(marked) != 0 || len(Transcripts(o, n)) != 1 {
 		t.Errorf("extra edit: marked %v, diffs %v", marked, Transcripts(o, n))
 	}
+}
+
+func newTodoWriteDef() map[string]any {
+	return map[string]any{
+		"name":        "update_plan",
+		"description": text("todowrite-description.new.txt"),
+		"parameters": map[string]any{
+			"additionalProperties": false,
+			"type":                 "object",
+			"properties": map[string]any{
+				"todos": map[string]any{
+					"description": "Full task list to initialize, replace, or clear (pass [] to clear). Mutually exclusive with advance, done, and start.",
+					"type":        "array",
+					"items": map[string]any{
+						"additionalProperties": false,
+						"type":                 "object",
+						"required":             []any{"content", "status"},
+						"properties": map[string]any{
+							"content": map[string]any{
+								"description": "Short step description (at most ~7 words, no leading numbering)",
+								"type":        "string",
+							},
+							"status": map[string]any{
+								"description": "Current step state",
+								"enum":        []any{"pending", "in_progress", "completed"},
+								"type":        "string",
+							},
+						},
+					},
+				},
+				"advance": map[string]any{
+					"description": "Complete the current in_progress step and start the next pending step. Mutually exclusive with todos, done, and start.",
+					"type":        "boolean",
+				},
+				"done": map[string]any{
+					"description": "1-based step numbers to mark completed. Mutually exclusive with todos and advance.",
+					"items":       map[string]any{"type": "integer"},
+					"type":        "array",
+				},
+				"start": map[string]any{
+					"description": "1-based step number to mark in_progress, suspending any other active step. Mutually exclusive with todos and advance.",
+					"type":        "integer",
+				},
+			},
+		},
+	}
+}
+
+func loadGoldenTranscript(t *testing.T, name string) map[string]any {
+	t.Helper()
+	b, err := os.ReadFile("../testdata/golden/" + name + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Transcript map[string]any `json:"transcript"`
+	}
+	d := json.NewDecoder(strings.NewReader(string(b)))
+	d.UseNumber()
+	if err := d.Decode(&doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc.Transcript
+}
+
+// upgradeTodoTranscript transforms a golden transcript to simulate the new
+// server's TodoWrite schema, epoch note, result text, and tool_result_metadata
+// frame on every stream and upstream request.
+func upgradeTodoTranscript(t *testing.T, old map[string]any, resultText, itemContent string) map[string]any {
+	t.Helper()
+	got, _ := clone(old).(map[string]any)
+	epochMsg := map[string]any{
+		"role": "user",
+		"text": "<system-reminder>\n" + todoSection + "\n\n" + ambientLine + "\n</system-reminder>",
+	}
+	if up, ok := got["upstream"].(map[string]any); ok {
+		for _, v := range up {
+			reqs, _ := v.([]any)
+			for _, rawReq := range reqs {
+				req, _ := rawReq.(map[string]any)
+				if tools, ok := req["tools"].([]any); ok {
+					for i, rawTool := range tools {
+						tm, _ := rawTool.(map[string]any)
+						if tm["name"] == "TodoWrite" {
+							tools[i] = newTodoWriteDef()
+						}
+					}
+				}
+				if msgs, ok := req["messages"].([]any); ok {
+					for _, rawMsg := range msgs {
+						mm, _ := rawMsg.(map[string]any)
+						if calls, ok := mm["tool_calls"].([]any); ok {
+							for _, raw := range calls {
+								if c, ok := raw.(map[string]any); ok && c["Name"] == "TodoWrite" {
+									c["Name"] = "update_plan"
+								}
+							}
+						}
+						if mm["role"] == "tool" && mm["text"] == oldTodoResultText {
+							mm["text"] = resultText
+						}
+					}
+					req["messages"] = append([]any{clone(epochMsg)}, msgs...)
+				}
+			}
+		}
+	}
+	if streams, ok := got["streams"].(map[string]any); ok {
+		for name, v := range streams {
+			frames, _ := v.([]any)
+			var out []any
+			for _, rawFrame := range frames {
+				fm, _ := rawFrame.(map[string]any)
+				ev, _ := fm["event"].(map[string]any)
+				if ev["type"] == "TOOL_CALL_START" && ev["toolCallName"] == "TodoWrite" {
+					ev["toolCallName"] = "update_plan"
+				}
+				if ev["type"] == "TOOL_CALL_RESULT" && ev["content"] == oldTodoResultText {
+					ev["content"] = resultText
+					out = append(out, fm)
+					meta := map[string]any{
+						"event": map[string]any{
+							"type":      "CUSTOM",
+							"name":      "tool_result_metadata",
+							"timestamp": "<ts>",
+							"value": map[string]any{
+								"tool_call_id": ev["toolCallId"],
+								"todo": map[string]any{
+									"action": "init",
+									"todos": []any{
+										map[string]any{"content": itemContent, "status": "in_progress"},
+									},
+									"active":  map[string]any{"step": json.Number("1"), "content": itemContent},
+									"started": map[string]any{"step": json.Number("1"), "content": itemContent},
+								},
+							},
+						},
+						"offset": "1000000099",
+					}
+					out = append(out, meta)
+					continue
+				}
+				out = append(out, fm)
+			}
+			streams[name] = out
+		}
+	}
+	return got
+}
+
+func TestTodoWriteIntendedAgainstS7AndS9Goldens(t *testing.T) {
+	for _, tc := range []struct {
+		golden      string
+		resultText  string
+		itemContent string
+	}{
+		{"s7-queue-while-busy", "Plan shown (1 step; active: #1 Write tests).", "Write tests"},
+		{"s9-resume-dropped", "Plan shown (1 step; active: #1 Reply).", "Reply"},
+	} {
+		t.Run(tc.golden, func(t *testing.T) {
+			old := loadGoldenTranscript(t, tc.golden)
+			got := upgradeTodoTranscript(t, old, tc.resultText, tc.itemContent)
+			o, n := PairTools(old, got)
+			o, n, marked := ApplyIntended(Registry, o, n)
+			if len(marked) == 0 {
+				t.Fatal("expected TodoWrite intended rules to apply")
+			}
+			if diffs := Relational(o, n); len(diffs) != 0 {
+				t.Fatalf("unexpected diffs after ApplyIntended:\n%s", Report(diffs))
+			}
+		})
+	}
+
+	t.Run("negative schema and metadata regressions fail", func(t *testing.T) {
+		old := loadGoldenTranscript(t, "s7-queue-while-busy")
+
+		// Leaving activeForm in todos.items.required must be reported.
+		badReq := upgradeTodoTranscript(t, old, "Plan shown (1 step; active: #1 Write tests).", "Write tests")
+		reqs := badReq["upstream"].(map[string]any)["main"].([]any)
+		for _, rawTool := range reqs[0].(map[string]any)["tools"].([]any) {
+			tm := rawTool.(map[string]any)
+			if tm["name"] == "update_plan" {
+				items := tm["parameters"].(map[string]any)["properties"].(map[string]any)["todos"].(map[string]any)["items"].(map[string]any)
+				items["required"] = []any{"activeForm", "content", "status"}
+			}
+		}
+		o, n := PairTools(old, badReq)
+		o, n, _ = ApplyIntended(Registry, o, n)
+		if diffs := Relational(o, n); len(diffs) == 0 {
+			t.Fatal("regression keeping activeForm in required was not reported")
+		}
+
+		// Dropping status too from todos.items.required must be reported.
+		badShrink := upgradeTodoTranscript(t, old, "Plan shown (1 step; active: #1 Write tests).", "Write tests")
+		reqs = badShrink["upstream"].(map[string]any)["main"].([]any)
+		for _, rawTool := range reqs[0].(map[string]any)["tools"].([]any) {
+			tm := rawTool.(map[string]any)
+			if tm["name"] == "update_plan" {
+				items := tm["parameters"].(map[string]any)["properties"].(map[string]any)["todos"].(map[string]any)["items"].(map[string]any)
+				items["required"] = []any{"content"}
+			}
+		}
+		o, n = PairTools(old, badShrink)
+		o, n, _ = ApplyIntended(Registry, o, n)
+		if diffs := Relational(o, n); len(diffs) == 0 {
+			t.Fatal("regression dropping status from required was not reported")
+		}
+
+		// Arbitrary result text must not match todoResultText.
+		badText := upgradeTodoTranscript(t, old, "Something unexpected happened.", "Write tests")
+		o, n = PairTools(old, badText)
+		o, n, _ = ApplyIntended(Registry, o, n)
+		if diffs := Relational(o, n); len(diffs) == 0 {
+			t.Fatal("unexpected TodoWrite result text was not reported")
+		}
+
+		// Extra field in tool_result_metadata must not be dropped.
+		badMeta := upgradeTodoTranscript(t, old, "Plan shown (1 step; active: #1 Write tests).", "Write tests")
+		frames := badMeta["streams"].(map[string]any)["chat"].([]any)
+		for _, rawFrame := range frames {
+			ev := rawFrame.(map[string]any)["event"].(map[string]any)
+			if ev["type"] == "CUSTOM" && ev["name"] == "tool_result_metadata" {
+				ev["value"].(map[string]any)["unexpected"] = true
+			}
+		}
+		o, n = PairTools(old, badMeta)
+		o, n, _ = ApplyIntended(Registry, o, n)
+		if diffs := Relational(o, n); len(diffs) == 0 {
+			t.Fatal("tool_result_metadata with unknown field was not reported")
+		}
+
+		// Invalid started step (< 1) in tool_result_metadata must not be dropped.
+		badStarted := upgradeTodoTranscript(t, old, "Plan shown (1 step; active: #1 Write tests).", "Write tests")
+		frames = badStarted["streams"].(map[string]any)["chat"].([]any)
+		for _, rawFrame := range frames {
+			ev := rawFrame.(map[string]any)["event"].(map[string]any)
+			if ev["type"] == "CUSTOM" && ev["name"] == "tool_result_metadata" {
+				ev["value"].(map[string]any)["todo"].(map[string]any)["started"] = map[string]any{"step": json.Number("0"), "content": "Write tests"}
+			}
+		}
+		o, n = PairTools(old, badStarted)
+		o, n, _ = ApplyIntended(Registry, o, n)
+		if diffs := Relational(o, n); len(diffs) == 0 {
+			t.Fatal("tool_result_metadata with invalid started.step was not reported")
+		}
+	})
 }

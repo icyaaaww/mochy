@@ -21,6 +21,7 @@ func ApplyIntended(registry []Intended, old, new map[string]any) (map[string]any
 	oc, _ := clone(old).(map[string]any)
 	nc, _ := clone(new).(map[string]any)
 	applied := dropInserted(registry, nc)
+	applied = append(applied, dropRemoved(registry, oc)...)
 	oc, nc = renumber(oc), renumber(nc)
 	for {
 		pass := applyPass(registry, oc, nc)
@@ -64,6 +65,32 @@ func dropInserted(registry []Intended, new map[string]any) []Applied {
 		}
 		if len(frames) < n {
 			setChannel(new, ch, frames)
+		}
+	}
+	return applied
+}
+
+// dropRemoved takes out of old, in place, list elements accepted by rules
+// whose New is missing and whose Path ends in ".*". Maps at that path are
+// left untouched by dropElems and handled by applyPass.
+func dropRemoved(registry []Intended, old map[string]any) []Applied {
+	var applied []Applied
+	for _, ch := range channelNames(old) {
+		frames := channel(old, ch)
+		for _, r := range registry {
+			if !r.removesListElem() || !r.onChannel(ch) {
+				continue
+			}
+			for i, f := range frames {
+				if !r.onType(f) {
+					continue
+				}
+				accept := func(keys []seg, e any) bool { return r.acceptsOld(e) && (r.Where == nil || r.Where(f, keys)) }
+				took := func(keys []seg, e any) {
+					applied = append(applied, Applied{Rule: r, Channel: ch, Index: i, Path: pathString(keys), Old: show(e), New: missing})
+				}
+				frames[i] = dropElems(f, strings.Split(r.Path, "."), nil, accept, took)
+			}
 		}
 	}
 	return applied

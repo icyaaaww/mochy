@@ -4,75 +4,270 @@ package app_test
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
+func decodeTodoDisplay(t *testing.T, raw json.RawMessage) domain.TodoDisplay {
+	t.Helper()
+	var env map[string]domain.TodoDisplay
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("unmarshal display %s: %v", raw, err)
+	}
+	d, ok := env[domain.TodoDisplayKey]
+	if !ok {
+		t.Fatalf("display %s missing key %q", raw, domain.TodoDisplayKey)
+	}
+	return d
+}
+
 func TestTodoWrite(t *testing.T) {
 	e := generalEnv(t)
-	ok := domain.TodoResultText
+	existing := []tool.TodoItem{
+		{Content: "Inspect auth handler", Status: tool.TodoInProgress},
+		{Content: "Update tests", Status: tool.TodoPending},
+		{Content: "Run verify", Status: tool.TodoPending},
+	}
+
 	for _, tc := range []struct {
-		name, args string
-		isError    bool
-		want       string
+		name     string
+		prev     []tool.TodoItem
+		args     string
+		isError  bool
+		wantText string
+		wantDisp *domain.TodoDisplay
 	}{
-		{"basic write", `{"todos":[{"content":"Implement feature","activeForm":"Implementing feature","status":"in_progress"},` +
-			`{"content":"Write tests","activeForm":"Writing tests","status":"pending"}]}`, false, ok},
-		{"all completed", `{"todos":[{"content":"Task A","activeForm":"Doing A","status":"completed"},` +
-			`{"content":"Task B","activeForm":"Doing B","status":"completed"}]}`, false, ok},
-		{"empty list", `{"todos":[]}`, false, ok},
-		{"two in progress", `{"todos":[{"content":"a","activeForm":"A","status":"in_progress"},` +
-			`{"content":"b","activeForm":"B","status":"in_progress"}]}`, false, ok},
-		{"empty content", `{"todos":[{"content":"","activeForm":"Doing work","status":"pending"}]}`,
-			true, "todo[0]: content cannot be empty"},
-		{"blank active form", `{"todos":[{"content":"Do work","activeForm":" ","status":"pending"}]}`,
-			true, "todo[0]: activeForm cannot be empty"},
-		{"missing active form", `{"todos":[{"content":"Do work","status":"pending"}]}`,
-			true, "activeForm cannot be empty"},
-		{"invalid status", `{"todos":[{"content":"Do work","activeForm":"Doing work","status":"cancelled"}]}`,
-			true, "invalid status"},
-		{"broken json", `{"todos":`, true, "arguments"},
+		{
+			name:     "init full list",
+			args:     `{"todos":[{"content":"Implement feature","status":"in_progress"},{"content":"Write tests","status":"pending"}]}`,
+			wantText: "Plan shown (2 steps; active: #1 Implement feature).",
+			wantDisp: &domain.TodoDisplay{
+				Action: domain.TodoActionInit,
+				Todos: []domain.TodoItem{
+					{Content: "Implement feature", Status: domain.TodoInProgress},
+					{Content: "Write tests", Status: domain.TodoPending},
+				},
+				Active:  &domain.TodoDisplayStep{Step: 1, Content: "Implement feature"},
+				Started: &domain.TodoDisplayStep{Step: 1, Content: "Implement feature"},
+			},
+		},
+		{
+			name:     "legacy activeForm tolerated",
+			args:     `{"todos":[{"content":"Implement feature","activeForm":"Implementing feature","status":"in_progress"}]}`,
+			wantText: "Plan shown (1 step; active: #1 Implement feature).",
+			wantDisp: &domain.TodoDisplay{
+				Action:  domain.TodoActionInit,
+				Todos:   []domain.TodoItem{{Content: "Implement feature", Status: domain.TodoInProgress}},
+				Active:  &domain.TodoDisplayStep{Step: 1, Content: "Implement feature"},
+				Started: &domain.TodoDisplayStep{Step: 1, Content: "Implement feature"},
+			},
+		},
+		{
+			name:     "all completed full list keeps todos in display",
+			prev:     existing[:2],
+			args:     `{"todos":[{"content":"Task A","status":"completed"},{"content":"Task B","status":"completed"}]}`,
+			wantText: "All 2 steps completed. Write your closing response to the user now.",
+			wantDisp: &domain.TodoDisplay{
+				Action: domain.TodoActionComplete,
+				Todos: []domain.TodoItem{
+					{Content: "Task A", Status: domain.TodoCompleted},
+					{Content: "Task B", Status: domain.TodoCompleted},
+				},
+				Completed: []domain.TodoDisplayStep{
+					{Step: 1, Content: "Task A"},
+					{Step: 2, Content: "Task B"},
+				},
+			},
+		},
+		{
+			name:     "clear empty list",
+			prev:     existing,
+			args:     `{"todos":[]}`,
+			wantText: "Plan cleared.",
+			wantDisp: &domain.TodoDisplay{
+				Action: domain.TodoActionClear,
+				Todos:  []domain.TodoItem{},
+			},
+		},
+		{
+			name:     "incremental advance",
+			prev:     existing,
+			args:     `{"advance":true}`,
+			wantText: "Step #1 completed; now on #2: Update tests.",
+			wantDisp: &domain.TodoDisplay{
+				Action: domain.TodoActionAdvance,
+				Todos: []domain.TodoItem{
+					{Content: "Inspect auth handler", Status: domain.TodoCompleted},
+					{Content: "Update tests", Status: domain.TodoInProgress},
+					{Content: "Run verify", Status: domain.TodoPending},
+				},
+				Active:    &domain.TodoDisplayStep{Step: 2, Content: "Update tests"},
+				Started:   &domain.TodoDisplayStep{Step: 2, Content: "Update tests"},
+				Completed: []domain.TodoDisplayStep{{Step: 1, Content: "Inspect auth handler"}},
+			},
+		},
+		{
+			name:     "incremental advance completes last step",
+			prev:     []tool.TodoItem{{Content: "Verify", Status: tool.TodoInProgress}},
+			args:     `{"advance":true}`,
+			wantText: "Plan completed (1 step). Write your closing response to the user now.",
+			wantDisp: &domain.TodoDisplay{
+				Action:    domain.TodoActionComplete,
+				Todos:     []domain.TodoItem{{Content: "Verify", Status: domain.TodoCompleted}},
+				Completed: []domain.TodoDisplayStep{{Step: 1, Content: "Verify"}},
+			},
+		},
+		{
+			name:     "out of order done keeping active step leaves started nil",
+			prev:     existing,
+			args:     `{"done":[2]}`,
+			wantText: "Step #2 completed; now on #1: Inspect auth handler.",
+			wantDisp: &domain.TodoDisplay{
+				Action: domain.TodoActionUpdate,
+				Todos: []domain.TodoItem{
+					{Content: "Inspect auth handler", Status: domain.TodoInProgress},
+					{Content: "Update tests", Status: domain.TodoCompleted},
+					{Content: "Run verify", Status: domain.TodoPending},
+				},
+				Active:    &domain.TodoDisplayStep{Step: 1, Content: "Inspect auth handler"},
+				Completed: []domain.TodoDisplayStep{{Step: 2, Content: "Update tests"}},
+			},
+		},
+		{
+			name:     "out of order done and start",
+			prev:     existing,
+			args:     `{"done":[2],"start":3}`,
+			wantText: "Step #2 completed; now on #3: Run verify.",
+			wantDisp: &domain.TodoDisplay{
+				Action: domain.TodoActionUpdate,
+				Todos: []domain.TodoItem{
+					{Content: "Inspect auth handler", Status: domain.TodoPending},
+					{Content: "Update tests", Status: domain.TodoCompleted},
+					{Content: "Run verify", Status: domain.TodoInProgress},
+				},
+				Active:    &domain.TodoDisplayStep{Step: 3, Content: "Run verify"},
+				Started:   &domain.TodoDisplayStep{Step: 3, Content: "Run verify"},
+				Completed: []domain.TodoDisplayStep{{Step: 2, Content: "Update tests"}},
+			},
+		},
+		{
+			name:     "two in progress rejected",
+			args:     `{"todos":[{"content":"a","status":"in_progress"},{"content":"b","status":"in_progress"}]}`,
+			isError:  true,
+			wantText: "at most one step may be in_progress at a time (got 2)",
+		},
+		{
+			name:     "empty content",
+			args:     `{"todos":[{"content":"","status":"pending"}]}`,
+			isError:  true,
+			wantText: "todo[0]: content cannot be empty",
+		},
+		{
+			name:     "invalid status",
+			args:     `{"todos":[{"content":"Do work","status":"cancelled"}]}`,
+			isError:  true,
+			wantText: "invalid status",
+		},
+		{
+			name:     "empty args rejected",
+			args:     `{}`,
+			isError:  true,
+			wantText: "provide todos to set the plan",
+		},
+		{
+			name:     "combine todos and advance rejected",
+			args:     `{"todos":[],"advance":true}`,
+			isError:  true,
+			wantText: "cannot combine todos with advance, done, or start",
+		},
+		{
+			name:     "combine advance and done rejected with plan",
+			prev:     existing,
+			args:     `{"advance":true,"done":[1]}`,
+			isError:  true,
+			wantText: errText("cannot combine advance with done or start\n1. [in_progress] Inspect auth handler\n2. [pending] Update tests\n3. [pending] Run verify\n"),
+		},
+		{
+			name:     "advance without plan rejected",
+			args:     `{"advance":true}`,
+			isError:  true,
+			wantText: "no active plan to advance",
+		},
+		{
+			name:     "out of range done echoes numbered plan",
+			prev:     existing,
+			args:     `{"done":[9]}`,
+			isError:  true,
+			wantText: errText("done step 9 out of range (1..3)\n1. [in_progress] Inspect auth handler\n2. [pending] Update tests\n3. [pending] Run verify\n"),
+		},
+		{
+			name:     "same step in done and start rejected with plan",
+			prev:     existing,
+			args:     `{"done":[2],"start":2}`,
+			isError:  true,
+			wantText: errText("step 2 cannot be in both done and start\n1. [in_progress] Inspect auth handler\n2. [pending] Update tests\n3. [pending] Run verify\n"),
+		},
+		{
+			name:     "broken json",
+			args:     `{"todos":`,
+			isError:  true,
+			wantText: "arguments",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			inv := e.inv(domain.ToolTodoWrite, tc.args)
-			inv.World = nil // TodoWrite needs no world
+			inv := e.inv(domain.ToolUpdatePlan, tc.args)
+			inv.World = nil // update_plan needs no world
+			inv.Todos = tc.prev
 			o := e.exec(t, inv)
-			wantText(t, o, tc.isError, tc.want)
-			if !tc.isError && text(o) != ok {
-				t.Fatalf("result = %q, want exactly %q", text(o), ok)
+			wantText(t, o, tc.isError, tc.wantText)
+			if tc.isError {
+				if len(o.Display) != 0 {
+					t.Fatalf("error outcome carried Display: %s", o.Display)
+				}
+				return
+			}
+			if text(o) != tc.wantText {
+				t.Fatalf("result = %q, want exact %q", text(o), tc.wantText)
+			}
+			gotDisp := decodeTodoDisplay(t, o.Display)
+			if !reflect.DeepEqual(gotDisp, *tc.wantDisp) {
+				t.Fatalf("display = %#v, want %#v", gotDisp, *tc.wantDisp)
 			}
 		})
 	}
 }
 
-// TestTodoResultMessage: the result is concise and carries no verification nudge.
-func TestTodoResultMessage(t *testing.T) {
-	if domain.TodoResultText != "ok" {
-		t.Fatalf("result text = %q, want %q", domain.TodoResultText, "ok")
-	}
-}
-
-// The model sees the old long description and {todos:[{content, status,
-// activeForm}]}, all required, with no id.
+// The model sees the concise prompt and optional {todos, advance, done, start}
+// with todos items requiring only {content, status} (no activeForm).
 func TestTodoWriteInfo(t *testing.T) {
 	e := generalEnv(t)
 	snaps, _ := e.cat.Select(owner, allGroups)
 	for _, snap := range snaps {
-		if snap.Name != domain.ToolTodoWrite {
+		if snap.Name != domain.ToolUpdatePlan {
 			continue
 		}
-		if !strings.HasPrefix(snap.Desc, "Use this tool to create and manage a structured task list") ||
-			!strings.Contains(snap.Desc, "## Task States and Management") ||
-			!strings.HasSuffix(snap.Desc, "ensures you complete all requirements successfully.\n") {
-			t.Fatalf("description is not the old prompt: %.80q...", snap.Desc)
+		for _, needle := range []string{
+			"Keep the task list the app shows",
+			"in the same message as another tool call",
+			`{"todos": [...]}`,
+			`{"advance": true}`,
+			`{"done": [2], "start": 4}`,
+		} {
+			if !strings.Contains(snap.Desc, needle) {
+				t.Fatalf("description lacks %q: %q", needle, snap.Desc)
+			}
 		}
 		b := snap.ParamsJSON
 		var s struct {
 			Required   []string
 			Properties map[string]struct {
+				Type  string
 				Items struct {
+					Type       string
 					Required   []string
 					Properties map[string]struct{ Enum []string }
 				}
@@ -81,19 +276,35 @@ func TestTodoWriteInfo(t *testing.T) {
 		if err := json.Unmarshal(b, &s); err != nil {
 			t.Fatal(err)
 		}
-		items := s.Properties["todos"].Items
-		if strings.Join(s.Required, ",") != "todos" || len(items.Properties) != 3 || len(items.Required) != 3 {
-			t.Fatalf("schema = %s", b)
+		if len(s.Required) != 0 {
+			t.Fatalf("top-level required = %v, want empty: %s", s.Required, b)
 		}
-		for _, k := range []string{"content", "status", "activeForm"} {
-			if _, ok := items.Properties[k]; !ok {
-				t.Fatalf("schema lacks %s: %s", k, b)
+		for _, k := range []string{"todos", "advance", "done", "start"} {
+			if _, ok := s.Properties[k]; !ok {
+				t.Fatalf("schema lacks top-level property %s: %s", k, b)
 			}
+		}
+		items := s.Properties["todos"].Items
+		if len(items.Properties) != 2 || len(items.Required) != 2 {
+			t.Fatalf("todos.items schema = %s", b)
+		}
+		for _, k := range []string{"content", "status"} {
+			if _, ok := items.Properties[k]; !ok {
+				t.Fatalf("todos.items lacks %s: %s", k, b)
+			}
+		}
+		if _, ok := items.Properties["activeForm"]; ok {
+			t.Fatalf("todos.items still exposes activeForm: %s", b)
 		}
 		if got := strings.Join(items.Properties["status"].Enum, ","); got != "pending,in_progress,completed" {
 			t.Fatalf("status enum = %s", got)
 		}
+		if s.Properties["advance"].Type != "boolean" ||
+			s.Properties["done"].Type != "array" || s.Properties["done"].Items.Type != "integer" ||
+			s.Properties["start"].Type != "integer" {
+			t.Fatalf("incremental parameter types unexpected: %s", b)
+		}
 		return
 	}
-	t.Fatal("TodoWrite not selected")
+	t.Fatal("update_plan not selected")
 }

@@ -5,7 +5,7 @@ import { WAITING_INDICATOR_ATTR } from './streamWaitingIndicator'
 /** Marks the indicator's own nodes: showing or hiding it is not new output. */
 export const STALL_INDICATOR_ATTR = 'data-stall-indicator'
 
-const NON_OUTPUT_SELECTOR = `[${STALL_INDICATOR_ATTR}], [${WAITING_INDICATOR_ATTR}], [data-run-trouble], .run-trouble-row`
+const NON_OUTPUT_SELECTOR = `[${STALL_INDICATOR_ATTR}], [${WAITING_INDICATOR_ATTR}], [data-run-trouble], .run-trouble-row, [data-elapsed-time]`
 
 const isIndicator = (node: Node) => {
   const el = node instanceof Element ? node : node.parentElement

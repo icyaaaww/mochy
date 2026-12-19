@@ -40,7 +40,7 @@ func allTools(s web.Searcher) []toolrt.Tool {
 func TestCatalogSelect(t *testing.T) {
 	e := newEnv(t, allTools(fakeSearcher{}))
 	wantAll := []string{"exec_command", "Read", "Edit", "Write", "Delete", "Glob", "Grep",
-		"TodoWrite", "WebSearch", "WebFetch", "TaskStop", "write_stdin"}
+		"update_plan", "WebSearch", "WebFetch", "TaskStop", "write_stdin"}
 	snaps, traits := e.cat.Select(owner, allGroups)
 	if got := snapNames(snaps); !slices.Equal(got, wantAll) {
 		t.Fatalf("Select(allGroups) = %v, want %v", got, wantAll)

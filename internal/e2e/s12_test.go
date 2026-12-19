@@ -21,7 +21,7 @@ const todoArgs = `{"todos":[{"content":"Ship it","activeForm":"Shipping it","sta
 func s12(t *testing.T, eng engine) *transcript {
 	gate := fakeoai.NewGate()
 	up := fakeoai.New(t,
-		fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_1", Name: "TodoWrite", Arguments: todoArgs}},
+		fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_1", Name: "update_plan", Arguments: todoArgs}},
 			Hold: gate, HoldBefore: 0},
 		fakeoai.Text("done"))
 	dir := t.TempDir()

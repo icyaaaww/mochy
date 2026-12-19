@@ -1,4 +1,9 @@
 import { splitEditStrings } from './editDiff/editDiff'
+import {
+  extractToolResultError,
+  isTodoWriteToolName,
+  normalizeToolName,
+} from '@/features/chat/utils/toolClassification'
 import { buildGrepView, parseGrepResult, type FriendlyGrepView } from './grepTool/grepToolView'
 import { buildSessionToolView, type SessionToolView } from './sessionTools/sessionToolView'
 import {
@@ -15,13 +20,7 @@ import {
   type FriendlyImageGenView,
   type ImageGenMeta,
 } from '../image/imageToolView'
-import {
-  formatValue,
-  getBooleanField,
-  getNumberField,
-  getStringField,
-  isPlainObject,
-} from './toolCallFormat'
+import { getBooleanField, getNumberField, getStringField, isPlainObject } from './toolCallFormat'
 import {
   getUrlHost,
   getWebSearchResultsFromObject,
@@ -31,6 +30,7 @@ import {
 import type {
   AskUserQuestionSpec,
   SubagentMeta,
+  TodoMeta,
   ToolProgressMeta,
   WebFetchMeta,
 } from '@/features/chat/types'
@@ -339,13 +339,32 @@ export interface FriendlyToolBuildOptions {
   // A server prompt (a mount approval) gated the call; a text result is the prompt's answer.
   gated?: boolean
   imageGenMeta?: ImageGenMeta
+  todoMeta?: TodoMeta
 }
 
-const TODO_WRITE_TOOL_NAMES = new Set(['todowrite', 'todo_write', 'todo-write', 'todo.write'])
+const TASK_STOP_TOOL_NAME = 'taskstop'
+const CLOUD_PULL_TOOL_NAME = 'cloud_pull'
+const CLOUD_PUSH_TOOL_NAME = 'cloud_push'
+const CLOUD_DEFAULT_DIR = '/cloud'
+const CLOUD_TREE_TOOL_NAME = 'cloud_tree'
+const CLOUD_OBJECT_ACTIONS = new Map<string, FriendlyCloudObjectAction>([
+  ['get_download_url', 'link'],
+  ['get_object_info', 'info'],
+  ['delete_object', 'delete'],
+])
+const CLOUD_OBJECT_DISPLAY_NAMES: Record<
+  FriendlyCloudObjectAction,
+  FriendlyCloudObjectView['displayName']
+> = {
+  link: '生成下载链接',
+  info: '查看云端文件信息',
+  delete: '删除云端文件',
+}
+const SKILL_TOOL_NAME = 'activate_skill'
+
 // Bash is the shell tool exec_command replaced; history still holds its calls.
 const COMMAND_TOOL_NAMES = new Set(['exec_command', 'bash'])
 const STDIN_TOOL_NAMES = new Set(['write_stdin', 'writestdin', 'write-stdin'])
-const TASK_STOP_TOOL_NAME = 'taskstop'
 const READ_TOOL_NAMES = new Set(['read', 'readfile', 'read_file', 'read-file'])
 const WRITE_TOOL_NAMES = new Set(['write', 'writefile', 'write_file', 'write-file'])
 const EDIT_TOOL_NAMES = new Set(['edit', 'multiedit', 'multi_edit', 'multi-edit'])
@@ -357,6 +376,9 @@ const LIST_TOOL_NAMES = new Set([
   'listdir',
   'list_dir',
   'list-dir',
+  'listfiles',
+  'list_files',
+  'list-files',
   'listdirectory',
   'list_directory',
   'list-directory',
@@ -377,34 +399,7 @@ const WEB_SEARCH_TOOL_NAMES = new Set([
   'search_web',
   'search-web',
 ])
-
 const ASK_USER_TOOL_NAMES = new Set(['askuserquestion', 'ask_user_question'])
-const CLOUD_PULL_TOOL_NAME = 'cloud_pull'
-const CLOUD_PUSH_TOOL_NAME = 'cloud_push'
-const CLOUD_DEFAULT_DIR = '/cloud'
-const CLOUD_TREE_TOOL_NAME = 'cloud_tree'
-const CLOUD_OBJECT_ACTIONS = new Map<string, FriendlyCloudObjectAction>([
-  ['get_download_url', 'link'],
-  ['get_object_info', 'info'],
-  ['delete_object', 'delete'],
-])
-const CLOUD_OBJECT_DISPLAY_NAMES: Record<
-  FriendlyCloudObjectAction,
-  FriendlyCloudObjectView['displayName']
-> = {
-  link: '生成下载链接',
-  info: '查看云端文件信息',
-  delete: '删除云端文件',
-}
-const SKILL_TOOL_NAME = 'activate_skill'
-
-function normalizeToolName(name: string): string {
-  return name.trim().replace(/\s+/g, '').toLowerCase()
-}
-
-function isTodoWriteTool(name: string): boolean {
-  return TODO_WRITE_TOOL_NAMES.has(normalizeToolName(name))
-}
 
 function isCommandTool(name: string): boolean {
   return COMMAND_TOOL_NAMES.has(normalizeToolName(name))
@@ -500,22 +495,31 @@ function getTodoWritePayload(parsedArgs: unknown): unknown[] | null {
   return parsedArgs.todos
 }
 
-function buildTodoWriteView(parsedArgs: unknown): FriendlyTodoWriteView {
-  const rawTodos = getTodoWritePayload(parsedArgs) ?? []
-  const todos = rawTodos
-    .filter(isPlainObject)
-    .map((todo, index) => {
-      const content = getStringField(todo, ['content', 'title', 'task', 'text']).trim()
-      // The backend has no ids: the position is the item's identity. Its text grows
-      // while the plan streams, so keying on it would remount the row every chunk.
-      const id = getStringField(todo, ['id']).trim() || String(index)
-      return {
-        id,
-        content,
-        status: normalizeTodoStatus(todo.status),
-      }
-    })
-    .filter((todo) => todo.content.length > 0)
+function buildTodoWriteView(parsedArgs: unknown, todoMeta?: TodoMeta): FriendlyTodoWriteView {
+  const argTodos = getTodoWritePayload(parsedArgs)
+  const todos: FriendlyTodoItem[] =
+    argTodos !== null
+      ? argTodos
+          .filter(isPlainObject)
+          .map((todo, index) => {
+            const content = getStringField(todo, ['content', 'title', 'task', 'text']).trim()
+            // The backend has no ids: the position is the item's identity. Its text grows
+            // while the plan streams, so keying on it would remount the row every chunk.
+            const id = getStringField(todo, ['id']).trim() || String(index)
+            return {
+              id,
+              content,
+              status: normalizeTodoStatus(todo.status),
+            }
+          })
+          .filter((todo) => todo.content.length > 0)
+      : (todoMeta?.todos ?? [])
+          .map((todo, index) => ({
+            id: String(index),
+            content: todo.content.trim(),
+            status: todo.status,
+          }))
+          .filter((todo) => todo.content.length > 0)
 
   return {
     kind: 'todo-write',
@@ -759,9 +763,7 @@ function buildListView(parsedArgs: unknown, parsedResult: unknown): FriendlyList
 // A failed tool reaches the model as {"error": msg} (the backend's toolErrorHandler),
 // shown as text the way the raw result view shows it.
 export function getToolResultError(parsedResult: unknown): string {
-  return isPlainObject(parsedResult) && Object.keys(parsedResult).length === 1
-    ? formatValue(getStringField(parsedResult, ['error']))
-    : ''
+  return extractToolResultError(parsedResult)
 }
 
 /** A call's failure: its own error, else an {error} result (how the backend reports a tool error). */
@@ -1539,9 +1541,11 @@ export function buildFriendlyToolView(
   // A done call whose result is neither its contract nor {error} falls back to raw.
   const settled = requireComplete && options.status === 'done' && !getToolResultError(parsedResult)
 
-  if (isTodoWriteTool(toolName)) {
-    const view = buildTodoWriteView(parsedArgs)
-    return requireComplete && getTodoWritePayload(parsedArgs) === null ? null : view
+  if (isTodoWriteToolName(toolName)) {
+    const view = buildTodoWriteView(parsedArgs, options.todoMeta)
+    return requireComplete && getTodoWritePayload(parsedArgs) === null && !options.todoMeta
+      ? null
+      : view
   }
 
   if (isCommandTool(toolName)) {

@@ -104,7 +104,7 @@ func TestCompatResponsesToolRound(t *testing.T) {
 	t.Parallel()
 	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		reasoning := `{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"plan"}],"encrypted_content":"ENC1"}`
-		call := `{"type":"function_call","id":"fc_1","call_id":"call_todo","name":"TodoWrite","status":"completed",` +
+		call := `{"type":"function_call","id":"fc_1","call_id":"call_todo","name":"update_plan","status":"completed",` +
 			`"arguments":"{\"todos\":[{\"content\":\"write\",\"activeForm\":\"Writing\",\"status\":\"pending\"}]}"}`
 		usage := `"usage":{"input_tokens":20,"output_tokens":5,"total_tokens":25}`
 		first := responsesSSE(
@@ -150,7 +150,7 @@ func TestCompatResponsesToolRound(t *testing.T) {
 		if reasoningBack == nil || reasoningBack["id"] != "rs_1" || reasoningBack["encrypted_content"] != "ENC1" {
 			t.Fatalf("reasoning not replayed: %v", in)
 		}
-		if callBack == nil || resultBack == nil || callBack["call_id"] != resultBack["call_id"] || callBack["name"] != "TodoWrite" {
+		if callBack == nil || resultBack == nil || callBack["call_id"] != resultBack["call_id"] || callBack["name"] != "update_plan" {
 			t.Fatalf("call and result not paired: %v / %v", callBack, resultBack)
 		}
 		session, _ := fs[0].ev["sessionId"].(string)

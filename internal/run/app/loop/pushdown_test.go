@@ -41,12 +41,12 @@ func TestContributorSeesAttemptTools(t *testing.T) {
 	t.Parallel()
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 		h := newHarness(t, turn{text: "done", stop: "stop"})
-		h.tool("TodoWrite", tool.Traits{ConcurrentSafe: tool.No}, reply("ok"))
+		h.tool("update_plan", tool.Traits{ConcurrentSafe: tool.No}, reply("ok"))
 		h.tool("Bash", tool.Traits{ConcurrentSafe: tool.No}, reply("ok"))
 		var req inject.Req
 		h.contrib = []inject.Contributor{lastReq{got: &req}}
 		h.mustDrive(app.Ended)
-		if want := []string{"Bash", "TodoWrite"}; !slices.Equal(req.Tools, want) || !req.FirstOfRun {
+		if want := []string{"Bash", "update_plan"}; !slices.Equal(req.Tools, want) || !req.FirstOfRun {
 			t.Fatalf("contributor req = %+v, want first of run with tools %v", req, want)
 		}
 	})

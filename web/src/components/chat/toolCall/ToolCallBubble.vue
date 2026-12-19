@@ -186,6 +186,7 @@ const resolvedFriendlyView = computed(() =>
           subagentMeta: props.toolCall.meta?.subagent,
           gated: !!gatePrompt.value,
           imageGenMeta: props.toolCall.meta?.imageGen,
+          todoMeta: props.toolCall.meta?.todo,
         }
       )
 )

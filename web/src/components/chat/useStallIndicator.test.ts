@@ -88,6 +88,27 @@ describe('useStallIndicator', () => {
     expect(await stallsAfterFullDelay(stalled)).toBe(true)
   })
 
+  it('keeps waiting through plan clock ticks until actual tool output arrives', async () => {
+    const { stalled } = setup()
+    const clock = document.createElement('span')
+    clock.dataset.elapsedTime = ''
+    clock.textContent = '0:00'
+    root.firstElementChild?.append(clock)
+    await settle()
+    vi.advanceTimersByTime(STREAM_STALL_DELAY)
+    clock.textContent = '0:01'
+    await settle()
+    expect(stalled.value).toBe(true)
+    const tick = clock.firstChild
+    if (!tick) throw new Error('Missing elapsed time')
+    tick.textContent = '0:02'
+    await settle()
+    expect(stalled.value).toBe(true)
+    tail.append('tool output')
+    await settle()
+    expect(stalled.value).toBe(false)
+  })
+
   it('ignores attribute-only changes (status lamps, cursor transforms, motion styles)', async () => {
     const { stalled } = setup()
     await settle()

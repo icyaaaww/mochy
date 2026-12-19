@@ -178,11 +178,11 @@ func TestSkipActiveSourceFromPeer(t *testing.T) {
 func TestPartialSourceToolCallIsNeverExecuted(t *testing.T) {
 	t.Parallel()
 	partial := fakeoai.Reply{
-		ToolCalls: []fakeoai.ToolCall{{ID: "abandoned-call", Name: "TodoWrite", ArgPieces: []string{`{"todos":[`, `]}`}}},
+		ToolCalls: []fakeoai.ToolCall{{ID: "abandoned-call", Name: "update_plan", ArgPieces: []string{`{"todos":[`, `]}`}}},
 		Inject:    fakeoai.MalformedChunk, InjectBefore: 2,
 	}
 	first := fakeoai.New(t, partial)
-	second := fakeoai.New(t, fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "complete-call", Name: "TodoWrite", Arguments: todoArgs}}}, fakeoai.Text("done"))
+	second := fakeoai.New(t, fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "complete-call", Name: "update_plan", Arguments: todoArgs}}}, fakeoai.Text("done"))
 	s := startServer(t, "server", sqliteEngine.dsn(t), t.TempDir(), "--deploy-config", aggregateDeploy(t, t.TempDir(), first, second))
 	var agent struct{ ID string }
 	s.call(http.MethodPost, "/api/agents", map[string]any{"id": "with-todo", "spec": map[string]any{"name": "With todo", "mode": "agent", "tool_groups": []string{"todo"}}}, http.StatusCreated, &agent)

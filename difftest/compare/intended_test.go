@@ -267,3 +267,38 @@ func TestChatNoEveryRunToolsIntended(t *testing.T) {
 		t.Errorf("agent TaskStop dropped: diffs=%s applied=%d", Report(diffs), len(applied))
 	}
 }
+
+func TestListElementRemoval(t *testing.T) {
+	rule := []Intended{{
+		ID: "drop-a", Decision: "test", Channel: "upstream/*",
+		Path: "tools.defs.T.parameters.required.*", Old: `"a"`, New: missing,
+	}}
+	wrap := func(req ...any) map[string]any {
+		raw, _ := json.Marshal(map[string]any{
+			"upstream": map[string]any{
+				"main": []any{map[string]any{
+					"lane": "main",
+					"tools": []any{map[string]any{
+						"name":       "T",
+						"parameters": map[string]any{"type": "object", "required": req},
+					}},
+				}},
+			},
+		})
+		return decodeTranscript(t, string(raw))
+	}
+
+	// Single removed element shrinks old list from 3 to 2 and aligns cleanly.
+	o, n := PairTools(wrap("a", "b", "c"), wrap("b", "c"))
+	o, n, marked := ApplyIntended(rule, o, n)
+	if diffs := Transcripts(o, n); len(diffs) != 0 || len(marked) != 1 {
+		t.Fatalf("single removal: diffs=%s marked=%d", Report(diffs), len(marked))
+	}
+
+	// Only the first matching element is removed; a duplicate stays and is reported.
+	o, n = PairTools(wrap("a", "a", "b"), wrap("b"))
+	o, n, marked = ApplyIntended(rule, o, n)
+	if diffs := Transcripts(o, n); len(diffs) == 0 || len(marked) != 1 {
+		t.Fatalf("duplicate removal: diffs=%s marked=%d", Report(diffs), len(marked))
+	}
+}

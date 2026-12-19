@@ -162,7 +162,7 @@ func TestHostileChatInput(t *testing.T) {
 			t.Run("a NUL escape in a tool call's arguments", func(t *testing.T) {
 				todos := `{"todos":[{"content":"a\u0000b","activeForm":"c\u0000d","status":"in_progress"}]}`
 				r := run(t, hostileBody(preset, "", `"plan it"`, "", ""),
-					fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_todo", Name: "TodoWrite", Arguments: todos}}}, fakeoai.Text("planned"))
+					fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_todo", Name: "update_plan", Arguments: todos}}}, fakeoai.Text("planned"))
 				h := s.history(r.session)
 				if got := roles(h); got != "user assistant tool assistant" {
 					t.Fatalf("history roles = %q", got)

@@ -456,12 +456,12 @@ const webGroups: DemoGroup[] = [
 
 const otherGroups: DemoGroup[] = [
   {
-    tool: 'TodoWrite',
+    tool: 'update_plan',
     cases: [
       {
         title: '任务列表',
         toolCall: call(
-          'TodoWrite',
+          'update_plan',
           {
             todos: [
               { id: '1', content: '读现有的格式化函数', status: 'completed' },

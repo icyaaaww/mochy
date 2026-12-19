@@ -85,6 +85,9 @@ type Scope struct {
 	// this process's memory ignores it, for it cannot move.
 	Drain <-chan struct{}
 	Files *tool.FileContext
+	// Todos is the branch's open todo list before this call runs, folded from
+	// committed history and any earlier update_plan call in the same round.
+	Todos []tool.TodoItem
 	// PathPolicy constrains which world or cloud-space paths file tools may
 	// read or write for this run; nil imposes no extra restriction.
 	PathPolicy *PathPolicy

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/cloudwego/eino/schema"
@@ -281,4 +282,28 @@ func (a *attempt) lastUserPromptLocked() string {
 		return strings.TrimSpace(b.String())
 	}
 	return ""
+}
+
+// Keep replayed calls and results paired with the declared tool without
+// changing stored history or the cached messages used by subsequent rounds.
+func projectPlanNames(messages []*schema.Message) {
+	for i, m := range messages {
+		if m.ToolName == toolsdomain.LegacyPlanTool {
+			renamed := *m
+			renamed.ToolName = toolsdomain.ToolUpdatePlan
+			messages[i] = &renamed
+			continue
+		}
+		for j, c := range m.ToolCalls {
+			if c.Function.Name != toolsdomain.LegacyPlanTool {
+				continue
+			}
+			if messages[i] == m {
+				renamed := *m
+				renamed.ToolCalls = slices.Clone(m.ToolCalls)
+				messages[i] = &renamed
+			}
+			messages[i].ToolCalls[j].Function.Name = toolsdomain.ToolUpdatePlan
+		}
+	}
 }

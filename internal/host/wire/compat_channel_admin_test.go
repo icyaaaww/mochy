@@ -21,7 +21,7 @@ func TestChannelAdminMidSession(t *testing.T) {
 	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		gate := fakeoai.NewGate()
 		a := fakeoai.New(t,
-			fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "c1", Name: "TodoWrite",
+			fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "c1", Name: "update_plan",
 				Arguments: `{"todos":[{"content":"step","activeForm":"Stepping","status":"pending"}]}`}}, Hold: gate, HoldBefore: 1},
 			fakeoai.Text("a, back on top"))
 		b := fakeoai.New(t, fakeoai.Text("b, second round"), fakeoai.Text("b, rotated key"), fakeoai.Text("b, first after the reorder"))

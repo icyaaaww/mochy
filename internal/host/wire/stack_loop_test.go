@@ -41,7 +41,7 @@ func TestStackToolsAndReminderGate(t *testing.T) {
 		for _, e := range s.Tools.ListTools() {
 			names[e.Name] = true
 		}
-		for _, n := range []string{toolsdomain.ToolExecCommand, toolsdomain.ToolWriteStdin, toolsdomain.ToolTaskStop, toolsdomain.ToolTodoWrite} {
+		for _, n := range []string{toolsdomain.ToolExecCommand, toolsdomain.ToolWriteStdin, toolsdomain.ToolTaskStop, toolsdomain.ToolUpdatePlan} {
 			if !names[n] {
 				t.Errorf("tool %q not registered", n)
 			}
@@ -54,7 +54,7 @@ func TestStackToolsAndReminderGate(t *testing.T) {
 		// reads no run.
 		nodes, err := c[0].Contribute(ctx, inject.Req{FirstOfRun: true, Run: "r-unknown", Owner: "o", Branch: "b"})
 		if err != nil || len(nodes) != 0 {
-			t.Fatalf("reminder for a run without TodoWrite = %d nodes, %v; want none", len(nodes), err)
+			t.Fatalf("reminder for a run without update_plan = %d nodes, %v; want none", len(nodes), err)
 		}
 	})
 }

@@ -301,7 +301,7 @@ func flatChat(run, lane, session, token string) map[string]any {
 	return body
 }
 
-// flatReplies scripts every turn as a TodoWrite round and its answer. No
+// flatReplies scripts every turn as a update_plan round and its answer. No
 // turn touches the computer: the tool round is the runner group's, which
 // the server offers without one.
 func flatReplies(turns int) []fakeup.Reply {
@@ -310,7 +310,7 @@ func flatReplies(turns int) []fakeup.Reply {
 	out := make([]fakeup.Reply, 0, turns*2)
 	for i := range turns {
 		out = append(out,
-			fakeup.Reply{Calls: []fakeup.Call{{Name: "TodoWrite", Args: string(args)}}},
+			fakeup.Reply{Calls: []fakeup.Call{{Name: "update_plan", Args: string(args)}}},
 			fakeup.Reply{Text: fmt.Sprintf("answer turn %d", i)})
 	}
 	return out

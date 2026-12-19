@@ -1,16 +1,20 @@
 import { nextTick, onScopeDispose, watch, type ComputedRef, type Ref } from 'vue'
-import type { Message } from '@/features/chat/types'
 
 const DEFAULT_TOP_THRESHOLD_PX = 300
+const DEFAULT_ROW_HEIGHT_PX = 160
 
-export interface UpwardHistoryPaginationOptions {
+export interface UpwardHistoryPaginationOptions<Row extends { id: string }> {
   scrollRef: Ref<HTMLElement | null>
   scope: Ref<string>
   conversationId: Ref<string | null | undefined>
   firstMessageId: () => string | undefined
-  displayMessages: ComputedRef<Message[]>
+  rows: ComputedRef<readonly Row[]>
   measuredHeights: Map<string, number>
-  estimatedRowHeight: number
+  estimateRowHeight?: (row: Row) => number
+  /** Optional prior IDs a row upgraded from (e.g. partial-tail chapter merged with older page). */
+  aliasesOf?: (row: Row) => readonly string[] | undefined
+  /** When true on `rows[0]`, anchor on `rows[1]` and subtract `rows[0]`'s height on prepend. */
+  anchorNextRow?: (row: Row) => boolean
   isInitialLoad: Ref<boolean>
   historyLoading: Ref<boolean | undefined>
   atBottom: Ref<boolean>
@@ -26,37 +30,65 @@ export interface UpwardHistoryPaginationOptions {
  * conversation, and compensates prepended virtual rows via `useHeldScrollOffset`
  * so the visible message stays anchored without a scroll jump.
  */
-export function useUpwardHistoryPagination(options: UpwardHistoryPaginationOptions): void {
+export function useUpwardHistoryPagination<Row extends { id: string }>(
+  options: UpwardHistoryPaginationOptions<Row>
+): void {
   const threshold = options.thresholdPx ?? DEFAULT_TOP_THRESHOLD_PX
 
+  const rowHeight = (row: Row | undefined): number => {
+    if (!row) return DEFAULT_ROW_HEIGHT_PX
+    const measured = options.measuredHeights.get(row.id)
+    if (measured !== undefined) return measured
+    return options.estimateRowHeight ? options.estimateRowHeight(row) : DEFAULT_ROW_HEIGHT_PX
+  }
+
+  const captureAnchor = (rows: readonly Row[]) => {
+    const first = rows[0]
+    if (first && options.anchorNextRow?.(first) && rows[1]) {
+      return {
+        anchorId: rows[1].id,
+        anchorIndex: 1,
+        priorHeaderHeight: rowHeight(first),
+      }
+    }
+    return {
+      anchorId: first?.id,
+      anchorIndex: 0,
+      priorHeaderHeight: 0,
+    }
+  }
+
   let prevScope = options.scope.value
-  let prevFirstId = options.displayMessages.value[0]?.id
+  let prevAnchor = captureAnchor(options.rows.value)
 
   watch(
-    () =>
-      [
-        options.scope.value,
-        options.displayMessages.value[0]?.id,
-        options.displayMessages.value.length,
-      ] as const,
-    ([scope, firstId]) => {
+    () => {
+      const rows = options.rows.value
+      return [options.scope.value, rows[0]?.id, rows[1]?.id, rows.length] as const
+    },
+    ([scope]) => {
+      const rows = options.rows.value
       if (scope !== prevScope) {
         prevScope = scope
-        prevFirstId = firstId
+        prevAnchor = captureAnchor(rows)
         return
       }
-      if (prevFirstId && firstId && firstId !== prevFirstId) {
-        const anchorIndex = options.displayMessages.value.findIndex((m) => m.id === prevFirstId)
-        if (anchorIndex > 0 && !options.atBottom.value) {
-          let delta = 0
-          for (let i = 0; i < anchorIndex; i++) {
-            const msg = options.displayMessages.value[i]
-            delta += (msg && options.measuredHeights.get(msg.id)) ?? options.estimatedRowHeight
+      if (prevAnchor.anchorId && rows.length > 0) {
+        const nextIndex = rows.findIndex(
+          (row) =>
+            row.id === prevAnchor.anchorId ||
+            options.aliasesOf?.(row)?.includes(prevAnchor.anchorId!)
+        )
+        // Only compensate when new rows actually prepended above the anchor (never on tail appends).
+        if (nextIndex > prevAnchor.anchorIndex && !options.atBottom.value) {
+          let delta = -prevAnchor.priorHeaderHeight
+          for (let i = 0; i < nextIndex; i++) {
+            delta += rowHeight(rows[i])
           }
           if (delta > 0) options.holdOffset(delta)
         }
       }
-      prevFirstId = firstId
+      prevAnchor = captureAnchor(rows)
     },
     { flush: 'pre' }
   )
@@ -79,7 +111,7 @@ export function useUpwardHistoryPagination(options: UpwardHistoryPaginationOptio
     void options.loadOlder(id)
   }
 
-  // Several pages can fold into one bubble. Only a new head before grouping
+  // Several pages can fold into one bubble or chapter. Only a new head before grouping
   // signals progress, never a tail append or the end of a failed request.
   watch(
     [

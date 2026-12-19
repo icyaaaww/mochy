@@ -77,8 +77,8 @@ func TestRollbackCompat(t *testing.T) {
 		fakeoai.Reply{
 			Content: []string{"kept"},
 			ToolCalls: []fakeoai.ToolCall{
-				{ID: "call_ok", Name: "TodoWrite", Arguments: todoArgs},
-				{ID: "call_cut", Name: "TodoWrite", Arguments: `{"todos":[`},
+				{ID: "call_ok", Name: "update_plan", Arguments: todoArgs},
+				{ID: "call_cut", Name: "update_plan", Arguments: `{"todos":[`},
 			},
 			FinishReason: "length",
 		},
@@ -88,7 +88,7 @@ func TestRollbackCompat(t *testing.T) {
 			Content: []string{"kept-open"},
 			ToolCalls: []fakeoai.ToolCall{
 				{ID: "call_ask_open", Name: "AskUserQuestion", Arguments: askArgs},
-				{ID: "call_cut_open", Name: "TodoWrite", Arguments: `{"todos":[`},
+				{ID: "call_cut_open", Name: "update_plan", Arguments: `{"todos":[`},
 			},
 			FinishReason: "length",
 		},
@@ -99,7 +99,7 @@ func TestRollbackCompat(t *testing.T) {
 			Content: []string{"kept-stop"},
 			ToolCalls: []fakeoai.ToolCall{
 				{ID: "call_ask_stop", Name: "AskUserQuestion", Arguments: askArgs},
-				{ID: "call_cut_stop", Name: "TodoWrite", ArgPieces: []string{`{"todos":[`, `]}`}},
+				{ID: "call_cut_stop", Name: "update_plan", ArgPieces: []string{`{"todos":[`, `]}`}},
 			},
 			Inject:       `{"error":{"type":"insufficient_quota","message":"quota exceeded"}}`,
 			InjectBefore: 4,

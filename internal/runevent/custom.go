@@ -236,6 +236,7 @@ type ToolResultMetadata struct {
 	WebFetch        json.RawMessage `json:"web_fetch,omitempty"`
 	ToolOutput      json.RawMessage `json:"tool_output,omitempty"`
 	ImageGen        json.RawMessage `json:"image_gen,omitempty"`
+	Todo            json.RawMessage `json:"todo,omitempty"`
 }
 
 // TaskRunning is the status of a BackgroundTask a receipt names.

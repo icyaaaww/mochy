@@ -205,6 +205,7 @@ Jakarta 的字体文件不直接用 `@fontsource-variable/plus-jakarta-sans`，�
 
 结构约束（每条都对应现有代码）：
 
+- **计划条目 HUD** 在「更新计划」气泡上方独立显示。标题后先放计时器图标和本段耗时，沿用本轮用时的格式。第一步出现时，向右倾斜的实心脚印和步数在耗时右侧平滑展开。执行中按秒更新，切换条目时定格。历史缺少开头时隐藏耗时。工具详情沿用流式消息的展开和收起时机，HUD 不占消息序列。条目收放用气泡自身的阴影，不额外叠渐变阴影。
 - **气泡**：`MessageBubble.vue` 的 `BUBBLE_BASE_CLASS` 是 `px-4 py-2 text-sm shadow-bubble`。圆角是 `rounded-lg` 加尾角 `-sm`：AI 气泡的尾角在左上（`rounded-tl-sm`），用户气泡在右下（`rounded-br-sm`）。底色写 `--bubble-fill`，不直接写 `background`（会话地图的叠层节点和小地图也读它）：AI 是 `--bubble-assistant`，用户是 `--bubble-user`（`message-bubble-surface.css`）。静止时没有描边：1px 边框取调色板的 `--bubble-assistant-border` / `--bubble-user-border`（透明），底色铺到边框下面，气泡的边界就是底色和 `shadow-bubble`。分享导出图和应用内用同一条气泡规则（`message-bubble-surface`），由导出区的 `chat-share-theme-*` 重新给 token 取值，不另写分享专用的底色和边框。
 - **用户气泡的颜色**跟随强调色。同一模式共用目标明度，再反推透明度为 30% 的色层。浅色下，强调色越淡，染色比例越高（`0.22 × √(0.142 / 强调色彩度)`），让金色和绿色气泡也能从玻璃上分辨出来。深色沿用 0.3，石墨保持无彩。
 - **居中 = 系统发生的事**：时间分隔居中，在首条内容、跨日或超过五分钟没有实质内容后出现；署名单独按身份和执行连续性判断，详见 [时间与署名规则](behavior/chat-labels.md)。系统注入的消息显示成居中的提示药丸（`SystemNoticePill.vue`）。位置本身就是语义。

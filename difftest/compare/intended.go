@@ -249,6 +249,50 @@ var Registry = []Intended{
 	// the conversation when asked or when the topic clearly shifts.
 	{ID: "set-session-title-tool", Decision: "session title summarization", Channel: "upstream/*",
 		Path: "tools.defs.SetSessionTitle", Old: missing, New: jsonFile("setsessiontitle.json")},
+
+	{ID: "plan-definition-name", Decision: decidedTodo, Channel: "upstream/*", Path: "tools.defs.TodoWrite.name", Old: show("TodoWrite"), New: show("update_plan")},
+	{ID: "plan-call-name", Decision: decidedTodo, Channel: "upstream/*", Path: "messages.*.tool_calls.*.Name", Old: show("TodoWrite"), New: show("update_plan")},
+	{ID: "plan-stream-name", Decision: decidedTodo, Channel: "streams/*", Type: "TOOL_CALL_START", Path: "event.toolCallName", Old: show("TodoWrite"), New: show("update_plan")},
+	// update_plan supports incremental updates (advance, done, start), drops
+	// activeForm from its schema, returns a concise transition summary, and
+	// emits a todo display snapshot via tool_result_metadata.
+	{ID: "todowrite-description", Decision: decidedTodo, Channel: "upstream/*",
+		Path: "tools.defs.TodoWrite.description",
+		Old:  show(text("todowrite-description.old.txt")), New: show(text("todowrite-description.new.txt"))},
+	{ID: "todowrite-required-gone", Decision: decidedTodo, Channel: "upstream/*",
+		Path: "tools.defs.TodoWrite.parameters.required",
+		Old:  `["todos"]`, New: missing},
+	{ID: "todowrite-advance-param", Decision: decidedTodo, Channel: "upstream/*",
+		Path: "tools.defs.TodoWrite.parameters.properties.advance",
+		Old:  missing, New: `{"description":"Complete the current in_progress step and start the next pending step. Mutually exclusive with todos, done, and start.","type":"boolean"}`},
+	{ID: "todowrite-done-param", Decision: decidedTodo, Channel: "upstream/*",
+		Path: "tools.defs.TodoWrite.parameters.properties.done",
+		Old:  missing, New: `{"description":"1-based step numbers to mark completed. Mutually exclusive with todos and advance.","items":{"type":"integer"},"type":"array"}`},
+	{ID: "todowrite-start-param", Decision: decidedTodo, Channel: "upstream/*",
+		Path: "tools.defs.TodoWrite.parameters.properties.start",
+		Old:  missing, New: `{"description":"1-based step number to mark in_progress, suspending any other active step. Mutually exclusive with todos and advance.","type":"integer"}`},
+	{ID: "todowrite-todos-description", Decision: decidedTodo, Channel: "upstream/*",
+		Path: "tools.defs.TodoWrite.parameters.properties.todos.description",
+		Old:  show("The updated todo list"), New: show("Full task list to initialize, replace, or clear (pass [] to clear). Mutually exclusive with advance, done, and start.")},
+	{ID: "todowrite-activeform-gone", Decision: decidedTodo, Channel: "upstream/*",
+		Path: "tools.defs.TodoWrite.parameters.properties.todos.items.properties.activeForm",
+		Old:  `{"description":"Present continuous form for the spinner (e.g. 'Running tests')","type":"string"}`, New: missing},
+	{ID: "todowrite-content-description", Decision: decidedTodo, Channel: "upstream/*",
+		Path: "tools.defs.TodoWrite.parameters.properties.todos.items.properties.content.description",
+		Old:  show("Imperative task description (e.g. 'Run tests')"), New: show("Short step description (at most ~7 words, no leading numbering)")},
+	{ID: "todowrite-status-description", Decision: decidedTodo, Channel: "upstream/*",
+		Path: "tools.defs.TodoWrite.parameters.properties.todos.items.properties.status.description",
+		Old:  show("Current task state"), New: show("Current step state")},
+	{ID: "todowrite-activeform-required-gone", Decision: decidedTodo, Channel: "upstream/*",
+		Path: "tools.defs.TodoWrite.parameters.properties.todos.items.required.*",
+		Old:  `"activeForm"`, New: missing},
+	{ID: "todowrite-result-text", Decision: decidedTodo, Channel: "streams/*", Type: "TOOL_CALL_RESULT",
+		Path: "event.content", Old: show(oldTodoResultText), New: "formatted TodoWrite transition summary", Same: todoResultText},
+	{ID: "todowrite-upstream-result-text", Decision: decidedTodo, Channel: "upstream/*",
+		Path: "messages.*.text", Old: show(oldTodoResultText), New: "formatted TodoWrite transition summary",
+		Same: todoResultText, Where: inToolMessage},
+	{ID: "todowrite-result-metadata", Decision: decidedTodo, Channel: "streams/*", Type: "CUSTOM",
+		Old: missing, New: "a tool_result_metadata event carrying a todo snapshot", Same: todoResultMetadataFrame},
 }
 
 func (r Intended) matches(ch string, oldFrame, newFrame any, keys []seg, o, n string) bool {
@@ -274,6 +318,10 @@ func (r Intended) inserts() bool {
 	return r.Old == missing && (r.Path == "" || strings.HasSuffix(r.Path, "*"))
 }
 
+func (r Intended) removesListElem() bool {
+	return r.New == missing && strings.HasSuffix(r.Path, ".*")
+}
+
 // onType reports whether an insertion applies to the new frame f.
 func (r Intended) onType(f any) bool { return r.Type == "" || frameType(f) == r.Type }
 
@@ -289,6 +337,15 @@ func (r Intended) accepts(v any) bool {
 		return r.Same(missing, show(v))
 	}
 	return show(v) == r.New
+}
+
+// acceptsOld reports whether a list-element removal takes out v from the old
+// transcript.
+func (r Intended) acceptsOld(v any) bool {
+	if r.Same != nil {
+		return r.Same(show(v), missing)
+	}
+	return show(v) == r.Old
 }
 
 func frameType(f any) string {

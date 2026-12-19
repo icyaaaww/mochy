@@ -104,6 +104,7 @@
 - **黏底只跟着长高，不跟着缩短**：文字长高时逐帧用临界阻尼跟随；内容里有等待三点时不跟随，以免它跟着每一行跳动。用户意图只认真实输入（wheel、touchmove、导航键、滚动条上的 pointerdown），不从 scroll 事件推断；读者点开一摞图也算离开底部（`detachFromBottomKey`），一摞从原地往下展开，不被推上去。下滑到离底部 `REATTACH_SLACK = 48`px 以内就重新吸附（`useStickToBottom.ts`）。
 - **列表进出场**（`MotionList.vue`）：离开的行原地淡出，后面的行在同一帧开始上移；新行错开 50ms，最多 5 档。
 - **空会话开始对话**：第一条消息的气泡照常从尾角长出；问候和水印在同一帧原地淡出，走 fade（`ChatCard.vue` 的 `.chat-empty-leave-active`）。这里用 CSS animation，不用 transition：transition 要等两帧后加上 leave-to 才开始，这期间气泡长在还没变淡的标题上。减少动效时直接移除。键盘开合时问候和水印不动，只有 dock 跟随，见 [behavior/composer.md](behavior/composer.md)「空会话的问候和水印不随键盘移动」。测试：`e2e/empty-screen-keyboard.spec.ts`。
+- **计划条目切换**：更新计划照常出字，收到新条目后在原气泡上方撑开 HUD、亮蓝光。上一段同时自下而上收拢，完成后亮绿光。新消息照常入场，只有手动展开才自上而下滑出。收放时上面的气泡层级更高，保留自身阴影，行间留白不裁切内容。历史、分享和减少动效时直接显示最终状态。
 - **历史里的标记**（如压缩分割线）只在直播时入场：分割线按 layout 弹簧从 0 打开高度并淡入，同时逐帧保持黏底锚定（黏底且溢出时上推更早气泡、非黏底或未溢出时下推下方气泡），标签再淡入、两侧线由中心向两边画出；压缩取消或失败时待定分割线收起离场；刷新、回放释放、虚拟化重挂和分享模式静态显示，减少动效时不播（`compaction/compactionDividerMotion.ts`、`useFlowEnterMotion.ts` 的 `pin` 选项、`ChatMessageRow.vue`）。
 
 ### 单个组件

@@ -93,6 +93,16 @@ func (s *Server) serveChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for i, c := range reply.Calls {
+		// Shared scripts use the old name. Match the declaration of the
+		// server under test, including load runs against the previous server.
+		if c.Name == "TodoWrite" {
+			for _, def := range rec.Tools {
+				if def.Name == "update_plan" {
+					reply.Calls[i].Name = def.Name
+					break
+				}
+			}
+		}
 		if c.ID == "" {
 			reply.Calls[i].ID = fmt.Sprintf("call_%s_%d_%d", lane, n, i)
 		}

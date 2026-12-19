@@ -3,6 +3,7 @@ import type { Message } from '../types'
 import type { ModelResolver } from '@/shared/lib/modelRef'
 import { matchesContextStart } from '../mappers/sessionMappers'
 import { conversationLabels } from './conversationLabels'
+import { isTodoWriteMessage } from './todoChapters'
 import {
   type DisplayMessage,
   groupFriendlyToolCallMessages,
@@ -40,6 +41,7 @@ export function conversationDisplayMessages(
     const supersededEdge =
       !!superseded && !!previous && superseded.has(previous) !== superseded.has(message)
     // A compaction divider (completed or in progress) sits above its message, so no group may absorb it.
+    // Atomic update_plan calls act as chapter boundaries in both friendly and classic merged modes.
     if (
       labels[index]!.showTime ||
       (message.role === 'assistant' && !labels[index]!.hideLabel) ||
@@ -47,7 +49,9 @@ export function conversationDisplayMessages(
       message.compactedAbove ||
       index === compactingIdx ||
       (message.branch?.total ?? 1) > 1 ||
-      supersededEdge
+      supersededEdge ||
+      isTodoWriteMessage(message) ||
+      isTodoWriteMessage(previous)
     ) {
       result.push(...group(messages.slice(start, index)))
       start = index

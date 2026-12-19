@@ -46,17 +46,17 @@ tools 也不写 conversation、execution、inbox、run、work 的数据。例外
 
 **TodoList**（视图，从历史折叠得出，不另外存储）
 
-模型的待办清单。它不单独存，每次都从分支历史里算出来：按顺序翻历史，取最后一次成功的写入。
+模型的待办清单。三种部署形态统一向模型声明 `update_plan`。已有会话按原顺序读取旧名 `TodoWrite` 和新名，发给模型时把旧调用及结果映射到新名，原始记录保持不变。它不单独存，每次都从分支历史里按序折叠所有成功的 `update_plan` 调用（全量替换或增量推进）得出。
 
 - 不变式
-  - 值等于这个分支历史里最后一次成功的 TodoWrite 结果。写入失败不改变清单。
-  - 同一时刻最多一个条目处于 `in_progress`。
-  - 条目 id 在列表内唯一，content 不能为空。
-  - 从某处分叉（fork）出的新分支，沿共享的前半段历史折叠。所以它自然继承父分支在分叉点时的清单。
+  - 值等于这个分支历史里所有成功的 `update_plan` 依次作用后的结果；全部完成时 `normalize` 清空开放列表。写入失败不改变清单。
+  - 同一时刻最多一个条目处于 `in_progress`（硬校验拒绝多于一个）。
+  - 条目 `content` 不能为空，`status` 只能是 `pending`、`in_progress`、`completed`。
+  - 从某处分叉（fork）出的新分支，沿共享的前半段历史折叠，自然继承父分支在分叉点时的清单。
 - 命令
-  - `Replace(items) (TodoList, error)`：先按不变式校验，再整份替换。成功时产出 `TodoReplaced`。
-  - `Fold(prev, CallOutcome) TodoList`：只认 `Name=TodoWrite` 且 `IsError=false` 的结果，其他结果原样返回 prev。
-- 状态机：每个条目可以走 `pending -> in_progress -> completed`，也可以直接 `pending -> completed`。整份替换时顺序可以任意调整。
+  - `ApplyTodo(prev, args) (TodoTransition, error)` / `ApplyTodoJSON(prev, rawArgs)`：校验并执行全量写入（`todos`）、顺次推进（`advance: true`）或按 1-based 编号更新（`done` / `start`），产出 `TodoTransition`（含结算后的完整 `Items`、开放列表 `Open`、模型回执文本与 UI-only `TodoDisplay` 快照）。
+  - `TodoFold` / `FoldTodoEntries` / `FoldTimelineTodos`：按 `callPos` 顺序折叠分支历史中 `Name=update_plan` 且成功的调用，乱序到达的结果按 `callPos` 重放以保持一致。
+- 状态机：每个条目可在 `pending`、`in_progress`、`completed` 间按全量替换或增量推进转换。
 
 ```mermaid
 stateDiagram-v2
@@ -78,8 +78,8 @@ stateDiagram-v2
 - `SpillPath`：结果太长时写出去的溢出文件，在 World 里的路径。只由 exec id 决定，重跑时覆盖同一个文件。（exec：给 run、工具调用、命令起的持久编号。）
 - `Preview`：溢出时给模型看的前 N 字节，加一句截断说明。
 - 资源引用：`space:/<路径>` 指云空间里的文件（只按空间路径访问；`Read`、`Write`、`Edit`、`Glob` 直接收，`Grep` 不收，见 `docs/decisions.md` 的资源 URI 登记表），其余没有 scheme 的路径都指 World 的文件系统（World FS），未登记的 scheme 报错。
-- `TodoItem{ID, Content, ActiveForm, Status}`。
-- tool 纯值包里的类型（`Pos`、`Deferred`、`DeferKind`、`Selection`、`Progress`、`SpillRef`、`Traits`、`ToolName`）由 domain 直接使用，这里不重复定义。
+- `tool.TodoItem{Content, Status}` 与 `tool.TodoStatus`（定义在 L0 `tool` 包；历史 JSON 里的 `activeForm` 反序列化时静默忽略）；`TodoTransition`、`TodoDisplay`（键 `"todo"` 的展示快照）在 `tools/domain`。
+- tool 纯值包里的类型（`Pos`、`Deferred`、`DeferKind`、`Selection`、`Progress`、`SpillRef`、`Traits`、`ToolName`、`TodoItem`、`TodoStatus`）由 domain 直接使用，这里不重复定义。
 
 #### 事件
 
@@ -92,7 +92,7 @@ stateDiagram-v2
   - 先按 Traits 的 Modes 和 Group、Selection 的工具组和技能选出工具。技能的 `allowed-tools` 不参与（D-r31-1）。
   - 选了 web 组时，Read、Grep 跟着进来（只要它们注册了），没被别的组选中时排在 web 自己的工具后面（D-tord-2）。
   - 再剔除 `Needs` 不满足的。
-  - 最后按旧系统的顺序排：先是 runner 组的 Shell、use_environment、query_environments、Read、Edit、Write、Glob、Grep、TodoWrite，再是 web 组的 WebSearch、WebFetch，然后 activate_skill，然后后台工具 TaskStop、BackgroundOutput，最后 AskUserQuestion。表里没有的工具排在最后，按名字排（`tools/domain/set.go` 的 `modelOrder`，D-tord-1）。
+  - 最后按旧系统的顺序排：先是 runner 组的 Shell、use_environment、query_environments、Read、Edit、Write、Glob、Grep、update_plan，再是 web 组的 WebSearch、WebFetch，然后 activate_skill，然后后台工具 TaskStop、BackgroundOutput，最后 AskUserQuestion。表里没有的工具排在最后，按名字排（`tools/domain/set.go` 的 `modelOrder`，D-tord-1）。
 - `Admit(set, name, args)`：模型调用的工具必须在本 round 的 ToolSet 里，参数必须是 JSON 对象。参数是否符合 schema，由各工具自己判断。
 - `RequireWorld(traits, hasWorld)`：工具需要 World 而本 round 没有时，返回 `ErrNeedsWorld`。
 - `ShapeText(text, limit, worldFS, exec)`：处理超长结果。文本超过 30 KB 时：
@@ -122,7 +122,7 @@ stateDiagram-v2
 | `ErrBadHandle` | Handle 解不出来 | 终态 |
 | `ErrWebUnavailable` | 没有配置搜索后端 | 终态 |
 | `ErrEditNoMatch` / `ErrEditAmbiguous` / `ErrEditNoop` | 编辑规则不满足 | IsError |
-| `ErrTodoMultipleInProgress` / `ErrTodoDuplicateID` | 违反 todo 的不变式 | IsError |
+| `ErrTodoInvalid` | 违反 todo 参数互斥、范围、空内容、非法状态或单一 `in_progress` 不变式 | IsError |
 
 ### 用例
 
@@ -137,7 +137,7 @@ stateDiagram-v2
 | AwaitCall | command | `AwaitScope`、`tool.Deferred`、`Emitter` | `(toolrt.Outcome, error)` | Worlds |
 | AwaitBackground.Await | command（run 的 `tools.await` 作业调用，D-rt1-2） | `AwaitPayload`、work 交来的 Lease、yield | `(Completion{Text, Outcome}, ok, error)`；ok 为 false 表示执行已结束、没什么可提交 | ExecStreams、Await、ExecStops |
 | TodoReminder | query（实现 `inject.Contributor`） | `inject.Req` | `[]msg.Event`（提醒节点，或为空） | BranchHistory |
-| TodoWrite | 工具 | `{todos}` | 完整列表（`TodoReplaced`） | 无 |
+| update_plan | 工具 | `{todos}`、`{advance}` 或 `{done, start}`（互斥） | 简明状态回执文本，并在 `Outcome.Display["todo"]` 持久化 `TodoDisplay` 快照 | 无（读取 `Scope.Todos`） |
 | ReadFile | 工具（多模态） | `{path, offset, limit}` | 文本，或图片部分 | Files |
 | WriteFile / EditFile | 工具 | `{path, content}` / `{path, old, new, replace_all}` | 文本 | 无（经 World.FS 读写） |
 | SearchFiles | 工具 | `{pattern, path, glob}` | 匹配列表 | 无（经 World.Process 执行） |
@@ -218,6 +218,7 @@ type Scope struct {
 	YieldAfter time.Duration
 	YieldNow   <-chan struct{}
 	Drain      <-chan struct{} // 进程开始排空时关闭；World 里进程的等待按转后台结束（D-prm-1）
+	Todos      []tool.TodoItem // 本次调用前分支的开放待办列表（历史加同轮更早的 update_plan 折叠得出）
 }
 type AwaitScope struct {
 	Owner   kernel.OwnerID

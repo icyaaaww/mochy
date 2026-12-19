@@ -14,7 +14,9 @@ import {
   watch,
 } from 'vue'
 import { Lightbulb, ChevronLeft, ChevronRight, ChevronDown, ChevronUp } from '@/shared/icons'
-import ModelAvatar from './ModelAvatar.vue'
+import MessageSenderHeader from './messageBubble/MessageSenderHeader.vue'
+import AssistantBranchPager from './messageBubble/AssistantBranchPager.vue'
+import StallPill from './messageBubble/StallPill.vue'
 import RunTrouble from './RunTrouble.vue'
 import { RUN_TROUBLE } from './runTrouble'
 import { keepsWaitingDots, shownTroubleOf } from '@/features/chat/composables/runTroubleState'
@@ -41,8 +43,6 @@ import {
   type ToolCallRunInput,
 } from './messageBubble/toolCallRenderItems'
 import type { ToolCallState } from '@/features/chat/types'
-import { speakerModelOf } from '@/features/chat/utils/conversationLabels'
-import { responderAvatars } from '@/features/chat/utils/responders'
 import { useBubbleResizeMotion } from './useBubbleResizeMotion'
 import { useToolBubbleWidthMotion } from './useToolBubbleWidthMotion'
 import { useToolBubbleMotion } from './useToolBubbleMotion'
@@ -73,7 +73,6 @@ import {
   USER_WAITING_PILL_CLASS,
 } from './messageBubble/bubbleWidth'
 import { useModelManagement } from '@/features/chat/composables/useModelManagement'
-import { useAgentManagement } from '@/features/agent'
 import { sanitizeMarkdownHtml } from '@/shared/lib/markdownSanitizer'
 import { provideRetainedRow, useRetainedRef } from './retainedState'
 import { FLOW_EASING, MOTION, layoutDuration } from '@/shared/motion/tokens'
@@ -90,7 +89,6 @@ import { useHiddenContextFold } from './messageBubble/useHiddenContextFold'
 
 const { isDark } = useTheme()
 const { getModelById } = useModelManagement()
-const { agents } = useAgentManagement()
 
 const props = defineProps<{
   message: Message
@@ -560,26 +558,6 @@ const reasoningCursor = useStreamCursor({
   displayed: displayReasoning,
 })
 
-// The stall dots open their space like a row (they pop in on their own, unclipped).
-// Every other way they go, they fold up into the bubble above: their space closes as
-// they shrink and fade toward its bottom edge, on the layout spring, while the output
-// that took them away plays.
-const stallEntry = useFlowEnterMotion()
-const leaveStallPill = (element: Element, done: () => void) => {
-  const el = element as HTMLElement
-  stallEntry.cancel(el)
-  if (props.stallHandedOff || !el.animate || matchMedia('(prefers-reduced-motion: reduce)').matches)
-    return done()
-  el.style.overflow = 'clip'
-  el.animate(
-    [
-      { height: `${el.offsetHeight}px`, opacity: 1, transform: 'translateY(0) scale(1)' },
-      { height: '0px', opacity: 0, transform: 'translateY(-4px) scale(0.6)' },
-    ],
-    { duration: MOTION.layout.duration, easing: MOTION.layout.easing, fill: 'forwards' }
-  ).finished.then(done, done)
-}
-
 const assistantHandoffActive = ref(false)
 const { active: toolDetailsMotionActive } = useToolBubbleMotion()
 const layoutMotionActive = computed(
@@ -765,24 +743,6 @@ const { isCollapsed: isHiddenCollapsed, toggle: toggleHidden } = useHiddenContex
 // Recognized notices render as a pill; this fold only sees what was not recognized.
 const hiddenNoticeLabel = computed(() => (message.value.notice ? '后台任务通知' : 'system context'))
 
-const agentInfo = computed(() => {
-  if (message.value.mode !== 'agent') return null
-  const found = agents.value.find((a) => a.id === message.value.agent)?.name
-  return { name: found || message.value.agent_name || 'Agent' }
-})
-const senderModel = computed(() => {
-  const ref = speakerModelOf(message.value)
-  if (!ref) return
-  const fallback = message.value.model ?? ref
-  return getModelById(ref) ?? { id: fallback, name: fallback }
-})
-
-const senderAvatars = computed(() =>
-  responderAvatars([
-    { mode: message.value.mode, model: senderModel.value?.id, agent_id: message.value.agent },
-  ])
-)
-
 const BUBBLE_BASE_CLASS = 'relative px-4 py-2 text-sm shadow-bubble'
 
 // A text part after a picture: the reply's text bubble, holding its text alone.
@@ -917,26 +877,11 @@ watch(
 <template>
   <div ref="rootRef" :class="containerClass">
     <!-- Agent / Model Label (only for assistant messages) -->
-    <div
-      v-if="!isUser && !hideLabel && (agentInfo || senderModel)"
-      data-message-chrome
-      data-testid="message-sender"
-      :class="[
-        'flex max-w-full min-w-0 items-center gap-2 mb-1 ml-1',
-        shouldAnimateAI ? 'ai-label-animate' : '',
-      ]"
-    >
-      <ModelAvatar :avatars="senderAvatars" size="message" class="shrink-0" />
-      <!-- Name and model share a baseline; the model is the quieter second voice. -->
-      <div class="flex min-w-0 items-baseline gap-2">
-        <span class="truncate text-sm font-medium text-ink-soft">{{
-          agentInfo?.name ?? senderModel?.name
-        }}</span>
-        <span v-if="agentInfo && senderModel?.name" class="truncate text-xs text-ink-3">{{
-          senderModel.name
-        }}</span>
-      </div>
-    </div>
+    <MessageSenderHeader
+      v-if="!isUser && !hideLabel"
+      :message="message"
+      :animate="shouldAnimateAI"
+    />
 
     <Transition v-bind="troubleMotion" :appear="message.status === 'streaming'">
       <div v-if="shownTrouble?.above" class="run-trouble-row flow-root w-full mb-1">
@@ -1286,29 +1231,10 @@ watch(
       <!-- Stalled: the same waiting pill, trailing what is already shown. A placeholder
            still waiting for its first token shows its own. A row opening from it takes
            its place at once; any other way it goes, it folds into the bubble above. -->
-      <Transition
-        :css="false"
-        @before-enter="stallEntry.beforeEnter"
-        @enter="stallEntry.enter"
-        @enter-cancelled="stallEntry.cancel"
-        @leave="leaveStallPill"
-      >
-        <div
-          v-if="stalled && !isWaitingForFirstToken && !isError"
-          :data-stall-indicator="true"
-          class="stall-pill-row flow-root w-full"
-        >
-          <div
-            :class="[
-              'ai-bubble waiting-state stall-pill mt-2',
-              BUBBLE_BASE_CLASS,
-              'border rounded-lg rounded-tl-sm message-bubble-surface message-bubble-surface--assistant',
-            ]"
-          >
-            <StreamWaitingDots />
-          </div>
-        </div>
-      </Transition>
+      <StallPill
+        :visible="!!stalled && !isWaitingForFirstToken && !isError"
+        :handed-off="stallHandedOff"
+      />
 
       <!-- Appears as a run ends, often while a new turn opens below: it opens too. -->
       <Transition
@@ -1319,39 +1245,12 @@ watch(
         @leave="actionsEntry.leave"
       >
         <div v-if="showMessageActions && !isUser && hasBranches" class="flow-root w-full">
-          <div
-            class="ml-1 mt-1 flex max-w-[95%] items-center justify-start gap-1 text-ink-2"
-            data-share-ui="true"
-          >
-            <div class="flex items-center gap-0.5 text-xs">
-              <button
-                type="button"
-                aria-label="上一个分支"
-                class="grid h-6 w-6 place-items-center rounded-full hover:bg-fill-1 hover:text-ink transition-colors"
-                :disabled="isStreaming || branchInfo?.current === 1"
-                :class="
-                  isStreaming || branchInfo?.current === 1 ? 'opacity-35 cursor-not-allowed' : ''
-                "
-                @click="emitBranch(-1)"
-              >
-                <ChevronLeft class="w-3 h-3" />
-              </button>
-              <span class="select-none tabular-nums">{{ branchLabel }}</span>
-              <button
-                type="button"
-                aria-label="下一个分支"
-                class="grid h-6 w-6 place-items-center rounded-full hover:bg-fill-1 hover:text-ink transition-colors"
-                :disabled="isStreaming || branchInfo?.current === branchInfo?.total"
-                :class="
-                  isStreaming || branchInfo?.current === branchInfo?.total
-                    ? 'opacity-35 cursor-not-allowed'
-                    : ''
-                "
-                @click="emitBranch(1)"
-              >
-                <ChevronRight class="w-3 h-3" />
-              </button>
-            </div>
+          <div class="ml-1 mt-1 flex max-w-[95%] items-center justify-start" data-share-ui="true">
+            <AssistantBranchPager
+              :branch-info="branchInfo"
+              :disabled="isStreaming"
+              @branch="emit('branch', $event)"
+            />
           </div>
         </div>
       </Transition>

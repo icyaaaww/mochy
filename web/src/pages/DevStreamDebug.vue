@@ -600,9 +600,9 @@ const presets: Record<string, PresetStep[]> = {
     { label: 'TEXT_CONTENT', fn: () => fireTextContent('读完了，报告的要点如下。') },
     { label: 'RUN_FINISHED', fn: fireRunFinished },
   ],
-  'TodoWrite friendly UI（流式输入）': [
+  'update_plan friendly UI（流式输入）': [
     { label: 'RUN_STARTED', fn: fireRunStarted },
-    { label: 'TC_START(TodoWrite)', fn: () => fireTCStart('TodoWrite') },
+    { label: 'TC_START(update_plan)', fn: () => fireTCStart('update_plan') },
     { label: 'TC_ARGS open', fn: () => fireTCArgs('{"todos":[') },
     {
       label: 'TC_ARGS completed item',
@@ -610,7 +610,7 @@ const presets: Record<string, PresetStep[]> = {
     },
     {
       label: 'TC_ARGS in-progress content',
-      fn: () => fireTCArgs('{"content":"实现 TodoWrite friendly UI"'),
+      fn: () => fireTCArgs('{"content":"实现 update_plan friendly UI"'),
     },
     {
       label: 'TC_ARGS in-progress status',
@@ -625,13 +625,13 @@ const presets: Record<string, PresetStep[]> = {
     { label: 'TEXT_START', fn: fireTextStart },
     {
       label: 'TEXT_CONTENT',
-      fn: () => fireTextContent('我已经把 TodoWrite 渲染成更容易扫读的计划列表。'),
+      fn: () => fireTextContent('我已经把 update_plan 渲染成更容易扫读的计划列表。'),
     },
     { label: 'RUN_FINISHED', fn: fireRunFinished },
   ],
-  'TodoWrite friendly UI（空计划项）': [
+  'update_plan friendly UI（空计划项）': [
     { label: 'RUN_STARTED', fn: fireRunStarted },
-    { label: 'TC_START(TodoWrite)', fn: () => fireTCStart('TodoWrite') },
+    { label: 'TC_START(update_plan)', fn: () => fireTCStart('update_plan') },
     { label: 'TC_ARGS empty todos', fn: () => fireTCArgs('{"todos":[]}') },
     { label: 'TC_END', fn: fireTCEnd },
     { label: 'TC_RESULT', fn: () => fireTCResult('暂无计划项') },
@@ -1090,8 +1090,8 @@ onMounted(() => {
   const params = new URLSearchParams(window.location.search)
   const presetParam = params.get('preset')
   const presetAliases: Record<string, string> = {
-    todo: 'TodoWrite friendly UI（流式输入）',
-    'todo-empty': 'TodoWrite friendly UI（空计划项）',
+    todo: 'update_plan friendly UI（流式输入）',
+    'todo-empty': 'update_plan friendly UI（空计划项）',
     exec: 'exec_command friendly UI（流式命令）',
     read: 'Read friendly UI（流式读取）',
     'read-multi': 'Read friendly UI（多文件读取）',

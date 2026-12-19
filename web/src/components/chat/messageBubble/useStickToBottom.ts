@@ -84,6 +84,8 @@ export interface UseStickToBottomResult {
   forceToBottom: () => void
   start: () => void
   observeContent: (el: HTMLElement | null) => void
+  /** Detach from following the bottom without scrolling (e.g. reader opened an inline fold). */
+  detach: () => void
   /**
    * Before a synchronous layout change: returns the restore to call once it has
    * rendered; `follow: false` when the caller moves the content itself.
@@ -756,6 +758,7 @@ export function useStickToBottom(opts: UseStickToBottomOptions): UseStickToBotto
     forceToBottom,
     start,
     observeContent,
+    detach,
     captureBottomAnchor,
   }
 }

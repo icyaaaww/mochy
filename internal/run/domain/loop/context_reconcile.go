@@ -193,6 +193,10 @@ func hasBreakingCompatChange(folded FoldedState, desired []wire.ToolSnapshot, sn
 		desiredByName[snap.Name] = snap
 	}
 	for _, ref := range folded.Tools {
+		// A delta keeps disabled declarations, so it cannot retire the old name.
+		if ref.Name == toolsdomain.LegacyPlanTool {
+			return true
+		}
 		live, active := desiredByName[ref.Name]
 		if !active {
 			continue
@@ -341,9 +345,14 @@ func openEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, segIdx int
 		RecoveredSkills:   wireRecovered,
 		Layout:            ContextLayout,
 	}
+	todoActive := inDesired[toolsdomain.ToolUpdatePlan]
+	var compactedTodos []toolsdomain.TodoItem
+	if activeSeg != nil && todoActive {
+		compactedTodos = toolsdomain.FoldTimelineTodos(in.Entries[:start])
+	}
 	prevCS, schemasUpdated := carriedNotes(in.Entries[start:], folded.CloudSpace, cs)
 	schemasUpdated = schemasUpdated || reason == wire.EpochReasonCompatVersion
-	rendered := renderEpochText(ep, plannedRecovered, omittedRecovered, prevCS, readCloud, cloudActive, schemasUpdated)
+	rendered := renderEpochText(ep, plannedRecovered, omittedRecovered, prevCS, readCloud, cloudActive, todoActive, compactedTodos, schemasUpdated)
 	return ReconcileResult{
 		Kind:         ReconcileEpoch,
 		Reason:       reason,
@@ -522,9 +531,15 @@ func visibleToolCallNames(entries []wire.PathEntry) []string {
 			continue
 		}
 		for _, p := range n.Parts {
-			if tc, ok := p.(wire.ToolCall); ok && tc.Name != "" && !seen[tc.Name] {
-				seen[tc.Name] = true
-				out = append(out, tc.Name)
+			if tc, ok := p.(wire.ToolCall); ok && tc.Name != "" {
+				name := tc.Name
+				if name == toolsdomain.LegacyPlanTool {
+					name = toolsdomain.ToolUpdatePlan
+				}
+				if !seen[name] {
+					seen[name] = true
+					out = append(out, name)
+				}
 			}
 		}
 	}

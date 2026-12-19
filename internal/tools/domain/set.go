@@ -123,7 +123,7 @@ type slot struct {
 // modelOrder is the order the old system gave the model its tools in, as
 // the request prefix the prompt cache keys on: the tool groups, the runner
 // group's tools first (exec_command, use_environment, query_environments,
-// Read, Edit, Write, Glob, Grep, TodoWrite, cloud_pull, cloud_push,
+// Read, Edit, Write, Glob, Grep, update_plan, cloud_pull, cloud_push,
 // cloud_tree), the agent group's Agent, the s3 group's object tools, and
 // the web group's next
 // (WebSearch, WebFetch, and Read and Grep when runner had not brought
@@ -133,7 +133,7 @@ type slot struct {
 // spelled here because their owners sit above this package.
 var modelOrder = []slot{
 	{name: ToolExecCommand}, {name: ToolUseEnvironment}, {name: "query_environments"},
-	{name: "Read"}, {name: "Edit"}, {name: "Write"}, {name: "Delete"}, {name: "Glob"}, {name: "Grep"}, {name: ToolTodoWrite},
+	{name: "Read"}, {name: "Edit"}, {name: "Write"}, {name: "Delete"}, {name: "Glob"}, {name: "Grep"}, {name: ToolUpdatePlan},
 	{name: ToolCloudPull}, {name: ToolCloudPush}, {name: ToolCloudTree}, {name: "Agent"},
 	{name: ToolGetDownloadURL}, {name: ToolGetObjectInfo}, {name: ToolDeleteObject},
 	{name: "WebSearch"}, {name: "WebFetch"}, {name: "Read", brought: true}, {name: "Grep", brought: true},

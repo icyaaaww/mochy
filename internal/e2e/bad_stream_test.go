@@ -97,7 +97,7 @@ func TestBadUpstreamStreams(t *testing.T) {
 
 	t.Run("tool arguments that are not JSON", func(t *testing.T) {
 		up := fakeoai.New(t,
-			fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_bad", Name: "TodoWrite", Arguments: `{"todos": [oops`}}},
+			fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_bad", Name: "update_plan", Arguments: `{"todos": [oops`}}},
 			fakeoai.Text("the tool call failed"))
 		s := startServer(t, "server", sqliteEngine.dsn(t), filepath.Join(t.TempDir(), "state"))
 		adm := s.newTree(s.configure(up, "todo"), "hello")

@@ -60,11 +60,106 @@ describe('buildFriendlyToolView', () => {
     })
   })
 
+  it('renders an incremental TodoWrite call from todoMeta once settled', () => {
+    const todoMeta = {
+      action: 'advance' as const,
+      todos: [
+        { content: 'Inspect auth handler', status: 'completed' as const },
+        { content: 'Update tests', status: 'in_progress' as const },
+      ],
+      active: { step: 2, content: 'Update tests' },
+      completed: [{ step: 1, content: 'Inspect auth handler' }],
+    }
+
+    const view = buildFriendlyToolView('TodoWrite', { advance: true }, undefined, {
+      status: 'done',
+      resultAvailable: true,
+      todoMeta,
+    })
+
+    expect(view).toEqual({
+      kind: 'todo-write',
+      displayName: '更新计划',
+      todos: [
+        { id: '0', content: 'Inspect auth handler', status: 'completed' },
+        { id: '1', content: 'Update tests', status: 'in_progress' },
+      ],
+    })
+  })
+
+  it('renders a done/start incremental TodoWrite call and clear metadata from todoMeta', () => {
+    const updateView = buildFriendlyToolView('TodoWrite', { done: [1], start: 3 }, undefined, {
+      status: 'done',
+      resultAvailable: true,
+      todoMeta: {
+        action: 'update',
+        todos: [
+          { content: 'Step one', status: 'completed' },
+          { content: 'Step two', status: 'pending' },
+          { content: 'Step three', status: 'in_progress' },
+        ],
+        active: { step: 3, content: 'Step three' },
+        completed: [{ step: 1, content: 'Step one' }],
+      },
+    })
+
+    expect(updateView).toEqual({
+      kind: 'todo-write',
+      displayName: '更新计划',
+      todos: [
+        { id: '0', content: 'Step one', status: 'completed' },
+        { id: '1', content: 'Step two', status: 'pending' },
+        { id: '2', content: 'Step three', status: 'in_progress' },
+      ],
+    })
+
+    const clearView = buildFriendlyToolView('TodoWrite', {}, undefined, {
+      status: 'done',
+      resultAvailable: true,
+      todoMeta: { action: 'clear', todos: [] },
+    })
+
+    expect(clearView).toEqual({
+      kind: 'todo-write',
+      displayName: '更新计划',
+      todos: [],
+    })
+  })
+
+  it('prefers parsedArgs.todos over todoMeta when both are present', () => {
+    const view = buildFriendlyToolView(
+      'TodoWrite',
+      { todos: [{ content: 'From args', status: 'in_progress' }] },
+      undefined,
+      {
+        status: 'done',
+        resultAvailable: true,
+        todoMeta: {
+          action: 'init',
+          todos: [{ content: 'From meta', status: 'completed' }],
+        },
+      }
+    )
+
+    expect(view).toEqual({
+      kind: 'todo-write',
+      displayName: '更新计划',
+      todos: [{ id: '0', content: 'From args', status: 'in_progress' }],
+    })
+  })
+
   it('falls back to raw for invalid final friendly tool payloads', () => {
     expect(
       buildFriendlyToolView('TodoWrite', 'not json', undefined, {
         status: 'done',
         resultAvailable: true,
+      })
+    ).toBeNull()
+
+    expect(
+      buildFriendlyToolView('TodoWrite', { advance: true }, undefined, {
+        status: 'error',
+        errorAvailable: true,
       })
     ).toBeNull()
 

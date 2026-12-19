@@ -86,7 +86,7 @@ const REASONING_DEMO_THINKING = `用户想检查前端默认展示会话，我�
 const DEMO_TOOL_CALLS: ToolCallState[] = [
   {
     id: 'demo-tool-todo',
-    name: 'TodoWrite',
+    name: 'update_plan',
     args: {
       todos: [
         { content: '确认默认展示会话入口', status: 'completed' },

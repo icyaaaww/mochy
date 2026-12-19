@@ -21,6 +21,7 @@ import (
 	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
 // callInfo is what dispatching a committed call needs.
@@ -384,7 +385,14 @@ func (a *attempt) materializeWith(p *domain.CompiledPlan, links, disableReadHint
 	if p.Segment != nil {
 		out = append(out, schema.UserMessage(domain.Handoff(p.Segment.Summary)))
 	}
-	return append(out, a.renderProjected(body, p.HeaderCutIndex)...), proj.OversizedCount, nil
+	out = append(out, a.renderProjected(body, p.HeaderCutIndex)...)
+	for _, snap := range p.Tools {
+		if snap.Name == toolsdomain.ToolUpdatePlan {
+			projectPlanNames(out)
+			break
+		}
+	}
+	return out, proj.OversizedCount, nil
 }
 
 // snapshotMessage is the user message of s; own is the projection of the

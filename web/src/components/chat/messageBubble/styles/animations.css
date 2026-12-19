@@ -48,31 +48,12 @@
   direction: ltr;
 }
 
-/* 停顿提示：淡入轻放大地出现，和其他气泡同一个弹簧（--motion-flow-pop）；它占的空间由外层
- * 行（.stall-pill-row）在 layout 弹簧上打开。离场在 MessageBubble 里：新的一行接替时
- * 立刻让位，同一个气泡继续时收进上面气泡的下沿。 */
-.stall-pill-row {
-  transform-origin: top left;
-}
-.stall-pill-row .stall-pill {
-  animation:
-    stall-pill-pop var(--motion-pop-duration) var(--motion-flow-pop) backwards,
-    message-surface-fade var(--motion-fade-duration) var(--motion-flow-fade) backwards;
-}
-@keyframes stall-pill-pop {
-  from {
-    transform: scale(0.85);
-  }
-}
 /* 接替三点的那一行从三点原地展开，三点离下沿是满间距；接替的是工具行时，这一行的下边距
  * 收窄成工具行的紧间距，在 layout 弹簧上收，不在接替那一帧跳。 */
 .stall-handing-off {
   transition: margin-bottom var(--motion-layout-duration) var(--motion-layout);
 }
 @media (prefers-reduced-motion: reduce) {
-  .stall-pill-row .stall-pill {
-    animation: none;
-  }
   .stall-handing-off {
     transition: none;
   }
@@ -298,20 +279,6 @@
   }
 }
 
-/* The agent's name slides in beside its bubble, on the layout spring. */
-.ai-label-animate {
-  animation:
-    label-slide-in var(--motion-layout-duration) var(--motion-flow-layout) backwards,
-    message-surface-fade var(--motion-fade-duration) var(--motion-flow-fade) backwards;
-  animation-delay: var(--entry-delay, 0ms);
-}
-
-@keyframes label-slide-in {
-  from {
-    transform: translateX(-12px);
-  }
-}
-
 /* A tool card or an error grows from its bubble's tail corner like any message
  * surface (text-entry.css): the same pop, from the top. */
 .ai-bubble-animate {
@@ -340,7 +307,6 @@
     transition: none;
   }
   .bubble-text .assistant-content-reveal,
-  .ai-label-animate,
   .ai-bubble-animate {
     animation: none;
   }

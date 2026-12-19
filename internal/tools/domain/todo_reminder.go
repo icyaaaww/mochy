@@ -12,23 +12,32 @@ const (
 )
 
 const (
-	todoReminderNotice = "TodoWrite hasn't been used recently. Update or clear open items if relevant (ignore if not; do not mention this reminder to the user)."
-	todoReminderShort  = "<todo_reminder>TodoWrite hasn't been used recently (list unchanged above). Update or clear open items if relevant; do not mention this reminder to the user.</todo_reminder>"
+	todoReminderNotice = `update_plan hasn't been used recently. Update progress with {"advance": true}, {"done": [...], "start": N}, or a revised {"todos": [...]} if relevant (ignore if not; do not mention this reminder to the user).`
+	todoReminderShort  = `<todo_reminder>update_plan hasn't been used recently (list unchanged above). Update progress with {"advance": true}, {"done": [...], "start": N}, or a revised {"todos": [...]} if relevant; do not mention this reminder to the user.</todo_reminder>`
 )
 
-// FormatTodoReminder is the reminder text for open items (dropping completed
-// items and UI-only activeForm).
+// FormatNumberedTodos formats every item as a 1-based line
+// ("1. [status] content\n"), matching the step numbers accepted by update_plan's
+// done and start arguments.
+func FormatNumberedTodos(items []TodoItem) string {
+	var b strings.Builder
+	for i, it := range items {
+		fmt.Fprintf(&b, "%d. [%s] %s\n", i+1, it.Status, it.Content)
+	}
+	return b.String()
+}
+
+// FormatTodoReminder is the reminder text for open items, preserving each
+// item's 1-based step number while omitting completed items.
 func FormatTodoReminder(items []TodoItem) string {
 	var b strings.Builder
 	b.WriteString(todoReminderOpen)
 	b.WriteString(todoReminderNotice + "\n")
-	idx := 0
-	for _, it := range items {
+	for i, it := range items {
 		if it.Status == TodoCompleted {
 			continue
 		}
-		idx++
-		fmt.Fprintf(&b, "%d. [%s] %s\n", idx, it.Status, it.Content)
+		fmt.Fprintf(&b, "%d. [%s] %s\n", i+1, it.Status, it.Content)
 	}
 	b.WriteString(todoReminderClose)
 	return b.String()

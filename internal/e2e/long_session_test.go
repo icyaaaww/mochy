@@ -147,7 +147,7 @@ func (l *longSession) lastRequest() string {
 }
 
 func todoCall(id string) fakeoai.Reply {
-	return fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: id, Name: "TodoWrite", Arguments: todoArgs}}}
+	return fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: id, Name: "update_plan", Arguments: todoArgs}}}
 }
 
 // Release-gate net: a long mixed session on one tree, 25 or more steps on

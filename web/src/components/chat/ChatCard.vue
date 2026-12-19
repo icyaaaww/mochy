@@ -26,16 +26,23 @@ import type { AvatarItem, ComposerLimits, ContinueOptions } from '@/features/cha
 import type { WorkMode } from '@/features/agent/sessionTypes'
 import MessageBubble from './MessageBubble.vue'
 import ChatMessageRow from './ChatMessageRow.vue'
+import TodoChapterRow from './todoChapter/TodoChapterRow.vue'
+import { useChapterFoldMotion } from './todoChapter/useChapterFoldMotion'
+import { estimateChatRowSize, useTodoChapterView } from './todoChapter/useTodoChapterView'
+import { hasPendingAskUser, type ChatVirtualRow } from '@/features/chat/utils/todoChapters'
+import {
+  computeVisibleRowLabels,
+  isLatestVisibleRun,
+  isVisibleAssistantRunEnd,
+  isVisibleRowFollowedByTool,
+  visibleRowBranchInfo,
+} from '@/features/chat/utils/visibleRowLayout'
 import { useCardComposers } from './composer/cardComposers'
 import { provideLatestTurn } from './image/imageFold'
 import ShareCheckMark from './ShareCheckMark.vue'
 import { EnterGroup } from './EnterGroup'
 import MessageTimeSeparator from './MessageTimeSeparator.vue'
 import { messageMarkdownImages } from './messageBubble/markdownImageSegments'
-import {
-  conversationLabels,
-  isTightlyFollowedByTool,
-} from '@/features/chat/utils/conversationLabels'
 import BackToBottomButton from './BackToBottomButton.vue'
 import { useRenderedActivity } from './messageBubble/useRenderedActivity'
 import { useConversationReadReceipt } from '@/features/chat/composables/useConversationReadReceipt'
@@ -70,7 +77,7 @@ import ModelAvatar from './ModelAvatar.vue'
 import ContextFootnote from './ContextFootnote.vue'
 import type { ConversationUsage } from '@/features/chat/usage'
 import { extractConversationAvatars } from '@/features/chat/utils/responders'
-import { useSharePreview } from '@/features/chat/share/useSharePreview'
+import { shareRowTimestamp, useSharePreview } from '@/features/chat/share/useSharePreview'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { switchChannel } from '@/features/chat/api/chatApi'
 import { RUN_TROUBLE } from './runTrouble'
@@ -247,6 +254,7 @@ const {
   forceToBottom,
   start,
   observeContent,
+  detach: detachFromBottom,
   captureBottomAnchor,
 } = useStickToBottom({
   scrollRef: scrollAreaRef,
@@ -258,7 +266,7 @@ const {
   // The waiting dots stand under whatever grows above them: keep them still.
   followsGrowth: () =>
     !contentRef.value?.querySelector('.ai-bubble.waiting-state, [data-stall-indicator]'),
-  followRows: () => contentRef.value?.querySelectorAll('[data-message-id]'),
+  followRows: () => contentRef.value?.querySelectorAll('[data-message-id], [data-chapter-row-id]'),
 })
 const heldOffset = useHeldScrollOffset(scrollAreaRef)
 
@@ -356,6 +364,7 @@ const draftHandoff = useDraftHandoff()
 // dots wait for that row and it takes their place.
 const opensOwnRow = () => {
   const claim = pillClaim.value
+  // 接替三点的消息还在显示队列里，不能用已经上屏的行判断它是否独占一行。
   return (
     !!claim && groupedRows.value.some((row) => toRaw(displaySources(row).members[0]!) === claim)
   )
@@ -625,42 +634,19 @@ const turnNeighbor = (messages: Message[], idx: number, direction: -1 | 1) => {
 const endsWithMarkdownImage = (msg: Message | undefined) =>
   !!msg?.content && messageMarkdownImages(msg, msg.content).segments.at(-1)?.kind === 'images'
 
-// Tools tighten to 4px only when two assistant bubbles sit directly edge-to-edge;
-// intervening pills, timestamps, dividers, labels, trouble lines, images, or thoughts keep 8px.
-const followedByTool = (idx: number) => {
-  const cur = displayMessages.value[idx]
-  const next = displayMessages.value[idx + 1]
-  return isTightlyFollowedByTool(cur, next, displayLabels.value[idx + 1], {
+const shareFollowedByTool = (idx: number) =>
+  isVisibleRowFollowedByTool(selectedShareRows.value, shareLabels.value, idx, {
     hideTimestamp: hideTimestamp.value,
-    hideRetries: showSharePreview.value && !shareShowRetries.value,
-    hasDivider: !showSharePreview.value && !!next && !!compaction.dividerStateOf(next),
-    endsWithImage: endsWithMarkdownImage(cur),
+    hideRetries: !shareShowRetries.value,
+    hasDivider: false,
+    endsWithMarkdownImage,
   })
-}
-const shareFollowedByTool = (idx: number) => {
-  const cur = selectedShareMessages.value[idx]
-  return isTightlyFollowedByTool(
-    cur,
-    selectedShareMessages.value[idx + 1],
-    shareLabels.value[idx + 1],
-    {
-      hideTimestamp: hideTimestamp.value,
-      hideRetries: !shareShowRetries.value,
-      endsWithImage: endsWithMarkdownImage(cur),
-    }
-  )
-}
 const isAssistantRunEnd = (idx: number) =>
   displayMessages.value[idx]?.role === 'assistant' &&
   displayMessages.value[turnNeighbor(displayMessages.value, idx, 1)]?.role !== 'assistant'
 
 // Every row reads its turn's switcher; one pass over the messages finds them all.
 const branchesByTurn = computed(() => turnBranches(props.messages))
-const branchForMessage = (msg: Message, idx: number) => {
-  if (msg.role === 'user') return msg.branch
-  if (msg.role !== 'assistant' || !isAssistantRunEnd(idx)) return undefined
-  return branchesByTurn.value.get(msg.id)
-}
 
 // Generation does not block edit/retry of finished turns (reserved behavior: a retry
 // there runs as another branch); the turn still being written has nothing to retry yet.
@@ -714,10 +700,26 @@ const { isDragOverCard, handleCardDragOver, handleCardDragLeave, handleCardDrop 
 // layout spring (followLayout), on the compositor. Growing the row frame by frame
 // would relayout, re-measure and re-pin the conversation on every frame instead.
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+const chapterFold = useChapterFoldMotion(reducedMotion, {
+  onEnterSettled: (el) => {
+    if (!el.isConnected) return
+    const instance = virtualizer.value
+    const index = Number(el.dataset.index)
+    if (!Number.isNaN(index)) instance.resizeItem(index, measureRowSize(el, undefined, instance))
+  },
+  onLeaveSettled: (groupKey) => {
+    chapterView.notifyFoldLeaveSettled(groupKey)
+  },
+})
 const opensRow = (el: Element) =>
   !reducedMotion.matches && (el as HTMLElement).dataset.flowEnter !== 'false'
 // Before the row is inserted, while the list is still where it was read from.
 const beforeOpenRow = (el: Element) => {
+  const htmlEl = el as HTMLElement
+  if (chapterView.enterFoldOf(htmlEl)) {
+    chapterFold.beforeEnter(htmlEl)
+    return
+  }
   if (opensRow(el)) holdBottomAcrossPatch()
 }
 const openRow = (el: Element) => {
@@ -752,9 +754,27 @@ const queuedInputs = computed(() =>
 )
 const queuedHandoff = useQueuedHandoff(contentRef, queuedInputs)
 // The handoff measures the bubble before the re-pin moves the content under it.
-const enterMessage = (el: Element) => {
-  queuedHandoff.play(el as HTMLElement)
+const enterMessage = (el: Element, done: () => void) => {
+  const htmlEl = el as HTMLElement
+  const foldSpec = chapterView.enterFoldOf(htmlEl)
+  if (foldSpec) {
+    chapterFold.enter(htmlEl, foldSpec.groupKey, foldSpec.mode, done)
+    return
+  }
+  queuedHandoff.play(htmlEl)
   openRow(el)
+  done()
+}
+const leaveMessage = (el: Element, done: () => void) => {
+  const htmlEl = el as HTMLElement
+  const collapseGroup = chapterView.leaveFoldOf(htmlEl)
+  if (collapseGroup) {
+    // Strip stale virtualizer index so ResizeObserver ignores this leaving node while it folds out.
+    delete htmlEl.dataset.index
+    chapterFold.leave(htmlEl, collapseGroup, done)
+    return
+  }
+  done()
 }
 // Only the first source opens from stall dots; merged sources join the existing row.
 const opensFromPill = (msg: Message) =>
@@ -770,6 +790,11 @@ const popsIn = (msg: Message) =>
 // A newly arriving live row (not history, a batch release, or the share preview).
 const animatesLiveRow = (msg: Message) =>
   isNewMessage(msg) && !entersWithBatch(msg) && !showSharePreview.value
+
+// Header expand panel (declared before chapter projection so sharing locks chapter folds).
+const showSharePreview = ref(false)
+// An open confirmation or question holds the run; reading history must not hide that.
+const awaitingUser = computed(() => props.messages.some(hasPendingAskUser))
 
 const superseded = computed(() => supersededInterrupted(props.messages))
 const compaction = useCompactionDividerState({
@@ -795,11 +820,53 @@ const groupedRows = computed(() =>
 const displayMessages = computed(() =>
   groupedRows.value.filter((message) => displaySources(message).members.some(sequence.visible))
 )
-const displayLabels = computed(() =>
-  conversationLabels(displayMessages.value, superseded.value, keyOf)
+// Measured heights by visible row id. A history reload hands over new message objects,
+// so new render keys, and the virtualizer forgets their sizes; estimating from the
+// height that id last measured keeps the list from changing length under the reader.
+const measuredHeights = new Map<string, number>()
+// Read by rangeExtractor and chapter scroll anchoring, which also run while the virtualizer is built.
+let virtualizerInstance: ChatVirtualizer | undefined
+const chapterView = useTodoChapterView({
+  scope,
+  displayMessages,
+  superseded,
+  runActive,
+  lastRunStatus,
+  showSharePreview,
+  isInitialLoad,
+  historyLoading: toRef(props, 'historyLoading'),
+  reducedMotion,
+  atBottom,
+  detachFromBottom,
+  dividerStateOf: compaction.dividerStateOf,
+  measuredHeights,
+  scrollRef: scrollAreaRef,
+  getVirtualizer: () => virtualizerInstance,
+  viewTop: heldOffset.viewTop,
+  holdOffset: heldOffset.hold,
+  hasActiveEnter: (id) => chapterFold.hasActiveEnter(id),
+  hasActiveLeave: (id) => chapterFold.hasActiveLeave(id),
+})
+watch(scope, () => chapterFold.cancelAll())
+const visibleRows = chapterView.visibleRows
+const visibleLabels = computed(() =>
+  computeVisibleRowLabels(visibleRows.value, superseded.value, keyOf)
 )
+const visibleFollowedByTool = (visibleIdx: number) =>
+  isVisibleRowFollowedByTool(visibleRows.value, visibleLabels.value, visibleIdx, {
+    hideTimestamp: hideTimestamp.value,
+    hideRetries: showSharePreview.value && !shareShowRetries.value,
+    hasDivider: !showSharePreview.value && !!visibleRows.value[visibleIdx + 1]?.divider,
+    endsWithMarkdownImage,
+  })
+const visibleBranchInfo = (visibleIdx: number) =>
+  visibleRowBranchInfo(visibleRows.value, visibleIdx, branchesByTurn.value)
+const canRetryVisibleChapter = (visibleIdx: number) =>
+  !props.sendDisabled &&
+  isVisibleAssistantRunEnd(visibleRows.value, visibleIdx) &&
+  !(isGenerating.value && isLatestVisibleRun(visibleRows.value, visibleIdx))
 const shareLabels = computed(() =>
-  conversationLabels(selectedShareMessages.value, superseded.value, keyOf)
+  computeVisibleRowLabels(selectedShareRows.value, superseded.value, keyOf)
 )
 const supersededRunHeads = computed(() => {
   let head: string | undefined
@@ -822,16 +889,21 @@ const supersededFolded = (idx: number) => {
 
 // Virtual rows stay in normal flow between spacers, preserving entry and bottom-paint offsets.
 const rowKey = (msg: Message) => String(messageRenderKeys.value.get(msg.id))
+const visibleRowKey = (row: ChatVirtualRow | undefined): string | undefined => {
+  if (!row) return undefined
+  return row.kind === 'message' ? rowKey(row.msg) : row.id
+}
 const isLiveRow = (msg: Message) =>
   displaySources(msg).members.some((member) => liveSources.has(toRaw(member)))
 // The latest turn's images open unfolded, earlier turns' folded; a live turn folds them in view.
 provideLatestTurn(() => displayMessages.value, isLiveRow)
-const holdsAskUser = (msg: Message) =>
-  displaySources(msg).members.some((member) =>
-    member.tool_calls?.some((tc) => tc.meta?.askUser?.status === 'pending')
-  )
+// Filter to real message rows: chapter header rows do not emit render-state and must
+// never stall useRenderedActivity.pending / read receipts.
 const mountedRowKeys = computed(() =>
-  virtualizer.value.getVirtualItems().map((item) => String(item.key))
+  virtualizer.value
+    .getVirtualItems()
+    .filter((item) => visibleRows.value[item.index]?.kind === 'message')
+    .map((item) => String(item.key))
 )
 const liveRowKeys = computed(() => displayMessages.value.filter(isLiveRow).map(rowKey))
 // The setting re-derives a settled row's reasoning fold over the reader's choice. A
@@ -862,25 +934,25 @@ const {
 // entering (their entrance and a queued hand-off run on the mounted element), rows
 // still typing out, and open questions, whose unmount would report the reader away.
 // Once settled they unmount like history, so a long session stays bounded.
-const pinnedRowIndexes = computed(() =>
-  displayMessages.value.flatMap((msg, index) =>
-    index === displayMessages.value.length - 1 ||
-    isNewMessage(msg) ||
-    holdsAskUser(msg) ||
-    msg.id === editingMessageId.value ||
-    stillRendering(rowKey(msg))
+const pinnedRowIndexes = computed(() => {
+  const rows = visibleRows.value
+  const lastIdx = rows.length - 1
+  return rows.flatMap((row, index) => {
+    if (index === lastIdx || chapterView.isRowActivelyExpanding(row)) return [index]
+    if (row.kind !== 'message') return []
+    const msg = row.msg
+    return isNewMessage(msg) ||
+      hasPendingAskUser(msg) ||
+      msg.id === editingMessageId.value ||
+      stillRendering(rowKey(msg))
       ? [index]
       : []
-  )
-)
+  })
+})
 const withPinnedRows = (indexes: number[], count: number) =>
   [...new Set([...indexes, ...pinnedRowIndexes.value])]
     .filter((index) => index < count)
     .sort((a, b) => a - b)
-// Measured heights by message id. A history reload hands over new message objects,
-// so new render keys, and the virtualizer forgets their sizes; estimating from the
-// height that id last measured keeps the list from changing length under the reader.
-const measuredHeights = new Map<string, number>()
 const paginationHost = injectChatPagination()
 const canLoadOlderMessages = () => {
   const id = shownEntry.value
@@ -895,9 +967,12 @@ useUpwardHistoryPagination({
   scope,
   conversationId: shownEntry,
   firstMessageId: () => props.messages[0]?.id,
-  displayMessages,
+  rows: visibleRows,
   measuredHeights,
-  estimatedRowHeight: 160,
+  estimateRowHeight: (row) => estimateChatRowSize(row, measuredHeights),
+  aliasesOf: (row) => (row.kind === 'chapter' ? row.chapter.aliases : undefined),
+  anchorNextRow: (row) =>
+    row.kind === 'chapter' && row.chapter.isPartialTail && row.chapter.expanded,
   isInitialLoad,
   historyLoading: toRef(props, 'historyLoading'),
   atBottom,
@@ -975,18 +1050,21 @@ const takeBottomHold = () => {
 }
 // The one place a row is measured: by its ResizeObserver, and once at mount below.
 const measureRowSize = (el: Element, _entry: unknown, instance: ChatVirtualizer) => {
+  const htmlEl = el as HTMLElement
   // Rounding a growing row up with offsetHeight would make the list's min-height
   // resize its already observed parent again in this frame. Read the layout height
   // before transforms, including its fractional part.
-  const size = parseFloat(getComputedStyle(el).height) || (el as HTMLElement).offsetHeight
-  const index = Number((el as HTMLElement).dataset.index)
-  const msg = displayMessages.value[index]
-  if (msg) measuredHeights.set(msg.id, size)
+  const parsed = parseFloat(getComputedStyle(el).height)
+  const size = Number.isFinite(parsed) ? parsed : htmlEl.offsetHeight
+  const index = Number(htmlEl.dataset.index)
+  if (htmlEl.dataset.flowEntering === 'true') {
+    return size
+  }
+  const vRow = visibleRows.value[index]
+  if (vRow) measuredHeights.set(vRow.id, size)
   holdAboveReader(index, size, instance)
   return size
 }
-// Read by rangeExtractor, which the virtualizer also calls while it is being built.
-let virtualizerInstance: ChatVirtualizer | undefined
 // The virtualizer reads it once, before it measures the scroller. Read here, not in the
 // options: they recompute during patches, where reading it forces a layout.
 const initialRect = { width: 0, height: typeof window === 'undefined' ? 0 : window.innerHeight }
@@ -996,12 +1074,10 @@ const virtualizer = useVirtualizer(
     const overscan = overscanViewports.value
     void [heldOffset.inFlight.value, openingBottom.value]
     return {
-      count: displayMessages.value.length,
+      count: visibleRows.value.length,
       getScrollElement: () => scrollAreaRef.value,
-      estimateSize: (index: number) => {
-        const msg = displayMessages.value[index]
-        return (msg && measuredHeights.get(msg.id)) ?? 160
-      },
+      estimateSize: (index: number) =>
+        estimateChatRowSize(visibleRows.value[index], measuredHeights),
       measureElement: measureRowSize,
       overscan: 0,
       // Rows start where the content does, less what the top spacer holds back.
@@ -1010,10 +1086,7 @@ const virtualizer = useVirtualizer(
       // forceToBottom then settles on the real bottom.
       initialOffset: 1e9,
       initialRect,
-      getItemKey: (index: number) => {
-        const msg = displayMessages.value[index]
-        return msg ? rowKey(msg) : index
-      },
+      getItemKey: (index: number) => visibleRowKey(visibleRows.value[index]) ?? index,
       rangeExtractor: (range: Range) => {
         // Called while the virtualizer is being built, before `virtualizer` exists.
         const instance = virtualizerInstance
@@ -1043,7 +1116,7 @@ virtualizerInstance = virtualizer.value
 // The size changes it would compensate with scrollTop are held above instead.
 virtualizer.value.shouldAdjustScrollPositionOnItemSizeChange = () => false
 type VirtualRow =
-  | { kind: 'row'; msg: Message; idx: number; key: string }
+  | { kind: 'row'; row: ChatVirtualRow; idx: number; key: string }
   | { kind: 'gap'; key: string; height: number }
 // Spacers stand in for unmounted rows above, between pinned rows, and below. The
 // rows start where the content does: the top spacer comes out short by what is held.
@@ -1052,11 +1125,11 @@ const virtualRows = computed<VirtualRow[]>(() => {
   const rows: VirtualRow[] = []
   let end = contentOffset.value
   for (const item of items) {
-    const msg = displayMessages.value[item.index]
-    if (!msg) continue
+    const vRow = visibleRows.value[item.index]
+    if (!vRow) continue
     if (item.start > end)
       rows.push({ kind: 'gap', key: `gap:${item.key}`, height: item.start - end })
-    rows.push({ kind: 'row', msg, idx: item.index, key: String(item.key) })
+    rows.push({ kind: 'row', row: vRow, idx: item.index, key: String(item.key) })
     end = item.end
   }
   const total = virtualizer.value.getTotalSize() + virtualizer.value.options.scrollMargin
@@ -1082,7 +1155,7 @@ const virtualHeight = computed(() =>
 // error. Measure each row's first appearance now, so its correction lands in this frame.
 const measureRow = (el: unknown) => {
   if (!(el instanceof HTMLElement)) return
-  holdBottomAcrossPatch()
+  if (!chapterView.enterFoldOf(el)) holdBottomAcrossPatch()
   const instance = virtualizer.value
   instance.measureElement(el)
   const index = Number(el.dataset.index)
@@ -1092,11 +1165,37 @@ const measureRow = (el: unknown) => {
 }
 // Lets a caller holding only a message id (the replay frame) bring its row into view.
 const unregisterRevealer = registerMessageRevealer((match) => {
-  const index = displayMessages.value.findIndex((msg) =>
-    displaySources(msg).members.some((member) => match(member.id))
+  const msg = displayMessages.value.find((item) =>
+    displaySources(item).members.some((member) => match(member.id))
   )
+  if (!msg) return false
+  const chapterId = chapterView.projection.value.chapterIdByMessageId.get(msg.id)
+  let expandedChapter = false
+  if (chapterId) {
+    const chapter = chapterView.projection.value.chapters.get(chapterId)
+    if (chapter && !chapter.expanded && chapter.memberMessageIds.includes(msg.id)) {
+      chapterView.setChapterExpanded(chapterId, true)
+      expandedChapter = true
+    }
+  }
+  const findVisibleIdx = () => {
+    const msgIdx = visibleRows.value.findIndex(
+      (row) => row.kind === 'message' && row.msg.id === msg.id
+    )
+    if (msgIdx >= 0) return msgIdx
+    return chapterId
+      ? visibleRows.value.findIndex((row) => row.kind === 'chapter' && row.id === chapterId)
+      : -1
+  }
+  const index = findVisibleIdx()
   if (index < 0) return false
   virtualizer.value.scrollToIndex(index, { align: 'center' })
+  if (expandedChapter) {
+    void nextTick(() => {
+      const settled = findVisibleIdx()
+      if (settled >= 0) virtualizer.value.scrollToIndex(settled, { align: 'center' })
+    })
+  }
   return true
 })
 onUnmounted(unregisterRevealer)
@@ -1107,8 +1206,6 @@ const autoExpandedToolIds = computed(() =>
   autoExpandStreamingTools.value ? sequence.openToolIds.value : undefined
 )
 
-// Header expand panel
-const showSharePreview = ref(false)
 // The rows' offset in the scroller moves with these; re-measure after they render.
 watch([showSharePreview, headerClear], () => nextTick(measureContentOffset), { flush: 'post' })
 // The host may already hold the conversation's tasks (its session panel lists them).
@@ -1124,10 +1221,6 @@ const runNotice = computed(() =>
 // The timing row's symbol reports the run, but not as ended while its work goes on.
 const symbolRunStatus = computed(() => (backgroundNotice.value ? undefined : lastRunStatus.value))
 provideAskUserQuestion(toRef(props, 'conversationId'))
-// An open confirmation or question holds the run; reading history must not hide that.
-const awaitingUser = computed(() =>
-  props.messages.some((m) => m.tool_calls?.some((tc) => tc.meta?.askUser?.status === 'pending'))
-)
 // Waiting dots after the reply once the connected stream shows nothing new.
 const messageListRef = ref<{ $el: Element } | null>(null)
 // Gone at once: a stop, an error, a dropped stream, or nothing live to show them on.
@@ -1193,9 +1286,11 @@ const finalAnswer = (msg: Message | undefined) => {
 const placeholder = (msg: Message) =>
   msg.status === 'streaming' && !rowHasTools(msg) && !msg.content?.trim() && !msg.images?.length
 const stallEligible = computed(() => {
-  const last = displayMessages.value.at(-1)
+  const lastRow = visibleRows.value.at(-1)
+  if (!lastRow) return false
+  if (lastRow.kind === 'chapter') return true
+  const last = lastRow.msg
   return (
-    !!last &&
     last.role === 'assistant' &&
     !last.hidden &&
     !placeholder(last) &&
@@ -1208,10 +1303,18 @@ watch(
   (stall) => stall && stallPill.show()
 )
 // Once up, the dots stay on the row they trail until they leave.
-const stallsAt = (idx: number) =>
-  stallPill.visible.value &&
-  idx === displayMessages.value.length - 1 &&
-  displayMessages.value[idx]?.role === 'assistant'
+const stallsAt = (visibleIdx: number) => {
+  if (!stallPill.visible.value || visibleIdx !== visibleRows.value.length - 1) return false
+  const lastRow = visibleRows.value.at(-1)
+  return (
+    lastRow?.kind === 'chapter' || (lastRow?.kind === 'message' && lastRow.msg.role === 'assistant')
+  )
+}
+const stallHandedOffAt = (visibleIdx: number) => {
+  const next = visibleRows.value[visibleIdx + 1]
+  if (!next) return false
+  return next.kind === 'message' ? opensFromPill(next.msg) : opensFromPill(next.labelSource)
+}
 // The screen changing under the dots is output they were waiting for: they fold into
 // the bubble above as it plays.
 watch(outputChanges, () => stallPill.depart())
@@ -1223,16 +1326,24 @@ watch(
 // A stop, an error, a dropped stream; or a turn of the reader's own landing below
 // them (it shows at once, and the dots only trail the last row).
 watch(
-  () =>
-    stallSnap.value ||
-    (stallPill.visible.value && displayMessages.value.at(-1)?.role !== 'assistant'),
+  () => {
+    const lastRow = visibleRows.value.at(-1)
+    return (
+      stallSnap.value ||
+      (stallPill.visible.value &&
+        (!lastRow || (lastRow.kind === 'message' && lastRow.msg.role !== 'assistant')))
+    )
+  },
   (gone) => gone && stallPill.release(),
   { flush: 'sync' }
 )
 // Typing that just finished starts the wait over: the dots follow a full stall delay
 // after the cursor leaves, not at once.
 watch(
-  () => typingUnfinished(displayMessages.value.at(-1)),
+  () => {
+    const lastRow = visibleRows.value.at(-1)
+    return lastRow?.kind === 'message' ? typingUnfinished(lastRow.msg) : false
+  },
   (unfinished, was) => {
     if (was && !unfinished) resetStall()
   }
@@ -1240,8 +1351,8 @@ watch(
 // The dots change their row's height. Measure it in that frame: its ResizeObserver
 // reports a frame later, which paints the rows below off by the dots' height once.
 const pillRow = computed(() => {
-  const last = displayMessages.value.length - 1
-  return stallsAt(last) ? last : -1
+  const last = visibleRows.value.length - 1
+  return last >= 0 && stallsAt(last) ? last : -1
 })
 watch(
   pillRow,
@@ -1283,7 +1394,7 @@ const {
   shareExportThemeClass,
   shareShowRetries,
   hasShareRetries,
-  selectedShareMessages,
+  selectedShareRows,
   shareCropDummyMessage,
   hasShareMessages,
   allShareSelected,
@@ -1297,7 +1408,7 @@ const {
 } = useSharePreview({
   showSharePreview,
   area: shareExportAreaRef,
-  displayMessages,
+  rows: visibleRows,
   conversationId: () => props.conversationId,
   isStreaming: () => props.isStreaming,
   isDark,
@@ -1549,6 +1660,9 @@ const chooseMenuAction = (action: MessageMenuAction) => {
                 :css="false"
                 @before-enter="beforeOpenRow"
                 @enter="enterMessage"
+                @enter-cancelled="chapterFold.cancelEnter"
+                @leave="leaveMessage"
+                @leave-cancelled="chapterFold.cancelLeave"
               >
                 <template v-for="row in virtualRows" :key="row.key">
                   <div
@@ -1565,70 +1679,125 @@ const chooseMenuAction = (action: MessageMenuAction) => {
                     :ref="measureRow"
                     :data-index="row.idx"
                     class="chat-share-message-row flow-root"
-                    :data-message-id="row.msg.id"
-                    :data-inbox-id="row.msg.inboxId"
-                    :data-flow-enter="animatesLiveRow(row.msg) && !opensFromPill(row.msg)"
+                    :data-message-id="row.row.kind === 'message' ? row.row.msg.id : undefined"
+                    :data-inbox-id="row.row.kind === 'message' ? row.row.msg.inboxId : undefined"
+                    :data-chapter-id="row.row.kind === 'message' ? row.row.chapterId : undefined"
+                    :data-chapter-row-id="row.row.kind === 'chapter' ? row.row.id : undefined"
+                    :data-flow-enter="
+                      row.row.kind === 'chapter'
+                        ? 'false'
+                        : !chapterView.isMessageSuppressingEnter(row.row) &&
+                          animatesLiveRow(row.row.msg) &&
+                          !opensFromPill(row.row.msg)
+                    "
                     :class="
                       showSharePreview
                         ? 'grid grid-cols-[2rem_minmax(0,1fr)] gap-2 md:grid-cols-[2.25rem_minmax(0,1fr)]'
                         : ''
                     "
                     :data-share-selected="
-                      !showSharePreview || shareSelectedIds.has(row.msg.id) ? 'true' : 'false'
+                      !showSharePreview || shareSelectedIds.has(row.row.id) ? 'true' : 'false'
                     "
                   >
                     <button
                       v-if="showSharePreview"
                       type="button"
-                      :data-testid="`share-message-option-${row.msg.id}`"
-                      class="chat-share-check-button mt-2 grid h-8 w-8 place-items-center rounded-md text-ink-2 hover:bg-fill-1 hover:text-ink"
-                      :class="
-                        shareSelectedIds.has(row.msg.id)
+                      :data-testid="`share-message-option-${row.row.id}`"
+                      class="chat-share-check-button grid h-8 w-8 place-items-center rounded-md text-ink-2 hover:bg-fill-1 hover:text-ink"
+                      :class="[
+                        row.row.kind === 'chapter' ? 'mt-0.5' : 'mt-2',
+                        shareSelectedIds.has(row.row.id)
                           ? 'chat-share-check-button--selected text-primary'
-                          : ''
-                      "
-                      :aria-pressed="shareSelectedIds.has(row.msg.id)"
+                          : '',
+                      ]"
+                      :aria-pressed="shareSelectedIds.has(row.row.id)"
                       :aria-label="
-                        shareSelectedIds.has(row.msg.id) ? '取消选择此消息' : '选择此消息'
+                        shareSelectedIds.has(row.row.id)
+                          ? row.row.kind === 'chapter'
+                            ? '取消选择此章节'
+                            : '取消选择此消息'
+                          : row.row.kind === 'chapter'
+                            ? '选择此章节'
+                            : '选择此消息'
                       "
                       data-share-ui="true"
-                      @click="toggleShareMessage(row.msg.id)"
+                      @click="toggleShareMessage(row.row.id)"
                     >
-                      <ShareCheckMark :checked="shareSelectedIds.has(row.msg.id)" />
+                      <ShareCheckMark :checked="shareSelectedIds.has(row.row.id)" />
                     </button>
+                    <TodoChapterRow
+                      v-if="row.row.kind === 'chapter'"
+                      :chapter="row.row.chapter"
+                      :label-source="row.row.labelSource"
+                      :row-key="row.key"
+                      :visual-phase="chapterView.visualPhaseOf(row.row.id)"
+                      :wipe-duration-ms="chapterView.wipeDuration"
+                      :sharing="showSharePreview"
+                      :chosen="shareSelectedIds.has(row.row.id)"
+                      :show-time-separator="!hideTimestamp && visibleLabels[row.idx]?.showTime"
+                      :animate-time-separator="animatesLiveRow(row.row.labelSource)"
+                      :hide-label="visibleLabels[row.idx]?.hideLabel"
+                      :is-new="
+                        !chapterView.wasLabelSourceAlreadyRendered(row.row.id) &&
+                        popsIn(row.row.labelSource)
+                      "
+                      :branch-info="visibleBranchInfo(row.idx)"
+                      :branch-disabled="isGenerating"
+                      :can-retry="canRetryVisibleChapter(row.idx)"
+                      :stalled="stallsAt(row.idx)"
+                      :stall-handed-off="stallHandedOffAt(row.idx)"
+                      :divider-state="row.row.divider?.state"
+                      :divider-summary="row.row.divider?.summary"
+                      :animate-divider="
+                        !!row.row.divider && compaction.animatesDivider(row.row.divider.source)
+                      "
+                      @toggle="chapterView.toggleChapter"
+                      @divider-entered="
+                        row.row.divider && compaction.finishDividerEnter(row.row.divider.source)
+                      "
+                      @branch="(sessionId) => emit('switch-branch', sessionId)"
+                      @retry="handleRetry"
+                    />
                     <ChatMessageRow
-                      :message="row.msg"
+                      v-else
+                      :message="row.row.msg"
                       :row-key="row.key"
                       :sharing="showSharePreview"
-                      :chosen="shareSelectedIds.has(row.msg.id)"
+                      :chosen="shareSelectedIds.has(row.row.msg.id)"
                       :share-theme="shareExportTheme"
                       :hide-retries="showSharePreview && !shareShowRetries"
-                      :show-time-separator="!hideTimestamp && displayLabels[row.idx]?.showTime"
-                      :animate-time-separator="animatesLiveRow(row.msg)"
-                      :heads-superseded="supersededRunHeads[row.idx] === row.msg.id"
-                      :folded="supersededFolded(row.idx)"
-                      :editing="editingMessageId === row.msg.id"
-                      :edit-limits="editingMessageId === row.msg.id ? composerLimits : undefined"
+                      :show-time-separator="!hideTimestamp && visibleLabels[row.idx]?.showTime"
+                      :animate-time-separator="animatesLiveRow(row.row.msg)"
+                      :heads-superseded="supersededRunHeads[row.row.displayIdx] === row.row.msg.id"
+                      :folded="supersededFolded(row.row.displayIdx)"
+                      :editing="editingMessageId === row.row.msg.id"
+                      :edit-limits="
+                        editingMessageId === row.row.msg.id ? composerLimits : undefined
+                      "
                       :send-disabled="sendDisabled"
-                      :is-new="popsIn(row.msg)"
+                      :is-new="
+                        !chapterView.isMessageSuppressingEnter(row.row) && popsIn(row.row.msg)
+                      "
                       :auto-expanded-tool-ids="autoExpandedToolIds"
-                      :hide-label="displayLabels[row.idx]?.hideLabel"
-                      :followed-by-tool="followedByTool(row.idx)"
-                      :branch-info="branchForMessage(row.msg, row.idx)"
+                      :hide-label="visibleLabels[row.idx]?.hideLabel"
+                      :followed-by-tool="visibleFollowedByTool(row.idx)"
+                      :branch-info="visibleBranchInfo(row.idx)"
                       :stalled="stallsAt(row.idx)"
-                      :stall-handed-off="
-                        !!displayMessages[row.idx + 1] &&
-                        opensFromPill(displayMessages[row.idx + 1]!)
-                      "
-                      :from-pill="opensFromDots(row.msg)"
-                      :hold-room="draftHandoff.roomOf(row.msg)"
+                      :stall-handed-off="stallHandedOffAt(row.idx)"
+                      :from-pill="opensFromDots(row.row.msg)"
+                      :hold-room="draftHandoff.roomOf(row.row.msg)"
                       :hide-waiting-dots="
-                        compaction.isCompacting.value && row.msg.status === 'streaming'
+                        compaction.isCompacting.value && row.row.msg.status === 'streaming'
                       "
-                      :divider-state="compaction.dividerStateOf(row.msg)"
-                      :animate-divider="compaction.animatesDivider(row.msg)"
+                      :divider-state="row.row.divider?.state"
+                      :divider-summary="row.row.divider?.summary"
+                      :animate-divider="
+                        compaction.animatesDivider(row.row.divider?.source ?? row.row.msg)
+                      "
                       @toggle-superseded="toggleSuperseded"
-                      @divider-entered="compaction.finishDividerEnter(row.msg)"
+                      @divider-entered="
+                        compaction.finishDividerEnter(row.row.divider?.source ?? row.row.msg)
+                      "
                       @editor="holdEditingInput"
                       @confirm-edit="confirmEdit"
                       @cancel-edit="cancelEdit"
@@ -1720,25 +1889,38 @@ const chooseMenuAction = (action: MessageMenuAction) => {
                   </div>
 
                   <div
-                    v-for="(msg, idx) in selectedShareMessages"
-                    :key="messageRenderKeys.get(msg.id)"
+                    v-for="(shareRow, idx) in selectedShareRows"
+                    :key="
+                      shareRow.kind === 'message'
+                        ? messageRenderKeys.get(shareRow.msg.id)
+                        : shareRow.id
+                    "
                     class="chat-share-message-row"
                   >
-                    <div>
-                      <MessageTimeSeparator
-                        v-if="!hideTimestamp && shareLabels[idx]?.showTime"
-                        :timestamp="msg.timestamp"
-                      />
-                      <MessageBubble
-                        :message="msg"
-                        :is-new="false"
-                        :hide-label="shareLabels[idx]?.hideLabel"
-                        :followed-by-tool="shareFollowedByTool(idx)"
-                        :hide-actions="true"
-                        :hide-retries="!shareShowRetries"
-                        :theme-override="shareExportTheme"
-                      />
-                    </div>
+                    <MessageTimeSeparator
+                      v-if="!hideTimestamp && shareLabels[idx]?.showTime"
+                      :timestamp="shareRowTimestamp(shareRow)"
+                    />
+                    <TodoChapterRow
+                      v-if="shareRow.kind === 'chapter'"
+                      :chapter="shareRow.chapter"
+                      :label-source="shareRow.labelSource"
+                      :row-key="shareRow.id"
+                      :hide-label="shareLabels[idx]?.hideLabel"
+                      :sharing="true"
+                      :exporting="true"
+                      :chosen="true"
+                    />
+                    <MessageBubble
+                      v-else
+                      :message="shareRow.msg"
+                      :is-new="false"
+                      :hide-label="shareLabels[idx]?.hideLabel"
+                      :followed-by-tool="shareFollowedByTool(idx)"
+                      :hide-actions="true"
+                      :hide-retries="!shareShowRetries"
+                      :theme-override="shareExportTheme"
+                    />
                   </div>
 
                   <div

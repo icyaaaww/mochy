@@ -17,6 +17,7 @@ import {
   BulbChargingIcon,
   Camera01Icon,
   Cancel01Icon,
+  CancelCircleIcon,
   ChartHistogramIcon,
   CloudDownloadIcon,
   CloudUploadIcon,
@@ -40,6 +41,7 @@ import {
   FolderSearchIcon,
   FolderTreeIcon,
   FolderUploadIcon,
+  FootprintsIcon,
   GitBranchIcon,
   GitCommitHorizontalIcon,
   GitForkIcon,
@@ -110,6 +112,7 @@ import {
   settingsFilled,
 } from './navigationArtwork'
 
+export { default as AnimatedCheck } from './AnimatedCheckIcon.vue'
 export { default as CheckSquare } from './CheckSquareIcon.vue'
 export { default as MessageCircle, default as MessageSquare } from './ConversationIcon.vue'
 export { default as Send } from './SendIcon.vue'
@@ -151,6 +154,21 @@ export const FolderPlus = createHugeIcon('folder-plus', FolderAddIcon)
 export const FolderSearch = createHugeIcon('folder-search', FolderSearchIcon)
 export const FolderTree = createHugeIcon('folder-tree', FolderTreeIcon)
 export const FolderUp = createHugeIcon('folder-up', FolderUploadIcon)
+// 原图前两条路径是左脚，后两条是右脚。鞋底和鞋跟一起错开，缩小时仍能看出步幅。
+export const Footprints = createHugeIcon(
+  'footprints',
+  FootprintsIcon.map(
+    ([tag, attrs], i) =>
+      [
+        tag,
+        {
+          ...attrs,
+          fill: 'currentColor',
+          transform: i < 2 ? 'translate(0 1.5)' : 'translate(0 -1.5)',
+        },
+      ] as const
+  )
+)
 export const GitBranch = createHugeIcon('git-branch', GitBranchIcon)
 export const GitCommitHorizontal = createHugeIcon('git-commit-horizontal', GitCommitHorizontalIcon)
 export const GitFork = createHugeIcon('git-fork', GitForkIcon)
@@ -246,4 +264,5 @@ export const User = createHugeIcon('user', UserIcon)
 export const WifiOff = createHugeIcon('wifi-off', WifiDisconnected04Icon)
 export const Workflow = createHugeIcon('workflow', WorkflowSquare01Icon)
 export const X = createHugeIcon('x', Cancel01Icon)
+export const XCircle = createHugeIcon('x-circle', CancelCircleIcon)
 export const Zap = createHugeIcon('zap', FlashIcon)

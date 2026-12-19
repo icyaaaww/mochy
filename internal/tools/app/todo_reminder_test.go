@@ -14,7 +14,8 @@ import (
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
-const runTestsArgs = `{"todos":[{"content":"Run tests","activeForm":"Running tests","status":"in_progress"}]}`
+const runTestsArgs = `{"todos":[{"content":"Run tests","status":"in_progress"}]}`
+const todoOKResult = "Plan shown (1 step; active: #1 Run tests)."
 
 func textNode(role wire.Role, s string) wire.Node {
 	return wire.Node{Role: role, Parts: wire.Parts{wire.Text{Text: s}}}
@@ -29,7 +30,7 @@ func turns(n int) []wire.Node {
 }
 
 func writeCall(id, args string) wire.Node {
-	return wire.Node{Role: wire.RoleAssistant, Parts: wire.Parts{wire.ToolCall{CallID: id, Name: domain.ToolTodoWrite, Args: args}}}
+	return wire.Node{Role: wire.RoleAssistant, Parts: wire.Parts{wire.ToolCall{CallID: id, Name: domain.ToolUpdatePlan, Args: args}}}
 }
 
 func resultNode(id, content string, failed bool) wire.Node {
@@ -41,7 +42,7 @@ func resultNode(id, content string, failed bool) wire.Node {
 }
 
 func todoWriteNodes(id, args string, failed bool) []wire.Node {
-	return []wire.Node{writeCall(id, args), resultNode(id, domain.TodoResultText, failed)}
+	return []wire.Node{writeCall(id, args), resultNode(id, todoOKResult, failed)}
 }
 
 func reminderNode(s string) wire.Node { return textNode(wire.RoleInjection, s) }
@@ -60,7 +61,7 @@ func branch(args string, sinceWrite, sinceReminder int) fakeHistory {
 
 func TestTodoReminder(t *testing.T) {
 	n := domain.TodoReminderTurnTrigger
-	first := inject.Req{Owner: owner, Branch: "b", Run: "r1", FirstOfRun: true, Tools: []string{"Bash", domain.ToolTodoWrite}}
+	first := inject.Req{Owner: owner, Branch: "b", Run: "r1", FirstOfRun: true, Tools: []string{"Bash", domain.ToolUpdatePlan}}
 	later := first
 	later.FirstOfRun = false
 	without := first
@@ -78,13 +79,20 @@ func TestTodoReminder(t *testing.T) {
 		{"write 9 turns ago", branch(runTestsArgs, n-1, n), first, false, false, false},
 		{"reminder 9 turns ago", branch(runTestsArgs, n, n-1), first, false, false, false},
 		{"empty list", branch(`{"todos":[]}`, n, n), first, false, false, false},
-		{"completed list", branch(`{"todos":[{"content":"a","activeForm":"A","status":"completed"}]}`, n, n), first, false, false, false},
+		{"completed list", branch(`{"todos":[{"content":"a","status":"completed"}]}`, n, n), first, false, false, false},
+		{"legacy activeForm list", branch(`{"todos":[{"content":"Run tests","activeForm":"Running tests","status":"in_progress"}]}`, n, n), first, true, false, false},
+		{"incremental advance still open", append(append(fakeHistory{textNode(wire.RoleUser, "go")},
+			append(todoWriteNodes("c1", `{"todos":[{"content":"Inspect","status":"in_progress"},{"content":"Run tests","status":"pending"}]}`, false),
+				todoWriteNodes("c2", `{"advance":true}`, false)...)...), turns(n)...), first, true, false, false},
+		{"incremental advance completes all", append(append(fakeHistory{textNode(wire.RoleUser, "go")},
+			append(todoWriteNodes("c1", runTestsArgs, false),
+				todoWriteNodes("c2", `{"advance":true}`, false)...)...), turns(n)...), first, false, false, false},
 		{"failed write", append(append(fakeHistory{}, todoWriteNodes("c1", runTestsArgs, true)...), turns(50)...), first, false, false, false},
 		{"error text result", append(fakeHistory{writeCall("c1", runTestsArgs),
 			resultNode("c1", "[error] tool call failed", false)}, turns(50)...), first, false, false, false},
 		{"other injection is not a reminder", append(branch(runTestsArgs, n, n), reminderNode("<memory>x</memory>")), first, true, false, false},
 		{"not the run's first request", branch(runTestsArgs, n, n), later, false, false, false},
-		{"run lacks TodoWrite", branch(runTestsArgs, n, n), without, false, false, false},
+		{"run lacks update_plan", branch(runTestsArgs, n, n), without, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := tc.req
@@ -135,11 +143,11 @@ func checkShortReminder(t *testing.T, n wire.Node) {
 }
 
 // First reminder lists open items; 10 turns unchanged emits single-line;
-// compaction or a new TodoWrite lists open items again.
+// compaction or a new update_plan lists open items again.
 func TestTodoReminderSingleLineWhenUnchangedAndResetsOnWriteOrCompaction(t *testing.T) {
 	n := domain.TodoReminderTurnTrigger
 	rem := app.NewTodoReminder()
-	req := inject.Req{Owner: owner, Branch: "b", Run: "r", FirstOfRun: true, Tools: []string{domain.ToolTodoWrite}}
+	req := inject.Req{Owner: owner, Branch: "b", Run: "r", FirstOfRun: true, Tools: []string{domain.ToolUpdatePlan}}
 
 	// 1. First reminder lists open items.
 	h := branch(runTestsArgs, n, n)
@@ -169,8 +177,8 @@ func TestTodoReminderSingleLineWhenUnchangedAndResetsOnWriteOrCompaction(t *test
 	}
 	checkReminder(t, nodes[0])
 
-	// 4. New TodoWrite with changed open items followed by 10 turns -> lists open items again!
-	h = append(h, todoWriteNodes("c2", `{"todos":[{"content":"Ship release","activeForm":"Shipping release","status":"pending"}]}`, false)...)
+	// 4. New update_plan with changed open items followed by 10 turns -> lists open items again!
+	h = append(h, todoWriteNodes("c2", `{"todos":[{"content":"Ship release","status":"pending"}]}`, false)...)
 	h = append(h, turns(n)...)
 	req.Entries = timelineOf(h)
 	nodes, err = rem.Contribute(testCtx(t), req)
@@ -186,7 +194,7 @@ func TestTodoReminderSingleLineWhenUnchangedAndResetsOnWriteOrCompaction(t *test
 // write further back, the next one is due again.
 func TestTodoReminderRepeats(t *testing.T) {
 	n := domain.TodoReminderTurnTrigger
-	req := inject.Req{Owner: owner, Branch: "b", Run: "r", FirstOfRun: true, Tools: []string{domain.ToolTodoWrite}}
+	req := inject.Req{Owner: owner, Branch: "b", Run: "r", FirstOfRun: true, Tools: []string{domain.ToolUpdatePlan}}
 	h := branch(runTestsArgs, n, n)
 	req.Entries = timelineOf(h)
 	nodes, err := app.NewTodoReminder().Contribute(testCtx(t), req)
@@ -214,7 +222,7 @@ func TestTodoReminderRepeats(t *testing.T) {
 func TestTodoReminderTakeoverIdempotency(t *testing.T) {
 	n := domain.TodoReminderTurnTrigger
 	rem := app.NewTodoReminder()
-	req := inject.Req{Owner: owner, Branch: "b", Run: "r1", FirstOfRun: true, Tools: []string{domain.ToolTodoWrite}}
+	req := inject.Req{Owner: owner, Branch: "b", Run: "r1", FirstOfRun: true, Tools: []string{domain.ToolUpdatePlan}}
 
 	// ContextEpoch / ContextDelta entries in Body, legacy nodes and native
 	// entries alike, do not suppress a due reminder, even if their rendered

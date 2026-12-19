@@ -68,13 +68,13 @@ func TestSelect(t *testing.T) {
 func TestModelOrder(t *testing.T) {
 	groups := map[string]string{
 		"exec_command": "shell", "use_environment": "shell", "query_environments": "shell",
-		"Read": "fs", "Edit": "fs", "Write": "fs", "Glob": "fs", "Grep": "fs", "TodoWrite": "todo",
+		"Read": "fs", "Edit": "fs", "Write": "fs", "Glob": "fs", "Grep": "fs", "update_plan": "todo",
 		"WebSearch": "web", "WebFetch": "web", "activate_skill": GroupSkills,
 		"TaskStop": "shell", "write_stdin": "shell", "AskUserQuestion": "interaction",
 		"Zeta": "fs", "Alpha": "web",
 	}
 	want := []string{"exec_command", "use_environment", "query_environments",
-		"Read", "Edit", "Write", "Glob", "Grep", "TodoWrite", "WebSearch", "WebFetch",
+		"Read", "Edit", "Write", "Glob", "Grep", "update_plan", "WebSearch", "WebFetch",
 		"activate_skill", "TaskStop", "write_stdin", "AskUserQuestion", "Alpha", "Zeta"}
 	sel := tool.Selection{Groups: []string{"interaction", "web", "runner"}, Skills: []string{"pdf"}}
 	reversed := slices.Clone(want)

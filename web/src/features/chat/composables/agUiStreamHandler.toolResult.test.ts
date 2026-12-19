@@ -23,6 +23,16 @@ interface Case {
 
 const answered = { status: 'answered', answers: [{ selected: ['MySQL'] }] }
 const subagent = { run_id: 'run-9', status: 'completed', agent_name: 'helper' }
+const todo = {
+  action: 'advance' as const,
+  todos: [
+    { content: 'Inspect auth handler', status: 'completed' as const },
+    { content: 'Update tests', status: 'in_progress' as const },
+  ],
+  active: { step: 2, content: 'Update tests' },
+  started: { step: 2, content: 'Update tests' },
+  completed: [{ step: 1, content: 'Inspect auth handler' }],
+}
 
 const read: Case = {
   name: 'a Read of two images',
@@ -73,6 +83,14 @@ const cases: Case[] = [
     images: [],
     display: { subagent },
     meta: { subagent },
+  },
+  {
+    name: 'a TodoWrite result with display snapshot',
+    tool: 'TodoWrite',
+    text: 'Step #1 completed; now on #2: Update tests.',
+    images: [],
+    display: { todo },
+    meta: { todo },
   },
   {
     name: 'a result with nothing to show',

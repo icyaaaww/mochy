@@ -39,8 +39,16 @@ func pairFrame(old, new any) {
 		return
 	}
 	odefs, ndefs := toolDefs(ol), toolDefs(nl)
-	om["tools"] = map[string]any{"order": sharedOrder(ol, ndefs), "defs": odefs}
-	nm["tools"] = map[string]any{"order": sharedOrder(nl, odefs), "defs": ndefs}
+	// Pair renamed definitions by key without changing the name leaf.
+	// The exact old/new names still have to match the intended rule.
+	var renamed bool
+	if odefs["TodoWrite"] != nil && odefs["update_plan"] == nil && ndefs["TodoWrite"] == nil && ndefs["update_plan"] != nil {
+		ndefs["TodoWrite"] = ndefs["update_plan"]
+		delete(ndefs, "update_plan")
+		renamed = true
+	}
+	om["tools"] = map[string]any{"order": sharedOrder(ol, ndefs, false), "defs": odefs}
+	nm["tools"] = map[string]any{"order": sharedOrder(nl, odefs, renamed), "defs": ndefs}
 }
 
 func toolDefs(list []any) map[string]any {
@@ -53,11 +61,15 @@ func toolDefs(list []any) map[string]any {
 	return defs
 }
 
-func sharedOrder(list []any, other map[string]any) string {
+func sharedOrder(list []any, other map[string]any, renamed bool) string {
 	var names []string
 	for _, t := range list {
 		m, _ := t.(map[string]any)
-		if name := toolName(m); other[name] != nil {
+		name := toolName(m)
+		if renamed && name == "update_plan" {
+			name = "TodoWrite"
+		}
+		if other[name] != nil {
 			names = append(names, name)
 		}
 	}

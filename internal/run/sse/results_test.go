@@ -556,3 +556,29 @@ func TestProfile3LetsAWaitingResultOut(t *testing.T) {
 		}
 	})
 }
+
+func TestProfile3ForwardsTodoDisplay(t *testing.T) {
+	f := newFixture(t)
+	se := f.startRun(t, "o1", "t1", "b1", "r1", "k", agentdomain.ModeAgent, "", "")
+	f.call(t, se, "c1")
+	todoMeta, err := runevent.NewCustom(runevent.ToolResultMetadataName, runevent.ToolResultMetadata{
+		ToolCallID: "c1",
+		Todo:       json.RawMessage(`{"action":"init","todos":[{"content":"Inspect handler","status":"in_progress"}],"active":{"step":1,"content":"Inspect handler"},"started":{"step":1,"content":"Inspect handler"}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.commit(t, se, runevent.NewToolCallResult("n1", "c1", "Plan shown (1 step; active: #1 Inspect handler)."), todoMeta)
+	f.endExec(t, se, execdomain.Outcome{Status: execdomain.Completed})
+
+	fs := f.stream3(t, "/branches/b1/events", "")
+	got := results(t, fs)["c1"]
+	if len(got) != 1 || metadataFrames(fs) != 0 {
+		t.Fatalf("%d results and %d metadata frames for c1, want one merged frame", len(got), metadataFrames(fs))
+	}
+	r := got[0].ev.(agui.ToolCallResult)
+	wantDisplay := `{"todo":{"action":"init","active":{"content":"Inspect handler","step":1},"started":{"content":"Inspect handler","step":1},"todos":[{"content":"Inspect handler","status":"in_progress"}]}}`
+	if d := display(t, r); d != wantDisplay {
+		t.Fatalf("mochy.display = %s, want %s", d, wantDisplay)
+	}
+}

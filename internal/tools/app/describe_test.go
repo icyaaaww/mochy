@@ -19,7 +19,7 @@ import (
 func TestSelect(t *testing.T) {
 	e := newEnv(t, allTools(fakeSearcher{}))
 	want := []string{"exec_command", "Read", "Edit", "Write", "Delete", "Glob", "Grep",
-		"TodoWrite", "WebSearch", "WebFetch", "TaskStop", "write_stdin"}
+		"update_plan", "WebSearch", "WebFetch", "TaskStop", "write_stdin"}
 	background := []string{"TaskStop", "write_stdin"}
 	for _, tc := range []struct {
 		name string

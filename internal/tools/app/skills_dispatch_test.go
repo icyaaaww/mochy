@@ -67,7 +67,7 @@ func TestCatalogGroupsAliasesAndSkills(t *testing.T) {
 	if hashA == "" || hashA != hashB {
 		t.Fatalf("activate_skill snapshot hash differed across skill selections: %q vs %q", hashA, hashB)
 	}
-	if names := snapNames(snapsA); !slices.Contains(names, app.ToolExecCommand) || !slices.Contains(names, "TodoWrite") {
+	if names := snapNames(snapsA); !slices.Contains(names, app.ToolExecCommand) || !slices.Contains(names, "update_plan") {
 		t.Fatalf("runner did not select its tools: %v", names)
 	}
 	noSkills := snapNames(first(e.cat.Select(owner, tool.Selection{Mode: "agent", Groups: []string{"runner"}})))

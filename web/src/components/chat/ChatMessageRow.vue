@@ -12,12 +12,9 @@ import { useTemplateRef, watch } from 'vue'
 import { ChevronDown, ChevronUp } from '@/shared/icons'
 import type { ComposerLimits, ImageAttachment, Message, MessageBranchInfo } from '@/features/chat'
 import ChatInput from './ChatInput.vue'
-import CompactionDivider from './compaction/CompactionDivider.vue'
-import { revealCompactionDivider } from './compaction/compactionDividerMotion'
 import type { CompactionDividerState } from './compaction/useCompactionDividerState'
 import MessageBubble from './MessageBubble.vue'
-import MessageTimeSeparator from './MessageTimeSeparator.vue'
-import { useFlowEnterMotion } from './useFlowEnterMotion'
+import RowTopChrome from './messageBubble/RowTopChrome.vue'
 import { USER_BUBBLE_WIDTH_CLASS } from './messageBubble/bubbleWidth'
 
 const props = defineProps<{
@@ -54,6 +51,7 @@ const props = defineProps<{
   hideRetries?: boolean
   hideWaitingDots?: boolean
   dividerState?: CompactionDividerState
+  dividerSummary?: string
   animateDivider?: boolean
 }>()
 
@@ -85,64 +83,21 @@ watch(composer, (opened, _, onCleanup) => {
 // dirs (v-show forces shouldUpdateComponent to bail out never). Display:none has the
 // same DOM effect as v-show=false.
 const FOLDED_STYLE = { display: 'none' } as const
-
-// A time separator on a newly arriving row opens its space on the layout spring and
-// fades in, rather than snapping in at full height: a bubble opening from the draft
-// dots below it starts where the dots sat and is pushed down smoothly as the time opens.
-const timeEntry = useFlowEnterMotion({ clip: true, fade: true })
-// The compaction divider opens in layout on the layout spring while keeping a pinned
-// viewport anchored frame-by-frame (pushing upper bubbles up when pinned, lower bubbles
-// down when unpinned). Only a cancelled/failed pending divider plays a collapse leave.
-const dividerEntry = useFlowEnterMotion({ clip: true, fade: true, pin: true })
-const enterDivider = (el: Element, done: () => void) => {
-  dividerEntry.enter(el, done)
-  if ((el as HTMLElement).dataset.flowEnter !== 'false') revealCompactionDivider(el)
-}
-const leaveDivider = (el: Element, done: () => void) => {
-  if ((el as HTMLElement).dataset.dividerState === 'compacting' && !props.sharing) {
-    dividerEntry.leave(el, done)
-  } else {
-    done()
-  }
-}
 </script>
 
 <template>
   <div class="flow-root" :class="sharing && !chosen ? 'opacity-45' : ''">
-    <Transition
-      :css="false"
-      :appear="animateDivider"
-      @before-enter="dividerEntry.beforeEnter"
-      @enter="enterDivider"
-      @enter-cancelled="dividerEntry.cancel"
-      @after-enter="emit('divider-entered')"
-      @leave="leaveDivider"
-      @leave-cancelled="dividerEntry.cancel"
-    >
-      <CompactionDivider
-        v-if="dividerState"
-        :state="dividerState"
-        :summary="dividerState === 'completed' ? message.compactionSummary : undefined"
-        :row-key="rowKey"
-        :data-flow-enter="animateDivider ? 'true' : 'false'"
-        :class="{ hidden: sharing }"
-      />
-    </Transition>
-    <Transition
-      :css="false"
-      :appear="animateTimeSeparator"
-      @before-enter="timeEntry.beforeEnter"
-      @enter="timeEntry.enter"
-      @enter-cancelled="timeEntry.cancel"
-    >
-      <div
-        v-if="showTimeSeparator"
-        class="flow-root"
-        :data-flow-enter="animateTimeSeparator ? 'true' : 'false'"
-      >
-        <MessageTimeSeparator :timestamp="message.timestamp" />
-      </div>
-    </Transition>
+    <RowTopChrome
+      :row-key="rowKey"
+      :timestamp="message.timestamp"
+      :sharing="sharing"
+      :show-time-separator="showTimeSeparator"
+      :animate-time-separator="animateTimeSeparator"
+      :divider-state="dividerState"
+      :divider-summary="dividerSummary ?? message.compactionSummary"
+      :animate-divider="animateDivider"
+      @divider-entered="emit('divider-entered')"
+    />
     <RouterLink
       v-if="message.fromSessionId && !folded"
       :to="{ name: 'conversation', params: { id: message.fromSessionId } }"

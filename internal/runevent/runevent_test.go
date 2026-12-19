@@ -198,7 +198,11 @@ func TestImageFieldsAdditiveJSON(t *testing.T) {
 		t.Fatalf("usage round-trip = %+v, want %+v", gotUsage, u)
 	}
 
-	meta := ToolResultMetadata{ToolCallID: "c1", ImageGen: json.RawMessage(`{"model":"img-1"}`)}
+	meta := ToolResultMetadata{
+		ToolCallID: "c1",
+		ImageGen:   json.RawMessage(`{"model":"img-1"}`),
+		Todo:       json.RawMessage(`{"action":"init","todos":[{"content":"Write tests","status":"in_progress"}]}`),
+	}
 	mb, err := json.Marshal(meta)
 	if err != nil {
 		t.Fatal(err)
@@ -206,12 +210,22 @@ func TestImageFieldsAdditiveJSON(t *testing.T) {
 	if !bytes.Contains(mb, []byte(`"image_gen":{"model":"img-1"}`)) {
 		t.Fatalf("tool_result_metadata = %s, want image_gen", mb)
 	}
+	if !bytes.Contains(mb, []byte(`"todo":{"action":"init","todos":[{"content":"Write tests","status":"in_progress"}]}`)) {
+		t.Fatalf("tool_result_metadata = %s, want todo", mb)
+	}
+	var roundTrip ToolResultMetadata
+	if err := json.Unmarshal(mb, &roundTrip); err != nil {
+		t.Fatal(err)
+	}
+	if string(roundTrip.Todo) != string(meta.Todo) {
+		t.Fatalf("todo round-trip = %s, want %s", roundTrip.Todo, meta.Todo)
+	}
 	emptyMeta, err := json.Marshal(ToolResultMetadata{ToolCallID: "c1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(emptyMeta, []byte("image_gen")) {
-		t.Fatalf("empty image_gen was not omitted: %s", emptyMeta)
+	if bytes.Contains(emptyMeta, []byte("image_gen")) || bytes.Contains(emptyMeta, []byte(`"todo"`)) {
+		t.Fatalf("empty metadata fields were not omitted: %s", emptyMeta)
 	}
 }
 

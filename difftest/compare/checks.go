@@ -198,6 +198,10 @@ const (
 	cloudSection = "Cloud space: Read, Write, Edit and Glob take a space:/ reference to the user's cloud space; Grep does not."
 	monthSection = "Current month/year for time-sensitive web searches: <month>. " +
 		"Use this year when searching for recent information, documentation, or current events."
+	todoSection = "Task list (update_plan): the user follows your progress on the task list, so keeping it is part of doing the task. " +
+		"For every request that edits files or runs more than one command, your VERY FIRST tool call of the turn — even one that only reads or searches — MUST go out in the same message as update_plan({\"todos\": [...]}) with step 1 \"in_progress\" and the rest \"pending\"; skip it only for a single-command answer or pure conversation. " +
+		"As each step finishes, send {\"advance\": true} (or {\"done\": [...], \"start\": N}) in the same message as the tool call that starts the next step, and once the final step is verified done, call {\"advance\": true} before writing your closing answer. " +
+		"Do not restate the plan as a list in your message."
 	ambientLine = "This is ambient context — do not narrate it to the user unless they ask or it is directly relevant to their request."
 	emptyNote   = "<system-reminder>\n" + ambientLine + "\n</system-reminder>"
 )
@@ -210,6 +214,7 @@ var (
 		"(?:" + skillsSection + "\n\n)?" +
 		"(?:" + regexp.QuoteMeta(cloudSection) + "\n\n)?" +
 		"(?:" + regexp.QuoteMeta(monthSection) + "\n\n)?" +
+		"(?:" + regexp.QuoteMeta(todoSection) + "\n\n)?" +
 		regexp.QuoteMeta(ambientLine+"\n</system-reminder>") + "$")
 )
 
@@ -329,7 +334,99 @@ const (
 	decidedSessions    = "sessions (docs/decisions.md 会话发现、投递与读取; docs/subagent-input.md)"
 	decidedReports     = "sub-agent reports (docs/decisions.md 子代理以会话保留来源; docs/subagent-lifecycle.md)"
 	decidedToolBarrier = "call-order write-serial barrier (docs/decisions.md 同轮工具调用按顺序写串行屏障调度)"
+	decidedTodo        = "TodoWrite incremental harness (docs/architecture/03-context-13-tools.md)"
 )
+
+const oldTodoResultText = "Todos have been modified successfully. Ensure that you continue to use the todo list to track your progress. Please proceed with the current tasks if applicable"
+
+var newTodoResultRE = regexp.MustCompile(`^(?:` +
+	`Plan cleared\.` +
+	`|Plan completed \(1 step\)\. Write your closing response to the user now\.` +
+	`|All [1-9]\d* steps completed\. Write your closing response to the user now\.` +
+	`|Plan shown \([1-9]\d* steps?(?:; active: #[1-9]\d* [^\n]+)?\)\.` +
+	`|(?:Step #[1-9]\d*|Steps #[1-9]\d*(?:, #[1-9]\d*)+) completed(?:; now on #[1-9]\d*: [^\n]+| \(\d+ pending\))\.` +
+	`|Now on #[1-9]\d*: [^\n]+\.` +
+	`)$`)
+
+// todoResultText reports whether old is the legacy TodoWrite confirmation
+// string and new is a formatted TodoWrite transition summary.
+func todoResultText(o, n string) bool {
+	var ov, nv string
+	if json.Unmarshal([]byte(o), &ov) != nil || json.Unmarshal([]byte(n), &nv) != nil {
+		return false
+	}
+	return ov == oldTodoResultText && newTodoResultRE.MatchString(nv)
+}
+
+// todoResultMetadataFrame reports whether f is a stream frame holding only a
+// tool_result_metadata event carrying a todo snapshot and a placeholder
+// tool_call_id.
+func todoResultMetadataFrame(_, f string) bool {
+	var frame struct {
+		Event struct {
+			Type      string `json:"type"`
+			Name      string `json:"name"`
+			Timestamp string `json:"timestamp"`
+			Value     struct {
+				ToolCallID string `json:"tool_call_id"`
+				Todo       *struct {
+					Action string `json:"action"`
+					Todos  []struct {
+						Content string `json:"content"`
+						Status  string `json:"status"`
+					} `json:"todos"`
+					Active *struct {
+						Step    int    `json:"step"`
+						Content string `json:"content"`
+					} `json:"active"`
+					Started *struct {
+						Step    int    `json:"step"`
+						Content string `json:"content"`
+					} `json:"started"`
+					Completed []struct {
+						Step    int    `json:"step"`
+						Content string `json:"content"`
+					} `json:"completed"`
+				} `json:"todo"`
+			} `json:"value"`
+		} `json:"event"`
+		Offset string `json:"offset"`
+	}
+	ev := &frame.Event
+	if !strict(f, &frame) || ev.Type != "CUSTOM" || ev.Name != "tool_result_metadata" || ev.Timestamp != "<ts>" {
+		return false
+	}
+	if !placeholderRE.MatchString(show(ev.Value.ToolCallID)) || ev.Value.Todo == nil || ev.Value.Todo.Todos == nil {
+		return false
+	}
+	switch ev.Value.Todo.Action {
+	case "init", "replace", "advance", "update", "complete", "clear":
+	default:
+		return false
+	}
+	for _, it := range ev.Value.Todo.Todos {
+		if it.Content == "" {
+			return false
+		}
+		switch it.Status {
+		case "pending", "in_progress", "completed":
+		default:
+			return false
+		}
+	}
+	if a := ev.Value.Todo.Active; a != nil && (a.Step < 1 || a.Content == "") {
+		return false
+	}
+	if s := ev.Value.Todo.Started; s != nil && (s.Step < 1 || s.Content == "") {
+		return false
+	}
+	for _, c := range ev.Value.Todo.Completed {
+		if c.Step < 1 || c.Content == "" {
+			return false
+		}
+	}
+	return true
+}
 
 // atHead reports whether the element at keys of frame is the first of its
 // list.

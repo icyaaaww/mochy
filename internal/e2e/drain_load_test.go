@@ -126,7 +126,7 @@ func TestDrainUnderLoad(t *testing.T) {
 	t.Cleanup(gate.Release)
 	up := fakeoai.New(t)
 	for i := range loadSessions {
-		up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_" + strconv.Itoa(i), Name: "TodoWrite", Arguments: todoArgs}},
+		up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_" + strconv.Itoa(i), Name: "update_plan", Arguments: todoArgs}},
 			Hold: gate, HoldBefore: 0})
 	}
 	for range loadSessions + loadQueued {

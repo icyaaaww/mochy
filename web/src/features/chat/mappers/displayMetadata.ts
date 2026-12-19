@@ -15,6 +15,10 @@ import {
   type BackgroundTaskMeta,
   type SubagentMeta,
   type SystemReminder,
+  type TodoActionKind,
+  type TodoMeta,
+  type TodoMetaItem,
+  type TodoStepRef,
   type ToolCallState,
   type ToolOutputMeta,
   type WebFetchMeta,
@@ -367,6 +371,68 @@ export function parseAskUserEvent(
   }
 }
 
+const TODO_ACTIONS = new Set<TodoActionKind>([
+  'init',
+  'replace',
+  'advance',
+  'update',
+  'complete',
+  'clear',
+])
+const TODO_STATUSES = new Set<TodoMetaItem['status']>(['pending', 'in_progress', 'completed'])
+
+function parseTodoStepRef(value: unknown): TodoStepRef | undefined {
+  const ref = displayRecord(value)
+  if (
+    !ref ||
+    typeof ref.step !== 'number' ||
+    !Number.isInteger(ref.step) ||
+    ref.step < 1 ||
+    typeof ref.content !== 'string' ||
+    !ref.content
+  )
+    return undefined
+  return { step: ref.step, content: ref.content }
+}
+
+function parseTodoMetaItem(value: unknown): TodoMetaItem | undefined {
+  const item = displayRecord(value)
+  if (
+    !item ||
+    typeof item.content !== 'string' ||
+    !item.content ||
+    typeof item.status !== 'string' ||
+    !TODO_STATUSES.has(item.status as TodoMetaItem['status'])
+  )
+    return undefined
+  return { content: item.content, status: item.status as TodoMetaItem['status'] }
+}
+
+export function parseTodoMeta(value: unknown): TodoMeta | undefined {
+  const meta = displayRecord(value)
+  if (
+    !meta ||
+    typeof meta.action !== 'string' ||
+    !TODO_ACTIONS.has(meta.action as TodoActionKind) ||
+    !Array.isArray(meta.todos)
+  )
+    return undefined
+  const todos = meta.todos.map(parseTodoMetaItem)
+  if (todos.some((t) => !t)) return undefined
+  const active = parseTodoStepRef(meta.active)
+  const started = parseTodoStepRef(meta.started)
+  const completed = Array.isArray(meta.completed)
+    ? meta.completed.map(parseTodoStepRef).filter((s): s is TodoStepRef => !!s)
+    : []
+  return {
+    action: meta.action as TodoActionKind,
+    todos: todos as TodoMetaItem[],
+    ...(active ? { active } : {}),
+    ...(started ? { started } : {}),
+    ...(completed.length > 0 ? { completed } : {}),
+  }
+}
+
 // A tool result's display metadata as what it adds to its call's meta; undefined when it
 // adds nothing. History's display, the live tool_result_metadata and a profile 3 result's
 // mochy.display are the same object, so all three read here.
@@ -378,7 +444,8 @@ export function displayMeta(display: unknown): ToolCallState['meta'] {
   const askUser = parseAskUserMeta(value?.ask_user_question)
   const subagent = displayRecord(value?.subagent) as SubagentMeta | undefined
   const imageGen = parseImageGenMeta(value?.image_gen)
-  if (!webFetch && !toolOutput && !backgroundTask && !askUser && !subagent && !imageGen)
+  const todo = parseTodoMeta(value?.todo)
+  if (!webFetch && !toolOutput && !backgroundTask && !askUser && !subagent && !imageGen && !todo)
     return undefined
   return {
     ...(webFetch ? { webFetch } : {}),
@@ -387,6 +454,7 @@ export function displayMeta(display: unknown): ToolCallState['meta'] {
     ...(askUser ? { askUser } : {}),
     ...(subagent ? { subagent } : {}),
     ...(imageGen ? { imageGen } : {}),
+    ...(todo ? { todo } : {}),
   }
 }
 

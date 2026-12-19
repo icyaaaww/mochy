@@ -379,3 +379,17 @@ func TestLegacyMultiPartAndEmptyTextInjectionPreserved(t *testing.T) {
 		t.Fatalf("legacy multi-part epoch Extras change did not change the snapshot and header hashes")
 	}
 }
+
+func TestPlanReplayPreservesCachedHistory(t *testing.T) {
+	call := schema.ToolCall{ID: "old", Function: schema.FunctionCall{Name: "TodoWrite", Arguments: `{"todos":[]}`}}
+	assistant := &schema.Message{Role: schema.Assistant, ToolCalls: []schema.ToolCall{call, {ID: "keep", Function: schema.FunctionCall{Name: "Read"}}, call}}
+	result := &schema.Message{Role: schema.Tool, ToolCallID: "old", ToolName: "TodoWrite"}
+	history := []*schema.Message{assistant, result}
+	projectPlanNames(history)
+	if history[0].ToolCalls[0].Function.Name != "update_plan" || history[0].ToolCalls[2].Function.Name != "update_plan" || history[0].ToolCalls[1].Function.Name != "Read" || history[1].ToolName != "update_plan" {
+		t.Fatalf("replayed names: %+v, %s", history[0].ToolCalls, history[1].ToolName)
+	}
+	if assistant.ToolCalls[0].Function.Name != "TodoWrite" || result.ToolName != "TodoWrite" {
+		t.Fatal("mutated cached history")
+	}
+}

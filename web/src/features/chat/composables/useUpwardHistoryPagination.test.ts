@@ -13,6 +13,14 @@ const makeMessage = (id: string): Message => ({
   status: 'sent',
 })
 
+interface TestAnchorRow {
+  id: string
+  kind: 'chapter' | 'message'
+  aliases?: string[]
+  isPartialTail?: boolean
+  expanded?: boolean
+}
+
 describe('useUpwardHistoryPagination', () => {
   it('triggers loadOlder when scrolling near the top and skips while loading or initial', () => {
     const el = document.createElement('div')
@@ -39,9 +47,8 @@ describe('useUpwardHistoryPagination', () => {
         scope,
         conversationId,
         firstMessageId: () => list.value[0]?.id,
-        displayMessages: computed(() => list.value),
+        rows: computed(() => list.value),
         measuredHeights: new Map(),
-        estimatedRowHeight: 160,
         isInitialLoad,
         historyLoading,
         atBottom,
@@ -97,9 +104,8 @@ describe('useUpwardHistoryPagination', () => {
         scope: computed(() => id.value),
         conversationId: id,
         firstMessageId: () => messages.value[0]?.id,
-        displayMessages: computed(() => [makeMessage('tools')]),
+        rows: computed(() => [makeMessage('tools')]),
         measuredHeights: new Map(),
-        estimatedRowHeight: 160,
         isInitialLoad: initial,
         historyLoading: history,
         atBottom: ref(true),
@@ -163,9 +169,8 @@ describe('useUpwardHistoryPagination', () => {
         scope,
         conversationId,
         firstMessageId: () => list.value[0]?.id,
-        displayMessages: computed(() => list.value),
+        rows: computed(() => list.value),
         measuredHeights,
-        estimatedRowHeight: 160,
         isInitialLoad: ref(false),
         historyLoading: ref(false),
         atBottom: ref(false),
@@ -181,6 +186,126 @@ describe('useUpwardHistoryPagination', () => {
 
     // m1 measured 200 + m2 estimated 160 = 360.
     expect(holdOffset).toHaveBeenCalledWith(360)
+    effect.stop()
+  })
+
+  it('matches upgraded partial tail chapter via alias and uses row-kind height estimates', async () => {
+    const scope = ref('shown:0')
+    const conversationId = ref<string | null>('c1')
+    const rows = ref<TestAnchorRow[]>([
+      {
+        id: 'todo-ch-close:tw-close-2',
+        kind: 'chapter',
+        isPartialTail: true,
+        expanded: false,
+      },
+      { id: 'm-tail', kind: 'message' },
+    ])
+    const holdOffset = vi.fn()
+
+    const effect = effectScope()
+    effect.run(() => {
+      useUpwardHistoryPagination({
+        scrollRef: ref(null),
+        scope,
+        conversationId,
+        firstMessageId: () => rows.value[0]?.id,
+        rows: computed(() => rows.value),
+        measuredHeights: new Map(),
+        estimateRowHeight: (row) => (row.kind === 'chapter' ? 32 : 160),
+        aliasesOf: (row) => row.aliases,
+        anchorNextRow: (row) => row.kind === 'chapter' && !!row.isPartialTail && !!row.expanded,
+        isInitialLoad: ref(false),
+        historyLoading: ref(false),
+        atBottom: ref(false),
+        holdOffset,
+        canLoadMore: () => true,
+        isLoadingOlder: () => false,
+        loadOlder: async () => true,
+      })
+    })
+
+    // Older page prepends a user message (160) + collapsed Step 1 (32), upgrading Step 2 via alias.
+    rows.value = [
+      { id: 'u1', kind: 'message' },
+      { id: 'todo-ch:tw-open-1', kind: 'chapter', isPartialTail: false, expanded: false },
+      {
+        id: 'todo-ch:tw-open-2',
+        aliases: ['todo-ch-close:tw-close-2'],
+        kind: 'chapter',
+        isPartialTail: false,
+        expanded: false,
+      },
+      { id: 'm-tail', kind: 'message' },
+    ]
+    await nextTick()
+
+    expect(holdOffset).toHaveBeenCalledWith(192)
+    effect.stop()
+  })
+
+  it('anchors on the first inner message on prepend and ignores tail appends for expanded partial chapters', async () => {
+    const scope = ref('shown:0')
+    const conversationId = ref<string | null>('c1')
+    const measuredHeights = new Map<string, number>()
+    const rows = ref<TestAnchorRow[]>([
+      {
+        id: 'todo-ch-close:tw-close-2',
+        kind: 'chapter',
+        isPartialTail: true,
+        expanded: true,
+      },
+      { id: 'm-48', kind: 'message' },
+    ])
+    const holdOffset = vi.fn()
+
+    const effect = effectScope()
+    effect.run(() => {
+      useUpwardHistoryPagination({
+        scrollRef: ref(null),
+        scope,
+        conversationId,
+        firstMessageId: () => rows.value[0]?.id,
+        rows: computed(() => rows.value),
+        measuredHeights,
+        estimateRowHeight: (row) => (row.kind === 'chapter' ? 32 : 160),
+        aliasesOf: (row) => row.aliases,
+        anchorNextRow: (row) => row.kind === 'chapter' && !!row.isPartialTail && !!row.expanded,
+        isInitialLoad: ref(false),
+        historyLoading: ref(false),
+        atBottom: ref(false),
+        holdOffset,
+        canLoadMore: () => true,
+        isLoadingOlder: () => false,
+        loadOlder: async () => true,
+      })
+    })
+
+    // Even if rows[0] measures taller than its 32px estimate, a tail append must NOT fire holdOffset.
+    measuredHeights.set('todo-ch-close:tw-close-2', 44)
+    rows.value = [...rows.value, { id: 'm-49', kind: 'message' }]
+    await nextTick()
+    expect(holdOffset).not.toHaveBeenCalled()
+
+    // Prepending inserts Step 1 (32) + upgraded Step 2 header (32) + two earlier inner rows (320)
+    // above m-48; subtracting the already-rendered partial header (44) yields 340.
+    rows.value = [
+      { id: 'todo-ch:tw-open-1', kind: 'chapter', isPartialTail: false, expanded: false },
+      {
+        id: 'todo-ch:tw-open-2',
+        aliases: ['todo-ch-close:tw-close-2'],
+        kind: 'chapter',
+        isPartialTail: false,
+        expanded: true,
+      },
+      { id: 'm-46', kind: 'message' },
+      { id: 'm-47', kind: 'message' },
+      { id: 'm-48', kind: 'message' },
+      { id: 'm-49', kind: 'message' },
+    ]
+    await nextTick()
+
+    expect(holdOffset).toHaveBeenCalledWith(340)
     effect.stop()
   })
 })

@@ -37,7 +37,7 @@ func aliasRegistry(t *testing.T) *Registry[string] {
 	add("Read", tool.Traits{Group: "fs"})
 	add("Write", tool.Traits{Group: "fs"})
 	add("Bash", tool.Traits{Group: "shell"})
-	add("TodoWrite", tool.Traits{Group: "todo"})
+	add("update_plan", tool.Traits{Group: "todo"})
 	add("WebFetch", tool.Traits{Group: "web"})
 	add("activate_skill", tool.Traits{Group: GroupSkills})
 	reg.Freeze()
@@ -56,7 +56,7 @@ func setNames(s ToolSet[string]) []string {
 func TestSelectThroughAliases(t *testing.T) {
 	reg := aliasRegistry(t)
 	got := setNames(Select(reg, tool.Selection{Mode: "agent", Groups: []string{"runner"}}))
-	if want := []string{"Read", "Write", "TodoWrite", "Bash"}; !reflect.DeepEqual(got, want) {
+	if want := []string{"Read", "Write", "update_plan", "Bash"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("runner = %v, want %v", got, want)
 	}
 	if got := reg.Groups(); !reflect.DeepEqual(got, []string{"fs", "shell", "todo", "web"}) {

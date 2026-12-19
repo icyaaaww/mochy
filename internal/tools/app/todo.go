@@ -13,31 +13,44 @@ import (
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
-// todoWrite takes the whole todo list. Its committed call and result are
-// the list's only record: TodoReminder folds them back from history.
-func todoWrite() toolrt.Tool {
+// updatePlan records full-list or incremental updates to the branch's task list.
+// Its committed call and result are the list's only durable record: the loop
+// and TodoReminder fold them back from history.
+func updatePlan() toolrt.Tool {
 	item := &schema.ParameterInfo{Type: schema.Object, SubParams: map[string]*schema.ParameterInfo{
 		"content": {Type: schema.String, Required: true,
-			Desc: "Imperative task description (e.g. 'Run tests')"},
-		"status": {Type: schema.String, Required: true, Desc: "Current task state",
+			Desc: "Short step description (at most ~7 words, no leading numbering)"},
+		"status": {Type: schema.String, Required: true, Desc: "Current step state",
 			Enum: []string{"pending", "in_progress", "completed"}},
-		"activeForm": {Type: schema.String, Required: true,
-			Desc: "Present continuous form for the spinner (e.g. 'Running tests')"},
 	}}
-	return fn{
-		info: info(domain.ToolTodoWrite, todoPrompt, map[string]*schema.ParameterInfo{
-			"todos": {Type: schema.Array, ElemInfo: item, Desc: "The updated todo list"},
-		}, "todos"),
-		traits: pure(GroupTodo, tool.Yes, tool.Needs{}),
-		run: func(_ context.Context, _ toolrt.Scope, args string) (string, error) {
+	return outcomeTool{
+		info: info(domain.ToolUpdatePlan, todoPrompt, map[string]*schema.ParameterInfo{
+			"todos": {Type: schema.Array, ElemInfo: item,
+				Desc: "Full task list to initialize, replace, or clear (pass [] to clear). Mutually exclusive with advance, done, and start."},
+			"advance": boolean("Complete the current in_progress step and start the next pending step. Mutually exclusive with todos, done, and start."),
+			"done": {Type: schema.Array, ElemInfo: &schema.ParameterInfo{Type: schema.Integer},
+				Desc: "1-based step numbers to mark completed. Mutually exclusive with todos and advance."},
+			"start": integer("1-based step number to mark in_progress, suspending any other active step. Mutually exclusive with todos and advance."),
+		}),
+		traits: tool.Traits{
+			Idempotent:     tool.Yes,
+			Yieldable:      tool.No,
+			ConcurrentSafe: tool.Yes,
+			Group:          GroupTodo,
+			NoSpill:        true,
+		},
+		run: func(ctx context.Context, sc toolrt.Scope, args string) (toolrt.Outcome, error) {
 			var a domain.TodoArgs
 			if err := decode(args, &a); err != nil {
-				return "", err
+				return settle(ctx, err)
 			}
-			if err := domain.ValidateTodos(a.Todos); err != nil {
-				return "", err
+			tr, err := domain.ApplyTodo(sc.Todos, a)
+			if err != nil {
+				return settle(ctx, err)
 			}
-			return domain.TodoResultText, nil
+			o := textOutcome(domain.FormatTodoResult(tr))
+			o.Display = withDisplay(nil, domain.TodoDisplayKey, tr.Display())
+			return o, nil
 		},
 	}
 }
@@ -45,7 +58,7 @@ func todoWrite() toolrt.Tool {
 // TodoReminder is the inject.Contributor that appends a reminder at a run's
 // first call boundary for a todo list the model has neither written nor been
 // reminded of for domain.TodoReminderTurnTrigger assistant turns, on runs
-// whose active tools include TodoWrite.
+// whose active tools include update_plan.
 type TodoReminder struct{}
 
 // NewTodoReminder returns the contributor.
@@ -57,7 +70,7 @@ func (r *TodoReminder) Contribute(ctx context.Context, req inject.Req) ([]wire.N
 	if !req.FirstOfRun {
 		return nil, nil
 	}
-	if !slices.Contains(req.Tools, domain.ToolTodoWrite) {
+	if !slices.Contains(req.Tools, domain.ToolUpdatePlan) {
 		return nil, nil
 	}
 	s := r.state(req)
@@ -76,49 +89,7 @@ func (r *TodoReminder) Contribute(ctx context.Context, req inject.Req) ([]wire.N
 
 // state folds the run's history, the path the attempt already read.
 func (r *TodoReminder) state(req inject.Req) domain.TodoState {
-	var f domain.TodoFold
-	for _, e := range req.Entries {
-		n, ok := e.Entry.(wire.Node)
-		if ok && !n.Superseded {
-			switch n.Role {
-			case wire.RoleInjection:
-				if !wire.IsContextEntry(n) {
-					txt := soleText(n.Parts)
-					switch {
-					case domain.IsFullTodoReminderText(txt):
-						f.Reminder()
-					case domain.IsTodoReminderText(txt):
-						f.ShortReminder()
-					}
-				}
-			case wire.RoleAssistant:
-				var calls []domain.TodoCall
-				for _, p := range n.Parts {
-					if c, ok := p.(wire.ToolCall); ok {
-						calls = append(calls, domain.TodoCall{ID: c.CallID, Name: c.Name, Args: c.Args})
-					}
-				}
-				f.Assistant(calls)
-			case wire.RoleTool:
-				if r, ok := n.Result(); ok {
-					f.Result(r.CallID, r.Status != wire.ToolOK || domain.IsToolErrorResult(r.Content))
-				}
-			}
-		}
-		if req.SegmentUpTo != (wire.NodeRef{}) && e.Ref == req.SegmentUpTo {
-			f.Compact()
-		}
-	}
-	return f.State()
-}
-
-// soleText is the text of content that is one text part, else "".
-func soleText(ps wire.Parts) string {
-	if len(ps) != 1 {
-		return ""
-	}
-	t, _ := ps[0].(wire.Text)
-	return t.Text
+	return domain.FoldTodoEntries(req.Entries, req.SegmentUpTo)
 }
 
 var _ inject.Contributor = (*TodoReminder)(nil)

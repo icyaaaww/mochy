@@ -140,6 +140,27 @@ export interface SubagentMeta {
   agent_name?: string
 }
 
+export type TodoActionKind = 'init' | 'replace' | 'advance' | 'update' | 'complete' | 'clear'
+
+export interface TodoStepRef {
+  step: number
+  content: string
+}
+
+export interface TodoMetaItem {
+  content: string
+  status: 'pending' | 'in_progress' | 'completed'
+}
+
+// Resolved update_plan display snapshot persisted on a successful tool result under display.todo.
+export interface TodoMeta {
+  action: TodoActionKind
+  todos: TodoMetaItem[]
+  active?: TodoStepRef
+  started?: TodoStepRef
+  completed?: TodoStepRef[]
+}
+
 // Live-only tool progress: a transfer (cloud_pull / cloud_push), or a sub-agent's
 // round (Agent); never persisted.
 export interface ToolProgressMeta {
@@ -329,6 +350,7 @@ export interface ToolCallState {
     askUser?: AskUserMeta
     subagent?: SubagentMeta
     imageGen?: ImageGenMeta
+    todo?: TodoMeta
   }
 }
 

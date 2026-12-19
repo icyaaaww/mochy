@@ -158,6 +158,9 @@ func (a *attempt) callScope(k domain.CallKey, c callInfo, rawTraits tool.Traits,
 		sc.ImageGenUsed = a.imageGenUsedLocked()
 		a.inFlightImageGen[k] = true
 	}
+	if c.Name == toolsdomain.ToolUpdatePlan {
+		sc.Todos = toolsdomain.FoldTodosBefore(a.timeline(), k.Node, k.Ordinal)
+	}
 	// The exec key is not renewed: it follows this process's liveness row, and
 	// ctx, derived from the attempt's Hold, ends the call when the process
 	// stops itself.
