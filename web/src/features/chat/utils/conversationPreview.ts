@@ -14,6 +14,18 @@ export const conversationTitle = (conversation: Conversation) => {
   return fallback.length > 28 ? `${fallback.slice(0, 28)}...` : fallback
 }
 
+/** During search, returns the most recent former title matching query when the current title does not already match. */
+export function matchedFormerTitle(
+  conversation: Pick<Conversation, 'title' | 'lastMessage' | 'previousTitles'>,
+  query?: string
+): string | undefined {
+  const q = query?.trim().toLowerCase()
+  if (!q || !conversation.previousTitles?.length) return undefined
+  const current = conversationTitle(conversation as Conversation)
+  if (current.toLowerCase().includes(q)) return undefined
+  return conversation.previousTitles.find((t) => t && t !== current && t.toLowerCase().includes(q))
+}
+
 /** Characters of the last text bubble the conversation list keeps for its preview. */
 export const PREVIEW_CHARS = 100
 

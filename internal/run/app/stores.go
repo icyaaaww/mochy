@@ -55,6 +55,8 @@ type Stores struct {
 	Activity actapp.Binder
 	// RunEnded are the reactions host registers on run's "run ended" point.
 	RunEnded []OnRunEnded
+	// RunStarted are the reactions host registers on run's "run started" point.
+	RunStarted []OnRunStarted
 }
 
 // Process is the part of store.Process run uses: the Hold before a writer

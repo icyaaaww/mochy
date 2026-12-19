@@ -64,6 +64,7 @@ type deployFile struct {
 	Machines           machinesSection       `yaml:"machines"`
 	Executions         executionsSection     `yaml:"executions"`
 	Memories           memoriesSection       `yaml:"memories"`
+	Titles             titlesSection         `yaml:"titles"`
 }
 
 type channelFile struct {

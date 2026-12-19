@@ -39,7 +39,8 @@ func (u *Attempts) driveIn(ctx context.Context, r domain.Record, lease kernel.Le
 	lin := r.Lineage
 	props := domain.RunProps(r.Kind, cfg)
 	spec := loop.AttemptSpec{Run: r.ID, Exec: r.Exec(), Owner: r.Owner, Tree: r.Tree, Branch: r.Branch,
-		Kind: string(r.Kind), Hidden: props.Hidden, SourceKind: string(props.Source.Kind), SourceID: string(props.Source.ID),
+		Kind: string(r.Kind), Hidden: props.Hidden,
+		SourceKind: string(props.Source.Kind), SourceID: string(props.Source.ID),
 		CompactOnly: r.Kind == domain.KindCompact,
 		RootRun:     lin.Root, RootBranch: lin.RootBranch, AdmitKey: string(r.AdmitKey), Lease: lease, Canceled: canceled,
 		AllowHistoricalAnchor: r.Kind == domain.KindRegenerate || r.Kind == domain.KindContinue,

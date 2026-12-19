@@ -20,11 +20,15 @@ func (h settingsRoutes) register(mux *http.ServeMux) {
 type modelSettingsJSON struct {
 	ManualChannelSwitch bool   `json:"manual_channel_switch"`
 	DefaultImageModel   string `json:"default_image_model"`
+	TitleSummaryEnabled bool   `json:"title_summary_enabled"`
+	TitleSummaryModel   string `json:"title_summary_model"`
 }
 
 type modelSettingsPatchJSON struct {
 	ManualChannelSwitch *bool   `json:"manual_channel_switch"`
 	DefaultImageModel   *string `json:"default_image_model"`
+	TitleSummaryEnabled *bool   `json:"title_summary_enabled"`
+	TitleSummaryModel   *string `json:"title_summary_model"`
 }
 
 func (h settingsRoutes) get(r *http.Request, c caller) (int, any, error) {
@@ -35,6 +39,8 @@ func (h settingsRoutes) get(r *http.Request, c caller) (int, any, error) {
 	return http.StatusOK, modelSettingsJSON{
 		ManualChannelSwitch: st.ManualChannelSwitch,
 		DefaultImageModel:   st.DefaultImageModel,
+		TitleSummaryEnabled: st.TitleSummaryEnabled,
+		TitleSummaryModel:   st.TitleSummaryModel,
 	}, nil
 }
 
@@ -46,6 +52,8 @@ func (h settingsRoutes) put(r *http.Request, c caller) (int, any, error) {
 	st, err := h.settings.UpdateOwnerSettings(r.Context(), c.owner, app.OwnerSettingsPatch{
 		ManualChannelSwitch: in.ManualChannelSwitch,
 		DefaultImageModel:   in.DefaultImageModel,
+		TitleSummaryEnabled: in.TitleSummaryEnabled,
+		TitleSummaryModel:   in.TitleSummaryModel,
 	})
 	if err != nil {
 		return 0, nil, err
@@ -53,5 +61,7 @@ func (h settingsRoutes) put(r *http.Request, c caller) (int, any, error) {
 	return http.StatusOK, modelSettingsJSON{
 		ManualChannelSwitch: st.ManualChannelSwitch,
 		DefaultImageModel:   st.DefaultImageModel,
+		TitleSummaryEnabled: st.TitleSummaryEnabled,
+		TitleSummaryModel:   st.TitleSummaryModel,
 	}, nil
 }

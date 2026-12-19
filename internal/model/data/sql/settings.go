@@ -142,25 +142,44 @@ func (r *Settings) SetManualSwitchIn(tx store.Tx, owner kernel.OwnerID, on bool)
 	return err
 }
 
+func scanOwnerSettings(q query.Q, owner kernel.OwnerID) (app.OwnerSettings, bool, error) {
+	var (
+		on, titleOn int64
+		img, titleM string
+	)
+	err := q.QueryRow(`SELECT manual_channel_switch, default_image_model, title_summary_enabled, title_summary_model FROM model_settings WHERE owner = ?`,
+		string(owner)).Scan(&on, &img, &titleOn, &titleM)
+	if errors.Is(err, store.ErrNotFound) {
+		return app.DefaultOwnerSettings(), false, nil
+	}
+	if err != nil {
+		return app.OwnerSettings{}, false, err
+	}
+	return app.OwnerSettings{
+		ManualChannelSwitch: on != 0,
+		DefaultImageModel:   img,
+		TitleSummaryEnabled: titleOn != 0,
+		TitleSummaryModel:   titleM,
+	}, true, nil
+}
+
 func (r *Settings) OwnerSettings(ctx context.Context, owner kernel.OwnerID) (app.OwnerSettings, error) {
 	var out app.OwnerSettings
 	err := read(ctx, r.db, func(q query.Q) error {
-		out = app.OwnerSettings{}
-		var (
-			on  int64
-			img string
-		)
-		err := q.QueryRow(`SELECT manual_channel_switch, default_image_model FROM model_settings WHERE owner = ?`, string(owner)).Scan(&on, &img)
-		if errors.Is(err, store.ErrNotFound) {
-			return nil
-		}
+		out = app.DefaultOwnerSettings()
+		st, _, err := scanOwnerSettings(q, owner)
 		if err != nil {
 			return err
 		}
-		out = app.OwnerSettings{ManualChannelSwitch: on != 0, DefaultImageModel: img}
+		out = st
 		return nil
 	})
 	return out, err
+}
+
+func (r *Settings) OwnerSettingsIn(tx store.Tx, owner kernel.OwnerID) (app.OwnerSettings, error) {
+	st, _, err := scanOwnerSettings(query.Of(tx), owner)
+	return st, err
 }
 
 func (r *Settings) UpdateOwnerSettings(ctx context.Context, owner kernel.OwnerID, patch app.OwnerSettingsPatch) (app.OwnerSettings, error) {
@@ -180,15 +199,10 @@ func (r *Settings) updateOwnerSettingsIn(tx store.Tx, owner kernel.OwnerID, patc
 	if err := lockOwner(tx, r.db.Engine(), string(owner)); err != nil {
 		return app.OwnerSettings{}, err
 	}
-	var (
-		curOn  int64
-		curImg string
-	)
-	err := query.Of(tx).QueryRow(`SELECT manual_channel_switch, default_image_model FROM model_settings WHERE owner = ?`, string(owner)).Scan(&curOn, &curImg)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	cur, found, err := scanOwnerSettings(query.Of(tx), owner)
+	if err != nil {
 		return app.OwnerSettings{}, err
 	}
-	cur := app.OwnerSettings{ManualChannelSwitch: curOn != 0, DefaultImageModel: curImg}
 	next := cur
 	if patch.ManualChannelSwitch != nil {
 		next.ManualChannelSwitch = *patch.ManualChannelSwitch
@@ -196,12 +210,18 @@ func (r *Settings) updateOwnerSettingsIn(tx store.Tx, owner kernel.OwnerID, patc
 	if patch.DefaultImageModel != nil {
 		next.DefaultImageModel = *patch.DefaultImageModel
 	}
-	if next == cur && err == nil {
+	if patch.TitleSummaryEnabled != nil {
+		next.TitleSummaryEnabled = *patch.TitleSummaryEnabled
+	}
+	if patch.TitleSummaryModel != nil {
+		next.TitleSummaryModel = *patch.TitleSummaryModel
+	}
+	if next == cur && found {
 		return next, nil
 	}
-	if _, err := query.Of(tx).Exec(`INSERT INTO model_settings (owner, manual_channel_switch, default_image_model) VALUES (?, ?, ?)
-		ON CONFLICT (owner) DO UPDATE SET manual_channel_switch = excluded.manual_channel_switch, default_image_model = excluded.default_image_model`,
-		string(owner), boolInt(next.ManualChannelSwitch), next.DefaultImageModel); err != nil {
+	if _, err := query.Of(tx).Exec(`INSERT INTO model_settings (owner, manual_channel_switch, default_image_model, title_summary_enabled, title_summary_model) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (owner) DO UPDATE SET manual_channel_switch = excluded.manual_channel_switch, default_image_model = excluded.default_image_model, title_summary_enabled = excluded.title_summary_enabled, title_summary_model = excluded.title_summary_model`,
+		string(owner), boolInt(next.ManualChannelSwitch), next.DefaultImageModel, boolInt(next.TitleSummaryEnabled), next.TitleSummaryModel); err != nil {
 		return app.OwnerSettings{}, err
 	}
 	if next != cur {

@@ -54,7 +54,7 @@ func ListFacts(f wire.Fact, at time.Time) []actdomain.Fact {
 	case wire.MessageCommitted:
 		return one(actdomain.MessageCommitted{Branch: v.Branch, Head: v.To, Nodes: v.Nodes, At: at})
 	case wire.TitleSet:
-		return one(actdomain.TitleSet{Branch: v.Branch, Title: v.Text})
+		return one(actdomain.TitleSet{Branch: v.Branch, Title: v.Text, Source: v.Source})
 	case wire.PinSet:
 		return one(actdomain.PinSet{Branch: v.Branch, Pinned: v.Pinned})
 	case wire.BranchDeleted:

@@ -75,6 +75,17 @@ func foldOne(tree map[kernel.BranchID]Entry, touched map[kernel.BranchID]bool, r
 		tree[f.Branch] = forked(f, parent, ok)
 		touched[f.Branch] = true
 		delete(removed, f.Branch)
+	case TitleSet:
+		e, ok := tree[f.Branch]
+		if !ok {
+			return
+		}
+		if applyLineTitle(tree, touched, f.Branch, f.Title, f.Source) {
+			return
+		}
+		if e, ok = apply(e, f); ok {
+			tree[f.Branch], touched[f.Branch] = e, true
+		}
 	default:
 		b := RouteFact(f)
 		e, ok := tree[b]
@@ -117,10 +128,10 @@ func forked(f BranchForked, parent Entry, hasParent bool) Entry {
 		e.Inherited = inherit(parent, f.AtNo)
 		// A user fork is named after its tree; conversation copies the
 		// title into the child's meta but publishes no TitleSet for it.
-		e.Title = parent.Title
+		e.Title, e.TitleSource = parent.Title, parent.TitleSource
 	}
 	if f.Spawn != nil {
-		e.Title = f.Spawn.Task
+		e.Title, e.TitleSource = f.Spawn.Task, ""
 	}
 	return e
 }

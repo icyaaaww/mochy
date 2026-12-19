@@ -15,8 +15,15 @@ func apply(e Entry, f Fact) (Entry, bool) {
 	case MessageCommitted:
 		e = commit(e, f)
 	case TitleSet:
-		ok = e.Title != f.Title
+		if e.Title == f.Title && (f.Source == "" || e.TitleSource == f.Source) {
+			ok = false
+			break
+		}
+		e.PreviousTitles = RecordPreviousTitle(e.PreviousTitles, e.Title, f.Title)
 		e.Title = f.Title
+		if f.Source != "" {
+			e.TitleSource = f.Source
+		}
 	case PinSet:
 		ok = e.Pinned != f.Pinned
 		e.Pinned = f.Pinned
@@ -91,7 +98,7 @@ func commit(e Entry, f MessageCommitted) Entry {
 		}
 		e.Spans = addNo(e.Spans, n.No)
 		if n.Turn {
-			e.Turns = append(e.Turns, TurnMark{No: n.No, Title: lineTitle(n.Preview)})
+			e.Turns = append(e.Turns, TurnMark{No: n.No, Title: lineTitle(n.Preview), Source: wire.TitleAuto})
 		}
 		if !n.Visible {
 			continue

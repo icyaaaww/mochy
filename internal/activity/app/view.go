@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/mochyai/mochy/internal/activity/domain"
@@ -38,16 +39,17 @@ type OriginJSON struct {
 }
 
 type ItemJSON struct {
-	Branch      kernel.BranchID    `json:"branch_id"`
-	Tree        kernel.TreeID      `json:"tree_id"`
-	Title       string             `json:"title"`
-	LastMessage string             `json:"last_message"`
-	Pinned      bool               `json:"pinned"`
-	CreatedAt   time.Time          `json:"created_at"`
-	UpdatedAt   time.Time          `json:"updated_at"`
-	Status      domain.EntryStatus `json:"status"`
-	Responders  []ResponderJSON    `json:"responders"`
-	Origin      *OriginJSON        `json:"origin,omitempty"`
+	Branch         kernel.BranchID    `json:"branch_id"`
+	Tree           kernel.TreeID      `json:"tree_id"`
+	Title          string             `json:"title"`
+	PreviousTitles []string           `json:"previous_titles,omitempty"`
+	LastMessage    string             `json:"last_message"`
+	Pinned         bool               `json:"pinned"`
+	CreatedAt      time.Time          `json:"created_at"`
+	UpdatedAt      time.Time          `json:"updated_at"`
+	Status         domain.EntryStatus `json:"status"`
+	Responders     []ResponderJSON    `json:"responders"`
+	Origin         *OriginJSON        `json:"origin,omitempty"`
 	// Group and Primary place the entry in its tree's lines; both are
 	// absent on a delegated entry, and Primary when false.
 	Group        string     `json:"group,omitempty"`
@@ -155,7 +157,8 @@ func ItemsView(items []domain.ListItem) []ItemJSON {
 // ItemView is one entry. ReadUpTo is the LastEndedSeq a client sends back
 // as upTo when it marks the entry read (D-act-16).
 func ItemView(it domain.ListItem) ItemJSON {
-	v := ItemJSON{Branch: it.Branch, Tree: it.Tree, Title: domain.DisplayTitle(it.Entry), LastMessage: it.Preview.Text,
+	v := ItemJSON{Branch: it.Branch, Tree: it.Tree, Title: domain.DisplayTitle(it.Entry),
+		PreviousTitles: slices.Clone(it.PreviousTitles), LastMessage: it.Preview.Text,
 		Pinned: it.Pinned, CreatedAt: it.CreatedAt, UpdatedAt: it.LastActivityAt, Status: domain.Status(it.Entry),
 		Responders: make([]ResponderJSON, len(it.Responders)), Group: it.Group, Primary: it.Primary, PathEnd: it.PathEnd,
 		MarkedUnread: it.ManualUnread, Running: it.ActiveRunID != "", HasUnread: it.Unread,

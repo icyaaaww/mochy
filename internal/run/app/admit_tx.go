@@ -200,6 +200,12 @@ func (s Stores) startRun(ctx context.Context, l *actapp.Listing, conv convapp.Re
 	if err := s.writeInput(ctx, l, p); err != nil {
 		return err
 	}
+	started := domain.RunStarted{Run: r.ID, Owner: r.Owner, Branch: r.Branch, Kind: r.Kind, Hidden: hidden, Target: p.Target.Kind}
+	for _, react := range s.RunStarted {
+		if err := react(ctx, tx, started); err != nil {
+			return fmt.Errorf("run: run started reaction for %s: %w", started.Run, err)
+		}
+	}
 	return claimFirst(p.First, tx, r, item)
 }
 

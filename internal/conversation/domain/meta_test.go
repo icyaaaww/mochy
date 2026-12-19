@@ -10,6 +10,7 @@ import (
 
 func TestMetaTitle(t *testing.T) {
 	user := Title{Text: "mine", Source: wire.TitleUser}
+	tool := Title{Text: "agent", Source: wire.TitleTool}
 	auto := Title{Text: "gen", Source: wire.TitleAuto}
 	cases := []struct {
 		name      string
@@ -19,8 +20,14 @@ func TestMetaTitle(t *testing.T) {
 		want      *Title
 	}{
 		{"none to auto", nil, auto, true, &auto},
+		{"auto to auto", &auto, Title{Text: "gen2", Source: wire.TitleAuto}, true, &Title{Text: "gen2", Source: wire.TitleAuto}},
+		{"auto to tool", &auto, tool, true, &tool},
+		{"tool ignores auto", &tool, auto, false, &tool},
+		{"tool to tool", &tool, Title{Text: "agent2", Source: wire.TitleTool}, true, &Title{Text: "agent2", Source: wire.TitleTool}},
+		{"tool to user", &tool, user, true, &user},
 		{"auto to user", &auto, user, true, &user},
 		{"user ignores auto", &user, auto, false, &user},
+		{"user ignores tool", &user, tool, false, &user},
 		{"user to user", &user, Title{Text: "new", Source: wire.TitleUser}, true, &Title{Text: "new", Source: wire.TitleUser}},
 		{"unchanged", &auto, auto, false, &auto},
 	}

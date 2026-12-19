@@ -2,6 +2,7 @@ package domain
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -10,6 +11,9 @@ import (
 
 // PreviewMaxRunes bounds Preview.Text.
 const PreviewMaxRunes = 200
+
+// MaxPreviousTitles bounds how many former titles one entry retains for search.
+const MaxPreviousTitles = 10
 
 // Preview is the last message that said something, truncated.
 type Preview struct {
@@ -41,6 +45,7 @@ type Entry struct {
 	Origin         Origin
 	Spawn          *Spawn
 	Title          string
+	TitleSource    wire.TitleSource
 	Pinned         bool
 	Preview        Preview
 	CreatedAt      time.Time
@@ -84,16 +89,20 @@ type Entry struct {
 	Group     string
 	Primary   bool
 	LineTitle string
+	// PreviousTitles keeps distinct prior titles (newest first, up to
+	// MaxPreviousTitles) so sidebar search still finds renamed sessions.
+	PreviousTitles []string
 }
 
 // NoSpan is a run of consecutive message numbers, From to To inclusive.
 type NoSpan struct{ From, To int64 }
 
-// TurnMark is one user turn: its message number and the title it gives a
-// line it starts.
+// TurnMark is one user turn: its message number, the title it gives a line it
+// starts, and who set that title (empty treated as auto for older stored rows).
 type TurnMark struct {
-	No    int64
-	Title string
+	No     int64
+	Title  string
+	Source wire.TitleSource
 }
 
 // DisplayTitle is the title the list shows: the line's own, else the
@@ -103,6 +112,33 @@ func DisplayTitle(e Entry) string {
 		return e.LineTitle
 	}
 	return e.Title
+}
+
+// RecordPreviousTitle updates prev when a displayed title changes from
+// oldTitle to newTitle: newTitle is removed from prev if present, oldTitle is
+// prepended when non-empty and distinct from newTitle, duplicates are dropped,
+// and the list is capped at MaxPreviousTitles.
+func RecordPreviousTitle(prev []string, oldTitle, newTitle string) []string {
+	oldTitle = strings.TrimSpace(oldTitle)
+	newTitle = strings.TrimSpace(newTitle)
+	var out []string
+	if oldTitle != "" && newTitle != "" && oldTitle != newTitle {
+		out = append(out, oldTitle)
+	}
+	for _, t := range prev {
+		t = strings.TrimSpace(t)
+		if t == "" || t == newTitle || slices.Contains(out, t) {
+			continue
+		}
+		out = append(out, t)
+		if len(out) >= MaxPreviousTitles {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // tip is what the leaf rule of msg/wire reads about the branch.

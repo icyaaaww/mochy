@@ -85,7 +85,10 @@ func startNewDeploy(bin, dir, dsn, upstream string, machines bool, env ...string
 		return nil, err
 	}
 	path := filepath.Join(dir, "deploy.json")
-	cfg := map[string]any{"eino": channel(upstream)}
+	cfg := map[string]any{
+		"eino":   channel(upstream),
+		"titles": map[string]any{"enabled": false},
+	}
 	if machines {
 		// As newsys: computers pair and connect with auth off, as the one
 		// local user, on a loopback server.

@@ -6,6 +6,8 @@ import (
 	memoryapp "github.com/mochyai/mochy/internal/memory/app"
 	memoryworker "github.com/mochyai/mochy/internal/memory/worker"
 	monitorworker "github.com/mochyai/mochy/internal/monitor/worker"
+	titlesapp "github.com/mochyai/mochy/internal/titles/app"
+	titlesworker "github.com/mochyai/mochy/internal/titles/worker"
 	"log/slog"
 	"slices"
 	"strings"
@@ -47,6 +49,8 @@ type Jobs struct {
 	// monitor.stream, one attempt following a stream monitor, and
 	// monitor.purge.
 	Monitor monitorworker.Monitors
+	// Titles runs titles.summarize; nil registers none.
+	Titles *titlesapp.Service
 	// Machine is machine.sweep, when user machines are on.
 	Machine []workapp.KindReg
 }
@@ -58,7 +62,11 @@ func (j Jobs) kinds(reg *workapp.Registry) []workapp.KindReg {
 	if j.Memory != nil {
 		memory = memoryworker.Kinds(j.Memory)
 	}
-	return slices.Concat(memory, j.Machine,
+	var titles []workapp.KindReg
+	if j.Titles != nil {
+		titles = titlesworker.Kinds(j.Titles)
+	}
+	return slices.Concat(memory, titles, j.Machine,
 		runworker.Kinds(j.Attempts, j.Wakes, j.Await, j.Clock),
 		runworker.PurgeKinds(j.Purge, j.Clock),
 		inboxworker.Kinds(j.Questions),

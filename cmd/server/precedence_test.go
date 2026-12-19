@@ -59,6 +59,7 @@ eino:
 		"frontend-dir": {"/front-a", "/front-b"}, "skills-dirs": {"/skills-a", "/skills-b"},
 		"pprof-addr": {"127.0.0.1:3333", "127.0.0.1:3334"}, "site-url": {"https://a.example.com", "https://b.example.com"},
 		"base-url": {"https://a.example.com", "https://b.example.com"}, "model-catalog-url": {"https://a.example.com/models.json", "https://b.example.com/models.json"},
+		"title-summary":   {"off", "on"},
 		"search-backend":  {"brave", "firecrawl"},
 		"search-base-url": {"https://a.example.com", "https://b.example.com"}, "webfetch-allow-private": {"true", "false"},
 		"fetch-backend": {"jina", "exa"}, "fetch-base-url": {"https://a.example.com", "https://b.example.com"},

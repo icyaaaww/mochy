@@ -26,7 +26,7 @@ func TestListFacts(t *testing.T) {
 		{"branch delete", wire.BranchDeleted{Tree: "t0", Branch: "b0", Purgeable: []kernel.BranchID{"b0", "b5"}},
 			[]actdomain.Fact{actdomain.BranchDeleted{Branch: "b0"}, actdomain.BranchDeleted{Branch: "b5"}}},
 		{"tree delete", wire.TreeDeleted{Tree: "t0", Owner: "u1"}, []actdomain.Fact{actdomain.TreeDeleted{Tree: "t0", Owner: "u1"}}},
-		{"title", wire.TitleSet{Branch: "b0", Text: "T"}, []actdomain.Fact{actdomain.TitleSet{Branch: "b0", Title: "T"}}},
+		{"title", wire.TitleSet{Branch: "b0", Text: "T", Source: wire.TitleTool}, []actdomain.Fact{actdomain.TitleSet{Branch: "b0", Title: "T", Source: wire.TitleTool}}},
 		{"pin", wire.PinSet{Branch: "b0", Pinned: true}, []actdomain.Fact{actdomain.PinSet{Branch: "b0", Pinned: true}}},
 	} {
 		if got := ListFacts(tc.fact, at); !reflect.DeepEqual(got, tc.want) {
