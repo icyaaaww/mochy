@@ -14,34 +14,36 @@ import (
 // domain field names. Owner, Tree, Branch, Listed and Title live in
 // columns.
 type entryBody struct {
-	Parent         kernel.BranchID `json:"parent,omitempty"`
-	Origin         domain.Origin   `json:"origin"`
-	Spawn          *spawnCol       `json:"spawn,omitempty"`
-	Pinned         bool            `json:"pinned,omitempty"`
-	PreviewRole    string          `json:"preview_role,omitempty"`
-	PreviewText    string          `json:"preview_text,omitempty"`
-	CreatedAt      time.Time       `json:"created_at,omitzero"`
-	LastActivityAt time.Time       `json:"last_activity_at"`
-	ForkBranch     kernel.BranchID `json:"fork_branch,omitempty"`
-	ForkSeq        kernel.Seq      `json:"fork_seq,omitempty"`
-	ForkNo         int64           `json:"fork_no,omitempty"`
-	HeadSeq        kernel.Seq      `json:"head_seq,omitempty"`
-	OwnNodes       int             `json:"own_nodes,omitempty"`
-	MaxNo          int64           `json:"max_no,omitempty"`
-	VisibleNo      int64           `json:"visible_no,omitempty"`
-	ActiveRun      kernel.RunID    `json:"active_run,omitempty"`
-	Starting       *startCol       `json:"starting,omitempty"`
-	Questions      []string        `json:"questions,omitempty"`
-	Inputs         []string        `json:"inputs,omitempty"`
-	Runs           []runCol        `json:"runs,omitempty"`
-	EndedRuns      kernel.Seq      `json:"ended_runs,omitempty"`
-	Marks          []markCol       `json:"marks,omitempty"`
-	Inherited      []markCol       `json:"inherited,omitempty"`
-	Spans          []spanCol       `json:"spans,omitempty"`
-	Turns          []turnCol       `json:"turns,omitempty"`
-	Group          string          `json:"group,omitempty"`
-	Primary        bool            `json:"primary,omitempty"`
-	LineTitle      string          `json:"line_title,omitempty"`
+	Parent         kernel.BranchID  `json:"parent,omitempty"`
+	Origin         domain.Origin    `json:"origin"`
+	Spawn          *spawnCol        `json:"spawn,omitempty"`
+	TitleSource    wire.TitleSource `json:"title_source,omitempty"`
+	Pinned         bool             `json:"pinned,omitempty"`
+	PreviewRole    string           `json:"preview_role,omitempty"`
+	PreviewText    string           `json:"preview_text,omitempty"`
+	CreatedAt      time.Time        `json:"created_at,omitzero"`
+	LastActivityAt time.Time        `json:"last_activity_at"`
+	ForkBranch     kernel.BranchID  `json:"fork_branch,omitempty"`
+	ForkSeq        kernel.Seq       `json:"fork_seq,omitempty"`
+	ForkNo         int64            `json:"fork_no,omitempty"`
+	HeadSeq        kernel.Seq       `json:"head_seq,omitempty"`
+	OwnNodes       int              `json:"own_nodes,omitempty"`
+	MaxNo          int64            `json:"max_no,omitempty"`
+	VisibleNo      int64            `json:"visible_no,omitempty"`
+	ActiveRun      kernel.RunID     `json:"active_run,omitempty"`
+	Starting       *startCol        `json:"starting,omitempty"`
+	Questions      []string         `json:"questions,omitempty"`
+	Inputs         []string         `json:"inputs,omitempty"`
+	Runs           []runCol         `json:"runs,omitempty"`
+	EndedRuns      kernel.Seq       `json:"ended_runs,omitempty"`
+	Marks          []markCol        `json:"marks,omitempty"`
+	Inherited      []markCol        `json:"inherited,omitempty"`
+	Spans          []spanCol        `json:"spans,omitempty"`
+	Turns          []turnCol        `json:"turns,omitempty"`
+	Group          string           `json:"group,omitempty"`
+	Primary        bool             `json:"primary,omitempty"`
+	LineTitle      string           `json:"line_title,omitempty"`
+	PreviousTitles []string         `json:"previous_titles,omitempty"`
 }
 
 type spanCol struct {
@@ -50,8 +52,9 @@ type spanCol struct {
 }
 
 type turnCol struct {
-	No    int64  `json:"no"`
-	Title string `json:"title,omitempty"`
+	No     int64            `json:"no"`
+	Title  string           `json:"title,omitempty"`
+	Source wire.TitleSource `json:"source,omitempty"`
 }
 
 type spawnCol struct {
@@ -96,10 +99,11 @@ type markCol struct {
 }
 
 func encodeEntry(e domain.Entry) (string, error) {
-	b := entryBody{Parent: e.Parent, Origin: e.Origin, Pinned: e.Pinned, PreviewRole: e.Preview.Role,
+	b := entryBody{Parent: e.Parent, Origin: e.Origin, TitleSource: e.TitleSource, Pinned: e.Pinned, PreviewRole: e.Preview.Role,
 		PreviewText: e.Preview.Text, CreatedAt: e.CreatedAt.UTC(), LastActivityAt: e.LastActivityAt.UTC(), ForkBranch: e.ForkAt.Branch,
 		ForkSeq: e.ForkAt.Seq, ForkNo: e.ForkNo, HeadSeq: e.HeadSeq, OwnNodes: e.OwnNodes, MaxNo: e.MaxNo, VisibleNo: e.VisibleNo,
-		ActiveRun: e.ActiveRunID, EndedRuns: e.LastEndedSeq, Group: e.Group, Primary: e.Primary, LineTitle: e.LineTitle}
+		ActiveRun: e.ActiveRunID, EndedRuns: e.LastEndedSeq, Group: e.Group, Primary: e.Primary, LineTitle: e.LineTitle,
+		PreviousTitles: e.PreviousTitles}
 	if sp := e.Spawn; sp != nil {
 		c := spawnCol(*sp)
 		b.Spawn = &c
@@ -185,11 +189,11 @@ func (c entryCols) entry() (domain.Entry, error) {
 		return domain.Entry{}, fmt.Errorf("activity: entry %s body: %w", c.branch, err)
 	}
 	e := domain.Entry{Owner: kernel.OwnerID(c.owner), Tree: kernel.TreeID(c.tree), Branch: kernel.BranchID(c.branch),
-		Parent: b.Parent, Origin: b.Origin, Title: c.title, Pinned: b.Pinned,
+		Parent: b.Parent, Origin: b.Origin, Title: c.title, TitleSource: b.TitleSource, Pinned: b.Pinned,
 		Preview: domain.Preview{Role: b.PreviewRole, Text: b.PreviewText}, CreatedAt: b.CreatedAt.UTC(), LastActivityAt: b.LastActivityAt.UTC(),
 		ForkAt: wire.NodeRef{Branch: b.ForkBranch, Seq: b.ForkSeq}, ForkNo: b.ForkNo, HeadSeq: b.HeadSeq,
 		OwnNodes: b.OwnNodes, MaxNo: b.MaxNo, VisibleNo: b.VisibleNo, ActiveRunID: b.ActiveRun, LastEndedSeq: b.EndedRuns, Listed: c.listed,
-		Group: b.Group, Primary: b.Primary, LineTitle: b.LineTitle}
+		Group: b.Group, Primary: b.Primary, LineTitle: b.LineTitle, PreviousTitles: b.PreviousTitles}
 	if b.Spawn != nil {
 		sp := domain.Spawn(*b.Spawn)
 		e.Spawn = &sp

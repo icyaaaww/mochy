@@ -47,6 +47,7 @@ type attempt struct {
 	head          kernel.Seq
 	cursor        kernel.Cursor
 	segment       *convdomain.SegmentView
+	branchKind    wire.BranchKind
 	snapshots     map[string]wire.ToolSnapshot
 	activeTraits  map[string]tool.Traits
 	calls         map[domain.CallKey]callInfo
@@ -288,7 +289,8 @@ func (a *attempt) selectTools(policy *toolrt.PathPolicy) ([]wire.ToolSnapshot, m
 	}
 	dropEveryRun := a.spec.Hidden
 	dropWorld := (a.spec.Hidden && policy == nil) || (policy != nil && (!policy.AllowsSpace(toolrt.PathSpaceWorld) || (policy.World != nil && !policy.World.Capabilities().Process)))
-	if !dropEveryRun && !dropWorld {
+	dropMainOnly := a.spec.ParentRun != "" || a.branchKind == wire.BranchDelegate
+	if !dropEveryRun && !dropWorld && !dropMainOnly {
 		return snaps, traits
 	}
 	kept, keptTraits := make([]wire.ToolSnapshot, 0, len(snaps)), make(map[string]tool.Traits, len(traits))
@@ -298,6 +300,9 @@ func (a *attempt) selectTools(policy *toolrt.PathPolicy) ([]wire.ToolSnapshot, m
 			continue
 		}
 		if dropWorld && tr.Needs.World {
+			continue
+		}
+		if dropMainOnly && tr.MainSessionOnly {
 			continue
 		}
 		kept, keptTraits[snap.Name] = append(kept, snap), tr
@@ -454,6 +459,7 @@ func (a *attempt) load(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read history: %w", err)
 	}
+	a.branchKind = h.Kind
 	a.entries = slices.Grow(a.entries, len(h.View.Entries))
 	a.entryMessages = slices.Grow(a.entryMessages, len(h.View.Entries))
 	for _, e := range h.View.Entries {

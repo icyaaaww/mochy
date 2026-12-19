@@ -89,6 +89,29 @@ func TestAdmitNewTree(t *testing.T) {
 	})
 }
 
+func TestRunStartedReaction(t *testing.T) {
+	t.Parallel()
+	one(t, func(t *testing.T, d fx) {
+		p := plan(t, "started", rundomain.NewTree(), "t-started", "b-started")
+		var got rundomain.RunStarted
+		var called bool
+		d.RunStarted = []runapp.OnRunStarted{func(_ context.Context, tx store.Tx, e rundomain.RunStarted) error {
+			if tx == nil {
+				t.Error("reaction without admission Tx")
+			}
+			got, called = e, true
+			return nil
+		}}
+		if _, err := d.Stores.Admit(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		want := rundomain.RunStarted{Run: p.Run.ID, Owner: p.Owner, Branch: p.Branch, Kind: rundomain.KindUser, Target: rundomain.TargetNewTree}
+		if !called || got != want {
+			t.Fatalf("RunStarted reaction = %+v called=%v, want %+v", got, called, want)
+		}
+	})
+}
+
 // dup is a second admission under first's key on a new tree.
 func dup(t *testing.T, first runapp.AdmissionPlan) runapp.AdmissionPlan {
 	t.Helper()

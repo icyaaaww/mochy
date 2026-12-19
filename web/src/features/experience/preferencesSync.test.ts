@@ -38,6 +38,8 @@ const on: UserPreferences = {
   experience_improvement_enabled: true,
   manual_channel_switch: true,
   default_image_model: '',
+  title_summary_enabled: true,
+  title_summary_model: '',
 }
 const off: UserPreferences = {
   memory_enabled: false,
@@ -47,6 +49,8 @@ const off: UserPreferences = {
   experience_improvement_enabled: false,
   manual_channel_switch: false,
   default_image_model: '',
+  title_summary_enabled: false,
+  title_summary_model: '',
 }
 const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 // A zone that is not the browser's, whichever the browser's is.

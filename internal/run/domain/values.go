@@ -177,3 +177,13 @@ type RunEnded struct {
 	Source           agentdomain.PresetRef
 	ConfigUnreadable bool
 }
+
+// RunStarted is what run's "run started" registration point hands on.
+type RunStarted struct {
+	Run    kernel.RunID
+	Owner  kernel.OwnerID
+	Branch kernel.BranchID
+	Kind   RunKind
+	Hidden bool
+	Target TargetKind
+}

@@ -4,6 +4,7 @@ import {
   PREVIEW_CHARS,
   conversationTitle,
   lastTextPreview,
+  matchedFormerTitle,
   previewMessage,
 } from './conversationPreview'
 
@@ -107,5 +108,26 @@ describe('lastTextPreview', () => {
         message('u', { role: 'user', content: 'next' }),
       ])?.content
     ).toBe('next')
+  })
+})
+
+describe('matchedFormerTitle', () => {
+  it('returns the newest matching former title case-insensitively when current title does not match', () => {
+    const conv = {
+      title: '数据库索引优化',
+      previousTitles: ['Redis 缓存穿透排查', '初始缓存问题'],
+    }
+    expect(matchedFormerTitle(conv, 'redis')).toBe('Redis 缓存穿透排查')
+    expect(matchedFormerTitle(conv, '初始')).toBe('初始缓存问题')
+  })
+
+  it('returns undefined when current title already matches or query is blank', () => {
+    const conv = {
+      title: '缓存穿透与索引优化',
+      previousTitles: ['缓存穿透排查'],
+    }
+    expect(matchedFormerTitle(conv, '缓存')).toBeUndefined()
+    expect(matchedFormerTitle(conv, '   ')).toBeUndefined()
+    expect(matchedFormerTitle(conv, undefined)).toBeUndefined()
   })
 })

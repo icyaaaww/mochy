@@ -13,6 +13,7 @@ import (
 	"github.com/mochyai/mochy/internal/host/wire"
 	"github.com/mochyai/mochy/internal/kernel"
 	memorydomain "github.com/mochyai/mochy/internal/memory/domain"
+	titlesdomain "github.com/mochyai/mochy/internal/titles/domain"
 )
 
 func TestParseConfig(t *testing.T) {
@@ -210,6 +211,9 @@ func TestParseConfig(t *testing.T) {
 			if tt.want.Memory == (memorydomain.Config{}) {
 				tt.want.Memory = memorydomain.DefaultConfig()
 			}
+			if tt.want.Titles == (titlesdomain.Config{}) {
+				tt.want.Titles = titlesdomain.DefaultConfig()
+			}
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("got %+v\nwant %+v", got, tt.want)
 			}
@@ -337,5 +341,38 @@ func TestParseConfigCarriesDeployment(t *testing.T) {
 	}
 	if _, err := parseConfig([]string{"--state-dir", dir, "-conf", path}, none, io.Discard); err == nil {
 		t.Fatal("a malformed memories block parsed")
+	}
+}
+
+func TestParseConfigTitles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "deploy.yaml")
+	if err := os.WriteFile(path, []byte("titles:\n  enabled: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	none := func(string) string { return "" }
+	cfg, err := parseConfig([]string{"--state-dir", dir, "-conf", path}, none, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Titles.Enabled {
+		t.Fatalf("deploy file titles.enabled=false: got Enabled=true")
+	}
+	cfg, err = parseConfig([]string{"--state-dir", dir, "-conf", path, "--title-summary=on"}, none, io.Discard)
+	if err != nil || !cfg.Titles.Enabled {
+		t.Fatalf("--title-summary=on override: %+v %v", cfg.Titles, err)
+	}
+	envOff := func(k string) string {
+		if k == "MOCHY_TITLE_SUMMARY" {
+			return "off"
+		}
+		return ""
+	}
+	cfg, err = parseConfig([]string{"--state-dir", dir}, envOff, io.Discard)
+	if err != nil || cfg.Titles.Enabled {
+		t.Fatalf("MOCHY_TITLE_SUMMARY=off: %+v %v", cfg.Titles, err)
+	}
+	if _, err := parseConfig([]string{"--state-dir", dir, "--title-summary=maybe"}, none, io.Discard); !errors.Is(err, domain.ErrInvalidConfig) {
+		t.Fatalf("invalid --title-summary: err = %v, want ErrInvalidConfig", err)
 	}
 }

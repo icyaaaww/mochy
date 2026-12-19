@@ -14,7 +14,7 @@ import {
   formatTime,
   nestedConversationRowHeightRem,
 } from './conversationListDisplay'
-import { conversationTitle } from '@/features/chat/utils/conversationPreview'
+import { conversationTitle, matchedFormerTitle } from '@/features/chat/utils/conversationPreview'
 import { resolveAvatarModels } from '@/features/chat/utils/responders'
 import { useModelCatalogStore } from '@/features/provider/stores/modelCatalogStore'
 
@@ -39,6 +39,8 @@ const props = defineProps<{
   // A line's row: its branch count. The row keeps the chip's place; the toggle
   // laid over it lives outside the row's button (ChatSidebar).
   line?: { count: number; expanded: boolean }
+  // Active sidebar search query; when non-empty, a matched former title is shown.
+  searchQuery?: string
 }>()
 const rowHeightRem = computed(() =>
   props.nested ? nestedConversationRowHeightRem : conversationRowHeightRem(!!props.compact)
@@ -48,6 +50,13 @@ const smallAvatar = computed(() => !!props.compact || !!props.nested)
 // One line of text: a compact row, or a nested one, which shows its preview alone.
 const oneLine = computed(() => !!props.compact || !!props.nested)
 const preview = computed(() => props.conversation.lastMessage?.content || '还没有消息')
+const formerTitle = computed(() => matchedFormerTitle(props.conversation, props.searchQuery))
+const rowTooltip = computed(() => {
+  if (props.nested) return preview.value
+  const title = conversationTitle(props.conversation)
+  if (props.compact && formerTitle.value) return `${title}（曾用名：${formerTitle.value}）`
+  return props.collapsed || props.compact ? title : undefined
+})
 const preferences = usePreferenceStore()
 const { resolveModelKey } = useModelCatalogStore()
 const resolvedAvatars = computed(() =>
@@ -84,7 +93,7 @@ const clearTransitionDelay = (el: Element) => {
       )
     "
     :style="{ height: `${rowHeightRem}rem` }"
-    :title="nested ? preview : collapsed || compact ? conversationTitle(conversation) : undefined"
+    :title="rowTooltip"
   >
     <!-- Avatar - 始终保持在左侧固定位置 -->
     <div class="relative flex flex-shrink-0 items-center">
@@ -170,9 +179,15 @@ const clearTransitionDelay = (el: Element) => {
                 子任务
               </span>
               <span class="min-w-0 truncate">{{ conversationTitle(conversation) }}</span>
+              <span
+                v-if="compact && formerTitle"
+                class="min-w-0 shrink truncate text-xs font-normal text-ink-3"
+              >
+                曾用名：{{ formerTitle }}
+              </span>
             </div>
             <p v-if="!compact" class="truncate text-xs leading-4 text-ink-2">
-              {{ preview }}
+              {{ formerTitle ? `曾用名：${formerTitle}` : preview }}
             </p>
           </div>
           <div

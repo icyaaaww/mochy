@@ -39,6 +39,7 @@ type SettingsRepo interface {
 		binds []ChannelModelBinding) error
 	SetManualSwitchIn(tx store.Tx, owner kernel.OwnerID, on bool) error
 	OwnerSettings(ctx context.Context, owner kernel.OwnerID) (OwnerSettings, error)
+	OwnerSettingsIn(tx store.Tx, owner kernel.OwnerID) (OwnerSettings, error)
 	UpdateOwnerSettings(ctx context.Context, owner kernel.OwnerID, patch OwnerSettingsPatch) (OwnerSettings, error)
 	RoutingPolicy(ctx context.Context, owner kernel.OwnerID) (domain.RoutingOverrides, error)
 	UpdateRoutingPolicy(ctx context.Context, owner kernel.OwnerID,
@@ -50,12 +51,22 @@ type SettingsRepo interface {
 type OwnerSettings struct {
 	ManualChannelSwitch bool
 	DefaultImageModel   string
+	TitleSummaryEnabled bool
+	TitleSummaryModel   string
+}
+
+// DefaultOwnerSettings returns the owner preference defaults used when no
+// model_settings row exists yet.
+func DefaultOwnerSettings() OwnerSettings {
+	return OwnerSettings{TitleSummaryEnabled: true}
 }
 
 // OwnerSettingsPatch updates any non-nil field of OwnerSettings atomically.
 type OwnerSettingsPatch struct {
 	ManualChannelSwitch *bool
 	DefaultImageModel   *string
+	TitleSummaryEnabled *bool
+	TitleSummaryModel   *string
 }
 
 // ChannelModelBinding binds the catalog model with client key Model to a
@@ -223,6 +234,11 @@ func (s *Settings) OwnerSettings(ctx context.Context, owner kernel.OwnerID) (Own
 	return s.repo.OwnerSettings(ctx, owner)
 }
 
+// OwnerSettingsIn reads the owner's model preference fields inside tx.
+func (s *Settings) OwnerSettingsIn(tx store.Tx, owner kernel.OwnerID) (OwnerSettings, error) {
+	return s.repo.OwnerSettingsIn(tx, owner)
+}
+
 // DefaultImageModel returns the owner's configured global default image model
 // key (empty when unset).
 func (s *Settings) DefaultImageModel(ctx context.Context, owner kernel.OwnerID) (string, error) {
@@ -234,31 +250,68 @@ func (s *Settings) DefaultImageModel(ctx context.Context, owner kernel.OwnerID) 
 }
 
 // UpdateOwnerSettings validates and applies a non-empty partial patch to the
-// owner's model preference fields atomically, canonicalizing default_image_model
+// owner's model preference fields atomically, canonicalizing model references
 // against the owner's catalog and publishing a pref hint when any value changes.
 func (s *Settings) UpdateOwnerSettings(ctx context.Context, owner kernel.OwnerID, patch OwnerSettingsPatch) (OwnerSettings, error) {
-	if patch.ManualChannelSwitch == nil && patch.DefaultImageModel == nil {
-		return OwnerSettings{}, fmt.Errorf("%w: manual_channel_switch or default_image_model is required", ErrInvalid)
+	if patch.ManualChannelSwitch == nil && patch.DefaultImageModel == nil &&
+		patch.TitleSummaryEnabled == nil && patch.TitleSummaryModel == nil {
+		return OwnerSettings{}, fmt.Errorf("%w: at least one model setting field is required", ErrInvalid)
+	}
+	var entries []ModelEntry
+	loadCatalog := func() ([]ModelEntry, error) {
+		if entries != nil {
+			return entries, nil
+		}
+		if s.opts.catalog == nil {
+			return nil, errors.New("model: catalog not configured on settings service")
+		}
+		var err error
+		entries, err = s.opts.catalog.List(ctx, owner)
+		return entries, err
 	}
 	if patch.DefaultImageModel != nil {
 		trimmed := strings.TrimSpace(*patch.DefaultImageModel)
 		canonical := ""
 		if trimmed != "" {
-			if s.opts.catalog == nil {
-				return OwnerSettings{}, errors.New("model: catalog not configured on settings service")
-			}
-			entries, err := s.opts.catalog.List(ctx, owner)
+			list, err := loadCatalog()
 			if err != nil {
 				return OwnerSettings{}, err
 			}
-			canonical, err = validateDefaultImageModel(entries, trimmed)
+			canonical, err = validateDefaultImageModel(list, trimmed)
 			if err != nil {
 				return OwnerSettings{}, err
 			}
 		}
 		patch.DefaultImageModel = &canonical
 	}
+	if patch.TitleSummaryModel != nil {
+		trimmed := strings.TrimSpace(*patch.TitleSummaryModel)
+		canonical := ""
+		if trimmed != "" {
+			list, err := loadCatalog()
+			if err != nil {
+				return OwnerSettings{}, err
+			}
+			canonical, err = validateTitleSummaryModel(list, trimmed)
+			if err != nil {
+				return OwnerSettings{}, err
+			}
+		}
+		patch.TitleSummaryModel = &canonical
+	}
 	return s.repo.UpdateOwnerSettings(ctx, owner, patch)
+}
+
+func validateTitleSummaryModel(entries []ModelEntry, ref string) (string, error) {
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "" {
+		return "", nil
+	}
+	entry := FindModel(entries, trimmed)
+	if entry == nil || !entry.Caps.OutputsText() {
+		return "", fmt.Errorf("%w: title_summary_model %q is not a text-capable model in catalog", ErrInvalid, trimmed)
+	}
+	return ModelDisplayKey(entry), nil
 }
 
 // RoutingPolicy returns the owner's effective default routing policy.

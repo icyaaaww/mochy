@@ -30,10 +30,10 @@ func responderShow(r domain.Responder) string {
 
 func entryShow(e domain.Entry) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "owner=%s tree=%s branch=%s parent=%s origin=%s title=%q pinned=%v preview=%q/%q created=%s activity=%s "+
+	fmt.Fprintf(&b, "owner=%s tree=%s branch=%s parent=%s origin=%s title=%q prev=%v pinned=%v preview=%q/%q created=%s activity=%s "+
 		"fork=%s/%d forkno=%d head=%d own=%d maxno=%d vis=%d active=%q starting=%v pendq=%v pendi=%v ended=%d listed=%v "+
 		"group=%q primary=%v linetitle=%q",
-		e.Owner, e.Tree, e.Branch, e.Parent, e.Origin, e.Title, e.Pinned, e.Preview.Role, e.Preview.Text,
+		e.Owner, e.Tree, e.Branch, e.Parent, e.Origin, e.Title, e.PreviousTitles, e.Pinned, e.Preview.Role, e.Preview.Text,
 		ts(e.CreatedAt), ts(e.LastActivityAt), e.ForkAt.Branch, e.ForkAt.Seq, e.ForkNo, e.HeadSeq, e.OwnNodes,
 		e.MaxNo, e.VisibleNo, e.ActiveRunID, startingShow(e.Starting), e.PendingQuestions, e.PendingInputs,
 		e.LastEndedSeq, e.Listed, e.Group, e.Primary, e.LineTitle)
@@ -54,7 +54,7 @@ func entryShow(e domain.Entry) string {
 		fmt.Fprintf(&b, " span=%d..%d", s.From, s.To)
 	}
 	for _, t := range e.Turns {
-		fmt.Fprintf(&b, " turn=%d/%q", t.No, t.Title)
+		fmt.Fprintf(&b, " turn=%d/%q/%s", t.No, t.Title, t.Source)
 	}
 	return b.String()
 }

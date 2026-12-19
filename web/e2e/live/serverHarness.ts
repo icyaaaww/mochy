@@ -233,6 +233,9 @@ export class LiveServer {
             enabled: true,
             allow_unauthenticated_loopback: true,
           },
+          titles: {
+            enabled: false,
+          },
         }
         writeFileSync(deployPath, JSON.stringify(deployConfig, null, 2), { mode: 0o600 })
 

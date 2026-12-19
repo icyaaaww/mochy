@@ -17,7 +17,8 @@ import (
 func writeDeploy(o drive.ServerOpts) (string, error) {
 	dir, upstream := o.Dir, o.Upstream
 	cfg := map[string]any{
-		"eino": scenario.EinoConfig(upstream, "x", nil),
+		"eino":   scenario.EinoConfig(upstream, "x", nil),
+		"titles": map[string]any{"enabled": false},
 	}
 	if o.Step.Web {
 		cfg["web"] = scenario.WebBackend(upstream)

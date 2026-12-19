@@ -656,6 +656,36 @@ describe('usePreferenceStore', () => {
       expect(store.memoryDefaultModel).toBe('')
       expect(store.memoryRetryAt).toBe('')
     })
+
+    it('defaults title summary enabled, persists updates, and resets on account switch', async () => {
+      const store = usePreferenceStore()
+      expect(store.titleSummaryEnabled).toBe(true)
+      expect(store.titleSummaryModel).toBe('')
+
+      apiMocks.updatePreferences.mockResolvedValueOnce({
+        manual_channel_switch: false,
+        title_summary_enabled: false,
+        title_summary_model: '',
+      })
+      await store.setTitleSummaryEnabled(false)
+      expect(apiMocks.updatePreferences).toHaveBeenLastCalledWith({ title_summary_enabled: false })
+      expect(store.titleSummaryEnabled).toBe(false)
+
+      apiMocks.updatePreferences.mockResolvedValueOnce({
+        manual_channel_switch: false,
+        title_summary_enabled: false,
+        title_summary_model: 'summary-fast',
+      })
+      await store.setTitleSummaryModel('summary-fast')
+      expect(apiMocks.updatePreferences).toHaveBeenLastCalledWith({
+        title_summary_model: 'summary-fast',
+      })
+      expect(store.titleSummaryModel).toBe('summary-fast')
+
+      store.resetServerPreferences()
+      expect(store.titleSummaryEnabled).toBe(true)
+      expect(store.titleSummaryModel).toBe('')
+    })
   })
 })
 

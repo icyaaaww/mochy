@@ -35,6 +35,7 @@ func newFakes() *testEnv {
 	creds := app.NewCredentials(sealed, envCreds{}, nil, sealed)
 	routes := &memRoutes{channels: channels, catalog: catalog}
 	reader := &memReader{models: []domain.ChannelModel{{ID: "gpt-x", ContextWindow: 128000}}}
+	cat := app.NewCatalog(catalog, channels, catalog)
 	return &testEnv{
 		channels: channels,
 		catalog:  catalog,
@@ -45,11 +46,11 @@ func newFakes() *testEnv {
 		creds:    creds,
 		services: Services{
 			Channels: app.NewChannels(channels, creds, nil),
-			Catalog:  app.NewCatalog(catalog, channels, catalog),
+			Catalog:  cat,
 			Router:   app.NewRouter(routes, nil, readySender{}, nil, creds, nil, app.UsageLog{}, true),
 			Remote:   app.NewProbe(channels, creds, reader, nil),
 			Keyring:  app.NewKeyringCheck(channels, creds),
-			Settings: app.NewSettings(settings),
+			Settings: app.NewSettings(settings, app.WithCatalog(cat)),
 		},
 	}
 }

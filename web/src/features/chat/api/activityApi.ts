@@ -62,6 +62,7 @@ interface NativeItemJSON {
   branch_id: string
   tree_id: string
   title: string
+  previous_titles?: string[]
   last_message: string
   pinned: boolean
   created_at?: string
@@ -152,6 +153,7 @@ const mapBranch = (item: NativeItemJSON): BranchActivity => {
     session_id: sessionId,
     tree_id: item.tree_id,
     title: item.title,
+    ...(item.previous_titles?.length ? { previous_titles: item.previous_titles } : {}),
     last_message: item.last_message,
     pinned: item.pinned,
     ...(item.created_at ? { created_at: item.created_at } : {}),

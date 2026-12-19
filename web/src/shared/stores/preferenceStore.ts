@@ -72,6 +72,10 @@ export const usePreferenceStore = defineStore('preference', () => {
   const manualChannelSwitch = ref(false)
   // '' auto-selects the first available image-capable model when generate_image runs.
   const defaultImageModel = ref('')
+  // Auto-summarize and progressively refine session titles (default on).
+  const titleSummaryEnabled = ref(true)
+  // '' follows each conversation's own model when summarizing titles.
+  const titleSummaryModel = ref('')
   // Whether the server has answered for memoryEnabled; until then its false says nothing.
   const memoryLoaded = ref(false)
 
@@ -371,6 +375,9 @@ export const usePreferenceStore = defineStore('preference', () => {
     if (prefs.manual_channel_switch === undefined) return false
     applyManualChannelSwitch(prefs.manual_channel_switch)
     if (prefs.default_image_model !== undefined) defaultImageModel.value = prefs.default_image_model
+    if (prefs.title_summary_enabled !== undefined)
+      titleSummaryEnabled.value = prefs.title_summary_enabled
+    if (prefs.title_summary_model !== undefined) titleSummaryModel.value = prefs.title_summary_model
     return true
   }
   // Account switch: the previous account's values must not show. Recording
@@ -391,6 +398,8 @@ export const usePreferenceStore = defineStore('preference', () => {
     experienceImprovementEnabled.value = false
     manualChannelSwitch.value = false
     defaultImageModel.value = ''
+    titleSummaryEnabled.value = true
+    titleSummaryModel.value = ''
     memoryLoaded.value = false
   }
   /** Re-read one preference domain or all three ('*'); partial failures or superseded topics preserve newer values. */
@@ -475,6 +484,10 @@ export const usePreferenceStore = defineStore('preference', () => {
     updateServerPreference('model', { manual_channel_switch: value })
   const setDefaultImageModel = (model: string): Promise<void> =>
     updateServerPreference('model', { default_image_model: model })
+  const setTitleSummaryEnabled = (value: boolean): Promise<void> =>
+    updateServerPreference('model', { title_summary_enabled: value })
+  const setTitleSummaryModel = (model: string): Promise<void> =>
+    updateServerPreference('model', { title_summary_model: model })
   return {
     experienceImprovementEnabled,
     setExperienceImprovementEnabled,
@@ -507,6 +520,8 @@ export const usePreferenceStore = defineStore('preference', () => {
     memoryRetryAt,
     manualChannelSwitch,
     defaultImageModel,
+    titleSummaryEnabled,
+    titleSummaryModel,
     initTheme,
     loadServerPreferences,
     setTheme,
@@ -533,5 +548,7 @@ export const usePreferenceStore = defineStore('preference', () => {
     setMemoryModel,
     setManualChannelSwitch,
     setDefaultImageModel,
+    setTitleSummaryEnabled,
+    setTitleSummaryModel,
   }
 })

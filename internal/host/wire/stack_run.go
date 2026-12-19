@@ -84,6 +84,7 @@ func (s *stack) buildUseCases(ctx context.Context, tx runapp.Stores, plan hostdo
 		Clock:     s.Clock,
 		Memory:    s.Memory,
 		Monitor:   s.Monitor,
+		Titles:    s.Titles,
 		Machine:   s.Machine.kinds(s.Clock),
 	}
 	s.fillWork(attempts, awaits, terminal)

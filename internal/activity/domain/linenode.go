@@ -7,14 +7,17 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
 // lineNode is a message of the line graph, or an entry ending at one.
 type lineNode struct {
-	no    int64
-	turn  bool
-	title string
-	kids  []*lineNode
+	no         int64
+	turn       bool
+	title      string
+	turnBranch kernel.BranchID
+	turnSource wire.TitleSource
+	kids       []*lineNode
 	// stop is the index of the entry ending here, -1 on a message.
 	stop int
 	// Below this node, n included: reach[j] is the earliest message number
@@ -93,17 +96,32 @@ type lineSet struct {
 // titled names it after its first turn.
 func (s lineSet) line(n *lineNode, key string, titled bool) {
 	s.assign(n, key)
-	title := ""
+	var (
+		title     string
+		firstNo   int64
+		firstBr   kernel.BranchID
+		firstSrc  wire.TitleSource
+		primaryBr kernel.BranchID
+	)
 	for at := n; at != nil; at = at.next() {
-		if titled && title == "" && at.turn {
-			title = at.title
+		if titled && firstNo == 0 && at.turn {
+			title, firstNo, firstBr, firstSrc = at.title, at.no, at.turnBranch, at.turnSource
 		}
 		if at.stop >= 0 {
-			b := s.stops[at.stop]
-			m := s.marks[b]
+			primaryBr = s.stops[at.stop]
+			m := s.marks[primaryBr]
 			m.primary, m.title = true, title
-			s.marks[b] = m
-			return
+			m.firstTurnNo, m.firstTurnBranch, m.firstTurnSource = firstNo, firstBr, firstSrc
+			s.marks[primaryBr] = m
+			break
+		}
+	}
+	if titled && firstNo != 0 {
+		for b, m := range s.marks {
+			if m.group == key {
+				m.firstTurnNo, m.firstTurnBranch, m.firstTurnSource, m.primaryBranch = firstNo, firstBr, firstSrc, primaryBr
+				s.marks[b] = m
+			}
 		}
 	}
 }

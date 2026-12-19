@@ -19,6 +19,7 @@ import (
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	"github.com/mochyai/mochy/internal/run/delegatetool"
 	loopdomain "github.com/mochyai/mochy/internal/run/domain/loop"
+	titlestool "github.com/mochyai/mochy/internal/titles/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
@@ -78,6 +79,7 @@ func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, 
 		Clock:         s.Clock,
 	})...)
 	tools = append(tools, monitortool.Tools(s.Monitor)...)
+	tools = append(tools, titlestool.New(s.Titles))
 	s.Tools, err = toolsapp.RegisterTools(ctx, toolsapp.Deps{Clock: s.Clock, Worlds: s.Worlds, YieldAfter: toolsdomain.ExecYieldDefault}, tools)
 	return err
 }

@@ -23,7 +23,7 @@ func fullEntry() domain.Entry {
 		Origin: domain.OriginDelegation,
 		Spawn: &domain.Spawn{ParentTree: "pt", ParentBranch: "pb", RootTree: "rt", Depth: 2,
 			ToolCall: "call-1", AgentID: "explorer", AgentName: "Explorer", Task: "Explore auth"},
-		Title: "A title", Pinned: true,
+		Title: "A title", TitleSource: wire.TitleTool, Pinned: true,
 		Preview:        domain.Preview{Role: "assistant", Text: "the last thing said"},
 		CreatedAt:      at.Add(-time.Hour),
 		LastActivityAt: at,
@@ -42,8 +42,9 @@ func fullEntry() domain.Entry {
 		Inherited:    []domain.ResponderMark{{No: 2, Responder: domain.Responder{Agent: "planner", Mode: "chat", Model: "m0", Upstream: "up0"}}},
 		Listed:       true,
 		Spans:        []domain.NoSpan{{From: 3, To: 5}, {From: 8, To: 12}},
-		Turns:        []domain.TurnMark{{No: 3, Title: "first"}, {No: 8, Title: "second"}},
+		Turns:        []domain.TurnMark{{No: 3, Title: "first", Source: wire.TitleAuto}, {No: 8, Title: "second", Source: wire.TitleTool}},
 		Group:        "g1", Primary: true, LineTitle: "a line",
+		PreviousTitles: []string{"earlier title"},
 	}
 }
 

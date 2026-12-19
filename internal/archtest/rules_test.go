@@ -125,7 +125,7 @@ func pureLanguage(p string) bool {
 var einoPkgs = []string{
 	"msg", "toolrt", "model/app", "model/data/protocol", "run/app/loop",
 	"tools/app", "inbox/tool", "agent/skilltool", "run/delegatetool",
-	"monitor/tool",
+	"monitor/tool", "titles/app", "titles/tool",
 }
 
 // thirdParty are the other third-party packages production code imports,

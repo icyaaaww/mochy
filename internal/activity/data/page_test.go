@@ -271,6 +271,28 @@ func TestSearchListOrderAndLineTitle(t *testing.T) {
 		if err != nil || len(found) != 1 || found[0].Branch != "line_alt" {
 			t.Fatalf("search line_title = %v (%v), want [line_alt]", branchIDs(found), err)
 		}
+
+		// Renaming the forked line retains "UniqueLine" in PreviousTitles so searching the
+		// former title still finds line_alt and exposes it in PreviousTitles.
+		h.project(domain.TitleSet{Branch: "line_alt", Title: "Renamed Subline", Source: wire.TitleAuto})
+		found, err = search.Do(ctx, alice, "uniqueline", 10)
+		if err != nil || len(found) != 1 || found[0].Branch != "line_alt" ||
+			found[0].LineTitle != "Renamed Subline" || !slices.Equal(found[0].PreviousTitles, []string{"UniqueLine"}) {
+			t.Fatalf("search previous_titles (forked) = %+v (%v)", found, err)
+		}
+
+		// Renaming a primary branch retains its former title (including LIKE metacharacters).
+		h.project(domain.TitleSet{Branch: "line_main", Title: "100%_Draft", Source: wire.TitleAuto})
+		h.project(domain.TitleSet{Branch: "line_main", Title: "Final Plan", Source: wire.TitleUser})
+		found, err = search.Do(ctx, alice, "100%_draft", 10)
+		if err != nil || len(found) != 1 || found[0].Branch != "line_main" ||
+			found[0].Title != "Final Plan" || !slices.Equal(found[0].PreviousTitles, []string{"100%_Draft", "Root Title"}) {
+			t.Fatalf("search previous_titles (primary) = %+v (%v)", found, err)
+		}
+		// Special LIKE characters are escaped literally and must not act as wildcards.
+		if miss, err := search.Do(ctx, alice, "100x_draft", 10); err != nil || len(miss) != 0 {
+			t.Fatalf("search escaped wildcard = %v (%v), want empty", branchIDs(miss), err)
+		}
 	})
 }
 

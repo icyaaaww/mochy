@@ -168,9 +168,13 @@ func (s *fakeStore) Search(_ context.Context, o kernel.OwnerID, q string, limit 
 			continue
 		}
 		for _, it := range s.view(o, k.t).Items {
+			prevMatch := slices.ContainsFunc(it.PreviousTitles, func(pt string) bool {
+				return strings.Contains(strings.ToLower(pt), q)
+			})
 			if strings.Contains(strings.ToLower(it.Title), q) ||
 				strings.Contains(strings.ToLower(it.Preview.Text), q) ||
-				strings.Contains(strings.ToLower(it.LineTitle), q) {
+				strings.Contains(strings.ToLower(it.LineTitle), q) ||
+				prevMatch {
 				out = append(out, it)
 			}
 		}

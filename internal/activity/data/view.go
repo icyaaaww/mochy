@@ -221,6 +221,13 @@ func entryLineTitleExpr(engine store.Engine) string {
 	return query.Pick(engine, "COALESCE(e.body::jsonb ->> 'line_title', '')", "COALESCE(e.body ->> 'line_title', '')")
 }
 
+func entryPrevTitlesMatchExpr(engine store.Engine) string {
+	return query.Pick(engine,
+		`EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(e.body::jsonb -> 'previous_titles', '[]'::jsonb)) AS pt(v) WHERE pt.v ILIKE ? ESCAPE '\')`,
+		`EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(e.body, '$.previous_titles'), '[]')) WHERE CAST(value AS TEXT) LIKE ? ESCAPE '\')`,
+	)
+}
+
 func queryStamps(q query.Q, sql string, args ...any) ([]domain.TreeStamp, error) {
 	rows, err := q.Query(sql, args...)
 	if err != nil {
@@ -251,9 +258,9 @@ func treeArgs(ts []kernel.TreeID) []any {
 	return out
 }
 
-// Search matches listed rows whose title, line_title or preview contains q,
-// ignoring case (ILIKE on PG; SQLite's LIKE folds ASCII only), ordered by
-// list order (pinned DESC, last_activity_at DESC, branch ASC).
+// Search matches listed rows whose title, line_title, previous_titles or
+// preview contains q, ignoring case (ILIKE on PG; SQLite's LIKE folds ASCII
+// only), ordered by list order (pinned DESC, last_activity_at DESC, branch ASC).
 func (s *Store) Search(ctx context.Context, o kernel.OwnerID, q string, limit int) (out []domain.ListItem, err error) {
 	if limit <= 0 {
 		return nil, nil
@@ -262,14 +269,15 @@ func (s *Store) Search(ctx context.Context, o kernel.OwnerID, q string, limit in
 	stamp := timeKeyExpr(s.db.Engine(), "e.body")
 	pinned := entryPinnedExpr(s.db.Engine())
 	lineTitle := entryLineTitleExpr(s.db.Engine())
+	prevMatch := entryPrevTitlesMatchExpr(s.db.Engine())
 	pattern := "%" + likeEscaper.Replace(q) + "%"
 	err = s.db.Read(ctx, func(_ context.Context, rh store.Snapshot) error {
 		out = nil
 		rq := query.Of(rh)
 
-		rows, err := queryEntries(rq, entrySelect+` WHERE e.owner = ? AND e.listed AND (e.title `+like+` ? ESCAPE '\' OR e.preview `+like+` ? ESCAPE '\' OR `+lineTitle+` `+like+` ? ESCAPE '\')
+		rows, err := queryEntries(rq, entrySelect+` WHERE e.owner = ? AND e.listed AND (e.title `+like+` ? ESCAPE '\' OR e.preview `+like+` ? ESCAPE '\' OR `+lineTitle+` `+like+` ? ESCAPE '\' OR `+prevMatch+`)
 			ORDER BY CASE WHEN `+pinned+` THEN 1 ELSE 0 END DESC, `+stamp+` DESC, e.branch ASC LIMIT ?`,
-			string(o), pattern, pattern, pattern, int64(limit))
+			string(o), pattern, pattern, pattern, pattern, int64(limit))
 		for _, r := range rows {
 			out = append(out, domain.NewListItem(r.entry, r.receipt))
 		}
