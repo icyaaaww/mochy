@@ -48,6 +48,9 @@ type BlobProvider struct {
 	// Closer releases the provider when its Runtime closes; nil when there
 	// is nothing to release.
 	Closer io.Closer
+	// Bucket and KeyPrefix carry the object-store namespace for S3 providers.
+	Bucket    string
+	KeyPrefix string
 }
 
 // IdentityProvider is a constructed identity provider.

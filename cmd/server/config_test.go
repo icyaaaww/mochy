@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/host/domain"
 	"github.com/mochyai/mochy/internal/host/wire"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -374,5 +375,111 @@ func TestParseConfigTitles(t *testing.T) {
 	}
 	if _, err := parseConfig([]string{"--state-dir", dir, "--title-summary=maybe"}, none, io.Discard); !errors.Is(err, domain.ErrInvalidConfig) {
 		t.Fatalf("invalid --title-summary: err = %v, want ErrInvalidConfig", err)
+	}
+}
+
+func TestParseConfigModelEdgeAndCheckDelivery(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "edge.key")
+	if err := os.WriteFile(keyPath, []byte("file-edge-secret-0123456789abcdef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	confPath := filepath.Join(dir, "deploy.yaml")
+	if err := os.WriteFile(confPath, []byte(`storage:
+  blob_url: s3://my-bucket?prefix=prod
+  model_edge_mode: cloudfront_rsa
+  model_edge_origin: https://cdn.example.com
+  model_edge_key_id: K123
+  model_edge_time_bucket: 86400
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// YAML fields + MOCHY_MODEL_EDGE_KEY_FILE + --check-delivery.
+	envFile := func(k string) string {
+		if k == "MOCHY_MODEL_EDGE_KEY_FILE" {
+			return keyPath
+		}
+		return ""
+	}
+	cfg, err := parseConfig([]string{"--state-dir", dir, "-conf", confPath, "--check-delivery"}, envFile, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.CheckDelivery {
+		t.Fatal("CheckDelivery = false, want true")
+	}
+	if cfg.ModelEdge.Mode != "cloudfront_rsa" || cfg.ModelEdge.Origin != "https://cdn.example.com" ||
+		cfg.ModelEdge.KeyID != "K123" || cfg.ModelEdge.TimeBucket != 24*time.Hour ||
+		cfg.ModelEdge.Secret.Reveal() != "file-edge-secret-0123456789abcdef" {
+		t.Fatalf("YAML + key file ModelEdge = %+v", cfg.ModelEdge)
+	}
+
+	// Env vars override YAML, and MOCHY_MODEL_EDGE_KEY takes precedence over MOCHY_MODEL_EDGE_KEY_FILE.
+	envDirect := func(k string) string {
+		switch k {
+		case "MOCHY_MODEL_EDGE_MODE":
+			return "hmac"
+		case "MOCHY_MODEL_EDGE_ORIGIN":
+			return "https://oss.example.com"
+		case "MOCHY_MODEL_EDGE_KEY_ID":
+			return "k2"
+		case "MOCHY_MODEL_EDGE_TIME_BUCKET":
+			return "2h"
+		case "MOCHY_MODEL_EDGE_KEY":
+			return "env-edge-secret-0123456789abcdef"
+		case "MOCHY_MODEL_EDGE_KEY_FILE":
+			return filepath.Join(dir, "missing.key")
+		}
+		return ""
+	}
+	cfg, err = parseConfig([]string{"--state-dir", dir, "-conf", confPath}, envDirect, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ModelEdge.Mode != "hmac" || cfg.ModelEdge.Origin != "https://oss.example.com" ||
+		cfg.ModelEdge.KeyID != "k2" || cfg.ModelEdge.TimeBucket != 2*time.Hour ||
+		cfg.ModelEdge.Secret.Reveal() != "env-edge-secret-0123456789abcdef" {
+		t.Fatalf("env override ModelEdge = %+v", cfg.ModelEdge)
+	}
+
+	// MOCHY_MODEL_EDGE_MODE=off/none disables YAML model_edge_mode and never reads MOCHY_MODEL_EDGE_KEY_FILE.
+	for _, offVal := range []string{"off", "NONE"} {
+		envOff := func(k string) string {
+			switch k {
+			case "MOCHY_MODEL_EDGE_MODE":
+				return offVal
+			case "MOCHY_MODEL_EDGE_KEY_FILE":
+				return filepath.Join(dir, "missing.key")
+			}
+			return ""
+		}
+		gotOff, err := parseConfig([]string{"--state-dir", dir, "-conf", confPath}, envOff, io.Discard)
+		if err != nil {
+			t.Fatalf("MOCHY_MODEL_EDGE_MODE=%s: %v", offVal, err)
+		}
+		if gotOff.ModelEdge != (filesapp.ModelEdgeConfig{}) {
+			t.Fatalf("MOCHY_MODEL_EDGE_MODE=%s: ModelEdge = %+v, want zero", offVal, gotOff.ModelEdge)
+		}
+	}
+
+	// Missing MOCHY_MODEL_EDGE_KEY_FILE when edge is enabled fails with ErrInvalidConfig.
+	envMissingFile := func(k string) string {
+		if k == "MOCHY_MODEL_EDGE_KEY_FILE" {
+			return filepath.Join(dir, "missing.key")
+		}
+		return ""
+	}
+	if _, err := parseConfig([]string{"--state-dir", dir, "-conf", confPath}, envMissingFile, io.Discard); !errors.Is(err, domain.ErrInvalidConfig) {
+		t.Fatalf("missing key file err = %v, want ErrInvalidConfig", err)
+	}
+	// Disabled mode without YAML also skips reading missing MOCHY_MODEL_EDGE_KEY_FILE.
+	if got, err := parseConfig([]string{"--state-dir", dir}, envMissingFile, io.Discard); err != nil || got.ModelEdge != (filesapp.ModelEdgeConfig{}) {
+		t.Fatalf("disabled mode with missing key file = (%+v, %v), want zero and nil err", got.ModelEdge, err)
+	}
+
+	// Invalid time bucket fails.
+	if _, err := parseConfig([]string{"--state-dir", dir, "--model-edge-time-bucket=bogus"}, func(string) string { return "" }, io.Discard); err == nil {
+		t.Fatal("invalid time bucket accepted")
 	}
 }

@@ -290,7 +290,7 @@ func (k *Keys) Stat(ctx context.Context, owner kernel.OwnerID, key string) (Obje
 	if err != nil {
 		return ObjectMeta{}, err
 	}
-	m.ModelInlineOnly = !k.public && !k.canGrant(m)
+	m.ModelInlineOnly = !k.public && !k.canGrant(owner, m)
 	if m.ID != "" {
 		return m, nil
 	}

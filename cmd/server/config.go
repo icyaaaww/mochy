@@ -16,6 +16,7 @@ import (
 	capturedomain "github.com/mochyai/mochy/internal/capture/domain"
 	"github.com/mochyai/mochy/internal/execenv/docker"
 	"github.com/mochyai/mochy/internal/execenv/e2b"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	hostdata "github.com/mochyai/mochy/internal/host/data"
 	"github.com/mochyai/mochy/internal/host/data/logfile"
 	"github.com/mochyai/mochy/internal/host/domain"
@@ -83,6 +84,11 @@ type config struct {
 	BaseURL string
 	// ModelAttachmentKey is environment-only so it stays out of argv.
 	ModelAttachmentKey kernel.Secret
+	// ModelEdge configures direct edge delivery of immutable model attachments.
+	// Its Secret is environment-only so it stays out of argv.
+	ModelEdge filesapp.ModelEdgeConfig
+	// CheckDelivery runs the attachment delivery self-check probe and exits.
+	CheckDelivery bool
 	// ModelCatalogURL overrides the remote built-in model catalog JSON URL;
 	// empty uses catalogsync.DefaultURL, "off"/"none" disables remote sync.
 	ModelCatalogURL string
@@ -155,6 +161,12 @@ var settings = []setting{
 	}, false},
 	{"presign-expiry", []string{"MOCHY_PRESIGN_EXPIRY"}, func(f *deployFile) string {
 		return seconds(f.Storage.PresignExpiry)
+	}, false},
+	{"model-edge-mode", []string{"MOCHY_MODEL_EDGE_MODE"}, func(f *deployFile) string { return f.Storage.ModelEdgeMode }, false},
+	{"model-edge-origin", []string{"MOCHY_MODEL_EDGE_ORIGIN"}, func(f *deployFile) string { return f.Storage.ModelEdgeOrigin }, false},
+	{"model-edge-key-id", []string{"MOCHY_MODEL_EDGE_KEY_ID"}, func(f *deployFile) string { return f.Storage.ModelEdgeKeyID }, false},
+	{"model-edge-time-bucket", []string{"MOCHY_MODEL_EDGE_TIME_BUCKET"}, func(f *deployFile) string {
+		return seconds(f.Storage.ModelEdgeTimeBucket)
 	}, false},
 	// The recordings' own blob store and retention, the old env names.
 	{flag: "experience-blob-url", env: []string{"MOCHY_EXPERIENCE_BLOB_URL", "EXPERIENCE_BLOB_URL"}},
@@ -251,6 +263,10 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 		logMax, logBack, logAge int
 		maxFile                 int64
 		presignExpiry           time.Duration
+		edgeMode                string
+		edgeOrigin              string
+		edgeKeyID               string
+		edgeTimeBucket          time.Duration
 		previewDomain           string
 		sandboxIdleSleep        time.Duration
 		sandboxIsolatedSleep    time.Duration
@@ -267,6 +283,11 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	set.StringVar(&presignPublicOrigin, "presign-public-origin", "", "HTTPS proxy origin substituted after S3 signing; declares signed URLs reachable by model vendors")
 	set.Int64Var(&maxFile, "max-file-size", 0, "largest file in bytes; 0 is 100MB")
 	set.DurationVar(&presignExpiry, "presign-expiry", 0, "life of a signed download; 0 is 1h (a signed upload lives at most 15m)")
+	set.StringVar(&edgeMode, "model-edge-mode", "", "direct edge delivery mode for immutable model attachments: hmac or cloudfront_rsa")
+	set.StringVar(&edgeOrigin, "model-edge-origin", "", "public HTTPS origin URL for direct edge model attachment delivery")
+	set.StringVar(&edgeKeyID, "model-edge-key-id", "", "signing key identifier for direct edge model attachment delivery")
+	set.DurationVar(&edgeTimeBucket, "model-edge-time-bucket", 0, "time bucket for RSA edge URLs (min 2h; 0 defaults to 7d)")
+	set.BoolVar(&c.CheckDelivery, "check-delivery", false, "run end-to-end attachment delivery self-check probe and exit")
 	set.StringVar(&expBlob, "experience-blob-url", "", "where recordings keep their bytes: file://<dir> or s3://...; default <state-dir>/experience-blobs")
 	set.StringVar(&expRetention, "experience-retention-days", "", "days a recording is kept; empty is 30")
 	set.StringVar(&listen, "listen", DefaultListen, "listen address; loopback unless --form=cloud")
@@ -398,6 +419,11 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	c.LaunchToken = getenv(LaunchTokenEnv)
 	if key := getenv("MOCHY_MODEL_ATTACHMENT_KEY"); key != "" {
 		c.ModelAttachmentKey = kernel.NewSecret(key)
+	}
+	if edgeCfg, err := modelEdgeConfig(edgeMode, edgeOrigin, edgeKeyID, edgeTimeBucket, getenv); err != nil {
+		return config{}, err
+	} else {
+		c.ModelEdge = edgeCfg
 	}
 	var identity domain.IdentityKind
 	if c.OIDC != nil {
@@ -536,4 +562,28 @@ func (l logConfig) validate() error {
 		return fmt.Errorf("%w: log format %q (text or json)", domain.ErrInvalidConfig, l.Format)
 	}
 	return nil
+}
+
+func modelEdgeConfig(mode, origin, keyID string, timeBucket time.Duration, getenv func(string) string) (filesapp.ModelEdgeConfig, error) {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	if m == "" || m == "off" || m == "none" {
+		return filesapp.ModelEdgeConfig{}, nil
+	}
+	var secret kernel.Secret
+	if key := getenv("MOCHY_MODEL_EDGE_KEY"); key != "" {
+		secret = kernel.NewSecret(key)
+	} else if keyFile := strings.TrimSpace(getenv("MOCHY_MODEL_EDGE_KEY_FILE")); keyFile != "" {
+		b, err := os.ReadFile(keyFile)
+		if err != nil {
+			return filesapp.ModelEdgeConfig{}, fmt.Errorf("%w: MOCHY_MODEL_EDGE_KEY_FILE: %w", domain.ErrInvalidConfig, err)
+		}
+		secret = kernel.NewSecret(strings.TrimSpace(string(b)))
+	}
+	return filesapp.ModelEdgeConfig{
+		Mode:       filesapp.ModelEdgeMode(m),
+		Origin:     strings.TrimSpace(origin),
+		KeyID:      strings.TrimSpace(keyID),
+		Secret:     secret,
+		TimeBucket: timeBucket,
+	}, nil
 }

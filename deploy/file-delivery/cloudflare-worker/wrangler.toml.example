@@ -1,0 +1,26 @@
+name = "mochy-file-delivery"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+# Bind your custom HTTPS domain in Cloudflare Dashboard or routes below:
+# routes = [{ pattern = "files.example.com", custom_domain = true }]
+
+[vars]
+# Public hostname matching MOCHY_PRESIGN_ENDPOINT and MOCHY_MODEL_EDGE_ORIGIN
+VIEWER_HOST = "files.example.com"
+# Upstream path-style S3-compatible endpoint (MOCHY_BLOB_URL must include use_path_style=true)
+# Example: s3://mochy-bucket?endpoint=https://s3.example.com&region=auto&use_path_style=true&prefix=prod/
+S3_ENDPOINT = "https://s3.example.com"
+S3_REGION = "auto"
+S3_BUCKET = "mochy-bucket"
+# Optional object key prefix matching MOCHY_BLOB_URL prefix= (e.g. "prod/")
+S3_KEY_PREFIX = ""
+
+# Set static S3 credentials and L3-B HMAC keys via Wrangler CLI (no STS session tokens; never commit real secrets):
+#   wrangler secret put S3_ACCESS_KEY_ID
+#   wrangler secret put S3_SECRET_ACCESS_KEY
+#   # Optional during S3 key rotation:
+#   # wrangler secret put S3_PREVIOUS_ACCESS_KEY_ID
+#   # wrangler secret put S3_PREVIOUS_SECRET_ACCESS_KEY
+#   # L3-B model read HMAC keys JSON, e.g. {"k1":"<64-hex-secret>"}:
+#   wrangler secret put MODEL_READ_KEYS

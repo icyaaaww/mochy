@@ -125,3 +125,39 @@ func TestParseAttachmentKeyRefusals(t *testing.T) {
 		}
 	}
 }
+
+func TestIsImmutableObjectKey(t *testing.T) {
+	owner := kernel.OwnerID("owner-1")
+	id := ObjectID("0123456789abcdef0123456789")
+	otherID := ObjectID("fedcba9876543210fedcba9876")
+
+	cases := []struct {
+		name  string
+		owner kernel.OwnerID
+		id    ObjectID
+		key   string
+		want  bool
+	}{
+		{"unified object key", owner, id, ObjectKey(owner, id), true},
+		{"legacy png attachment key", owner, id, "u/owner-1/images/uploaded/" + string(id) + ".png", false},
+		{"legacy jpeg attachment key", owner, id, "u/owner-1/images/uploaded/" + string(id) + ".jpg", false},
+		{"legacy file attachment key", owner, id, "u/owner-1/files/" + string(id), false},
+		{"named key in docs", owner, id, NamedKey(owner, "docs", "shot.png"), false},
+		{"named key at root", owner, id, NamedKey(owner, "", "shot.png"), false},
+		{"named key matching another object id in docs", owner, id, NamedKey(owner, "docs", string(otherID)), false},
+		{"named key matching another object id in files", owner, id, NamedKey(owner, "files", string(otherID)), false},
+		{"named key matching own id in docs", owner, id, NamedKey(owner, "docs", string(id)), false},
+		{"wrong owner", owner, id, ObjectKey("owner-2", id), false},
+		{"wrong object id", owner, id, ObjectKey(owner, otherID), false},
+		{"empty owner", "", id, ObjectKey(owner, id), false},
+		{"empty id", owner, "", ObjectKey(owner, id), false},
+		{"empty key", owner, id, "", false},
+		{"unsafe traversal key", owner, id, "u/owner-1/o/../o/" + string(id), false},
+		{"unsafe control key", owner, id, ObjectKey(owner, id) + "\x00", false},
+	}
+	for _, tc := range cases {
+		if got := IsImmutableObjectKey(tc.owner, tc.id, tc.key); got != tc.want {
+			t.Errorf("%s: IsImmutableObjectKey(%q, %q, %q) = %v, want %v", tc.name, tc.owner, tc.id, tc.key, got, tc.want)
+		}
+	}
+}

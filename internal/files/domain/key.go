@@ -84,6 +84,14 @@ func ParseAttachmentKey(owner kernel.OwnerID, key string) (ObjectID, error) {
 	return id, nil
 }
 
+// IsImmutableObjectKey reports whether key is an immutable, object-scoped key
+// belonging to (owner, id) in the unified u/<owner>/o/<id> layout. Legacy
+// attachment layouts and reusable named keys return false and stay on
+// app-proxy delivery.
+func IsImmutableObjectKey(owner kernel.OwnerID, id ObjectID, key string) bool {
+	return owner != "" && id != "" && SafeKey(key) && key == ObjectKey(owner, id)
+}
+
 func validImageExt(ext string) bool {
 	for _, e := range imageExt {
 		if e == ext {

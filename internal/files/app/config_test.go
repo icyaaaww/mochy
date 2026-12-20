@@ -1,7 +1,14 @@
 package app
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +31,179 @@ func TestModelURLConfig(t *testing.T) {
 	}
 	if _, err := cfg.WithModelURLs("http://localhost", kernel.Secret{}); err != nil {
 		t.Fatalf("disabled configuration: %v", err)
+	}
+}
+
+func TestModelEdgeConfigValidation(t *testing.T) {
+	var cfg Config
+	hmacKey := kernel.NewSecret(strings.Repeat("k", 32))
+
+	// Off mode disables edge even when other fields are invalid.
+	if got, err := cfg.WithModelEdge(ModelEdgeConfig{Mode: ModelEdgeOff, Origin: "http://localhost"}); err != nil || got.edge.mode != ModelEdgeOff {
+		t.Fatalf("disabled edge = (%+v, %v)", got.edge, err)
+	}
+	if _, err := cfg.WithModelEdge(ModelEdgeConfig{Mode: "unknown", Origin: "https://oss.example.com", KeyID: "k1"}); err == nil {
+		t.Error("accepted unknown edge mode")
+	}
+
+	// Origin validation matches public HTTPS rules and rejects non-root paths.
+	for _, origin := range []string{"", "/rel", "http://oss.example.com", "https://localhost", "https://127.0.0.1", "https://10.0.0.1",
+		"https://u@oss.example.com", "https://oss.example.com?x=1", "https://oss.example.com#frag", "https://oss.example.com/subpath"} {
+		_, err := cfg.WithModelEdge(ModelEdgeConfig{
+			Mode: ModelEdgeHMAC, Origin: origin, Bucket: "b", KeyID: "k1", Secret: hmacKey,
+		})
+		if err == nil {
+			t.Errorf("accepted invalid edge origin %q", origin)
+		}
+	}
+
+	// KeyID validation.
+	for _, kid := range []string{"", "has space", "bad/slash", strings.Repeat("a", 65), "kid\x00"} {
+		_, err := cfg.WithModelEdge(ModelEdgeConfig{
+			Mode: ModelEdgeHMAC, Origin: "https://oss.example.com", Bucket: "b", KeyID: kid, Secret: hmacKey,
+		})
+		if err == nil {
+			t.Errorf("accepted invalid edge key ID %q", kid)
+		}
+	}
+
+	// KeyPrefix validation: relative safe prefix ending with '/'.
+	for _, prefix := range []string{"../escape/", `a\b/`, "a\x00b/", "/leading/", "no-trailing-slash", "/"} {
+		_, err := cfg.WithModelEdge(ModelEdgeConfig{
+			Mode: ModelEdgeHMAC, Origin: "https://oss.example.com", Bucket: "b", KeyPrefix: prefix, KeyID: "k1", Secret: hmacKey,
+		})
+		if err == nil {
+			t.Errorf("accepted invalid edge prefix %q", prefix)
+		}
+	}
+	validHMAC, err := cfg.WithModelEdge(ModelEdgeConfig{
+		Mode: ModelEdgeHMAC, Origin: "https://OSS.Example.com:8443/", Bucket: "mochy-bucket", KeyPrefix: "prod/sub/", KeyID: "k_1.a-b", Secret: hmacKey,
+	})
+	if err != nil {
+		t.Fatalf("valid HMAC config rejected: %v", err)
+	}
+	if validHMAC.edge.originBase != "https://OSS.Example.com:8443" || validHMAC.edge.originHost != "oss.example.com:8443" || validHMAC.edge.keyPrefix != "prod/sub/" {
+		t.Fatalf("normalized HMAC edge = %+v", validHMAC.edge)
+	}
+
+	// HMAC bucket and secret validation.
+	for _, bad := range []ModelEdgeConfig{
+		{Mode: ModelEdgeHMAC, Origin: "https://oss.example.com", Bucket: "", KeyID: "k1", Secret: hmacKey},
+		{Mode: ModelEdgeHMAC, Origin: "https://oss.example.com", Bucket: "a/b", KeyID: "k1", Secret: hmacKey},
+		{Mode: ModelEdgeHMAC, Origin: "https://oss.example.com", Bucket: "a\x00b", KeyID: "k1", Secret: hmacKey},
+		{Mode: ModelEdgeHMAC, Origin: "https://oss.example.com", Bucket: "b", KeyID: "k1", Secret: kernel.NewSecret("short")},
+	} {
+		if _, err := cfg.WithModelEdge(bad); err == nil {
+			t.Errorf("accepted invalid HMAC config %+v", bad)
+		}
+	}
+
+	// RSA key format, size, and time bucket validation.
+	rsa2048, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs1PEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsa2048)})
+	pkcs8DER, err := x509.MarshalPKCS8PrivateKey(rsa2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs8PEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8DER})
+
+	gotPKCS1, err := cfg.WithModelEdge(ModelEdgeConfig{
+		Mode: ModelEdgeCloudFrontRSA, Origin: "https://cdn.example.com", KeyID: "K123", Secret: kernel.NewSecret(string(pkcs1PEM)),
+	})
+	if err != nil || gotPKCS1.edge.timeBucket != 7*24*time.Hour {
+		t.Fatalf("PKCS#1 RSA config = (%v, %v), want default 7d bucket", gotPKCS1.edge.timeBucket, err)
+	}
+	gotPKCS8, err := cfg.WithModelEdge(ModelEdgeConfig{
+		Mode: ModelEdgeCloudFrontRSA, Origin: "https://cdn.example.com", KeyID: "K123", Secret: kernel.NewSecret(string(pkcs8PEM)), TimeBucket: 2 * time.Hour,
+	})
+	if err != nil || gotPKCS8.edge.timeBucket != 2*time.Hour {
+		t.Fatalf("PKCS#8 RSA config = (%v, %v), want 2h bucket", gotPKCS8.edge.timeBucket, err)
+	}
+
+	if _, err := cfg.WithModelEdge(ModelEdgeConfig{
+		Mode: ModelEdgeCloudFrontRSA, Origin: "https://cdn.example.com", KeyID: "K123", Secret: kernel.NewSecret(string(pkcs1PEM)), TimeBucket: time.Hour,
+	}); err == nil {
+		t.Error("accepted time bucket below 2h")
+	}
+	if _, err := cfg.WithModelEdge(ModelEdgeConfig{
+		Mode: ModelEdgeCloudFrontRSA, Origin: "https://cdn.example.com", KeyID: "K123", Secret: kernel.NewSecret("not-a-pem"),
+	}); err == nil {
+		t.Error("accepted non-PEM RSA key")
+	}
+
+	rsa1024, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	smallPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsa1024)})
+	if _, err := cfg.WithModelEdge(ModelEdgeConfig{
+		Mode: ModelEdgeCloudFrontRSA, Origin: "https://cdn.example.com", KeyID: "K123", Secret: kernel.NewSecret(string(smallPEM)),
+	}); err == nil {
+		t.Error("accepted 1024-bit RSA key")
+	}
+
+	rsa3072, err := rsa.GenerateKey(rand.Reader, 3072)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bigPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsa3072)})
+	if _, err := cfg.WithModelEdge(ModelEdgeConfig{
+		Mode: ModelEdgeCloudFrontRSA, Origin: "https://cdn.example.com", KeyID: "K123", Secret: kernel.NewSecret(string(bigPEM)),
+	}); err == nil {
+		t.Error("accepted 3072-bit RSA key; want exact 2048-bit requirement")
+	}
+
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecDER, err := x509.MarshalPKCS8PrivateKey(ecKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: ecDER})
+	if _, err := cfg.WithModelEdge(ModelEdgeConfig{
+		Mode: ModelEdgeCloudFrontRSA, Origin: "https://cdn.example.com", KeyID: "K123", Secret: kernel.NewSecret(string(ecPEM)),
+	}); err == nil {
+		t.Error("accepted non-RSA PKCS#8 key")
+	}
+}
+
+func TestModelSafeHeaders(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"image/png", "image/png"},
+		{"IMAGE/JPEG; charset=utf-8", "image/jpeg"},
+		{"application/pdf", "application/pdf"},
+		{"text/plain; charset=utf-8", "text/plain"},
+		{"audio/mpeg", "audio/mpeg"},
+		{"audio/x-wav", "audio/x-wav"},
+		{"audio/vnd.wave+pcm", "audio/vnd.wave+pcm"},
+		{"video/mp4", "video/mp4"},
+		{"audio/", "application/octet-stream"},
+		{"audio/-bad", "application/octet-stream"},
+		{"audio/bad_under", "application/octet-stream"},
+		{"video/" + strings.Repeat("a", 65), "application/octet-stream"},
+		{"text/html", "application/octet-stream"},
+		{"image/svg+xml", "application/octet-stream"},
+		{"application/javascript", "application/octet-stream"},
+		{"", "application/octet-stream"},
+	} {
+		if got := ModelContentType(tc.raw); got != tc.want {
+			t.Errorf("ModelContentType(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+	for _, tc := range []struct{ name, want string }{
+		{"shot.png", `attachment; filename="shot.png"`},
+		{"../dir/my report (1).pdf", `attachment; filename="my_report__1_.pdf"`},
+		{"", "attachment"},
+		{"...", "attachment"},
+	} {
+		if got := ModelContentDisposition(tc.name); got != tc.want {
+			t.Errorf("ModelContentDisposition(%q) = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 

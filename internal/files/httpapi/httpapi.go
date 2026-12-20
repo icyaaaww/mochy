@@ -111,7 +111,7 @@ func Register(mux *http.ServeMux, cfg Config) {
 // SignedHandler mounts independent read and upload grants at /api/signed/.
 // Each route authenticates its own grant without a browser session.
 func SignedHandler(cfg Config) http.Handler {
-	modelReads := cfg.Keys != nil && cfg.Keys.StableModelURLs()
+	modelReads := cfg.Keys != nil && cfg.Keys.AppModelURLsEnabled()
 	if cfg.Space == nil && !modelReads {
 		return nil
 	}

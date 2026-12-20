@@ -329,3 +329,31 @@ func TestModelImageURLServesFittedWithin2000px(t *testing.T) {
 		}
 	})
 }
+
+func TestSignedHandlerMountsAppProxyOnlyWhenConfigured(t *testing.T) {
+	matrix.One(t, []store.Migrations{data.Migrations()}, func(t *testing.T, db store.DB) {
+		f := newFixture(t, db, 1024, 1024)
+		edgeCfg, err := f.cfg.WithModelEdge(app.ModelEdgeConfig{
+			Mode:   app.ModelEdgeHMAC,
+			Origin: "https://oss.example.com",
+			Bucket: "mochy-bucket",
+			KeyID:  "k1",
+			Secret: kernel.NewSecret(strings.Repeat("e", 32)),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		edgeOnlyKeys := app.NewKeys(f.db, f.bind, f.blobs, false, f.clock, edgeCfg)
+		if h := fileshttp.SignedHandler(fileshttp.Config{Keys: edgeOnlyKeys}); h != nil {
+			t.Fatal("edge-only config should not mount /api/signed/model-attachment without WithModelURLs")
+		}
+		bothCfg, err := edgeCfg.WithModelURLs(modelBase, kernel.NewSecret(strings.Repeat("a", 32)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bothKeys := app.NewKeys(f.db, f.bind, f.blobs, false, f.clock, bothCfg)
+		if h := fileshttp.SignedHandler(fileshttp.Config{Keys: bothKeys}); h == nil {
+			t.Fatal("config with both edge and app-proxy must mount /api/signed/model-attachment")
+		}
+	})
+}

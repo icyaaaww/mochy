@@ -2,15 +2,16 @@ package wire
 
 import (
 	"context"
-	memorydomain "github.com/mochyai/mochy/internal/memory/domain"
-	titlesdomain "github.com/mochyai/mochy/internal/titles/domain"
 	"io"
 	"io/fs"
 	"time"
 
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/hostui"
 	"github.com/mochyai/mochy/internal/kernel"
 	machineapp "github.com/mochyai/mochy/internal/machine/app"
+	memorydomain "github.com/mochyai/mochy/internal/memory/domain"
+	titlesdomain "github.com/mochyai/mochy/internal/titles/domain"
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
 )
 
@@ -55,6 +56,9 @@ type Options struct {
 	BaseURL string
 	// ModelAttachmentKey opts in to stable model reads at BaseURL.
 	ModelAttachmentKey kernel.Secret
+	// ModelEdge opts in to stateless direct edge signing for immutable
+	// model attachments on S3-backed deployments.
+	ModelEdge filesapp.ModelEdgeConfig
 	// Memory is the deployment's memory configuration; memory is off
 	// unless it has Enabled.
 	Memory memorydomain.Config

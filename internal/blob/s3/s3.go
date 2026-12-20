@@ -119,5 +119,11 @@ func newStore(ctx context.Context, cfg Config, wrap func(aws.HTTPClient) aws.HTT
 // through it.
 func (s *Store) key(k string) *string { return aws.String(s.prefix + k) }
 
+// Bucket is the bucket name parsed from the store's blob URL.
+func (s *Store) Bucket() string { return s.bucket }
+
+// Prefix is the literal key prefix parsed from the store's blob URL.
+func (s *Store) Prefix() string { return s.prefix }
+
 // Capabilities reports the deployment's declaration of public reachability.
 func (s *Store) Capabilities() blob.Caps { return blob.Caps{PublicURLReachable: s.public} }

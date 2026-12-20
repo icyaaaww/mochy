@@ -98,7 +98,9 @@ func OwnsKey(owner kernel.OwnerID, key string) bool {
 }
 
 // NewNamedAttachment is a pending attachment stored under NamedKey rather
-// than under its ID. Its Name is the cleaned file name.
+// than under its ID. Its Name is the cleaned file name. Any named key under
+// the immutable object namespace u/<owner>/o/ steps aside immediately so it
+// can never occupy or reuse a 4-segment u/<owner>/o/<id> key.
 func NewNamedAttachment(owner kernel.OwnerID, dir, name string, d Declared, now time.Time, lim Limits) (Object, error) {
 	d.Name = SanitizeFilename(name)
 	o, err := NewPending(owner, UseAttachment, d, Path{}, now, lim)
@@ -106,6 +108,9 @@ func NewNamedAttachment(owner kernel.OwnerID, dir, name string, d Declared, now 
 		return Object{}, err
 	}
 	o.key = NamedKey(owner, dir, name)
+	if strings.HasPrefix(o.key, OwnerPrefix(owner)+"o/") {
+		o.StepAside()
+	}
 	return o, nil
 }
 
@@ -116,9 +121,13 @@ func NewUnmeasuredAttachment(owner kernel.OwnerID, dir, name, mediaType string, 
 	if err != nil {
 		return Object{}, err
 	}
-	return Object{owner: owner, id: NewObjectID(), use: UseAttachment, target: target,
+	o := Object{owner: owner, id: NewObjectID(), use: UseAttachment, target: target,
 		decl:  Declared{MediaType: mediaType, Name: SanitizeFilename(name)},
-		state: Pending, expiresAt: now.Add(lim.PendingTTL()), key: NamedKey(owner, dir, name)}, nil
+		state: Pending, expiresAt: now.Add(lim.PendingTTL()), key: NamedKey(owner, dir, name)}
+	if strings.HasPrefix(o.key, OwnerPrefix(owner)+"o/") {
+		o.StepAside()
+	}
+	return o, nil
 }
 
 // StepAside moves a named attachment to <dir>/<id>/<name>, for when its

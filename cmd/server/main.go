@@ -93,6 +93,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	for _, d := range cfg.Disabled {
 		logger.Warn("server: part disabled", "part", d)
 	}
+	if cfg.CheckDelivery {
+		return runCheckDelivery(ctx, cfg, stdout, stderr)
+	}
 	if cfg.PprofAddr != "" {
 		addr, stop, err := startPprof(cfg.PprofAddr)
 		if err != nil {
@@ -127,7 +130,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		}
 	}
 	opt := wire.Options{Version: version, Deploy: cfg.Deploy, SkillsDirs: cfg.SkillsDirs,
-		SiteURL: cfg.SiteURL, BaseURL: cfg.BaseURL, ModelAttachmentKey: cfg.ModelAttachmentKey,
+		SiteURL: cfg.SiteURL, BaseURL: cfg.BaseURL, ModelAttachmentKey: cfg.ModelAttachmentKey, ModelEdge: cfg.ModelEdge,
 		Web: webDefault, Memory: cfg.Memory, Titles: cfg.Titles, Machines: cfg.Machines, ModelCatalogURL: catalogsync.ResolveURL(cfg.ModelCatalogURL)}
 	if cfg.FrontendDir != "" {
 		opt.Frontend = os.DirFS(cfg.FrontendDir)
@@ -214,7 +217,7 @@ func catalog(idp app.IdentityProvider, oidcp func(domain.RawConfig, identity.Bui
 				if err != nil {
 					return app.BlobProvider{}, err
 				}
-				return app.BlobProvider{Store: s}, nil
+				return app.BlobProvider{Store: s, Bucket: s.Bucket(), KeyPrefix: s.Prefix()}, nil
 			},
 		},
 		Identity: map[domain.IdentityKind]func(domain.RawConfig, identity.BuiltinDeps) (app.IdentityProvider, error){

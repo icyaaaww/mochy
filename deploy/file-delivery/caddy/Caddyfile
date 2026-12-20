@@ -1,0 +1,64 @@
+# Mochy L2 S3 Reverse Proxy (Caddy)
+#
+# Required environment variables:
+#   FILES_DOMAIN     Public HTTPS host configured in MOCHY_PRESIGN_PUBLIC_ORIGIN (e.g. files.example.com)
+#   S3_UPSTREAM_HOST Fixed S3 host signed by Mochy (path-style: s3.example.com; virtual-hosted: bucket.s3.example.com)
+#   MOCHY_APP_ORIGIN Browser origin for CORS (e.g. https://chat.example.com)
+#
+# Mochy config:
+#   MOCHY_PRESIGN_PUBLIC_ORIGIN=https://files.example.com
+
+{$FILES_DOMAIN} {
+	# Exclude full request URI (signed query tokens & private paths) and auth headers from logs.
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>uri delete
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+			}
+		}
+	}
+
+	@cors_preflight method OPTIONS
+	handle @cors_preflight {
+		header Access-Control-Allow-Origin "{$MOCHY_APP_ORIGIN}"
+		header Access-Control-Allow-Methods "GET, HEAD, PUT, OPTIONS"
+		header Access-Control-Allow-Headers "Content-Type, Content-Length, x-amz-checksum-sha256, x-amz-meta-sha256, Range, If-Range, If-None-Match, If-Modified-Since"
+		header Access-Control-Max-Age "600"
+		header Cache-Control "no-store"
+		respond 204
+	}
+
+	@disallowed not method GET HEAD PUT
+	handle @disallowed {
+		header Allow "GET, HEAD, PUT, OPTIONS"
+		header Cache-Control "no-store"
+		respond 405
+	}
+
+	handle {
+		header {
+			Access-Control-Allow-Origin "{$MOCHY_APP_ORIGIN}"
+			Access-Control-Expose-Headers "ETag, Content-Length, Content-Range, Accept-Ranges"
+			Cache-Control "private, no-store"
+			Referrer-Policy "no-referrer"
+			Content-Security-Policy "sandbox"
+			X-Content-Type-Options "nosniff"
+		}
+
+		reverse_proxy https://{$S3_UPSTREAM_HOST} {
+			# Restore the exact upstream S3 Host that Mochy signed (never trust client Host).
+			header_up Host {$S3_UPSTREAM_HOST}
+			header_up -Cookie
+			header_up -Authorization
+			header_up -Origin
+			# Stream uploads and downloads without buffering or caching.
+			flush_interval -1
+			transport http {
+				tls_server_name {$S3_UPSTREAM_HOST}
+			}
+		}
+	}
+}

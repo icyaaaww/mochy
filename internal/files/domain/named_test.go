@@ -199,3 +199,34 @@ func TestUnmeasuredAttachmentLifecycle(t *testing.T) {
 		t.Fatalf("committed state %s decl %+v", o.State(), o.Declared())
 	}
 }
+
+func TestNamedAttachmentsNeverCollideWithImmutableObjectNamespace(t *testing.T) {
+	lim := testLimits(t)
+	owner := kernel.OwnerID("u1")
+	reclaimedID := ObjectID("0123456789abcdef0123456789")
+	immutableKey := ObjectKey(owner, reclaimedID)
+
+	named, err := NewNamedAttachment(owner, "o", string(reclaimedID), decl("new"), t0, lim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantNamed := "u/u1/o/" + string(named.ID()) + "/" + string(reclaimedID)
+	if named.Key() != wantNamed {
+		t.Fatalf("NewNamedAttachment in o/ = %q, want %q", named.Key(), wantNamed)
+	}
+	if named.Key() == immutableKey || IsImmutableObjectKey(owner, named.ID(), named.Key()) || IsImmutableObjectKey(owner, reclaimedID, named.Key()) {
+		t.Fatalf("NewNamedAttachment collided with immutable namespace: %q", named.Key())
+	}
+
+	unmeasured, err := NewUnmeasuredAttachment(owner, "o", string(reclaimedID), "image/png", t0, lim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantUnmeasured := "u/u1/o/" + string(unmeasured.ID()) + "/" + string(reclaimedID)
+	if unmeasured.Key() != wantUnmeasured {
+		t.Fatalf("NewUnmeasuredAttachment in o/ = %q, want %q", unmeasured.Key(), wantUnmeasured)
+	}
+	if unmeasured.Key() == immutableKey || IsImmutableObjectKey(owner, unmeasured.ID(), unmeasured.Key()) || IsImmutableObjectKey(owner, reclaimedID, unmeasured.Key()) {
+		t.Fatalf("NewUnmeasuredAttachment collided with immutable namespace: %q", unmeasured.Key())
+	}
+}

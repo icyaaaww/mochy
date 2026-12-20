@@ -3,6 +3,7 @@ package wire
 import (
 	"errors"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	filesapp "github.com/mochyai/mochy/internal/files/app"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
+	hostapp "github.com/mochyai/mochy/internal/host/app"
 	hostdomain "github.com/mochyai/mochy/internal/host/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/store"
@@ -183,6 +185,70 @@ func TestFilesLimitApplied(t *testing.T) {
 			filesapp.WriteRequest{Actor: filesdomain.Actor{Owner: "u1"}, Path: p, Data: []byte("12345"), MediaType: "text/markdown"})
 		if !errors.Is(err, filesdomain.ErrTooLarge) {
 			t.Fatalf("write of 5 bytes under a 4-byte limit = %v, want ErrTooLarge", err)
+		}
+	})
+}
+
+func TestFilesModelEdgeWiringAndValidation(t *testing.T) {
+	t.Parallel()
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
+		edgeOpt := Options{
+			ModelEdge: filesapp.ModelEdgeConfig{
+				Mode:   filesapp.ModelEdgeHMAC,
+				Origin: "https://oss.example.com",
+				KeyID:  "k1",
+				Secret: kernel.NewSecret(strings.Repeat("e", 32)),
+			},
+		}
+
+		// LocalFS plan must reject ModelEdgeMode != "".
+		localPlan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "")
+		if _, err := buildStack(t.Context(), db, testKeys(t), localPlan, catalogWith(nil), edgeOpt, ""); !errors.Is(err, hostdomain.ErrInvalidConfig) {
+			t.Fatalf("localfs with model edge = %v, want ErrInvalidConfig", err)
+		}
+
+		// S3 plan auto-fills Bucket and KeyPrefix from BlobProvider.
+		s3Plan, err := hostdomain.Plan(hostdomain.BinaryServer, hostdomain.RawConfig{
+			Form:    hostdomain.FormSingle,
+			DSN:     "sqlite:unused",
+			BlobDir: t.TempDir(),
+			BlobURL: "s3://wired-bucket?prefix=tenant/prod/",
+			Listen:  "127.0.0.1:0",
+			RootKey: kernel.NewSecret("r"),
+			Timings: hostdomain.DefaultTimings(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cat := catalogWith(nil)
+		cat.Blob = maps.Clone(cat.Blob)
+		openLocal := cat.Blob[hostdomain.BlobLocalFS]
+		cat.Blob[hostdomain.BlobS3] = func(cfg hostdomain.RawConfig) (hostapp.BlobProvider, error) {
+			bp, err := openLocal(cfg)
+			if err != nil {
+				return hostapp.BlobProvider{}, err
+			}
+			bp.Bucket = "wired-bucket"
+			bp.KeyPrefix = "tenant/prod/"
+			return bp, nil
+		}
+		s, err := buildStack(t.Context(), db, testKeys(t), s3Plan, cat, edgeOpt, "")
+		if err != nil {
+			t.Fatalf("s3 buildStack with model edge: %v", err)
+		}
+		if err := RegisterKinds(s.Kinds, s.Jobs, nil); err != nil {
+			t.Fatal(err)
+		}
+		if !s.Files.Keys.EdgeModelURLsEnabled() || s.Files.Keys.AppModelURLsEnabled() {
+			t.Fatalf("edge=%v app=%v, want edge=true app=false", s.Files.Keys.EdgeModelURLsEnabled(), s.Files.Keys.AppModelURLsEnabled())
+		}
+		key, err := s.Files.Keys.PutImage(t.Context(), "o1", "image/png", strings.NewReader("png-bytes"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := s.Files.Keys.ModelReadURL(t.Context(), "o1", key, "", false)
+		if err != nil || !strings.HasPrefix(u, "https://oss.example.com/model?token=") {
+			t.Fatalf("ModelReadURL = %q, %v", u, err)
 		}
 	})
 }

@@ -42,9 +42,10 @@ var truncatedTailPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\bAIza[0-9A-Za-z_-]+$`),
 }
 
-var queryTokenPattern = regexp.MustCompile(`(?i)([?&]token=)[^&\s"'<>]+`)
+var queryTokenPattern = regexp.MustCompile(`(?i)([?&](?:token|signature|x-amz-signature)=)[^&\s"'<>]+`)
 
-// URLTokens redacts ?token=... / &token=... query values in URLs and log lines.
+// URLTokens redacts ?token=..., &Signature=..., and &X-Amz-Signature=... query
+// values in URLs and log lines.
 func URLTokens(text string) string {
 	return queryTokenPattern.ReplaceAllString(text, "${1}[REDACTED]")
 }

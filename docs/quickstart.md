@@ -112,7 +112,7 @@ docker compose -p mochy -f docs/compose.yaml up -d --build
 
 ### 通过反向代理直传 S3
 
-单机和多实例使用 S3 时，可以给浏览器和模型服务一个独立的 HTTPS 地址。桶仍保持私有，客户端凭短期签名上传或下载，文件不经过应用服务器。默认无需配置代理。
+单机和多实例使用 S3 时，可以给浏览器和模型服务一个独立的 HTTPS 地址。桶仍保持私有，客户端凭短期签名上传或下载，文件不经过应用服务器。默认无需配置代理。如需完整的 L0–L3 分级交付方案（含 Caddy/Nginx、Cloudflare Worker、AWS CloudFront OAC/Lambda@Edge 模板与 `--check-delivery` 10 秒自检），见[文件交付分级部署指南](file-delivery.md)。
 
 已有 S3 配置时，只需加 `MOCHY_PRESIGN_PUBLIC_ORIGIN=https://files.example.com`。同一选项按 `--presign-public-origin`、`MOCHY_PRESIGN_PUBLIC_ORIGIN`、配置文件 `storage.presign_public_origin` 的顺序取值。地址只含 HTTPS 协议、主机（域名用 ASCII 形式）和可选端口，可带末尾的 `/`。使用本地文件存储时设置此项会导致启动失败。
 

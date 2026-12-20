@@ -1,0 +1,204 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Mochy L3-A Zero-Function Model File Delivery (CloudFront Signed URLs + Trusted Key Group + S3 OAC).
+  Requires standard CloudFront pay-as-you-go (custom OriginRequestPolicy and ResponseHeadersPolicy
+  are not supported on CloudFront Free flat-rate plans).
+
+Parameters:
+  DomainName:
+    Type: String
+    Description: Public HTTPS hostname configured in MOCHY_MODEL_EDGE_ORIGIN (e.g. model-files.example.com)
+  AcmCertificateArn:
+    Type: String
+    AllowedPattern: '^arn:aws:acm:us-east-1:\d{12}:certificate/[a-f0-9-]{36}$'
+    Description: Issued ACM certificate ARN in us-east-1 covering DomainName
+  S3BucketRegionalDomainName:
+    Type: String
+    Description: Private S3 bucket regional domain name (e.g. my-bucket.s3.us-east-1.amazonaws.com)
+  ModelPublicKeyPem:
+    Type: String
+    Description: Exact 2048-bit RSA PEM public key matching MOCHY_MODEL_EDGE_KEY (PEM private key on Mochy server)
+
+Resources:
+  ModelPublicKey:
+    Type: AWS::CloudFront::PublicKey
+    Properties:
+      PublicKeyConfig:
+        CallerReference: !Sub '${AWS::StackName}-model-key-1'
+        Comment: Mochy L3-A RSA-2048 public key for permanent model read URLs
+        EncodedKey: !Ref ModelPublicKeyPem
+        Name: !Sub '${AWS::StackName}-model-key'
+
+  ModelKeyGroup:
+    Type: AWS::CloudFront::KeyGroup
+    Properties:
+      KeyGroupConfig:
+        Comment: Trusted key group for Mochy L3-A model attachments
+        Items:
+          - !Ref ModelPublicKey
+        Name: !Sub '${AWS::StackName}-model-key-group'
+
+  S3OriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Description: !Sub 'S3 OAC for ${AWS::StackName} read-only model delivery'
+        Name: !Sub '${AWS::StackName}-s3-oac'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  ModelOriginRequestPolicy:
+    Type: AWS::CloudFront::OriginRequestPolicy
+    Properties:
+      OriginRequestPolicyConfig:
+        Name: !Sub '${AWS::StackName}-model-orp'
+        Comment: Forward only response-content-type and response-content-disposition overrides to S3
+        CookiesConfig:
+          CookieBehavior: none
+        HeadersConfig:
+          HeaderBehavior: none
+        QueryStringsConfig:
+          QueryStringBehavior: whitelist
+          QueryStrings:
+            - response-content-type
+            - response-content-disposition
+
+  SandboxResponseHeadersPolicy:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub '${AWS::StackName}-model-headers'
+        Comment: Enforce sandbox CSP, nosniff, no-referrer, no-store, and read-only CORS on model responses
+        CorsConfig:
+          AccessControlAllowCredentials: false
+          AccessControlAllowHeaders:
+            Items:
+              - Range
+              - If-Range
+              - If-None-Match
+              - If-Modified-Since
+          AccessControlAllowMethods:
+            Items:
+              - GET
+              - HEAD
+          AccessControlAllowOrigins:
+            Items:
+              - '*'
+          AccessControlExposeHeaders:
+            Items:
+              - ETag
+              - Content-Length
+              - Content-Range
+              - Accept-Ranges
+          AccessControlMaxAgeSec: 600
+          OriginOverride: true
+        SecurityHeadersConfig:
+          ContentSecurityPolicy:
+            ContentSecurityPolicy: sandbox
+            Override: true
+          ContentTypeOptions:
+            Override: true
+          ReferrerPolicy:
+            ReferrerPolicy: no-referrer
+            Override: true
+        CustomHeadersConfig:
+          Items:
+            - Header: Cache-Control
+              Value: private, no-store
+              Override: true
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Aliases:
+          - !Ref DomainName
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        ViewerCertificate:
+          AcmCertificateArn: !Ref AcmCertificateArn
+          SslSupportMethod: sni-only
+          MinimumProtocolVersion: TLSv1.2_2021
+        Origins:
+          - Id: PrivateS3
+            DomainName: !Ref S3BucketRegionalDomainName
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+            OriginAccessControlId: !GetAtt S3OriginAccessControl.Id
+        DefaultCacheBehavior:
+          TargetOriginId: PrivateS3
+          ViewerProtocolPolicy: https-only
+          Compress: false
+          AllowedMethods:
+            - GET
+            - HEAD
+          CachedMethods:
+            - GET
+            - HEAD
+          TrustedKeyGroups:
+            - !Ref ModelKeyGroup
+          # CachingDisabled ensures deleted objects immediately return 404.
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+          OriginRequestPolicyId: !Ref ModelOriginRequestPolicy
+          ResponseHeadersPolicyId: !Ref SandboxResponseHeadersPolicy
+        CustomErrorResponses:
+          - ErrorCode: 400
+            ErrorCachingMinTTL: 0
+          - ErrorCode: 403
+            ErrorCachingMinTTL: 0
+          - ErrorCode: 404
+            ErrorCachingMinTTL: 0
+          - ErrorCode: 500
+            ErrorCachingMinTTL: 0
+          - ErrorCode: 502
+            ErrorCachingMinTTL: 0
+          - ErrorCode: 503
+            ErrorCachingMinTTL: 0
+          - ErrorCode: 504
+            ErrorCachingMinTTL: 0
+
+Outputs:
+  DistributionId:
+    Description: CloudFront distribution ID (use in the S3 bucket policy AWS:SourceArn condition)
+    Value: !Ref Distribution
+  DistributionDomain:
+    Description: Point DNS CNAME for DomainName to this CloudFront domain
+    Value: !GetAtt Distribution.DomainName
+  PublicKeyId:
+    Description: Set this value as MOCHY_MODEL_EDGE_KEY_ID on the Mochy server
+    Value: !Ref ModelPublicKey
+
+# Attach this bucket policy to your private S3 bucket after stack creation.
+# Grant both s3:GetObject (on ${BucketArn}/${KeyPrefix}u/*) AND s3:ListBucket (on ${BucketArn})
+# so deleted/missing objects return 404 instead of 403:
+# {
+#   "Version": "2012-10-17",
+#   "Statement": [
+#     {
+#       "Sid": "AllowCloudFrontOACGetObject",
+#       "Effect": "Allow",
+#       "Principal": { "Service": "cloudfront.amazonaws.com" },
+#       "Action": "s3:GetObject",
+#       "Resource": "arn:aws:s3:::YOUR_BUCKET/u/*", # or arn:aws:s3:::YOUR_BUCKET/<prefix>/u/* when MOCHY_BLOB_URL uses prefix=<prefix>/
+#       "Condition": {
+#         "StringEquals": {
+#           "AWS:SourceArn": "arn:aws:cloudfront::YOUR_ACCOUNT_ID:distribution/YOUR_DISTRIBUTION_ID"
+#         }
+#       }
+#     },
+#     {
+#       "Sid": "AllowCloudFrontOACListBucketFor404",
+#       "Effect": "Allow",
+#       "Principal": { "Service": "cloudfront.amazonaws.com" },
+#       "Action": "s3:ListBucket",
+#       "Resource": "arn:aws:s3:::YOUR_BUCKET",
+#       "Condition": {
+#         "StringEquals": {
+#           "AWS:SourceArn": "arn:aws:cloudfront::YOUR_ACCOUNT_ID:distribution/YOUR_DISTRIBUTION_ID"
+#         }
+#       }
+#     }
+#   ]
+# }

@@ -52,13 +52,18 @@ type databaseSection struct {
 // The blocks below hold only the fields a check or the disabled report
 // reads; the others decode into nothing until their part is linked.
 
-// storageSection is the old storage block. presign_expiry is seconds.
+// storageSection is the old storage block. presign_expiry and
+// model_edge_time_bucket are in seconds.
 type storageSection struct {
 	BlobURL             string `yaml:"blob_url"`
 	PresignEndpoint     string `yaml:"presign_endpoint"`
 	PresignPublicOrigin string `yaml:"presign_public_origin"`
 	MaxFileSize         int64  `yaml:"max_file_size"`
 	PresignExpiry       int    `yaml:"presign_expiry"`
+	ModelEdgeMode       string `yaml:"model_edge_mode"`
+	ModelEdgeOrigin     string `yaml:"model_edge_origin"`
+	ModelEdgeKeyID      string `yaml:"model_edge_key_id"`
+	ModelEdgeTimeBucket int    `yaml:"model_edge_time_bucket"`
 }
 
 // runnerSection is the Docker sandbox block (legacy runner.* keys plus

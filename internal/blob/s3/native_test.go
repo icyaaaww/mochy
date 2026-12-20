@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -294,5 +295,35 @@ func TestListPagesPastTheFirstThousand(t *testing.T) {
 	}
 	if lists != 3 {
 		t.Fatalf("%d list requests for %d keys, want 3 pages", lists, n)
+	}
+}
+
+func TestNativeReadStatusErrors(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/bkt/missing":
+			w.WriteHeader(http.StatusNotFound)
+		case "/bkt/denied":
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer ts.Close()
+
+	s := fakeStore(t, ts.URL, "", "")
+	ctx := t.Context()
+
+	if _, err := s.Stat(ctx, "missing"); !errors.Is(err, blob.ErrNotFound) {
+		t.Fatalf("Stat 404 = %v, want blob.ErrNotFound", err)
+	}
+	if _, _, err := s.Get(ctx, "missing", blob.Whole); !errors.Is(err, blob.ErrNotFound) {
+		t.Fatalf("Get 404 = %v, want blob.ErrNotFound", err)
+	}
+	if _, err := s.Stat(ctx, "denied"); err == nil || errors.Is(err, blob.ErrNotFound) {
+		t.Fatalf("Stat 403 = %v, want non-ErrNotFound error", err)
+	}
+	if _, _, err := s.Get(ctx, "denied", blob.Whole); err == nil || errors.Is(err, blob.ErrNotFound) {
+		t.Fatalf("Get 403 = %v, want non-ErrNotFound error", err)
 	}
 }

@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"errors"
 	"fmt"
 
 	userskills "github.com/mochyai/mochy/internal/agent/data/userskills"
@@ -45,6 +46,28 @@ func buildFiles(db store.DB, plan hostdomain.DeploymentPlan, cat app.ProviderCat
 	bp, err := open(plan.Cfg)
 	if err != nil {
 		return nil, err
+	}
+	closeOnErr := func(cause error) (*filesStack, error) {
+		if bp.Closer != nil {
+			cause = errors.Join(cause, bp.Closer.Close())
+		}
+		return nil, cause
+	}
+	edge := opt.ModelEdge
+	if edge.Mode != filesapp.ModelEdgeOff {
+		if plan.Blob != hostdomain.BlobS3 {
+			return closeOnErr(fmt.Errorf("%w: model edge delivery requires an s3:// blob store", hostdomain.ErrInvalidConfig))
+		}
+		if edge.Bucket == "" {
+			edge.Bucket = bp.Bucket
+		}
+		if edge.KeyPrefix == "" {
+			edge.KeyPrefix = bp.KeyPrefix
+		}
+	}
+	cfg, err = cfg.WithModelEdge(edge)
+	if err != nil {
+		return closeOnErr(err)
 	}
 	bind := filesapp.Binder{Rows: filesdata.Bind, Work: work}
 	b := bp.Store

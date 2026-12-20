@@ -65,11 +65,32 @@ func publicHost(host string) bool {
 // follows the blob store's own reachability.
 func (k *Keys) ModelURLReachable() bool { return k.public || k.StableModelURLs() }
 
-func (k *Keys) StableModelURLs() bool { return k.cfg.model.base != "" }
+// AppModelURLsEnabled reports whether the server-proxied stable model
+// attachment endpoint is configured.
+func (k *Keys) AppModelURLsEnabled() bool { return k.cfg.model.base != "" }
 
-// Stat and ModelURL must agree even for legacy keys and non-attachment IDs.
-func (k *Keys) canGrant(m ObjectMeta) bool {
-	return k.StableModelURLs() && m.ID != "" && m.Use == domain.UseAttachment
+// EdgeModelURLsEnabled reports whether direct edge signing for immutable
+// model attachments is configured.
+func (k *Keys) EdgeModelURLsEnabled() bool { return k.cfg.edge.mode != ModelEdgeOff }
+
+// StableModelURLs reports whether either app-proxy or direct edge stable model
+// URLs are enabled.
+func (k *Keys) StableModelURLs() bool { return k.AppModelURLsEnabled() || k.EdgeModelURLsEnabled() }
+
+// Stat and ModelURL must agree even for legacy keys, non-attachment IDs, and
+// reusable named keys when only edge delivery is enabled.
+func (k *Keys) canGrant(owner kernel.OwnerID, m ObjectMeta) bool {
+	if m.ID == "" || m.Use != domain.UseAttachment {
+		return false
+	}
+	if k.AppModelURLsEnabled() {
+		return true
+	}
+	return k.EdgeModelURLsEnabled() && domain.IsImmutableObjectKey(owner, m.ID, m.Key)
+}
+
+func (k *Keys) canEdgeGrant(owner kernel.OwnerID, m ObjectMeta) bool {
+	return k.EdgeModelURLsEnabled() && m.ID != "" && m.Use == domain.UseAttachment && domain.IsImmutableObjectKey(owner, m.ID, m.Key)
 }
 
 // ModelURL signs only committed attachments for permanent reads. Old keys
@@ -104,7 +125,10 @@ func (k *Keys) ModelReadURL(ctx context.Context, owner kernel.OwnerID, key strin
 		if err != nil {
 			return "", forbidden(err)
 		}
-		if k.canGrant(m) {
+		if k.canEdgeGrant(owner, m) {
+			return k.modelEdgeReadURL(ctx, owner, m, fileID, fitImage)
+		}
+		if k.AppModelURLsEnabled() && m.ID != "" && m.Use == domain.UseAttachment {
 			return k.signModelGrant(owner, m.ID, fileID, fitImage && m.Size <= domain.MaxFitSourceBytes), nil
 		}
 		if fitImage || !k.public {
@@ -113,6 +137,23 @@ func (k *Keys) ModelReadURL(ctx context.Context, owner kernel.OwnerID, key strin
 	}
 	s, err := k.Sign(ctx, owner, key)
 	return s.URL, err
+}
+
+func (k *Keys) modelEdgeReadURL(ctx context.Context, owner kernel.OwnerID, m ObjectMeta, fileID domain.FileID, fitImage bool) (string, error) {
+	if fitImage && m.Size <= domain.MaxFitSourceBytes {
+		fitted, ferr := k.readForInlineMeta(ctx, m, domain.MaxInlineFitBytes, false)
+		if ferr != nil {
+			return "", ferr
+		}
+		if !fitted.Passthrough {
+			if k.AppModelURLsEnabled() {
+				return k.signModelGrant(owner, m.ID, fileID, true), nil
+			}
+			return "", errors.New("files: fitted image requires inline or app-proxy delivery")
+		}
+		return k.cfg.edge.sign(m.Key, ModelContentType(fitted.MIME), ModelContentDisposition(m.Name), k.clock.Now())
+	}
+	return k.cfg.edge.sign(m.Key, ModelContentType(m.MediaType), ModelContentDisposition(m.Name), k.clock.Now())
 }
 
 func (k *Keys) signModelGrant(owner kernel.OwnerID, id domain.ObjectID, fileID domain.FileID, fit bool) string {
@@ -147,7 +188,7 @@ func (m modelURLs) signature(body string) string {
 // exists for (owner, object_id).
 func (k *Keys) parseModelGrant(ctx context.Context, grant string) (ObjectMeta, bool, error) {
 	body, sig, ok := strings.Cut(grant, ".")
-	if !k.StableModelURLs() || !ok || !hmac.Equal([]byte(sig), []byte(k.cfg.model.signature(body))) {
+	if !k.AppModelURLsEnabled() || !ok || !hmac.Equal([]byte(sig), []byte(k.cfg.model.signature(body))) {
 		return ObjectMeta{}, false, domain.ErrNotFound
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(body)

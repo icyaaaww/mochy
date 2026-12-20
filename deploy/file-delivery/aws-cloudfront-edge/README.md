@@ -1,0 +1,69 @@
+# AWS CloudFront + Lambda@Edge（通用 S3 兼容存储 `L3-B` 模板）
+
+本目录提供一个与对象存储厂商无关的 AWS CloudFront + Lambda@Edge 模板，可对接任意支持路径式（`use_path_style=true`）与静态访问密钥 SigV4 的 S3 兼容私有桶，在同一个 CloudFront 分发上同时支持：
+
+- `/<bucket>/*`：短期预签名 `GET`/`HEAD`/`PUT` 边缘验签并回源重签（签入 `x-amz-cf-id`，支持 `{ active, previous }` 双密钥轮换）；
+- `/model?token=`：`L3-B` 无状态 EdgeHMAC 验签（严格限定不可变路径 `u/<owner>/o/<id>`），边缘现场重签 60 秒上游 S3 请求（支持 `HEAD`/`GET`/`Range`、双 `kid` 轮换）。
+
+## 1. 在 `us-east-1` 准备 ACM 证书与 Secrets Manager 密钥
+
+1. 在 `us-east-1` 为交付域名（例如 `files.example.com`）签发 ACM 证书，记录 `ACM_CERTIFICATE_ARN`。
+2. 在 `us-east-1` 创建 Secrets Manager Secret，写入 JSON（需使用静态 `accessKeyId`/`secretAccessKey`，不支持 STS 临时令牌；`modelReadKeys` 可选，每个密钥至少 32 字节 UTF-8）：
+
+   ```json
+   {
+     "active": {
+       "accessKeyId": "<S3_ACCESS_KEY_ID>",
+       "secretAccessKey": "<S3_SECRET_ACCESS_KEY>"
+     },
+     "modelReadKeys": {
+       "k1": "<>=32_BYTE_RANDOM_HEX_SECRET>"
+     }
+   }
+   ```
+
+   记录 `SECRET_ARN` 与返回的 `SECRET_VERSION_ID`。
+
+## 2. 运行测试并生成 CloudFormation 模板
+
+```sh
+node --test deploy/file-delivery/aws-cloudfront-edge/edge.test.js
+
+node deploy/file-delivery/aws-cloudfront-edge/template.js \
+  --secret-arn "$SECRET_ARN" \
+  --certificate-arn "$ACM_CERTIFICATE_ARN" \
+  --secret-version-id "$SECRET_VERSION_ID" \
+  --domain files.example.com \
+  --bucket mochy-bucket \
+  --region us-east-1 \
+  --s3-endpoint s3.us-east-1.amazonaws.com \
+  --pricing-plan FREE > /tmp/mochy-edge-stack.json
+```
+
+可选参数：
+
+- `--key-prefix <prefix>`：若 `MOCHY_BLOB_URL` 带对象前缀（例如 `s3://mochy-bucket?region=us-east-1&use_path_style=true&prefix=prod/`），传入 `prod/`。
+- `--pricing-plan PAYG`：使用按量计费分发（省略 `Subscription` 与 `WebACL`），并自动生成自定义 `ResponseHeadersPolicy`（对所有响应状态码统一附加 `Content-Security-Policy: sandbox`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 与 CORS）；默认 `FREE` 使用 AWS 托管响应头策略并在 `viewer-response` 为 `<400` 响应补充 `CSP: sandbox`。
+
+## 3. 部署并配置 DNS 与 Mochy
+
+```sh
+aws cloudformation deploy \
+  --region us-east-1 \
+  --stack-name mochy-file-delivery \
+  --template-file /tmp/mochy-edge-stack.json \
+  --capabilities CAPABILITY_IAM
+```
+
+等待分发进入 `Deployed` 后，将 `files.example.com` 通过 DNS-only CNAME 指向栈输出的 `DistributionDomain`，并在 Mochy 服务端配置：
+
+```dotenv
+MOCHY_BLOB_URL=s3://mochy-bucket?endpoint=https://s3.us-east-1.amazonaws.com&region=us-east-1&use_path_style=true
+MOCHY_PRESIGN_ENDPOINT=https://files.example.com
+MOCHY_MODEL_EDGE_MODE=hmac
+MOCHY_MODEL_EDGE_ORIGIN=https://files.example.com
+MOCHY_MODEL_EDGE_KEY_ID=k1
+MOCHY_MODEL_EDGE_KEY=<value-of-modelReadKeys.k1>
+```
+
+完成后运行 `mochy-server --check-delivery` 做 10 秒端到端验收，详见 [`docs/file-delivery.md`](../../../docs/file-delivery.md)。

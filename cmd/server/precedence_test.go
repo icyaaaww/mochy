@@ -34,6 +34,10 @@ storage:
   presign_public_origin: https://files.example.com
   max_file_size: 300
   presign_expiry: 30
+  model_edge_mode: hmac
+  model_edge_origin: https://edge-file.example.com
+  model_edge_key_id: k-file
+  model_edge_time_bucket: 86400
 ask_user:
   timeout_seconds: 31
   engaged_timeout_seconds: 32
@@ -59,7 +63,12 @@ eino:
 		"state-dir": {"/state-a", "/state-b"}, "blob-dir": {"/blob-a", "/blob-b"}, "blob-url": {"s3://a", "s3://b"},
 		"hint-bus-url": {"redis://a:6379", "redis://b:6379"}, "presign-endpoint": {"https://a.example.com", "https://b.example.com"},
 		"presign-public-origin": {"https://files-a.example.com", "https://files-b.example.com"},
-		"max-file-size":         {"100", "200"}, "presign-expiry": {"10s", "20s"}, "experience-blob-url": {"file:///a", "file:///b"},
+		"max-file-size":         {"100", "200"}, "presign-expiry": {"10s", "20s"},
+		"model-edge-mode":           {"hmac", "cloudfront_rsa"},
+		"model-edge-origin":         {"https://edge-a.example.com", "https://edge-b.example.com"},
+		"model-edge-key-id":         {"k-a", "k-b"},
+		"model-edge-time-bucket":    {"2h", "4h"},
+		"experience-blob-url":       {"file:///a", "file:///b"},
 		"experience-retention-days": {"7", "8"}, "listen": {"127.0.0.1:1234", "127.0.0.1:1235"},
 		"frontend-dir": {"/front-a", "/front-b"}, "skills-dirs": {"/skills-a", "/skills-b"},
 		"pprof-addr": {"127.0.0.1:3333", "127.0.0.1:3334"}, "site-url": {"https://a.example.com", "https://b.example.com"},

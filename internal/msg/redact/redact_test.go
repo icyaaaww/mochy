@@ -101,3 +101,52 @@ func TestEndsWithPotentialSecret(t *testing.T) {
 		}
 	}
 }
+
+func TestURLTokensRedactsSignedQueryParameters(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+		leak string
+	}{
+		{
+			name: "edge hmac token",
+			in:   "GET https://oss.example.com/model?token=abc123.sig456&other=1",
+			want: "GET https://oss.example.com/model?token=[REDACTED]&other=1",
+			leak: "abc123.sig456",
+		},
+		{
+			name: "edge rsa signature",
+			in:   "https://cdn.example.com/u/o/1?response-content-type=image%2Fpng&Expires=1700000000&Signature=AbC-123_~&Key-Pair-Id=K123&Hash-Algorithm=SHA256",
+			want: "https://cdn.example.com/u/o/1?response-content-type=image%2Fpng&Expires=1700000000&Signature=[REDACTED]&Key-Pair-Id=K123&Hash-Algorithm=SHA256",
+			leak: "AbC-123_~",
+		},
+		{
+			name: "presigned object storage signature",
+			in:   "https://s3.example.com/bucket/key?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeef0123456789&X-Amz-Expires=3600",
+			want: "https://s3.example.com/bucket/key?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=[REDACTED]&X-Amz-Expires=3600",
+			leak: "deadbeef0123456789",
+		},
+		{
+			name: "lowercase signature first param",
+			in:   "https://cdn.example.com/a?signature=lowerVal999",
+			want: "https://cdn.example.com/a?signature=[REDACTED]",
+			leak: "lowerVal999",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := redact.URLTokens(tc.in)
+			if got != tc.want {
+				t.Fatalf("URLTokens() = %q, want %q", got, tc.want)
+			}
+			if strings.Contains(got, tc.leak) {
+				t.Fatalf("URLTokens() leaked %q in %q", tc.leak, got)
+			}
+			sec := redact.Secrets(tc.in)
+			if strings.Contains(sec, tc.leak) {
+				t.Fatalf("Secrets() leaked %q in %q", tc.leak, sec)
+			}
+		})
+	}
+}
