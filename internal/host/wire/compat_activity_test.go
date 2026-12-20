@@ -97,7 +97,11 @@ func TestCompatActivityIntegration(t *testing.T) {
 	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := fakeoai.NewGate()
-		up := fakeoai.New(t, gated(g, "persisted result"), fakeoai.Text("second result"))
+		earlyReplyGate := fakeoai.NewGate()
+		defer earlyReplyGate.Release()
+		secondReply := fakeoai.Text("second result")
+		secondReply.Hold = earlyReplyGate
+		up := fakeoai.New(t, gated(g, "persisted result"), secondReply)
 		p := newCompatProc(t, db)
 		p.start()
 		p.configure(up)
@@ -129,17 +133,22 @@ func TestCompatActivityIntegration(t *testing.T) {
 			}
 		}
 
-		// The early-failure scenario: the client goes away right after
-		// RUN_STARTED; the accepted run still ends, unread.
+		// Disconnect after RUN_STARTED and mark the session read while the
+		// accepted run is still in flight. Its later completion must be unread.
 		b := p.chat("run-early", session, "again")
 		early := p.open(p.request(http.MethodPost, "/api/v1/chat", b))
 		early.until("RUN_STARTED")
 		early.resp.Body.Close()
-		p.putRead(session, true)
+		reached(t, earlyReplyGate)
+		readEntry, found := p.putRead(session, true).entry(thread, session)
+		if !found || readEntry.HasUnread || readEntry.Marked || readEntry.ActiveRun == nil || readEntry.ActiveRun.RunID != "run-early" {
+			t.Fatalf("mark read during detached run = %+v active %+v (found %v)", readEntry, readEntry.ActiveRun, found)
+		}
+		earlyReplyGate.Release()
 		e, _ = p.waitEntry(thread, session, func(e oldEntry) bool {
 			return !e.Running && e.LatestRun != nil && e.LatestRun.RunID == "run-early"
 		})
-		if e.LatestRun.Status != "succeeded" || !e.HasUnread {
+		if e.LatestRun.Status != "succeeded" || !e.HasUnread || len(e.UnreadRuns) != 1 || e.UnreadRuns[0].RunID != "run-early" {
 			t.Fatalf("after an early client failure = %+v latest %+v", e, e.LatestRun)
 		}
 	})
