@@ -165,6 +165,7 @@ func sanitizeContextDelta(d *ContextDelta) *ContextDelta {
 		cs := sanitizeCloudSpace(*c.CloudSpace)
 		c.CloudSpace = &cs
 	}
+	c.ExecEnv = sanitizeExecEnv(c.ExecEnv)
 	c.WebMonth = kernel.SanitizeText(c.WebMonth)
 	return &c
 }
@@ -178,11 +179,42 @@ func SanitizedEnv(e EnvState) EnvState {
 		SavedAgents:    sanitizePresetSummaries(e.SavedAgents),
 		ImageModels:    sanitizeImageModelSummaries(e.ImageModels),
 		CloudSpace:     sanitizeCloudSpace(e.CloudSpace),
+		ExecEnv:        sanitizeExecEnv(e.ExecEnv),
 		WebMonth:       kernel.SanitizeText(e.WebMonth),
 		MemoryEnabled:  e.MemoryEnabled,
 		MemorySections: sanitizeStrings(e.MemorySections),
 		MemoryReadOnly: e.MemoryReadOnly,
 	}
+}
+
+func sanitizeExecEnv(ee *ExecEnvState) *ExecEnvState {
+	if ee == nil {
+		return nil
+	}
+	out := &ExecEnvState{
+		OS:         kernel.SanitizeText(ee.OS),
+		Arch:       kernel.SanitizeText(ee.Arch),
+		Shell:      kernel.SanitizeText(ee.Shell),
+		WorkDir:    kernel.SanitizeText(ee.WorkDir),
+		Image:      kernel.SanitizeText(ee.Image),
+		FocusKind:  kernel.SanitizeText(ee.FocusKind),
+		FocusID:    kernel.SanitizeText(ee.FocusID),
+		FocusName:  kernel.SanitizeText(ee.FocusName),
+		Predicted:  ee.Predicted,
+		CreateKind: kernel.SanitizeText(ee.CreateKind),
+		EnvLocked:  ee.EnvLocked,
+	}
+	if ee.Mounted != nil {
+		out.Mounted = make([]MountedEnv, len(ee.Mounted))
+		for i, m := range ee.Mounted {
+			out.Mounted[i] = MountedEnv{
+				Kind: kernel.SanitizeText(m.Kind),
+				ID:   kernel.SanitizeText(m.ID),
+				Name: kernel.SanitizeText(m.Name),
+			}
+		}
+	}
+	return out
 }
 
 func sanitizeCloudSpace(cs CloudSpaceState) CloudSpaceState {

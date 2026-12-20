@@ -74,14 +74,16 @@ export function useAuth() {
    * 初始化认证状态
    * 在应用挂载时调用一次
    */
-  const initAuth = (): Promise<void> => {
-    if (!initPromise) initPromise = runInitAuth()
+  // returnTo is where a late 401 sends the user back to: the destination being
+  // navigated to, which can differ from the address bar (redirected legacy URLs).
+  const initAuth = (returnTo?: string): Promise<void> => {
+    if (!initPromise) initPromise = runInitAuth(returnTo)
     return initPromise
   }
 
   // 注意：第一个 await 之前的部分同步执行——调用方在 initAuth() 返回后立刻就能
   // 看到乐观态（isLoading=false, isAuthenticated=true），据此决定是否等待。
-  const runInitAuth = async (): Promise<void> => {
+  const runInitAuth = async (returnTo?: string): Promise<void> => {
     // 如果认证被禁用，立即设置为已认证状态
     if (!authEnabled()) {
       authStore.setAuthResult({
@@ -140,7 +142,7 @@ export function useAuth() {
           error: null,
         })
         authStore.setUndetermined(false)
-        if (optimistic) redirectToLogin()
+        if (optimistic) redirectToLogin(returnTo)
       } else if (optimistic) {
         // 乐观态下校验失败（网络/超时）：保留缓存身份继续用；若会话真的失效，
         // 后续受保护 API 的 401 由 onUnauthorized 兜底跳登录。

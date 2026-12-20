@@ -5,9 +5,15 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/cloudwego/eino/schema"
+
+	envapp "github.com/mochyai/mochy/internal/environment/app"
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
 	"github.com/mochyai/mochy/internal/execenv"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/domain"
@@ -37,43 +43,56 @@ func (c *Catalog) AwaitCall(ctx context.Context, sc toolrt.AwaitScope, d tool.De
 	ref, key := execenv.Ref{Provider: h.Provider, Handle: h.RefHandle}, execenv.StartKey(h.StartKey)
 	if stopped(ctx) {
 		// A stop that came before this attempt must still reach the process.
-		return c.stopUnopened(ctx, t, sc, d, emit, ref, key, h.Args)
+		return c.stopUnopened(ctx, t, sc, d, emit, h, ref, key, h.Args)
 	}
-	w, err := c.worlds.Open(ctx, ref)
+	w, err := c.openAwaitWorld(ctx, h, ref, false)
 	if err != nil && stopped(ctx) {
-		return c.stopUnopened(ctx, t, sc, d, emit, ref, key, h.Args) // a stop during the open
+		return c.stopUnopened(ctx, t, sc, d, emit, h, ref, key, h.Args) // a stop during the open
 	}
 	if err != nil {
 		return settle(ctx, err)
 	}
 	full := toolrt.Scope{
 		Owner: sc.Owner, Run: sc.Run, RunExec: sc.RunExec, Exec: sc.Exec, Pos: d.Pos,
-		World: w, Emit: emit, Hint: sc.Hint,
+		Branch: h.Branch, World: w, Emit: emit, Hint: sc.Hint,
 	}
 	o, err := t.Await(ctx, full, key, h.Args)
 	switch {
 	case err == nil && t.Traits().NoSpill:
 		return releasing(w, key)(o, nil)
 	case err == nil:
-		return releasing(w, key)(shape(ctx, tool.ToolName(h.Tool), w, sc.Exec, o), nil)
+		return releasing(w, key)(shape(ctx, tool.ToolName(h.Tool), c.images, sc.Owner, sc.Exec, o), nil)
 	case stopped(ctx):
 		return releasing(w, key)(stopBackground(ctx, t, full, key, h.Args))
 	}
 	return settle(ctx, err)
 }
 
+func (c *Catalog) openAwaitWorld(ctx context.Context, h domain.AwaitHandle, ref execenv.Ref, noWake bool) (execenv.World, error) {
+	if c.resolve != nil && h.Branch != "" {
+		return c.resolve.OpenTarget(ctx, h.Branch, envapp.CallTarget{
+			Ref:      ref,
+			Machine:  kernel.MachineID(h.Machine),
+			WorldKey: execenv.WorldKey(h.WorldKey),
+			WorldID:  h.WorldID,
+			NoWake:   noWake,
+		})
+	}
+	return c.worlds.Open(ctx, ref)
+}
+
 // stopUnopened kills the process of a call stopped before its world was
 // opened: it opens the world on a live, bounded ctx and kills there. A
 // world that cannot be reached keeps the release for when it can (a
-// machine that is offline): the stop then ends the call, as it would had it
-// reached the process.
+// machine that is offline or a sleeping sandbox): the stop then ends the
+// call, as it would had it reached the process.
 func (c *Catalog) stopUnopened(ctx context.Context, t toolrt.Resumable, sc toolrt.AwaitScope, d tool.Deferred,
-	emit toolrt.Emitter, ref execenv.Ref, key execenv.StartKey, args string) (toolrt.Outcome, error) {
+	emit toolrt.Emitter, h domain.AwaitHandle, ref execenv.Ref, key execenv.StartKey, args string) (toolrt.Outcome, error) {
 	octx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopGrace)
 	defer cancel()
-	w, err := c.worlds.Open(octx, ref)
-	// Unreachable within the bound (offline, or reconnecting) is the same.
-	unreachable := errors.Is(err, execenv.ErrUnavailable) || err != nil && octx.Err() != nil
+	w, err := c.openAwaitWorld(octx, h, ref, true)
+	// Unreachable within the bound (offline, sleeping, or reconnecting) is the same.
+	unreachable := errors.Is(err, execenv.ErrUnavailable) || errors.Is(err, envdomain.ErrWorldSleeping) || err != nil && octx.Err() != nil
 	if d, ok := c.worlds.(execenv.Deferrer); ok && unreachable {
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopGrace)
 		defer cancel()
@@ -121,11 +140,13 @@ func NewAwaitBackground(streams ExecStreams, await toolrt.AwaitFunc, stops ExecS
 	return &AwaitBackground{streams: streams, await: await, stops: stops}
 }
 
-// Completion is how a background call ended: its result text and the
-// outcome its result maps to, cancelled when a stop reached it. Release,
-// when set, is the result's Outcome.Release, for after its commit.
+// Completion is how a background call ended: its result text, any stored
+// file attachments (such as a spilled large result), and the outcome its
+// result maps to, cancelled when a stop reached it. Release, when set, is
+// the result's Outcome.Release, for after its commit.
 type Completion struct {
 	Text    string
+	Files   []wire.File
 	Outcome execdomain.Outcome
 	Release func(ctx context.Context)
 }
@@ -189,11 +210,29 @@ func (b *AwaitBackground) Await(ctx context.Context, p AwaitPayload, lease kerne
 	if o.Deferred != nil || o.Result == nil {
 		return Completion{}, false, errNoResult
 	}
-	c = Completion{Text: resultText(o.Result), Outcome: CallOutcome(o), Release: o.Release}
+	c = Completion{Text: resultText(o.Result), Files: resultFiles(o.Result), Outcome: CallOutcome(o), Release: o.Release}
 	if stopped(actx) {
 		c.Outcome = execdomain.Outcome{Status: execdomain.Cancelled}
 	}
 	return c, true, nil
+}
+
+func resultFiles(r *schema.ToolResult) []wire.File {
+	if r == nil {
+		return nil
+	}
+	var out []wire.File
+	for _, p := range r.Parts {
+		if p.Type != schema.ToolPartTypeFile || p.File == nil {
+			continue
+		}
+		f, ok := msg.ToolFileMeta(p)
+		if !ok {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 // ReleaseCancelled releases the background call whose await item a stop

@@ -1,0 +1,486 @@
+package previewproxy_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mochyai/mochy/internal/environment/app"
+	environmentdata "github.com/mochyai/mochy/internal/environment/data"
+	"github.com/mochyai/mochy/internal/environment/domain"
+	"github.com/mochyai/mochy/internal/environment/previewproxy"
+	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/kernel/logicalclock"
+	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
+	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/sqlite"
+)
+
+type stubDialer struct {
+	addr string
+}
+
+func (d stubDialer) DialLoopback(ctx context.Context, _ execenv.Ref, _ uint16) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, "tcp", d.addr)
+}
+
+type localMachineOnly struct {
+	m *machinedomain.Machine
+}
+
+func (l localMachineOnly) Machine(_ context.Context, id kernel.MachineID) (*machinedomain.Machine, error) {
+	if l.m.ID() != id {
+		return nil, store.ErrNotFound
+	}
+	return l.m, nil
+}
+
+func (l localMachineOnly) OwnedMachines(_ context.Context, o kernel.OwnerID) ([]*machinedomain.Machine, error) {
+	if l.m.Owner() != o {
+		return nil, nil
+	}
+	return []*machinedomain.Machine{l.m}, nil
+}
+
+func TestOriginResolverDomainSeparation(t *testing.T) {
+	// Distinct eTLD+1 passes.
+	r, err := previewproxy.NewOriginResolver(previewproxy.OriginConfig{
+		PreviewDomain: "mochy-preview.net",
+		SiteURLs:      []string{"https://app.mochy.dev", "https://mochy.dev:8443"},
+	})
+	if err != nil || !r.Enabled() || !r.SecureCookie() {
+		t.Fatalf("distinct eTLD+1 failed: %+v, %v", r, err)
+	}
+	origin, err := r.OriginFor("pv123")
+	if err != nil || origin != "https://pv123.mochy-preview.net" {
+		t.Fatalf("OriginFor = %q, %v", origin, err)
+	}
+	if id, matched := r.ParseHost("pv123.mochy-preview.net"); id != "pv123" || !matched {
+		t.Fatalf("ParseHost valid = %q, %v", id, matched)
+	}
+	if id, matched := r.ParseHost("a.b.mochy-preview.net"); id != "" || !matched {
+		t.Fatalf("ParseHost nested unknown subdomain = %q, %v; want empty id + matched=true for 404", id, matched)
+	}
+	if _, matched := r.ParseHost("app.mochy.dev"); matched {
+		t.Fatal("main site host matched preview resolver")
+	}
+
+	// Same eTLD+1 fails closed!
+	for _, bad := range []string{"preview.mochy.dev", "mochy.dev", "a.b.mochy.dev"} {
+		if _, err := previewproxy.NewOriginResolver(previewproxy.OriginConfig{
+			PreviewDomain: bad,
+			SiteURLs:      []string{"https://app.mochy.dev"},
+		}); !errors.Is(err, previewproxy.ErrSameOriginPreviewDomain) {
+			t.Errorf("same eTLD+1 %q err = %v, want ErrSameOriginPreviewDomain", bad, err)
+		}
+	}
+
+	// Loopback mode uses <id>.localhost:<port> and never matches bare localhost.
+	lb, err := previewproxy.NewOriginResolver(previewproxy.OriginConfig{
+		LoopbackOnly: true,
+		ListenPort:   8080,
+	})
+	if err != nil || !lb.Enabled() || lb.SecureCookie() {
+		t.Fatalf("loopback resolver failed: %+v, %v", lb, err)
+	}
+	if o, err := lb.OriginFor("pv1"); err != nil || o != "http://pv1.localhost:8080" {
+		t.Fatalf("loopback OriginFor = %q, %v", o, err)
+	}
+	if _, matched := lb.ParseHost("localhost:8080"); matched {
+		t.Fatal("bare localhost must belong to main app, not previewproxy")
+	}
+	if id, matched := lb.ParseHost("pv1.localhost:8080"); id != "pv1" || !matched {
+		t.Fatalf("loopback ParseHost = %q, %v", id, matched)
+	}
+
+	// Raw non-loopback without PreviewDomain fails closed.
+	dis, err := previewproxy.NewOriginResolver(previewproxy.OriginConfig{LoopbackOnly: false})
+	if err != nil || dis.Enabled() || dis.Mode() != previewproxy.ModeDisabled {
+		t.Fatalf("disabled mode = %+v, %v", dis, err)
+	}
+}
+
+func TestPreviewProxyAuthHygieneSWBlockCSWSHAndBootID(t *testing.T) {
+	ctx := t.Context()
+	db, err := sqlite.Open(ctx, "sqlite:"+t.TempDir(), []store.Migrations{environmentdata.Migrations()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// Upstream app echoes headers & sets malicious cookies/SW headers to prove proxy strips them.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Service-Worker-Allowed", "/")
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
+		w.Header().Set("Access-Control-Allow-Origin", "https://evil.example")
+		w.Header().Add("Set-Cookie", "app_sid=ok; Domain=localhost; Path=/")
+		w.Header().Add("Set-Cookie", "mochy_session=stolen; Path=/")
+		w.Header().Add("Set-Cookie", "__Host-mochy_preview=forged; Path=/")
+		w.Header().Set("X-Seen-Auth", r.Header.Get("Authorization"))
+		w.Header().Set("X-Seen-Cookie", r.Header.Get("Cookie"))
+		w.Header().Set("X-Seen-FwdUser", r.Header.Get("X-Forwarded-User"))
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "hello-preview")
+	}))
+	defer upstream.Close()
+	upstreamAddr := strings.TrimPrefix(upstream.URL, "http://")
+
+	clk := logicalclock.New(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))
+	resolver, err := previewproxy.NewOriginResolver(previewproxy.OriginConfig{
+		LoopbackOnly: true,
+		ListenPort:   8080,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevRepo := environmentdata.NewPreviewsRepo(db)
+	ms := localMachineOnly{m: machinedomain.RestoreMachine(machinedomain.MachineSnapshot{
+		ID: "m-local", Owner: "alice", Origin: machinedomain.OriginLocal,
+	})}
+	previews := app.NewPreviews(app.PreviewsConfig{
+		DB:             db,
+		Store:          prevRepo,
+		Machines:       ms,
+		SelfListenPort: 8080,
+		OriginFor:      resolver.OriginFor,
+		Clock:          clk,
+	})
+
+	alice := kernel.Principal{Owner: "alice"}
+	grant, err := previews.Create(ctx, alice, app.CreatePreviewReq{
+		TargetKind: domain.TargetLocalHost, MachineID: "m-local", Port: 5173, InitialPath: "/app",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openRes, err := previews.MintOpenTicket(ctx, alice, grant.ID, "", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, nonce, _ := strings.Cut(openRes.URL, "ticket=")
+
+	signingKey := []byte("0123456789abcdef0123456789abcdef")
+	handler := previewproxy.NewHandler(previewproxy.Config{
+		Resolver:    resolver,
+		Previews:    previews,
+		LocalDialer: stubDialer{addr: upstreamAddr},
+		SigningKey:  signingKey,
+		LocalBootID: "boot-process-1",
+		Hints:       db.Hints(),
+		Clock:       clk,
+	})
+	defer handler.Close()
+
+	host := grant.ID + ".localhost:8080"
+	origin := "http://" + host
+
+	// 1. Unknown subdomain on preview namespace returns 404.
+	rec404 := httptest.NewRecorder()
+	req404 := httptest.NewRequest(http.MethodGet, "http://bad.sub.localhost:8080/", nil)
+	req404.Host = "bad.sub.localhost:8080"
+	handler.ServeHTTP(rec404, req404)
+	if rec404.Code != http.StatusNotFound {
+		t.Fatalf("unknown subdomain status = %d, want 404", rec404.Code)
+	}
+
+	// 2. Service-Worker: script request is hard-blocked with 403 and Vary: Service-Worker.
+	recSW := httptest.NewRecorder()
+	reqSW := httptest.NewRequest(http.MethodGet, origin+"/sw.js", nil)
+	reqSW.Host = host
+	reqSW.Header.Set("Service-Worker", "script")
+	handler.ServeHTTP(recSW, reqSW)
+	if recSW.Code != http.StatusForbidden || !strings.Contains(recSW.Header().Get("Vary"), "Service-Worker") {
+		t.Fatalf("SW block = %d vary=%q, want 403 + Vary: Service-Worker", recSW.Code, recSW.Header().Get("Vary"))
+	}
+
+	// 3. Exchange ticket once -> 303 to /app + host-only cookie; second exchange fails 401.
+	recAuth := httptest.NewRecorder()
+	reqAuth := httptest.NewRequest(http.MethodGet, origin+previewproxy.AuthPath+"?ticket="+nonce, nil)
+	reqAuth.Host = host
+	handler.ServeHTTP(recAuth, reqAuth)
+	if recAuth.Code != http.StatusSeeOther || recAuth.Header().Get("Location") != "/app" || recAuth.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("auth exchange = %d loc=%q cc=%q", recAuth.Code, recAuth.Header().Get("Location"), recAuth.Header().Get("Cache-Control"))
+	}
+	cookies := recAuth.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != previewproxy.CookieNameHTTP || cookies[0].Domain != "" || !cookies[0].HttpOnly {
+		t.Fatalf("preview cookie = %+v", cookies)
+	}
+	previewCookie := cookies[0]
+
+	recAuth2 := httptest.NewRecorder()
+	reqAuth2 := httptest.NewRequest(http.MethodGet, origin+previewproxy.AuthPath+"?ticket="+nonce, nil)
+	reqAuth2.Host = host
+	handler.ServeHTTP(recAuth2, reqAuth2)
+	if recAuth2.Code != http.StatusUnauthorized {
+		t.Fatalf("replayed ticket status = %d, want 401", recAuth2.Code)
+	}
+
+	// 4. Proxied GET verifies header/cookie/CORS/SW hygiene.
+	recGet := httptest.NewRecorder()
+	reqGet := httptest.NewRequest(http.MethodGet, origin+"/app", nil)
+	reqGet.Host = host
+	reqGet.AddCookie(previewCookie)
+	reqGet.AddCookie(&http.Cookie{Name: "mochy_session", Value: "secret-sess"})
+	reqGet.AddCookie(&http.Cookie{Name: "mochy_launch", Value: "secret-launch"})
+	reqGet.AddCookie(&http.Cookie{Name: "app_cookie", Value: "keep-me"})
+	reqGet.Header.Set("Authorization", "Bearer top-secret")
+	reqGet.Header.Set("X-Forwarded-User", "spoofed")
+	handler.ServeHTTP(recGet, reqGet)
+	if recGet.Code != http.StatusOK || recGet.Body.String() != "hello-preview" {
+		t.Fatalf("proxied GET = %d %q", recGet.Code, recGet.Body.String())
+	}
+	h := recGet.Header()
+	if h.Get("X-Seen-Auth") != "" || h.Get("X-Seen-FwdUser") != "" {
+		t.Fatalf("leaked auth/fwd headers: auth=%q fwd=%q", h.Get("X-Seen-Auth"), h.Get("X-Seen-FwdUser"))
+	}
+	if seen := h.Get("X-Seen-Cookie"); !strings.Contains(seen, "app_cookie=keep-me") ||
+		strings.Contains(seen, "mochy_session") || strings.Contains(seen, "mochy_launch") || strings.Contains(seen, "mochy_preview") {
+		t.Fatalf("upstream cookies improperly filtered: %q", seen)
+	}
+	if h.Get("Service-Worker-Allowed") != "" || !strings.Contains(h.Get("Vary"), "Service-Worker") {
+		t.Fatalf("SW response headers wrong: allowed=%q vary=%q", h.Get("Service-Worker-Allowed"), h.Get("Vary"))
+	}
+	if h.Get("Access-Control-Allow-Credentials") != "" || h.Get("Referrer-Policy") != "same-origin" || h.Get("X-Robots-Tag") != "noindex, nofollow" {
+		t.Fatalf("security headers wrong: acac=%q rp=%q robots=%q", h.Get("Access-Control-Allow-Credentials"), h.Get("Referrer-Policy"), h.Get("X-Robots-Tag"))
+	}
+	respCookies := recGet.Result().Cookies()
+	if len(respCookies) != 1 || respCookies[0].Name != "app_sid" || respCookies[0].Domain != "" {
+		t.Fatalf("sanitized response Set-Cookie = %+v, want only host-only app_sid", respCookies)
+	}
+
+	// 5. CSWSH & CSRF: mutating POST and WS upgrade with missing/"null"/wrong Origin rejected 403; matching Origin allowed.
+	for _, badOrigin := range []string{"", "null", "https://evil.example"} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, origin+"/api", strings.NewReader("{}"))
+		req.Host = host
+		req.AddCookie(previewCookie)
+		if badOrigin != "" {
+			req.Header.Set("Origin", badOrigin)
+		}
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("POST origin=%q status = %d, want 403", badOrigin, rec.Code)
+		}
+
+		recWS := httptest.NewRecorder()
+		reqWS := httptest.NewRequest(http.MethodGet, origin+"/ws", nil)
+		reqWS.Host = host
+		reqWS.AddCookie(previewCookie)
+		reqWS.Header.Set("Connection", "Upgrade")
+		reqWS.Header.Set("Upgrade", "websocket")
+		if badOrigin != "" {
+			reqWS.Header.Set("Origin", badOrigin)
+		}
+		handler.ServeHTTP(recWS, reqWS)
+		if recWS.Code != http.StatusForbidden {
+			t.Errorf("WS origin=%q status = %d, want 403", badOrigin, recWS.Code)
+		}
+	}
+	recPostOK := httptest.NewRecorder()
+	reqPostOK := httptest.NewRequest(http.MethodPost, origin+"/api", strings.NewReader("{}"))
+	reqPostOK.Host = host
+	reqPostOK.AddCookie(previewCookie)
+	reqPostOK.Header.Set("Origin", origin)
+	handler.ServeHTTP(recPostOK, reqPostOK)
+	if recPostOK.Code != http.StatusOK {
+		t.Fatalf("POST matching origin status = %d, want 200", recPostOK.Code)
+	}
+
+	// 6. Restart with same SigningKey but new LocalBootID invalidates previous local preview cookie!
+	restarted := previewproxy.NewHandler(previewproxy.Config{
+		Resolver:    resolver,
+		Previews:    previews,
+		LocalDialer: stubDialer{addr: upstreamAddr},
+		SigningKey:  signingKey,
+		LocalBootID: "boot-process-2",
+		Clock:       clk,
+	})
+	defer restarted.Close()
+	recRestart := httptest.NewRecorder()
+	reqRestart := httptest.NewRequest(http.MethodGet, origin+"/app", nil)
+	reqRestart.Host = host
+	reqRestart.AddCookie(previewCookie)
+	restarted.ServeHTTP(recRestart, reqRestart)
+	if recRestart.Code != http.StatusUnauthorized {
+		t.Fatalf("cookie from previous bootID status = %d, want 401", recRestart.Code)
+	}
+
+	// 7. Revoke + InvalidatePreview rejects subsequent requests immediately even inside 5s cache window.
+	if _, err := previews.Revoke(ctx, alice, grant.ID); err != nil {
+		t.Fatal(err)
+	}
+	handler.InvalidatePreview(grant.ID)
+	recRev := httptest.NewRecorder()
+	reqRev := httptest.NewRequest(http.MethodGet, origin+"/app", nil)
+	reqRev.Host = host
+	reqRev.AddCookie(previewCookie)
+	handler.ServeHTTP(recRev, reqRev)
+	if recRev.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked preview status = %d, want 401", recRev.Code)
+	}
+}
+
+func TestPreviewProxySessionLogoutTrailingDotKeepAliveAndConcurrentClose(t *testing.T) {
+	ctx := t.Context()
+	db, err := sqlite.Open(ctx, "sqlite:"+t.TempDir(), []store.Migrations{environmentdata.Migrations()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	var upstreamHits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		upstreamHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer upstream.Close()
+	upstreamAddr := strings.TrimPrefix(upstream.URL, "http://")
+
+	clk := logicalclock.New(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))
+	resolver, err := previewproxy.NewOriginResolver(previewproxy.OriginConfig{
+		LoopbackOnly: true,
+		ListenPort:   8080,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevRepo := environmentdata.NewPreviewsRepo(db)
+	ms := localMachineOnly{m: machinedomain.RestoreMachine(machinedomain.MachineSnapshot{
+		ID: "m-local", Owner: "alice", Origin: machinedomain.OriginLocal,
+	})}
+	previews := app.NewPreviews(app.PreviewsConfig{
+		DB:             db,
+		Store:          prevRepo,
+		Machines:       ms,
+		SelfListenPort: 8080,
+		OriginFor:      resolver.OriginFor,
+		Clock:          clk,
+	})
+
+	alice := kernel.Principal{Owner: "alice"}
+	grant, err := previews.Create(ctx, alice, app.CreatePreviewReq{
+		TargetKind: domain.TargetLocalHost, MachineID: "m-local", Port: 5173, InitialPath: "/",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openRes, err := previews.MintOpenTicket(ctx, alice, grant.ID, "sess-live", clk.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, nonce, _ := strings.Cut(openRes.URL, "ticket=")
+
+	var sessionOK atomic.Bool
+	sessionOK.Store(true)
+	handler := previewproxy.NewHandler(previewproxy.Config{
+		Resolver:    resolver,
+		Previews:    previews,
+		LocalDialer: stubDialer{addr: upstreamAddr},
+		SigningKey:  []byte("0123456789abcdef0123456789abcdef"),
+		SessionAlive: func(_ context.Context, sid string) (bool, error) {
+			return sid == "sess-live" && sessionOK.Load(), nil
+		},
+		Hints: db.Hints(),
+		Clock: clk,
+	})
+
+	host := grant.ID + ".localhost:8080"
+	origin := "http://" + host
+
+	// 1. Trailing-dot host matches preview namespace (never falls through to main app).
+	if _, matched := resolver.ParseHost("evil.localhost.:8080"); !matched {
+		t.Fatal("trailing-dot preview host did not match ParseHost")
+	}
+	recDot := httptest.NewRecorder()
+	reqDot := httptest.NewRequest(http.MethodGet, "http://bad.sub.localhost.:8080/", nil)
+	reqDot.Host = "bad.sub.localhost.:8080"
+	handler.ServeHTTP(recDot, reqDot)
+	if recDot.Code != http.StatusNotFound {
+		t.Fatalf("trailing-dot unknown subdomain status = %d, want 404", recDot.Code)
+	}
+
+	// 2. Exchange ticket and make TWO consecutive HTTP requests to verify keep-alive pool reuse (no 502).
+	recAuth := httptest.NewRecorder()
+	reqAuth := httptest.NewRequest(http.MethodGet, origin+previewproxy.AuthPath+"?ticket="+nonce, nil)
+	reqAuth.Host = host
+	handler.ServeHTTP(recAuth, reqAuth)
+	if recAuth.Code != http.StatusSeeOther {
+		t.Fatalf("auth exchange = %d", recAuth.Code)
+	}
+	cookie := recAuth.Result().Cookies()[0]
+
+	for i := range 2 {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, origin+"/hit", nil)
+		req.Host = host
+		req.AddCookie(cookie)
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("keep-alive request #%d status = %d, want 200", i+1, rec.Code)
+		}
+	}
+	if upstreamHits.Load() != 2 {
+		t.Fatalf("upstreamHits = %d, want 2", upstreamHits.Load())
+	}
+
+	// 3. Logout revocation: SessionAlive turning false + InvalidateSession rejects immediately
+	//    even while the grant itself is still within its 5s cache TTL!
+	sessionOK.Store(false)
+	handler.InvalidateSession("sess-live")
+	recLoggedOut := httptest.NewRecorder()
+	reqLoggedOut := httptest.NewRequest(http.MethodGet, origin+"/after-logout", nil)
+	reqLoggedOut.Host = host
+	reqLoggedOut.AddCookie(cookie)
+	handler.ServeHTTP(recLoggedOut, reqLoggedOut)
+	if recLoggedOut.Code != http.StatusUnauthorized {
+		t.Fatalf("logged-out session status = %d, want 401", recLoggedOut.Code)
+	}
+
+	// 4. Even without explicit InvalidateSession, advancing past sessionCacheTTL re-checks SessionAlive.
+	sessionOK.Store(true)
+	recAliveAgain := httptest.NewRecorder()
+	reqAliveAgain := httptest.NewRequest(http.MethodGet, origin+"/alive", nil)
+	reqAliveAgain.Host = host
+	reqAliveAgain.AddCookie(cookie)
+	handler.ServeHTTP(recAliveAgain, reqAliveAgain)
+	if recAliveAgain.Code != http.StatusOK {
+		t.Fatalf("re-alive session status = %d, want 200", recAliveAgain.Code)
+	}
+	sessionOK.Store(false)
+	clk.AdvanceTo(clk.Now().Add(6 * time.Second))
+	recExpiredSess := httptest.NewRecorder()
+	reqExpiredSess := httptest.NewRequest(http.MethodGet, origin+"/after-ttl", nil)
+	reqExpiredSess.Host = host
+	reqExpiredSess.AddCookie(cookie)
+	handler.ServeHTTP(recExpiredSess, reqExpiredSess)
+	if recExpiredSess.Code != http.StatusUnauthorized {
+		t.Fatalf("post-TTL logged-out session status = %d, want 401", recExpiredSess.Code)
+	}
+
+	// 5. Concurrent Close while requests are running must be race-free under -race.
+	sessionOK.Store(true)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, origin+"/race", nil)
+			req.Host = host
+			req.AddCookie(cookie)
+			handler.ServeHTTP(rec, req)
+		}()
+	}
+	handler.Close()
+	wg.Wait()
+}

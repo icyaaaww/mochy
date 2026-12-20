@@ -74,6 +74,8 @@ func (u *KeyAccess) named(ctx context.Context, owner kernel.OwnerID, key string)
 		return ObjectMeta{}, true, err
 	case o.State() == domain.Pending:
 		return ObjectMeta{}, true, fmt.Errorf("%w: object %s is %s", domain.ErrObjectNotReady, o.ID(), o.State())
+	case o.Use() != domain.UseAttachment:
+		return ObjectMeta{}, true, domain.ErrForbiddenKey
 	case !o.Live():
 		return ObjectMeta{}, true, domain.ErrForbiddenKey
 	}

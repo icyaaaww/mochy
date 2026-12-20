@@ -54,6 +54,7 @@ func (t ListSessions) InvokableRun(ctx context.Context, raw string, opts ...eino
 	if !ok || sc.Owner == "" {
 		return "", errors.New("missing session scope")
 	}
+	a.Caller = sc.Branch
 	return sessionJSON(t.Reads.List(ctx, sc.Owner, a))
 }
 
@@ -66,6 +67,7 @@ func (t ReadSession) InvokableRun(ctx context.Context, raw string, opts ...einot
 	if !ok || sc.Owner == "" {
 		return "", errors.New("missing session scope")
 	}
+	a.Caller = sc.Branch
 	return sessionJSON(t.Reads.Read(ctx, sc.Owner, a))
 }
 

@@ -18,7 +18,7 @@ import (
 	"github.com/mochyai/mochy/internal/toolrt"
 )
 
-// The mount approvals use_environment asks for in one round's parallel
+// The mount approvals Environment asks for in one round's parallel
 // calls, with the inbox and the settlements the server uses: one card at a
 // time, a decision shared by the calls of the same machine, the next
 // machine asked only once the previous call's result is committed; one
@@ -139,7 +139,7 @@ func TestSharedApprovalResumesAfterAttemptDied(t *testing.T) {
 
 var errDied = errors.New("process died")
 
-// switching is a use_environment-like tool: it asks for the mount of the
+// switching is a Environment-like tool: it asks for the mount of the
 // machine its args name until its own call's approval was granted.
 func switching(h approvals) toolFunc {
 	return func(ctx context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {

@@ -7,6 +7,7 @@ import {
   type BackgroundTask,
 } from '@/features/chat/composables/backgroundTasks'
 import type { ToolCallState } from '@/features/chat/types'
+import { createUnifiedFileDemoGroups } from './toolViewsUnifiedFileDemos'
 
 interface DemoCase {
   title: string
@@ -892,9 +893,12 @@ const backgroundGroups: DemoGroup[] = [
   },
 ]
 
+const unifiedFileGroups: DemoGroup[] = createUnifiedFileDemoGroups(call)
+
 const sections: DemoSection[] = [
   { title: '命令', groups: commandGroups },
   { title: '文件', groups: fileGroups },
+  { title: '统一文件操作', groups: unifiedFileGroups },
   { title: '搜索与目录', groups: searchGroups },
   { title: '网页', groups: webGroups },
   { title: '任务、云端同步与提问', groups: otherGroups },

@@ -59,6 +59,8 @@ func TestNewPreset(t *testing.T) {
 		{"a b", agentSpec(), ErrInvalidSpec},
 		{"", agentSpec(), ErrInvalidSpec},
 		{"p1", Spec{Name: "x", Mode: ModeChat, Skills: []SkillName{"a"}}, ErrModeConflict},
+		{"p2", Spec{Name: "x", Mode: ModeAgent, EnvPolicy: EnvPolicyIsolated}, nil},
+		{"p3", Spec{Name: "x", Mode: ModeAgent, EnvPolicy: "bogus"}, ErrInvalidSpec},
 	}
 	for _, c := range cases {
 		p, ev, err := NewPreset("o1", c.id, c.spec)

@@ -76,7 +76,10 @@ onBeforeUnmount(() => {
 const transferredCount = computed(() => props.sync.newCount + props.sync.updatedCount)
 const summary = computed(() => {
   if (props.isRunning) {
-    if (progress.value) return props.sync.direction === 'pull' ? '正在拉取...' : '正在推送...'
+    if (progress.value) {
+      if (props.sync.direction === 'copy') return '正在复制...'
+      return props.sync.direction === 'pull' ? '正在拉取...' : '正在推送...'
+    }
     return '正在比对文件...'
   }
   if (!props.sync.hasResult) return ''

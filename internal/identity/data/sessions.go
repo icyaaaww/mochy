@@ -57,6 +57,30 @@ func (k *Sessions) Get(ctx context.Context, hash [32]byte) (domain.Session, erro
 	return s, nil
 }
 
+// GetByIDPrefix reads the session whose hash starts with prefix via a primary
+// key range scan, without modifying renewed_at.
+func (k *Sessions) GetByIDPrefix(ctx context.Context, prefix [16]byte) (domain.Session, error) {
+	var lo, hi [32]byte
+	copy(lo[:16], prefix[:])
+	copy(hi[:16], prefix[:])
+	for i := 16; i < len(hi); i++ {
+		hi[i] = 0xff
+	}
+	var s domain.Session
+	err := k.db.Read(ctx, func(_ context.Context, rh store.Snapshot) error {
+		return query.Of(rh).QueryRow(`SELECT issuer, subject, email, email_verified, created_at, renewed_at
+			FROM identity_sessions WHERE hash >= ? AND hash <= ? LIMIT 1`, lo[:], hi[:]).Scan(
+			&s.Ref.Issuer, &s.Ref.Subject, &s.Email, &s.EmailVerified, &s.Created, &s.Renewed)
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return domain.Session{}, fmt.Errorf("identity/data: session: %w", app.ErrNotFound)
+	}
+	if err != nil {
+		return domain.Session{}, fmt.Errorf("identity/data: read session by id: %w", err)
+	}
+	return s, nil
+}
+
 // Renew writes at only over a renewal at least SessionRenewEvery older, so
 // concurrent renewals of one session write once.
 func (k *Sessions) Renew(ctx context.Context, hash [32]byte, at time.Time) error {

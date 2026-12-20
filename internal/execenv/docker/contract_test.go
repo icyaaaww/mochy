@@ -48,6 +48,21 @@ func TestContract(t *testing.T) {
 			},
 		}
 	})
+	t.Run("Renamer", func(t *testing.T) {
+		execenvtest.TestRenamer(t, func(t *testing.T) execenvtest.Subject {
+			gate := &docker.Gate{}
+			peer := func() execenv.Provisioner { return docker.Peer(base, gate) }
+			owner := kernel.OwnerID("o-" + randHex(6))
+			return execenvtest.Subject{
+				Provisioner: peer(),
+				NewPeer:     peer,
+				NewWorld: func(label execenv.Label) (execenv.WorldKey, execenv.Spec) {
+					return execenv.WorldKey("w-" + randHex(8)), execenv.Spec{Owner: owner, Label: label}
+				},
+				Stranger: "stranger",
+			}
+		})
+	})
 }
 
 // crashing starts the process and then fails as if the caller died before

@@ -113,28 +113,34 @@ type attempt struct {
 	// round so concurrent calls see accurate per-run quota before committing.
 	inFlightImageGen map[domain.CallKey]bool
 	// Cached Stat results for projecting stored images across rounds.
-	imageSizes       map[string]int64
-	missingImages    map[string]bool
-	inlineOnlyImages map[string]bool
+	imageSizes         map[string]int64
+	missingImages      map[string]bool
+	inlineOnlyImages   map[string]bool
+	deletedAttachments map[string]bool
+
+	// Last observed execution environment state from readBoundary (used as
+	// fallback if a transient DB read error occurs on a later boundary).
+	execEnv *wire.ExecEnvState
 }
 
 func (d *Driver) newAttempt(in DriveInput) *attempt {
 	return &attempt{d: d, spec: in.Spec, in: in,
-		view:             domain.AttemptView{Run: in.Spec.Run},
-		snapshots:        map[string]wire.ToolSnapshot{},
-		activeTraits:     map[string]tool.Traits{},
-		calls:            map[domain.CallKey]callInfo{},
-		byWire:           map[string]domain.CallKey{},
-		dispatched:       map[domain.CallKey]bool{},
-		gates:            map[domain.CallKey]*gate{},
-		preClosed:        map[domain.CallKey]string{},
-		preAdopted:       map[domain.CallKey]bool{},
-		resumed:          map[domain.CallKey]domain.Settlement{},
-		execLeases:       map[kernel.ExecID]kernel.LeaseRef{},
-		inFlightImageGen: map[domain.CallKey]bool{},
-		imageSizes:       map[string]int64{},
-		missingImages:    map[string]bool{},
-		contribSeen:      -1,
+		view:               domain.AttemptView{Run: in.Spec.Run},
+		snapshots:          map[string]wire.ToolSnapshot{},
+		activeTraits:       map[string]tool.Traits{},
+		calls:              map[domain.CallKey]callInfo{},
+		byWire:             map[string]domain.CallKey{},
+		dispatched:         map[domain.CallKey]bool{},
+		gates:              map[domain.CallKey]*gate{},
+		preClosed:          map[domain.CallKey]string{},
+		preAdopted:         map[domain.CallKey]bool{},
+		resumed:            map[domain.CallKey]domain.Settlement{},
+		execLeases:         map[kernel.ExecID]kernel.LeaseRef{},
+		inFlightImageGen:   map[domain.CallKey]bool{},
+		imageSizes:         map[string]int64{},
+		missingImages:      map[string]bool{},
+		deletedAttachments: map[string]bool{},
+		contribSeen:        -1,
 	}
 }
 
@@ -264,17 +270,18 @@ func (a *attempt) emitSkillNotice(entries []wire.PathEntry) {
 	}
 }
 
-// traits returns the active tool traits for name, falling back to the frozen
+// traits returns the active tool traits for this call, falling back to the frozen
 // catalog registry when the tool was disabled after an earlier attempt so
 // takeover classifies its historical executions accurately. Caller holds mu
 // (or owns a alone before concurrent dispatch).
-func (a *attempt) traits(name string) domain.ToolTraits {
+func (a *attempt) traits(c callInfo) domain.ToolTraits {
+	name := c.Name
 	if t, ok := a.activeTraits[name]; ok {
-		return domain.TraitsOf(t)
+		return domain.TraitsOf(toolsdomain.CallTraits(name, c.Args, t))
 	}
 	if a.d.p.Tools != nil {
 		if t, ok := a.d.p.Tools.Traits(name); ok {
-			return domain.TraitsOf(t)
+			return domain.TraitsOf(toolsdomain.CallTraits(name, c.Args, t))
 		}
 	}
 	return domain.ToolTraits{}
@@ -356,6 +363,7 @@ func (a *attempt) materializeWith(p *domain.CompiledPlan, links, disableReadHint
 		ImageSizes:            a.imageSizes,
 		MissingImages:         a.missingImages,
 		InlineOnlyImages:      a.inlineOnlyImages,
+		DeletedAttachments:    a.deletedAttachments,
 	})
 	if proj.Err != nil {
 		return nil, 0, proj.Err

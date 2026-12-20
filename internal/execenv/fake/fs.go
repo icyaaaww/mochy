@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/execenv/fsearch"
 )
 
 // view is an opened world; it holds only the Ref, so it works after the
@@ -289,4 +290,127 @@ func (f fsys) ReadDir(ctx context.Context, t execenv.Target) ([]execenv.Info, er
 		out = append(out, infoOf(fi))
 	}
 	return out, nil
+}
+
+var (
+	_ execenv.Searcher = fsys{}
+	_ execenv.Renamer  = fsys{}
+)
+
+func (f fsys) Rename(ctx context.Context, src, dst execenv.Target, srcGuard, dstGuard execenv.Guard) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := f.root(); err != nil {
+		return err
+	}
+	_, srcRequireVer := srcGuard.Version()
+	srcInfo, err := os.Lstat(src.Path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) && srcRequireVer {
+			return execenv.ErrVersionConflict
+		}
+		return err
+	}
+	if srcInfo.IsDir() {
+		if srcGuard != execenv.Any() {
+			return execenv.ErrVersionConflict
+		}
+	} else if err := checkGuard(src.Path, srcGuard); err != nil {
+		return err
+	}
+	if filepath.Clean(src.Path) == filepath.Clean(dst.Path) {
+		if srcInfo.IsDir() {
+			if dstGuard != execenv.Any() {
+				return execenv.ErrVersionConflict
+			}
+			return nil
+		}
+		return checkGuard(dst.Path, dstGuard)
+	}
+	if srcInfo.IsDir() {
+		rel, rerr := filepath.Rel(src.Path, dst.Path)
+		if rerr == nil && rel != "." && filepath.IsLocal(rel) {
+			return fmt.Errorf("fake: cannot rename directory %s into itself", src.DisplayPath)
+		}
+	}
+	dstInfo, err := os.Lstat(dst.Path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if gerr := dstGuard.Check(false, ""); gerr != nil {
+			return gerr
+		}
+	case err != nil:
+		return err
+	case dstInfo.IsDir():
+		if dstGuard != execenv.Any() {
+			return execenv.ErrVersionConflict
+		}
+		if !srcInfo.IsDir() {
+			return fmt.Errorf("fake: %s is a directory", dst.DisplayPath)
+		}
+	default:
+		if srcInfo.IsDir() {
+			if dstGuard != execenv.Any() {
+				return execenv.ErrVersionConflict
+			}
+			return fmt.Errorf("fake: %s is not a directory", dst.DisplayPath)
+		}
+		if err := checkGuard(dst.Path, dstGuard); err != nil {
+			return err
+		}
+	}
+	return execenv.CommitAround(ctx, func() error {
+		if err := os.MkdirAll(filepath.Dir(dst.Path), 0o755); err != nil {
+			return err
+		}
+		if dstGuard == execenv.CreateIfAbsent() && !srcInfo.IsDir() {
+			if err := os.Link(src.Path, dst.Path); err == nil {
+				return os.Remove(src.Path)
+			} else if errors.Is(err, fs.ErrExist) {
+				return execenv.ErrVersionConflict
+			}
+		}
+		return os.Rename(src.Path, dst.Path)
+	})
+}
+
+const maxFakeGrepOutput = 2 << 20
+
+func (f fsys) Grep(ctx context.Context, q execenv.GrepQuery) (execenv.GrepResult, error) {
+	root, err := f.root()
+	if err != nil {
+		return execenv.GrepResult{}, err
+	}
+	targetPath := q.Path
+	if targetPath == "" {
+		targetPath = "."
+	}
+	t, err := resolve(root, targetPath)
+	if err != nil {
+		return execenv.GrepResult{}, err
+	}
+	display := filepath.ToSlash(filepath.Clean(targetPath))
+	mode := fsearch.Mode(q.Mode)
+	if mode == "" {
+		mode = fsearch.ModeFiles
+	}
+	res, err := fsearch.Grep(ctx, fsearch.Query{
+		Pattern:     q.Pattern,
+		Root:        t.Path,
+		Display:     display,
+		Dir:         root,
+		Globs:       q.Globs,
+		Type:        q.Type,
+		Mode:        mode,
+		IgnoreCase:  q.IgnoreCase,
+		Multiline:   q.Multiline,
+		LineNumbers: q.LineNumbers,
+		Before:      q.Before,
+		After:       q.After,
+	}, maxFakeGrepOutput)
+	if err != nil {
+		return execenv.GrepResult{}, err
+	}
+	return execenv.GrepResult{Output: res.Output, Truncated: res.Truncated}, nil
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path"
 	"strconv"
+	"strings"
 	"time"
 
 	envdomain "github.com/mochyai/mochy/internal/environment/domain"
@@ -176,8 +177,15 @@ func (d *deps) deleteFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	err := d.space.Delete(r.Context(), p.Owner, fp, nil)
+	q := r.URL.Query()
+	force := q.Get("force") == "true" || q.Get("force") == "1"
+	impactToken := strings.TrimSpace(q.Get("impact_token"))
+	err := d.space.DeleteEntryWithImpact(r.Context(), p.Owner, fp, "", force, impactToken, nil)
+	var conflict *filesdomain.DeleteConflictError
 	switch {
+	case errors.As(err, &conflict):
+		writeDeleteConflict(w, conflict)
+		return
 	case errors.Is(err, filesdomain.ErrNotFound):
 		fail(w, http.StatusNotFound, "file not found")
 		return

@@ -1,7 +1,9 @@
 package loop
 
 import (
+	"encoding/json"
 	"slices"
+	"strings"
 
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -301,6 +303,7 @@ func openEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, segIdx int
 		SavedAgents: savedAgents,
 		ImageModels: imageModels,
 		CloudSpace:  cs,
+		ExecEnv:     normalizeExecEnv(in.Env.ExecEnv),
 		WebMonth:    webMonth,
 	}
 	EnvMemoryScope(in.Env).ApplyTo(&env)
@@ -352,7 +355,13 @@ func openEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, segIdx int
 	}
 	prevCS, schemasUpdated := carriedNotes(in.Entries[start:], folded.CloudSpace, cs)
 	schemasUpdated = schemasUpdated || reason == wire.EpochReasonCompatVersion
-	rendered := renderEpochText(ep, plannedRecovered, omittedRecovered, prevCS, readCloud, cloudActive, todoActive, compactedTodos, schemasUpdated)
+	prevEE := folded.ExecEnv
+	if activeSeg != nil && folded.SegmentID != currentSegID &&
+		ep.Env.ExecEnv != nil && !ep.Env.ExecEnv.EnvLocked &&
+		(prevEE == nil || !prevEE.EnvLocked) && wasLockedIn(in.Entries[:start]) {
+		prevEE = &wire.ExecEnvState{EnvLocked: true}
+	}
+	rendered := renderEpochText(ep, plannedRecovered, omittedRecovered, prevCS, prevEE, readCloud, cloudActive, todoActive, compactedTodos, schemasUpdated)
 	return ReconcileResult{
 		Kind:         ReconcileEpoch,
 		Reason:       reason,
@@ -419,6 +428,9 @@ func reconcileDelta(folded FoldedState, in ReconcileInput) ReconcileResult {
 			delta.CloudSpace = &csCopy
 		}
 	}
+	if nextEE := normalizeExecEnv(in.Env.ExecEnv); nextEE != nil && !nextEE.Equal(folded.ExecEnv) {
+		delta.ExecEnv = nextEE
+	}
 	if desired[toolsdomain.ToolWebSearch] && folded.WebMonth == "" && in.Env.WebMonth != "" {
 		delta.WebMonth = in.Env.WebMonth
 	}
@@ -429,7 +441,8 @@ func reconcileDelta(folded FoldedState, in ReconcileInput) ReconcileResult {
 			delta.AddNotes = append(delta.AddNotes, id)
 		}
 	}
-	return finishDelta(folded, delta, newSnaps, readCloud)
+	suppressExecEnv := shouldSuppressExecEnvProse(folded.ExecEnv, delta.ExecEnv, in.Entries)
+	return finishDelta(folded, delta, newSnaps, readCloud, suppressExecEnv)
 }
 
 func diffModelInstructions(folded FoldedState, raw string) *string {
@@ -440,7 +453,7 @@ func diffModelInstructions(folded FoldedState, raw string) *string {
 	return &want
 }
 
-func finishDelta(folded FoldedState, delta wire.ContextDelta, newSnaps []wire.ToolSnapshot, readCloud bool) ReconcileResult {
+func finishDelta(folded FoldedState, delta wire.ContextDelta, newSnaps []wire.ToolSnapshot, readCloud, suppressExecEnv bool) ReconcileResult {
 	if isDeltaEmpty(delta) {
 		return ReconcileResult{Kind: ReconcileNoop, Folded: cloneFolded(folded)}
 	}
@@ -448,7 +461,7 @@ func finishDelta(folded FoldedState, delta wire.ContextDelta, newSnaps []wire.To
 	applyContextDelta(&nextFolded, delta)
 	needReadCloudHint := !folded.ReadCloudHinted && readCloud && nextFolded.CloudSpace.Available
 	needAmbient := len(delta.AddNotes) > 0 && !folded.HasAmbientNote
-	rendered := renderDeltaText(delta, folded.CloudSpace, readCloud, needReadCloudHint, needAmbient)
+	rendered := renderDeltaText(delta, folded.CloudSpace, folded.ExecEnv, readCloud, needReadCloudHint, needAmbient, suppressExecEnv)
 	if needAmbient {
 		nextFolded.HasAmbientNote = true
 	}
@@ -470,7 +483,135 @@ func PlanModelInstructionsDelta(folded FoldedState, modelInstructions string) Re
 	}
 	return finishDelta(folded, wire.ContextDelta{
 		SetModelInstructions: diffModelInstructions(folded, modelInstructions),
-	}, nil, false)
+	}, nil, false, false)
+}
+
+// wasLockedIn reports whether any non-superseded Epoch or Delta in entries
+// recorded EnvLocked=true, so an Epoch entering a new compaction segment can
+// override stale lock/read-only statements carried by the compaction summary.
+func wasLockedIn(entries []wire.PathEntry) bool {
+	for _, e := range entries {
+		if superseded(e.Entry) {
+			continue
+		}
+		if ep, ok := wire.ContextEpochOf(e.Entry); ok {
+			if ep.Env.ExecEnv != nil && ep.Env.ExecEnv.EnvLocked {
+				return true
+			}
+		} else if d, ok := wire.ContextDeltaOf(e.Entry); ok {
+			if d.ExecEnv != nil && d.ExecEnv.EnvLocked {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// shouldSuppressExecEnvProse skips redundant "Execution environment updated:"
+// prose when the model already knows the target (either a predicted default
+// target just attached with unchanged metadata, or the immediately preceding
+// tool batch's Environment/auto-created tool already announced the focus ID)
+// and no lock, sandbox-availability, or external mount change occurred.
+func shouldSuppressExecEnvProse(prev, next *wire.ExecEnvState, entries []wire.PathEntry) bool {
+	if prev == nil || next == nil {
+		return false
+	}
+	if prev.EnvLocked != next.EnvLocked || prev.NoSandbox != next.NoSandbox {
+		return false
+	}
+	if !allMountedAccountedFor(prev, next) {
+		return false
+	}
+	if prev.Predicted && !next.Predicted && prev.FocusID != "" &&
+		prev.FocusID == next.FocusID && prev.FocusKind == next.FocusKind &&
+		sameExecEnvTargetMeta(prev, next) {
+		return true
+	}
+	if next.FocusID != "" && trailingToolBatchAnnounced(entries, next.FocusID) {
+		return true
+	}
+	return false
+}
+
+func sameExecEnvTargetMeta(a, b *wire.ExecEnvState) bool {
+	return a.FocusName == b.FocusName &&
+		a.OS == b.OS && a.Arch == b.Arch &&
+		a.Shell == b.Shell && a.WorkDir == b.WorkDir && a.Image == b.Image
+}
+
+func allMountedAccountedFor(prev, next *wire.ExecEnvState) bool {
+	type key struct{ kind, id string }
+	prevSet := make(map[key]bool, len(prev.Mounted))
+	for _, m := range prev.Mounted {
+		prevSet[key{m.Kind, m.ID}] = true
+	}
+	nextSet := make(map[key]bool, len(next.Mounted))
+	for _, m := range next.Mounted {
+		k := key{m.Kind, m.ID}
+		nextSet[k] = true
+		if !prevSet[k] && (m.ID != next.FocusID || m.Kind != next.FocusKind) {
+			return false
+		}
+	}
+	for k := range prevSet {
+		if !nextSet[k] {
+			return false
+		}
+	}
+	return true
+}
+
+func trailingToolBatchAnnounced(entries []wire.PathEntry, focusID string) bool {
+	createdPrefix := "Environment auto-created: " + focusID + " ("
+	for i := len(entries) - 1; i >= 0; i-- {
+		n, ok := entries[i].Entry.(wire.Node)
+		if !ok {
+			return false
+		}
+		if n.Superseded {
+			continue
+		}
+		if n.Role != wire.RoleTool {
+			return false
+		}
+		for _, p := range n.Parts {
+			tr, ok := p.(wire.ToolResult)
+			if !ok || (tr.Status != "" && tr.Status != wire.ToolOK) {
+				continue
+			}
+			switch tr.Name {
+			case toolsdomain.ToolEnvironment:
+				var out struct {
+					EnvironmentID string `json:"environment_id"`
+				}
+				if json.Unmarshal([]byte(tr.Content), &out) == nil && out.EnvironmentID == focusID {
+					return true
+				}
+			case toolsdomain.ToolCopy, toolsdomain.ToolMove:
+				var out struct {
+					CreatedEnvID string `json:"created_env_id"`
+				}
+				if json.Unmarshal([]byte(tr.Content), &out) == nil && out.CreatedEnvID == focusID {
+					return true
+				}
+			case toolsdomain.ToolExecCommand:
+				if strings.HasPrefix(tr.Content, createdPrefix) {
+					return true
+				}
+			case toolsdomain.ToolGlob, toolsdomain.ToolTree, toolsdomain.ToolGrep,
+				toolsdomain.ToolRead, toolsdomain.ToolWrite, toolsdomain.ToolDelete, toolsdomain.ToolEdit:
+				trimmed := strings.TrimSuffix(tr.Content, "\n")
+				lastLine := trimmed
+				if idx := strings.LastIndexByte(trimmed, '\n'); idx >= 0 {
+					lastLine = trimmed[idx+1:]
+				}
+				if strings.HasPrefix(lastLine, createdPrefix) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // foldWithNext is the state after the epoch ep, not yet committed, joins

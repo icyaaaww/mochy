@@ -145,6 +145,20 @@ func (f *fakeSessions) Get(_ context.Context, hash [32]byte) (domain.Session, er
 	return s, nil
 }
 
+func (f *fakeSessions) GetByIDPrefix(_ context.Context, prefix [16]byte) (domain.Session, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail != nil {
+		return domain.Session{}, f.fail
+	}
+	for h, s := range f.rows {
+		if [16]byte(h[:16]) == prefix {
+			return s, nil
+		}
+	}
+	return domain.Session{}, ErrNotFound
+}
+
 func (f *fakeSessions) Renew(_ context.Context, hash [32]byte, at time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

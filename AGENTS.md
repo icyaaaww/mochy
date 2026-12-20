@@ -8,7 +8,7 @@ Mochy 是一个自己部署的 AI 聊天加 agent 应用：在网页或手机上
 
 本目录是后端 Go 模块 `github.com/mochyai/mochy`，建在 eino 上。一份代码支持三种部署形态：桌面应用、单机服务器、多实例云端。
 
-除了 `cmd/`（两个二进制），所有包都在本目录的 `internal/` 下：模块要公开，只有二进制是它的对外部分。文档和 archtest 写包路径时省掉这个前缀，`run/app` 指 `internal/run/app`。
+除了 `cmd/`（服务端 `cmd/server`、桌面端 `cmd/desktop`、客户端 `cmd/mochy` 以及沙箱辅助二进制 `cmd/sandbox-helper`），所有包都在本目录的 `internal/` 下：模块要公开，只有二进制是它的对外部分。文档和 archtest 写包路径时省掉这个前缀，`run/app` 指 `internal/run/app`。
 
 - 前端（Vue 3）在 `web/`，入口是 `web/AGENTS.md`。
 - 2026-11-14 起线上跑的是本模块。提交历史和早期文档里的“v1”是重构期的代号，指本模块这一代后端，不是版本号。发布版本号接着旧客户端往下排，从 v0.7.0 起。旧后端（模块 `devops-backend`）已停，代码在已归档的旧仓库里，作参照和回退；它的行为约定仍是新代码要守住的基线。发布前必须通过 main 实际提交对应的完整验证。

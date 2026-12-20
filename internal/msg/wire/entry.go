@@ -81,6 +81,9 @@ const inboxPrefix = "inbox_"
 // the id the client knows the delivered item by.
 func InboxClientID(seq int64) string { return inboxPrefix + strconv.FormatInt(seq, 10) }
 
+// InboxNodeID is the conversation node id that a delivered inbox item receives.
+func InboxNodeID(itemID string) kernel.NodeID { return kernel.NodeID("in-" + itemID) }
+
 // InboxSeq reports the inbox item seq a ClientID made by InboxClientID
 // names: strictly positive decimal digits without leading zeros, the exact
 // inverse of InboxClientID on 1..math.MaxInt64.

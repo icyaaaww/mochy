@@ -41,6 +41,15 @@ func (r *branches) Get(_ context.Context, b kernel.BranchID) (*domain.BranchEnv,
 	return domain.RestoreBranchEnv(x.s), x.ver, nil
 }
 
+func (r *branches) GetIn(_ store.Snapshot, b kernel.BranchID) (*domain.BranchEnv, int64, error) {
+	return r.Get(context.Background(), b)
+}
+
+func (r *branches) LockShared(ctx context.Context, b kernel.BranchID) (*domain.BranchEnv, error) {
+	e, _, err := r.Get(ctx, b)
+	return e, err
+}
+
 func (r *branches) Save(_ context.Context, e *domain.BranchEnv, expected int64) (int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

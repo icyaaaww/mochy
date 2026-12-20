@@ -46,13 +46,13 @@ func (p purgeRepoFake) Due(context.Context, time.Time, int) ([]DueTree, error) {
 	return out, nil
 }
 
-func (p purgeRepoFake) Cut(_ context.Context, b kernel.BranchID, keep kernel.Seq, n int) (int, kernel.Seq, error) {
+func (p purgeRepoFake) Cut(_ context.Context, b kernel.BranchID, keep kernel.Seq, n int) (int, kernel.Seq, []PurgedNode, error) {
 	t := kernel.TreeID(b)
 	head := p.f.heads[t]
 	floor := max(keep, head-kernel.Seq(n))
 	p.f.heads[t] = floor
 	p.f.calls = append(p.f.calls, fmt.Sprintf("cut %s %d", b, head-floor))
-	return int(head - floor), floor, nil
+	return int(head - floor), floor, nil, nil
 }
 
 func (p purgeRepoFake) Drop(_ context.Context, t kernel.TreeID, bs []kernel.BranchID) error {

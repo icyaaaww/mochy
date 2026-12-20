@@ -8,6 +8,7 @@ import (
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	envapp "github.com/mochyai/mochy/internal/environment/app"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -51,8 +52,16 @@ type Stores struct {
 	// Agent is agent's repositories in a Tx, used by DeleteBranch/PurgeDeleted
 	// to remove per-branch agent selections atomically.
 	Agent agentapp.Binder
+	// EnvBranches reads committed BranchEnv rows outside a Tx for boundary checks.
+	EnvBranches envapp.BranchEnvRepo
+	// HasSandbox reports whether this deployment runs a cloud sandbox provider.
+	HasSandbox bool
+	// WorldHolds binds sandbox world hold operations to a run/await Tx.
+	WorldHolds func(store.Tx) envapp.TxHolds
 	// Activity is the list every writer Tx folds its changes into last.
 	Activity actapp.Binder
+	// FileRefs cleans up conversation file references atomically during PurgeDeleted.
+	FileRefs *filesapp.RefService
 	// RunEnded are the reactions host registers on run's "run ended" point.
 	RunEnded []OnRunEnded
 	// RunStarted are the reactions host registers on run's "run started" point.
@@ -93,7 +102,8 @@ func (s Stores) Questions() *inboxapp.Questions {
 // open through the same InTx and CutTx.
 func (s Stores) Loop() loop.Stores {
 	return loop.Stores{Tx: s.Tx, Leases: s.Leases, Clock: s.Clock, Away: s.Away, Conversation: s.Conversation, Exec: s.Exec,
-		Inbox: s.Inbox, Questions: s.Questions(), Work: s.Work, Models: s.Models, Claim: s.Claim, Activity: s.Activity}
+		Inbox: s.Inbox, Questions: s.Questions(), Work: s.Work, Models: s.Models, Claim: s.Claim, Activity: s.Activity,
+		WorldHolds: s.WorldHolds}
 }
 
 // inTx runs fn in one Tx of s.Tx with the Tx's Listing, its list changes

@@ -70,9 +70,12 @@ func Admit(r Request, o Origin, now time.Time) (Monitor, error) {
 		return Monitor{}, reject("timezone is only for cron; at carries its own UTC offset")
 	}
 	if r.IntervalMS == nil && r.At == nil && r.Cron == nil && r.Command != nil {
+		if r.Recurring != nil && !*r.Recurring {
+			return Monitor{}, reject("recurring is false, but a stream (command alone) already runs once until its command exits; omit recurring (recurring is only for interval_ms and cron)")
+		}
 		// A stream lives as long as its command unless it was given an
 		// expiry.
-		m.Recurring = r.Recurring == nil || *r.Recurring
+		m.Recurring = true
 		if r.ExpiresInMS != nil {
 			m.ExpiresAt = now.Add(time.Duration(expiresIn) * time.Millisecond)
 		}

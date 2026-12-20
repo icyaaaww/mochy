@@ -10,10 +10,12 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/mochyai/mochy/internal/blob"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/runevent"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
@@ -38,9 +40,12 @@ func (a *attempt) hasAttachmentRead() bool {
 	return a.acceptsImage() && ok
 }
 
-// hasCloudPull reports whether cloud_pull is active in this run's tool set.
+// hasCloudPull reports whether cloud_pull or unified Copy is active in this run's tool set.
 func (a *attempt) hasCloudPull() bool {
-	_, ok := a.activeTraits[toolsdomain.ToolCloudPull]
+	if _, ok := a.activeTraits[toolsdomain.ToolCloudPull]; ok {
+		return true
+	}
+	_, ok := a.activeTraits["Copy"]
 	return ok
 }
 
@@ -59,50 +64,113 @@ func (a *attempt) projectionMode() domain.ImageProjectionMode {
 	}
 }
 
-// warmImageSizes caches size, availability and link support for the
-// stored image keys the plan's image projection covers in
-// Vision Chat and Agent Lazy Read modes, outside a.mu.
+// warmImageSizes checks attachment revocation across all modes and caches size,
+// availability and link support for the stored attachment keys the plan's
+// projection covers in Vision Chat and Agent Lazy Read modes, outside a.mu.
 func (a *attempt) warmImageSizes(ctx context.Context, plan *domain.CompiledPlan) {
 	if a.d.p.Attachments == nil || plan == nil {
 		return
 	}
+	var refs *filesapp.RefService
+	if rp, ok := a.d.p.Attachments.(interface{ Refs() *filesapp.RefService }); ok {
+		refs = rp.Refs()
+	}
+	type refCheck struct {
+		refURI string
+		refID  string
+		fileID filesdomain.FileID
+		key    string
+	}
 	a.mu.Lock()
 	mode := a.projectionMode()
-	if mode != domain.ProjectVisionChat && mode != domain.ProjectAgentLazyRead {
-		a.mu.Unlock()
-		return
-	}
+	wantStat := mode == domain.ProjectVisionChat || mode == domain.ProjectAgentLazyRead
+	var checks []refCheck
 	var keys []string
 	seen := make(map[string]bool)
 	for _, s := range plan.ProjectionBody() {
 		if s.Kind != domain.ShowNode {
 			continue
 		}
-		n, ok := a.entries[s.Index].Entry.(wire.Node)
+		entry := a.entries[s.Index]
+		n, ok := entry.Entry.(wire.Node)
 		if !ok {
 			continue
 		}
-		for _, p := range n.Parts {
-			img, ok := p.(wire.Image)
-			if !ok || img.Key == "" || seen[img.Key] {
+		attach := wire.AttachmentIndices(n.Parts)
+		for pIdx, p := range n.Parts {
+			var key, fileID string
+			var isImage bool
+			var fileSize int64
+			switch v := p.(type) {
+			case wire.Image:
+				key, fileID, isImage = v.Key, v.FileID, true
+			case wire.File:
+				key, fileID, fileSize = v.Key, v.FileID, v.Size
+			default:
 				continue
 			}
-			if _, cached := a.imageSizes[img.Key]; cached || a.missingImages[img.Key] {
+			if key == "" {
 				continue
 			}
-			seen[img.Key] = true
-			keys = append(keys, img.Key)
+			if refs != nil {
+				refURI := ""
+				if n.ID != "" {
+					refURI = resourceuri.FormatAttachment(n.ID, attach[pIdx])
+				}
+				refID := ""
+				if entry.Ref.Branch != "" && n.ID != "" {
+					refID = filesdomain.FormatConvRefID(entry.Ref.Branch, n.ID, attach[pIdx])
+				}
+				checks = append(checks, refCheck{refURI: refURI, refID: refID, fileID: filesdomain.FileID(fileID), key: key})
+			}
+			if !wantStat || seen[key] {
+				continue
+			}
+			if !isImage && fileSize > 0 {
+				continue
+			}
+			if _, cached := a.imageSizes[key]; cached || a.missingImages[key] {
+				continue
+			}
+			seen[key] = true
+			keys = append(keys, key)
 		}
 	}
 	a.mu.Unlock()
 
-	if len(keys) == 0 {
+	var deleted map[string]bool
+	if refs != nil && len(checks) > 0 {
+		for _, ch := range checks {
+			if err := refs.CheckRefLive(ctx, a.spec.Owner, ch.refID, ch.fileID, ch.key); errors.Is(err, filesdomain.ErrObjectDeleted) {
+				if deleted == nil {
+					deleted = make(map[string]bool)
+				}
+				if ch.refURI != "" {
+					deleted[ch.refURI] = true
+				}
+				if ch.fileID != "" {
+					deleted[string(ch.fileID)] = true
+				}
+				if ch.refURI == "" && ch.fileID == "" {
+					deleted[ch.key] = true
+				}
+			}
+		}
+		a.mu.Lock()
+		a.deletedAttachments = deleted
+		a.mu.Unlock()
+	}
+
+	if !wantStat || len(keys) == 0 {
 		return
 	}
 	sizes := make(map[string]int64, len(keys))
 	var missing map[string]bool
 	var inlineOnly []string
 	for _, key := range keys {
+		if deleted[key] {
+			continue
+		}
 		meta, err := a.d.p.Attachments.Stat(ctx, a.spec.Owner, key)
 		if err != nil {
 			if errors.Is(err, filesdomain.ErrNotFound) || errors.Is(err, filesdomain.ErrForbiddenKey) || errors.Is(err, blob.ErrNotFound) {

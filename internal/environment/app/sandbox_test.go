@@ -155,7 +155,7 @@ func TestSandboxAutoCreatedOnFirstOperation(t *testing.T) {
 	if _, c := h.call(t, root); c != nil {
 		t.Fatalf("second call noted %+v", c)
 	}
-	if err := InheritFocus(context.Background(), h.branches, owner, tree, root, "b2"); err != nil {
+	if _, err := InheritFocus(context.Background(), h.branches, owner, tree, root, "b2"); err != nil {
 		t.Fatal(err)
 	}
 	if w2, c := h.call(t, "b2"); c != nil || w2.Ref() != w.Ref() {

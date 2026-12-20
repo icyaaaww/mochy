@@ -73,20 +73,20 @@ func ClassifyDispatch(k CallKey, t ToolTraits, o DispatchOutcome) (Action, error
 //     interrupted, so subsequent ordinary calls and unadmitted parking calls
 //     must not run on an unknown state;
 //   - envDenied (or priorEnvDenied[c.Key] for an approval denial already
-//     committed earlier in the same assistant turn): an earlier use_environment
+//     committed earlier in the same assistant turn): an earlier Environment
 //     call was denied, so subsequent non-parking calls that need the
 //     environment World are interrupted rather than running on the old focus.
-func PlanTakeover(v AttemptView, traits func(name string) ToolTraits, needsWorld func(OpenCall) bool, settled map[CallKey]Settlement, adopted map[CallKey]bool, priorEnvDenied map[CallKey]bool) []Action {
+func PlanTakeover(v AttemptView, traits func(OpenCall) ToolTraits, needsWorld func(OpenCall) bool, settled map[CallKey]Settlement, adopted map[CallKey]bool, priorEnvDenied map[CallKey]bool) []Action {
 	out := make([]Action, 0, len(v.Open))
 	interruptedBarrier := false
 	envDenied := false
 	for _, c := range v.Open {
-		t := traits(c.Name)
+		t := traits(c)
 		s, ok := settled[c.Key]
 		switch {
 		case ok && s.Kind != "":
 			act := PlanResume(s)
-			if c.Name == toolsdomain.ToolUseEnvironment && act.Kind == ActDenied {
+			if toolsdomain.IsEnvironmentTool(c.Name) && act.Kind == ActDenied {
 				envDenied = true
 			}
 			out = append(out, act)

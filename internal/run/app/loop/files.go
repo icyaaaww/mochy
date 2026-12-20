@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/tool"
 )
@@ -38,7 +39,7 @@ func (a *attempt) fileContext() *tool.FileContext {
 		}
 		if r, ok := n.Result(); ok && (r.File != nil || r.Spill != nil) {
 			fr := tool.FileResult{CallID: string(n.ID), State: r.File, Tool: tool.ToolName(r.Name)}
-			if r.Spill != nil {
+			if r.Spill != nil && !resourceuri.HasAttachmentPrefix(r.Spill.Path) {
 				fr.Saved = r.Spill.Path
 			}
 			rs = append(rs, fr)

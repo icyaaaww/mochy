@@ -155,3 +155,32 @@ func TestPatchAgentReqWhitelistPerFieldFromJSON(t *testing.T) {
 		t.Fatalf("JSON null fields did not decode to empty overrides: %+v", nullReq.overrides(entries))
 	}
 }
+
+func TestSpecJSONEnvPolicyRoundTrip(t *testing.T) {
+	in := domain.Spec{Name: "Untrusted", Mode: domain.ModeAgent, EnvPolicy: domain.EnvPolicyIsolated}
+	wire := specOut(in, nil, nil)
+	if wire.EnvPolicy != domain.EnvPolicyIsolated {
+		t.Fatalf("specOut EnvPolicy = %q, want %q", wire.EnvPolicy, domain.EnvPolicyIsolated)
+	}
+	b, err := json.Marshal(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded specJSON
+	if err := json.Unmarshal(b, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	got := decoded.spec(nil)
+	if got.EnvPolicy != domain.EnvPolicyIsolated {
+		t.Fatalf("round-trip EnvPolicy = %q, want %q", got.EnvPolicy, domain.EnvPolicyIsolated)
+	}
+	// Empty env_policy is omitted from wire JSON.
+	defWire := specOut(domain.Spec{Name: "Default", Mode: domain.ModeAgent}, nil, nil)
+	defBytes, err := json.Marshal(defWire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(defBytes, []byte("env_policy")) {
+		t.Fatalf("default spec JSON should omit env_policy: %s", defBytes)
+	}
+}

@@ -110,6 +110,8 @@ func inputMultiOf(parts wire.Parts) ([]schema.MessageInputPart, error) {
 			} else if p.Key != "" {
 				SetInputBlobKey(&ip, p.Key)
 			}
+			SetInputFileID(&ip, p.FileID)
+			SetInputFileSize(&ip, p.Size)
 			out = append(out, ip)
 		case wire.File:
 			ip := schema.MessageInputPart{Type: schema.ChatMessagePartTypeFileURL,
@@ -117,6 +119,9 @@ func inputMultiOf(parts wire.Parts) ([]schema.MessageInputPart, error) {
 			if p.Key != "" {
 				SetInputBlobKey(&ip, p.Key)
 			}
+			SetInputFileID(&ip, p.FileID)
+			SetInputFileSize(&ip, p.Size)
+			SetInputFileInternal(&ip, p.Internal)
 			out = append(out, ip)
 		default:
 			return nil, fmt.Errorf("%w: %T in input content", ErrUnsupported, p)
@@ -160,6 +165,8 @@ func assistantMessage(parts wire.Parts) (*schema.Message, error) {
 			if p.Key != "" {
 				SetOutputBlobKey(&op, p.Key)
 			}
+			SetOutputFileID(&op, p.FileID)
+			SetOutputFileSize(&op, p.Size)
 		}
 		m.AssistantGenMultiContent = append(m.AssistantGenMultiContent, op)
 	}

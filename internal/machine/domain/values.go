@@ -96,8 +96,8 @@ func (m Metadata) Clean() Metadata {
 
 // Capabilities is the primitive set a daemon supports, plus its platform.
 type Capabilities struct {
-	Exec, FS, Process, HTTPRelay bool
-	OS, Arch                     string
+	Exec, FS, Process, HTTPRelay, Preview bool
+	OS, Arch                              string
 }
 
 // Nonce is a one-shot challenge kept in the connection's memory.

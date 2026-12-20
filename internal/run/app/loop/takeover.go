@@ -62,11 +62,11 @@ func (a *attempt) takeover(ctx context.Context) error {
 		return err
 	}
 	a.mu.Lock()
-	acts := domain.PlanTakeover(a.view, a.traits, a.openCallNeedsWorld, settled, adopted, priorEnvDenied)
+	acts := domain.PlanTakeover(a.view, func(c domain.OpenCall) domain.ToolTraits { return a.traits(a.calls[c.Key]) }, a.openCallNeedsWorld, settled, adopted, priorEnvDenied)
 	var interrupted []ExecStart
 	for _, act := range acts {
 		c := a.calls[act.Key]
-		t := a.traits(c.Name)
+		t := a.traits(c)
 		switch act.Kind {
 		case domain.ActInterrupted:
 			if adopted[act.Key] && t.Defers == "" {
@@ -102,7 +102,7 @@ func (a *attempt) takeover(ctx context.Context) error {
 }
 
 // settlements reads the persisted settlements of the open calls: answers from
-// the inbox (including already-closed failed use_environment calls earlier in
+// the inbox (including already-closed failed Environment calls earlier in
 // the same turn so upgrade takeovers honor committed denials), results of
 // delegated child executions, and existence of execution rows for unsettled
 // open calls.
@@ -123,7 +123,7 @@ func (a *attempt) settlements(ctx context.Context) (map[domain.CallKey]domain.Se
 				continue
 			}
 			c, ok := a.calls[pk]
-			if !ok || c.Name != toolsdomain.ToolUseEnvironment {
+			if !ok || !toolsdomain.ChangesEnvironment(c.Name, c.Args) {
 				continue
 			}
 			if rn, found := a.resultNodeByWire(c.WireID); found {
@@ -153,7 +153,7 @@ func (a *attempt) settlements(ctx context.Context) (map[domain.CallKey]domain.Se
 					continue
 				}
 				pc, ok := a.calls[pk]
-				if !ok || pc.Name != toolsdomain.ToolUseEnvironment {
+				if !ok || !toolsdomain.ChangesEnvironment(pc.Name, pc.Args) {
 					continue
 				}
 				if rn, found := a.resultNodeByWire(pc.WireID); found {
@@ -173,7 +173,7 @@ func (a *attempt) settlements(ctx context.Context) (map[domain.CallKey]domain.Se
 	}
 	adopted := make(map[domain.CallKey]bool, len(a.view.Open))
 	for _, c := range a.view.Open {
-		kind := a.traits(c.Name).Defers
+		kind := a.traits(a.calls[c.Key]).Defers
 		if kind == tool.DeferDelegation || kind == tool.DeferSessionMessage {
 			s, exists, err := a.d.p.Settlements.ReadResult(ctx, a.exec(c.Key), kind)
 			if err != nil {
@@ -250,7 +250,7 @@ func (a *attempt) closeAll(ctx context.Context) error {
 			continue
 		}
 		_, active := a.activeTraits[c.Name]
-		if (active || a.preAdopted[k]) && a.traits(c.Name).Defers == "" {
+		if (active || a.preAdopted[k]) && a.traits(c).Defers == "" {
 			unheld = append(unheld, ExecStart{Key: k, Exec: exec, Name: c.Name, Call: c.WireID})
 		}
 	}
@@ -265,7 +265,7 @@ func (a *attempt) closeAll(ctx context.Context) error {
 	var rs []ResultWrite
 	for _, act := range domain.CloseOnCancel(a.view) {
 		text, isErr, _ := domain.ResultOf(act)
-		question := a.traits(a.calls[act.Key].Name).Defers == tool.DeferQuestion
+		question := a.traits(a.calls[act.Key]).Defers == tool.DeferQuestion
 		if question {
 			text, isErr = domain.TextQuestionStopped, false
 		}
@@ -327,9 +327,9 @@ func (a *attempt) openCallNeedsWorld(c domain.OpenCall) bool {
 	return callNeedsWorld(c.Name, raw, a.calls[c.Key].Args)
 }
 
-// priorEnvSwitchUnresolved reports whether an earlier use_environment call in
+// priorEnvSwitchUnresolved reports whether an earlier Environment call in
 // the same assistant turn k.Node is still awaiting approval or ended without
-// succeeding, without a later use_environment succeeding. Only applied to
+// succeeding, without a later Environment succeeding. Only applied to
 // !callNeedsWorld calls so long outputs never spill onto an old focus while
 // World-dependent calls after a synchronous failure keep running on the
 // current focus. Caller holds mu.
@@ -338,7 +338,7 @@ func (a *attempt) priorEnvSwitchUnresolved(k domain.CallKey) bool {
 	for i := range k.Ordinal {
 		pk := domain.CallKey{Node: k.Node, Ordinal: i}
 		c, ok := a.calls[pk]
-		if !ok || c.Name != toolsdomain.ToolUseEnvironment {
+		if !ok || !toolsdomain.ChangesEnvironment(c.Name, c.Args) {
 			continue
 		}
 		if _, open := a.view.OpenCall(pk); open {

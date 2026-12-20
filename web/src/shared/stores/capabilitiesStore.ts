@@ -1,6 +1,6 @@
 import { onScopeDispose, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { fetchCapabilities } from '@/shared/api/capabilitiesApi'
+import { fetchCapabilities, type PreviewMode } from '@/shared/api/capabilitiesApi'
 import { getRuntimeApiOrigin, onRuntimeApiOriginChange } from '@/shared/api/base'
 
 // What each API origin answered last, so a reload draws the navigation it ends
@@ -9,6 +9,7 @@ const LAST_KNOWN_PREFIX = 'eino_flow_ui:v1:capabilities:'
 interface LastKnown {
   cloudSpace: boolean
   sandboxes: string[]
+  machinesEnabled?: boolean
 }
 const lastKnownKey = (origin: string) => `${LAST_KNOWN_PREFIX}${origin}`
 
@@ -17,7 +18,8 @@ const readLastKnown = (origin: string): LastKnown | null => {
     const value = JSON.parse(localStorage.getItem(lastKnownKey(origin)) ?? 'null')
     return typeof value?.cloudSpace === 'boolean' &&
       Array.isArray(value.sandboxes) &&
-      value.sandboxes.every((s: unknown) => typeof s === 'string')
+      value.sandboxes.every((s: unknown) => typeof s === 'string') &&
+      (value.machinesEnabled === undefined || typeof value.machinesEnabled === 'boolean')
       ? value
       : null
   } catch {
@@ -39,6 +41,12 @@ export const useCapabilitiesStore = defineStore('capabilities', () => {
   const lastKnown = readLastKnown(getRuntimeApiOrigin())
   const cloudSpace = ref(lastKnown?.cloudSpace ?? false)
   const sandboxes = ref<string[]>(lastKnown?.sandboxes ?? [])
+  const machinesEnabled = ref(lastKnown?.machinesEnabled ?? false)
+  const sandboxTiers = ref<string[]>([])
+  const sandboxProfiles = ref<string[]>([])
+  const previewMode = ref<PreviewMode>('disabled')
+  const isolationAvailable = ref(false)
+  const strongIsolation = ref(false)
   // Read where it is asked for, after load(): no navigation hangs on it.
   const memory = ref(false)
   const loaded = ref(false)
@@ -52,6 +60,12 @@ export const useCapabilitiesStore = defineStore('capabilities', () => {
     const cached = readLastKnown(origin)
     cloudSpace.value = cached?.cloudSpace ?? false
     sandboxes.value = cached?.sandboxes ?? []
+    machinesEnabled.value = cached?.machinesEnabled ?? false
+    sandboxTiers.value = []
+    sandboxProfiles.value = []
+    previewMode.value = 'disabled'
+    isolationAvailable.value = false
+    strongIsolation.value = false
     memory.value = false
     loaded.value = false
   }
@@ -69,9 +83,19 @@ export const useCapabilitiesStore = defineStore('capabilities', () => {
         if (current !== version || getRuntimeApiOrigin() !== origin) return
         cloudSpace.value = caps.cloudSpace
         sandboxes.value = caps.sandboxes
+        machinesEnabled.value = caps.machinesEnabled === true
+        sandboxTiers.value = Array.isArray(caps.sandboxTiers) ? caps.sandboxTiers : []
+        sandboxProfiles.value = Array.isArray(caps.sandboxProfiles) ? caps.sandboxProfiles : []
+        previewMode.value = caps.previewMode === 'isolated_proxy' ? 'isolated_proxy' : 'disabled'
+        isolationAvailable.value = caps.isolationAvailable === true
+        strongIsolation.value = caps.strongIsolation === true
         memory.value = caps.memory
         loaded.value = true
-        writeLastKnown(origin, { cloudSpace: caps.cloudSpace, sandboxes: caps.sandboxes })
+        writeLastKnown(origin, {
+          cloudSpace: caps.cloudSpace,
+          sandboxes: caps.sandboxes,
+          machinesEnabled: caps.machinesEnabled === true,
+        })
       } catch {
         // Keep what is shown so transient boot failures never throw or flash
         // destinations; loaded stays false so a later load() retries.
@@ -86,6 +110,12 @@ export const useCapabilitiesStore = defineStore('capabilities', () => {
   return {
     cloudSpace,
     sandboxes,
+    machinesEnabled,
+    sandboxTiers,
+    sandboxProfiles,
+    previewMode,
+    isolationAvailable,
+    strongIsolation,
     memory,
     loaded,
     load,

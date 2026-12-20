@@ -19,7 +19,6 @@ import (
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/app"
 	"github.com/mochyai/mochy/internal/tools/app/apptest"
-	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
 // fileConv is a conversation whose one attachment is a file.
@@ -140,12 +139,13 @@ func TestReadAttachmentReadsUpTo32MiB(t *testing.T) {
 	}
 }
 
-// What the branch cannot reach, a file attachment, an image over 32 MiB and
-// a malformed reference are tool errors that say why, and an oversized
-// image is refused before its bytes are read.
+// What the branch cannot reach, an image over 32 MiB and a malformed reference
+// are tool errors that say why, an oversized image is refused before its bytes
+// are read, and a binary file attachment returns metadata rather than raw bytes.
 func TestReadAttachmentRefusals(t *testing.T) {
 	blobs := newFakeImageBlobs()
 	blobs.seed("u/alice/images/orig", "image/png", makePNGBytes(t, 8, 8))
+	blobs.seed("u/o1/report.pdf", "application/pdf", []byte("%PDF-1.7\x00\x01"))
 	blobs.seedMetaOnly("u/alice/images/huge", "image/png", 32<<20+1)
 	conv := &fakeConvImages{entries: map[string]fakeConvEntry{
 		"alice|b1|n1|0":   {key: "u/alice/images/orig", mime: "image/png"},
@@ -160,9 +160,8 @@ func TestReadAttachmentRefusals(t *testing.T) {
 		path   string
 		want   string
 	}{
-		{"sibling branch", conv, "alice", "b2", "attachment:/n1/0", "not an image on this conversation branch"},
-		{"another owner", conv, "bob", "b1", "attachment:/n1/0", "not an image on this conversation branch"},
-		{"a file attachment", fileConv{}, "alice", "b1", "attachment:/n1/0", "file attachment"},
+		{"sibling branch", conv, "alice", "b2", "attachment:/n1/0", "not a stored attachment on this conversation branch"},
+		{"another owner", conv, "bob", "b1", "attachment:/n1/0", "not a stored attachment on this conversation branch"},
 		{"over 32 MiB", conv, "alice", "b1", "attachment:/nbig/0", "maximum readable size of 32.0MB"},
 		{"leading zero", conv, "alice", "b1", "attachment:/n1/01", "malformed"},
 		{"old image scheme", conv, "alice", "b1", "image://n1/0", "attachment:/n1/0"},
@@ -176,6 +175,13 @@ func TestReadAttachmentRefusals(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a binary file attachment returns metadata", func(t *testing.T) {
+		cat := readCatalog(t, blobs, fileConv{})
+		o, err := cat.Execute(context.Background(), readCall("alice", "b1", vision, "attachment:/n1/0"))
+		if err != nil || o.IsError || !strings.Contains(o.Result.Parts[0].Text, "Binary attachment: report.pdf") {
+			t.Fatalf("got (%+v, %v), want binary attachment metadata", o, err)
+		}
+	})
 	blobs.mu.Lock()
 	defer blobs.mu.Unlock()
 	if n := blobs.openCount["u/alice/images/huge"]; n != 0 {
@@ -189,13 +195,13 @@ func TestReadAttachmentRefusals(t *testing.T) {
 // result, though it sits in the same place, nor one a non-web tool saved.
 func TestReadNeedsFileToolsForPaths(t *testing.T) {
 	e := newEnv(t, append(generalTools(app.GeneralDeps{CloudSpace: newMemSpace()}), apptest.WebTools(fakeSearcher{}, fakeFetcher{})...))
+	dir := t.TempDir()
 	saved := func(name string) string {
-		exec := kernel.ExecID("e_" + name + "_" + e.runExec)
-		e.execs = append(e.execs, exec)
-		if err := os.WriteFile(domain.SpillPath(exec), []byte("saved\n"), 0o600); err != nil {
+		p := filepath.Join(dir, name+".txt")
+		if err := os.WriteFile(p, []byte("saved\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		return domain.SpillPath(exec)
+		return p
 	}
 	own, foreign, byExec := saved("own"), saved("foreign"), saved("exec")
 	seen := tool.Collect([]tool.FileResult{

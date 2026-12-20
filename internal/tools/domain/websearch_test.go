@@ -31,7 +31,7 @@ func TestSearchPreviewPreservesJSON(t *testing.T) {
 		{Title: "标题", URL: "https://example.com/one", Snippet: strings.Repeat("片段", 10000)},
 		{Title: "二", URL: "https://example.com/two", Snippet: strings.Repeat("内容", 10000)},
 	})
-	s := ShapeText(ToolWebSearch, text, "x1")
+	s := ShapeText(ToolWebSearch, text, "attachment:/n1/0")
 	preview := s.Text[:strings.Index(s.Text, "\n\n<persisted-output>")]
 	body := strings.TrimPrefix(preview, "[Partial preview only; content and result entries may be omitted.]\n")
 	if !utf8.ValidString(body) || len(body) > PreviewBytes || body == preview {
@@ -79,7 +79,7 @@ func TestSearchSavedIndentsJSON(t *testing.T) {
 	}
 	hits[9].Snippet += "SEARCH_TAIL_81fa"
 	raw := SearchText("fixture", hits)
-	s := ShapeText(ToolWebSearch, raw, "x1")
+	s := ShapeText(ToolWebSearch, raw, "attachment:/n1/0")
 	if s.Saved != searchSaved(raw) || len(s.Saved) <= len(raw) || s.Spill.Bytes != int64(len(s.Saved)) {
 		t.Fatalf("saved %d bytes of %d", len(s.Saved), len(raw))
 	}
@@ -113,7 +113,7 @@ func TestSearchSavedIndentsJSON(t *testing.T) {
 			t.Fatalf("%q changed", v)
 		}
 	}
-	if g := ShapeText("Grep", raw, "x2"); g.Saved != raw {
+	if g := ShapeText("Grep", raw, "attachment:/n2/0"); g.Saved != raw {
 		t.Fatal("another tool's result was reformatted")
 	}
 }

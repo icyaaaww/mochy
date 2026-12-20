@@ -180,8 +180,8 @@ func TestAssembledCompatSSEAndTerminalCloseOnRevocation(t *testing.T) {
 					return app.IdentityProvider{Provider: idp}, nil
 				},
 			},
-			Exec: map[hostdomain.SandboxProviderID]func(hostdomain.RawConfig) (execenv.Provisioner, error){
-				hostdomain.SandboxDocker: func(hostdomain.RawConfig) (execenv.Provisioner, error) {
+			Exec: map[hostdomain.SandboxProviderID]func(hostdomain.DeploymentPlan) (execenv.Provisioner, error){
+				hostdomain.SandboxDocker: func(hostdomain.DeploymentPlan) (execenv.Provisioner, error) {
 					return &inventoryDocker{asDocker: asDocker{b.New()}, worlds: map[execenv.Ref]execenv.Description{}}, nil
 				},
 			},

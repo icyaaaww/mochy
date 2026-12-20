@@ -99,7 +99,12 @@ func TestCloudMemoryLibrarianWithoutWorld(t *testing.T) {
 		t.Fatalf("outside file changed: %q", got)
 	}
 
-	// Grep needs a World even for paths inside the memory root.
-	wantText(t, call(app.ToolGrep, args("pattern", "fact", "path", resourceuri.FormatSpace(".agents/memories"))),
-		true, domain.ErrNeedsWorld.Error())
+	// Grep refuses space:/ paths directly with Copy guidance and denies native
+	// World paths under the cloud-only policy without reaching any World.
+	oSpace := call(app.ToolGrep, args("pattern", "fact", "path", resourceuri.FormatSpace(".agents/memories")))
+	wantText(t, oSpace, true, domain.ToolCopy)
+	wantText(t, oSpace, true, "not File Space (space:/)")
+	if oNative := call(app.ToolGrep, args("pattern", "fact", "path", ".")); !oNative.IsError || !errors.Is(oNative.Err, toolrt.ErrPathDenied) {
+		t.Fatalf("Grep on native path under cloud-only policy = %+v, want ErrPathDenied", oNative)
+	}
 }

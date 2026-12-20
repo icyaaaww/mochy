@@ -20,6 +20,9 @@ type Listing struct {
 	bind    Binder
 	changes []domain.Fact
 	origins map[kernel.BranchID]domain.Origin
+	// routes are the entries BranchVisible read, so Flush does not read
+	// them again.
+	routes map[kernel.BranchID]route
 }
 
 // Begin starts the Listing of tx.
@@ -66,6 +69,10 @@ func (l *Listing) BranchVisible(ctx context.Context, owner kernel.OwnerID, b ker
 	if err != nil || !found {
 		return false, err
 	}
+	if l.routes == nil {
+		l.routes = map[kernel.BranchID]route{}
+	}
+	l.routes[b] = route{tree: e.Tree, owner: e.Owner}
 	return e.Owner == owner, nil
 }
 
@@ -86,5 +93,7 @@ func (l *Listing) Flush(ctx context.Context) error {
 	}
 	in := l.changes
 	l.changes = nil
-	return NewApply().Do(ctx, l.bind(l.tx), in)
+	a := NewApply()
+	a.known = l.routes
+	return a.Do(ctx, l.bind(l.tx), in)
 }

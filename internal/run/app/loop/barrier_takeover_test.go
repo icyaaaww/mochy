@@ -132,19 +132,19 @@ func TestBarrierTakeoverMatrix(t *testing.T) {
 		})
 	})
 
-	// [use_environment(B) denied, Agent running] with production Settlements ->
-	// use_environment writes ActDenied, Agent parks waiting on its live child
+	// [Environment(B) denied, Agent running] with production Settlements ->
+	// Environment writes ActDenied, Agent parks waiting on its live child
 	// execution with zero re-dispatch and zero extra HasExec queries.
 	t.Run("denied env switch preserves running agent without extra HasExec", func(t *testing.T) {
 		harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 			h := newHarness(t,
 				turn{calls: []schema.ToolCall{
-					call("env", toolsdomain.ToolUseEnvironment, `{"environment_id":"B"}`),
+					call("env", toolsdomain.ToolEnvironment, `{"action":"switch","environment_id":"B"}`),
 					call("ag", "Agent", `{"description":"sub","prompt":"work"}`),
 				}, stop: "tool_calls"},
 				turn{text: "done", stop: "stop"})
 
-			h.tool(toolsdomain.ToolUseEnvironment, serialEnv, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+			h.tool(toolsdomain.ToolEnvironment, serialEnv, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 				d, err := inboxapp.ApprovalDeferred(inv.Exec, inv.Pos, "B")
 				return toolrt.Outcome{Deferred: &d}, err
 			})
@@ -537,7 +537,7 @@ func startChildExec(t *testing.T, d fx, id kernel.ExecID) kernel.LeaseRef {
 }
 
 // TestBarrierUpgradeTakeoverClosedDeniedEnvSwitch verifies upgrade takeover
-// where an older binary already closed use_environment(B) with a denied result
+// where an older binary already closed Environment(B) with a denied result
 // while a subsequent world-dependent idempotent call (Write) is still open:
 // - persisted inbox denial interrupts Write and closes its exec row (0 writes)
 // - synchronous offline error (no inbox question) does NOT block Write
@@ -571,7 +571,7 @@ func TestBarrierUpgradeTakeoverClosedDeniedEnvSwitch(t *testing.T) {
 		}
 	}
 
-	seedHalfClosed := func(t *testing.T, h *harness) (domain.CallKey, domain.CallKey) {
+	seedHalfClosed := func(t *testing.T, h *harness, toolName, args string) (domain.CallKey, domain.CallKey) {
 		t.Helper()
 		h.mem.Seed(msg.Node{
 			ID:   "a1",
@@ -579,7 +579,7 @@ func TestBarrierUpgradeTakeoverClosedDeniedEnvSwitch(t *testing.T) {
 			Msg: &schema.Message{
 				Role: schema.Assistant,
 				ToolCalls: []schema.ToolCall{
-					call("env", toolsdomain.ToolUseEnvironment, `{"environment_id":"B"}`),
+					call("env", toolName, args),
 					call("w1", "Write", `{"file_path":"/x.txt","content":"v"}`),
 				},
 			},
@@ -587,7 +587,7 @@ func TestBarrierUpgradeTakeoverClosedDeniedEnvSwitch(t *testing.T) {
 		h.mem.Seed(msg.Node{
 			ID:   "t0",
 			Meta: msg.NodeMeta{Kind: wire.RoleTool, Origin: wire.Origin{Run: "r1"}, IsError: true},
-			Msg:  schema.ToolMessage("switch did not complete", "env", schema.WithToolName(toolsdomain.ToolUseEnvironment)),
+			Msg:  schema.ToolMessage("switch did not complete", "env", schema.WithToolName(toolName)),
 		})
 		envKey := domain.CallKey{Node: "a1", Ordinal: 0}
 		wKey := domain.CallKey{Node: "a1", Ordinal: 1}
@@ -595,42 +595,44 @@ func TestBarrierUpgradeTakeoverClosedDeniedEnvSwitch(t *testing.T) {
 		return envKey, wKey
 	}
 
-	t.Run("committed denied use_environment interrupts open idempotent Write", func(t *testing.T) {
-		harnesses(t, func(t *testing.T, newHarness harnessFactory) {
-			h := withApprovals(newHarness(t, turn{text: "done", stop: "stop"})).harness
-			h.tool(toolsdomain.ToolUseEnvironment, serialEnv, reply("never"))
-			h.tool("Write", idemWrite, func(_ context.Context, _ toolrt.Invocation) (toolrt.Outcome, error) {
-				t.Error("Write must not run on old focus after prior use_environment denial")
-				return callOut("wrote", false), nil
-			})
-			envKey, wKey := seedHalfClosed(t, h)
-			seedApproval(t, h, envKey, "env", "B", false)
+	for toolName, args := range map[string]string{"use_environment": `{"environment_id":"B"}`, toolsdomain.ToolEnvironment: `{"action":"switch","environment_id":"B"}`} {
+		t.Run("committed denied "+toolName+" interrupts open idempotent Write", func(t *testing.T) {
+			harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+				h := withApprovals(newHarness(t, turn{text: "done", stop: "stop"})).harness
+				h.tool(toolsdomain.ToolEnvironment, serialEnv, reply("never"))
+				h.tool("Write", idemWrite, func(_ context.Context, _ toolrt.Invocation) (toolrt.Outcome, error) {
+					t.Error("Write must not run on old focus after prior Environment denial")
+					return callOut("wrote", false), nil
+				})
+				envKey, wKey := seedHalfClosed(t, h, toolName, args)
+				seedApproval(t, h, envKey, "env", "B", false)
 
-			h.mustDrive(app.Ended)
-			if h.execCount("Write") != 0 {
-				t.Fatalf("Write ran %d times, want 0", h.execCount("Write"))
-			}
-			if e := execution(t, h.mem.d, domain.ExecOf("r1", wKey)); e == nil || !e.IsEnded() {
-				t.Fatalf("Write exec row was not closed: %+v", e)
-			}
-			var gotWrite string
-			for _, n := range h.mem.Nodes() {
-				if n.Msg.Role == schema.Tool && n.Msg.ToolCallID == "w1" {
-					gotWrite = n.Msg.Content
+				h.mustDrive(app.Ended)
+				if h.execCount("Write") != 0 {
+					t.Fatalf("Write ran %d times, want 0", h.execCount("Write"))
 				}
-			}
-			if gotWrite != domain.TextInterrupted {
-				t.Fatalf("Write result = %q, want %q", gotWrite, domain.TextInterrupted)
-			}
+				if e := execution(t, h.mem.d, domain.ExecOf("r1", wKey)); e == nil || !e.IsEnded() {
+					t.Fatalf("Write exec row was not closed: %+v", e)
+				}
+				var gotWrite string
+				for _, n := range h.mem.Nodes() {
+					if n.Msg.Role == schema.Tool && n.Msg.ToolCallID == "w1" {
+						gotWrite = n.Msg.Content
+					}
+				}
+				if gotWrite != domain.TextInterrupted {
+					t.Fatalf("Write result = %q, want %q", gotWrite, domain.TextInterrupted)
+				}
+			})
 		})
-	})
+	}
 
-	t.Run("committed synchronous offline use_environment error does not block Write", func(t *testing.T) {
+	t.Run("committed synchronous offline Environment error does not block Write", func(t *testing.T) {
 		harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 			h := withApprovals(newHarness(t, turn{text: "done", stop: "stop"})).harness
-			h.tool(toolsdomain.ToolUseEnvironment, serialEnv, reply("never"))
+			h.tool(toolsdomain.ToolEnvironment, serialEnv, reply("never"))
 			h.tool("Write", idemWrite, reply("wrote-on-A"))
-			seedHalfClosed(t, h)
+			seedHalfClosed(t, h, toolsdomain.ToolEnvironment, `{"action":"switch","environment_id":"B"}`)
 
 			h.mustDrive(app.Ended)
 			if h.execCount("Write") != 1 {
@@ -639,12 +641,12 @@ func TestBarrierUpgradeTakeoverClosedDeniedEnvSwitch(t *testing.T) {
 		})
 	})
 
-	t.Run("committed approved-then-failed use_environment does not block Write", func(t *testing.T) {
+	t.Run("committed approved-then-failed Environment does not block Write", func(t *testing.T) {
 		harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 			h := withApprovals(newHarness(t, turn{text: "done", stop: "stop"})).harness
-			h.tool(toolsdomain.ToolUseEnvironment, serialEnv, reply("never"))
+			h.tool(toolsdomain.ToolEnvironment, serialEnv, reply("never"))
 			h.tool("Write", idemWrite, reply("wrote-on-A"))
-			envKey, _ := seedHalfClosed(t, h)
+			envKey, _ := seedHalfClosed(t, h, toolsdomain.ToolEnvironment, `{"action":"switch","environment_id":"B"}`)
 			seedApproval(t, h, envKey, "env", "B", true)
 
 			h.mustDrive(app.Ended)

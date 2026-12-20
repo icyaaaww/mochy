@@ -27,26 +27,36 @@ import (
 func (s *stack) buildUseCases(ctx context.Context, tx runapp.Stores, plan hostdomain.DeploymentPlan, opt Options,
 	terminal map[workdomain.KindName]workapp.TerminalHook) error {
 	machines := s.Machine.Service
-	apply := envapp.NewApplyMountApproval(s.Machine.Service, machines, s.DB, environmentdata.Bind, s.Clock)
+	apply := envapp.NewApplyMountApproval(s.Machine.Service, machines, s.DB, environmentdata.Binder(s.DB), s.Clock)
 	s.Questions = tx.Questions()
-	sandbox := envapp.SandboxPlan{Provider: string(plan.Sandbox), Auth: plan.Authenticates()}
+	sandbox := s.sandbox
 	world, err := envapp.NewResolveWorld(s.Env, envapp.Worlds(s.Worlds), sandbox, machines,
 		s.Machine.Service, s.Clock)
 	if err != nil {
 		return err
 	}
+	world.WithLifecycle(s.Lifecycle).WithHints(s.DB.Hints()).WithReadBinder(environmentdata.ReadBinder(s.DB))
+	s.ResolveWorld = world
 	sandboxes := envapp.NewSandboxes(sandbox, envapp.Worlds(s.Worlds), s.Env)
+	if sandboxes != nil {
+		sandboxes.WithLifecycle(s.Lifecycle)
+	}
 	s.buildMonitor(tx, world, terminal)
-	s.Environments = envapp.NewUserEnvironments(sandboxes, s.Machine.Service)
+	s.Environments = envapp.NewUserEnvironments(sandboxes, s.Machine.Service).WithMachines(s.Worlds[envapp.MachineProvider]).WithLifecycle(s.Lifecycle)
 	s.upload, s.origins = plan.Cfg.MaxFileSize, terminalOrigins(opt.SiteURL, opt.BaseURL)
 	if opt.HostUI != nil {
 		s.screen = hostui.NewScreen(opt.HostUI)
 	}
 	s.ownHost = opt.LocalMachine != nil
-	s.sandbox = sandbox
-	env := toolsapp.EnvDeps{Use: envapp.NewUseMachine(s.Machine.Service, s.Env, machines, sandbox, s.Questions, apply, s.Clock), Current: world,
-		List: envapp.NewListMachines(s.Machine.Service, s.Env, machines, sandbox), Sandboxes: sandboxes}
-	if err := s.buildTools(ctx, plan, opt, env); err != nil {
+	env := toolsapp.EnvDeps{
+		Use:       envapp.NewUseMachine(s.Machine.Service, s.Env, machines, sandbox, s.Questions, apply, s.Clock),
+		Current:   world,
+		List:      envapp.NewListMachines(s.Machine.Service, s.Env, machines, sandbox),
+		Sandboxes: sandboxes,
+
+		Previews: s.Previews,
+	}
+	if err := s.buildTools(ctx, plan, opt, env, world); err != nil {
 		return err
 	}
 	s.AgentCfg.opts = s.agentOptions()
@@ -58,7 +68,7 @@ func (s *stack) buildUseCases(ctx context.Context, tx runapp.Stores, plan hostdo
 	s.Configs = &cfg
 	access := s.branchAccess()
 	s.Admission = runapp.NewAdmission(s.Runs, branches, cfg, tx, s.Files.Keys, s.Model.Models,
-		runapp.WithFirstAttempt(s.localClaim()), runapp.WithMounts(envapp.NewSessionMachine(s.Env, access, machines, s.Clock)),
+		runapp.WithFirstAttempt(s.localClaim()), runapp.WithMounts(envapp.NewSessionMachine(s.Env, access, machines, s.Clock).WithSandbox(sandbox)),
 		runapp.WithCloudSpace(!opt.DisableCloudSpace),
 		runapp.WithBranchAccess(access))
 	if s.Memory != nil {
@@ -72,20 +82,22 @@ func (s *stack) buildUseCases(ctx context.Context, tx runapp.Stores, plan hostdo
 	s.Imports = convapp.NewImport(s.convTx, s.DB.Process(), plan.Cfg.ImportsPerMinute)
 	s.Queries = runapp.NewQueries(s.Runs)
 	s.Jobs = Jobs{
-		Attempts:  attempts,
-		Wakes:     runapp.NewWakes(s.Admission, s.InboxSvc),
-		Await:     awaits,
-		Questions: s.Questions,
-		Purger:    s.Exec,
-		Items:     s.Work,
-		Reclaim:   s.Files.reclaim,
-		Sweep:     s.Capture.Retention,
-		Purge:     runapp.NewPurgeDeleted(tx.DeleteDeps()),
-		Clock:     s.Clock,
-		Memory:    s.Memory,
-		Monitor:   s.Monitor,
-		Titles:    s.Titles,
-		Machine:   s.Machine.kinds(s.Clock),
+		Attempts:    attempts,
+		Wakes:       runapp.NewWakes(s.Admission, s.InboxSvc),
+		Await:       awaits,
+		Questions:   s.Questions,
+		Purger:      s.Exec,
+		Items:       s.Work,
+		Reclaim:     s.Files.reclaim,
+		Sweep:       s.Capture.Retention,
+		Purge:       runapp.NewPurgeDeleted(tx.DeleteDeps()),
+		Clock:       s.Clock,
+		Memory:      s.Memory,
+		Monitor:     s.Monitor,
+		Titles:      s.Titles,
+		Machine:     s.Machine.kinds(s.Clock),
+		EnvSweep:    s.Lifecycle,
+		EnvPreSweep: s.reconcileSandbox,
 	}
 	s.fillWork(attempts, awaits, terminal)
 	return nil

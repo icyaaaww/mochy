@@ -60,7 +60,10 @@ const errorCodeOf = (error: ApiClientError): string | undefined => {
 
 // quoted: an image already in the conversation, named by its attachment; the server
 // resolves its key and type.
-type NativeInputPart = Pick<NativeMessagePart, 't' | 'text' | 'key' | 'data' | 'mime'> & {
+type NativeInputPart = Pick<
+  NativeMessagePart,
+  't' | 'text' | 'key' | 'data' | 'mime' | 'name' | 'size' | 'file_id' | 'object_id'
+> & {
   quoted?: AttachmentRef
 }
 
@@ -78,13 +81,14 @@ const quotedOf = (part: TurnInputContentPart): AttachmentRef | undefined =>
 
 const toNativeMessage = (msg: TurnInputMessage): NativeUserMessage => {
   if (typeof msg.content === 'string') return { content: msg.content }
-  const hasImages = msg.content.some(
+  const hasAttachments = msg.content.some(
     (part) =>
       (part.type === 's3_key' && !!part.s3Key) ||
       (part.type === 'binary' && !!part.data) ||
+      (part.type === 'file' && !!(part.s3Key || part.objectId || part.fileId || part.data)) ||
       !!quotedOf(part)
   )
-  if (!hasImages) {
+  if (!hasAttachments) {
     const text = msg.content
       .filter((part) => part.type === 'text')
       .map((part) => part.text ?? '')
@@ -94,13 +98,27 @@ const toNativeMessage = (msg: TurnInputMessage): NativeUserMessage => {
   const parts: NativeInputPart[] = []
   for (const part of msg.content) {
     const mime = part.mimeType ? { mime: part.mimeType } : {}
+    const meta = {
+      ...(part.name ? { name: part.name } : {}),
+      ...(part.size !== undefined && part.size > 0 ? { size: part.size } : {}),
+      ...(part.fileId ? { file_id: part.fileId } : {}),
+      ...(part.objectId ? { object_id: part.objectId } : {}),
+    }
     const quoted = quotedOf(part)
     if (part.type === 'text' && part.text) {
       parts.push({ t: 'text', text: part.text })
+    } else if (part.type === 'file' && (part.s3Key || part.objectId || part.fileId || part.data)) {
+      parts.push({
+        t: 'file',
+        ...(part.s3Key ? { key: part.s3Key } : {}),
+        ...(part.data ? { data: part.data } : {}),
+        ...mime,
+        ...meta,
+      })
     } else if (part.type === 's3_key' && part.s3Key) {
-      parts.push({ t: 'image', key: part.s3Key, ...mime })
+      parts.push({ t: 'image', key: part.s3Key, ...mime, ...meta })
     } else if (part.type === 'binary' && part.data) {
-      parts.push({ t: 'image', data: part.data, ...mime })
+      parts.push({ t: 'image', data: part.data, ...mime, ...meta })
     } else if (quoted) {
       parts.push({ t: 'image', quoted })
     }
@@ -281,7 +299,10 @@ const buildAdmitRequest = (
   request: TurnInput
 ): { url: string; key: string; body: Record<string, unknown> } => {
   const key = request.runId || `run_${randomUUID()}`
-  const mount = request.machineId !== undefined ? { mount: request.machineId } : {}
+  const isolated =
+    request.lockEnv === true || (request.lockEnv !== false && request.envPolicy === 'isolated')
+  // Isolated conversations must never attach a physical computer mount.
+  const mount = !isolated && request.machineId !== undefined ? { mount: request.machineId } : {}
   const lastMsg = request.messages.at(-1)
   const clientId = lastMsg?.id ? { client_id: lastMsg.id } : {}
 
@@ -375,6 +396,8 @@ const buildAdmitRequest = (
       message,
       ...clientId,
       ...(agent ? { agent } : {}),
+      ...(request.lockEnv !== undefined ? { lock_env: request.lockEnv } : {}),
+      ...(isolated ? { env_policy: 'isolated' } : {}),
       ...mount,
     },
   }

@@ -6,8 +6,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-
-	"github.com/mochyai/mochy/internal/resourceuri"
 )
 
 // Names of the cloud tools and of the object tools (old tools.go and
@@ -21,11 +19,12 @@ const (
 	ToolDeleteObject   = "delete_object"
 )
 
-// IsCloudTool reports whether name is one of the dedicated cloud or object
-// tools that operate on the user's cloud space.
+// IsCloudTool reports whether name is a cloud-space tool (current unified
+// file-space tools or retired legacy cloud/object tools for transcript compat).
 func IsCloudTool(name string) bool {
 	switch name {
-	case ToolCloudPull, ToolCloudPush, ToolCloudTree,
+	case ToolCopy, ToolMove, ToolFileInfo, ToolFileDownloadLink,
+		ToolCloudPull, ToolCloudPush, ToolCloudTree,
 		ToolGetDownloadURL, ToolGetObjectInfo, ToolDeleteObject:
 		return true
 	default:
@@ -33,24 +32,11 @@ func IsCloudTool(name string) bool {
 	}
 }
 
-// GroupS3 is the object tools' group, which the old system registered
-// whenever it had an object store.
+// GroupS3 is the legacy object tools' group; preserved so existing presets
+// selecting "s3" keep space-only access to the unified FS tools.
 const GroupS3 = "s3"
 
-// CloudDir is where cloud_pull puts cloud space files and the prefix cloud_push
-// takes off a path to name its cloud destination. AttachmentsDir is the default
-// destination for conversation attachments pulled via attachment:/ references
-// so cloud_push /cloud never uploads conversation attachments to cloud space.
-const (
-	CloudDir       = "/cloud"
-	AttachmentsDir = "/attachments"
-)
-
-// MaxTreeLines bounds cloud_tree's tree, so a huge space stays usable as
-// a tool result.
-const MaxTreeLines = 2000
-
-// Bulk transfer budgets (old cloud_stream.go, cloud_batch.go):
+// Bulk transfer budgets:
 // BulkConcurrency object-store requests at once, BulkMemory file bytes in
 // flight; a world that moves files one at a time moves them in batches of
 // BatchBytes, BatchConcurrency batches at once, leaving a user machine's
@@ -62,31 +48,13 @@ const (
 	BatchConcurrency = 4
 )
 
-// SafeCloudPath is the old isSafePath: a path the cloud tools take holds
-// no "..".
-func SafeCloudPath(p string) bool { return p != "" && !strings.Contains(p, "..") }
-
-// UnsafePathError is the old refusal of a path with "..".
-func UnsafePathError(p string) error { return fmt.Errorf("unsafe path: %s", p) }
-
-// FileTooLargeTransfer is the old refusal of a file over the size limit.
+// FileTooLargeTransfer is the refusal of a file over the size limit.
 func FileTooLargeTransfer(name string, size, limit int64) error {
 	return fmt.Errorf("file too large: %s (%d bytes, max %d)", name, size, limit)
 }
 
-// PushDest is cloud_push's cloud destination for the environment path src
-// when none is given: src with /cloud/ taken off, else its last segment.
-// A leading '/' never reaches the cloud.
-func PushDest(src string) string {
-	dest := strings.TrimPrefix(src, CloudDir+"/")
-	if dest == src {
-		dest = path.Base(src)
-	}
-	return strings.Trim(dest, "/")
-}
-
-// PullRel is where a cloud file at p lands below cloud_pull's dest: its
-// path below the pulled prefix, or its name when the prefix is the file.
+// PullRel is where a cloud file at p lands below a copied prefix: its
+// path below the prefix, or its name when the prefix is the file.
 func PullRel(prefix, p string) string {
 	if p == prefix {
 		return path.Base(p)
@@ -159,105 +127,7 @@ func SplitBatches[T any](items []T, size func(T) int64) [][]T {
 // single large file can still take the whole budget.
 func MemWeight(size int64) int64 { return min(max(size, 1), BulkMemory) }
 
-// HumanSize is the old cloud_tree size.
-func HumanSize(bytes int64) string {
-	const kb, mb, gb = 1 << 10, 1 << 20, 1 << 30
-	switch {
-	case bytes >= gb:
-		return fmt.Sprintf("%.1f GB", float64(bytes)/gb)
-	case bytes >= mb:
-		return fmt.Sprintf("%.1f MB", float64(bytes)/mb)
-	case bytes >= kb:
-		return fmt.Sprintf("%.1f KB", float64(bytes)/kb)
-	}
-	return fmt.Sprintf("%d B", bytes)
-}
-
-// CloudFile is one file cloud_tree draws: its path relative to the
-// user's space and its size.
-type CloudFile struct {
-	Path string
-	Size int64
-}
-
-type treeNode struct {
-	name     string
-	isFile   bool
-	size     int64
-	children map[string]*treeNode
-}
-
-// CloudTree is cloud_tree's text: the tree of files below the space root, up to
-// depth levels (0: all), folders before files, each by name, capped at
-// MaxTreeLines with a note of how many lines it left out, then the count
-// and total size.
-func CloudTree(files []CloudFile, depth int) (tree string, total int64) {
-	root := &treeNode{name: resourceuri.FormatSpace(""), children: map[string]*treeNode{}}
-	for _, f := range files {
-		total += f.Size
-		cur := root
-		parts := strings.Split(f.Path, "/")
-		for i, part := range parts {
-			child, ok := cur.children[part]
-			if !ok {
-				child = &treeNode{name: part, children: map[string]*treeNode{}}
-				cur.children[part] = child
-			}
-			if i == len(parts)-1 {
-				child.isFile, child.size = true, f.Size
-			}
-			cur = child
-		}
-	}
-	var sb strings.Builder
-	sb.WriteString(root.name + "\n")
-	renderTree(&sb, root, "", depth, 0)
-	return capLines(sb.String(), MaxTreeLines) + fmt.Sprintf("\n%d files, %s total", len(files), HumanSize(total)), total
-}
-
-func renderTree(sb *strings.Builder, node *treeNode, prefix string, maxDepth, depth int) {
-	if maxDepth > 0 && depth > maxDepth {
-		return
-	}
-	names := make([]string, 0, len(node.children))
-	for name := range node.children {
-		names = append(names, name)
-	}
-	slices.SortFunc(names, func(a, b string) int {
-		ca, cb := node.children[a], node.children[b]
-		if ca.isFile != cb.isFile {
-			if ca.isFile {
-				return 1
-			}
-			return -1
-		}
-		return strings.Compare(a, b)
-	})
-	for i, name := range names {
-		child := node.children[name]
-		connector, childPrefix := "├── ", prefix+"│   "
-		if i == len(names)-1 {
-			connector, childPrefix = "└── ", prefix+"    "
-		}
-		if child.isFile {
-			fmt.Fprintf(sb, "%s%s%s  (%s)\n", prefix, connector, name, HumanSize(child.size))
-			continue
-		}
-		fmt.Fprintf(sb, "%s%s%s/\n", prefix, connector, name)
-		renderTree(sb, child, childPrefix, maxDepth, depth+1)
-	}
-}
-
-// capLines keeps the first n lines of s and notes how many it dropped.
-func capLines(s string, n int) string {
-	lines := strings.SplitAfter(s, "\n")
-	if len(lines) <= n {
-		return s
-	}
-	return strings.Join(lines[:n], "") + fmt.Sprintf("... %d more lines (narrow with path or depth)\n", len(lines)-n)
-}
-
-// TransferDetails is the old details text: the first maxDetails files
+// TransferDetails is the details text: the first MaxDetails files
 // sorted, then how many more there were.
 func TransferDetails(details []string, total int) string {
 	lines := slices.Sorted(slices.Values(details))

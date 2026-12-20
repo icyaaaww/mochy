@@ -18,7 +18,9 @@ export function useSidebarCapabilities(
   // Both start from what this origin answered last; hidden on a first visit so
   // desktop never flashes unavailable nav items.
   const showCloudSpace = computed(() => capabilitiesStore.cloudSpace)
-  const showContainers = computed(() => capabilitiesStore.sandboxes.length > 0)
+  const showContainers = computed(
+    () => capabilitiesStore.sandboxes.length > 0 || capabilitiesStore.machinesEnabled
+  )
 
   const resolveView = (view: SidebarView): SidebarView => {
     if (view === 'cloud-space' && !showCloudSpace.value) return 'conversations'
@@ -52,6 +54,7 @@ export function useSidebarCapabilities(
   return {
     showCloudSpace,
     showContainers,
+    showEnvironments: showContainers,
     resolveView,
   }
 }

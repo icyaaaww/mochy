@@ -1,40 +1,69 @@
 package domain
 
-// Optional says which optional backends are configured.
+import "slices"
+
+// Optional says which optional backends and runtime isolation facts are active.
 type Optional struct {
-	WebSearch  bool
-	CloudSpace bool
-	Memory     bool
-	Pairing    bool
+	WebSearch          bool
+	CloudSpace         bool
+	Memory             bool
+	Pairing            bool
+	MachinesEnabled    bool
+	IsolationAvailable bool
+	StrongIsolation    bool
 }
 
 // Capabilities are deployment-level facts derived once at boot. The public
 // HTTP view exposes a subset. No account switch or credential belongs here.
 type Capabilities struct {
-	Form          Form
-	Identity      string // identity Provider.ID()
-	Sandboxes     []SandboxProviderID
-	WebSearch     bool
-	BlobPublicURL bool // blob signed URLs reachable from the public internet
-	CloudSpace    bool
-	Memory        bool // the memory service runs, so its sections and readiness are served
-	Pairing       bool // other computers may pair, regardless of which ones are online
+	Form               Form
+	Identity           string // identity Provider.ID()
+	Sandboxes          []SandboxProviderID
+	SandboxTiers       []string
+	SandboxProfiles    []string
+	PreviewMode        string // "isolated_proxy" | "disabled"
+	IsolationAvailable bool
+	StrongIsolation    bool
+	WebSearch          bool
+	BlobPublicURL      bool // blob signed URLs reachable from the public internet
+	CloudSpace         bool
+	Memory             bool // the memory service runs, so its sections and readiness are served
+	Pairing            bool // other computers may pair, regardless of which ones are online
+	MachinesEnabled    bool // local host or paired machines are enabled on this deployment
 }
 
-// DeriveCapabilities is pure; the sandboxes are the plan's.
+// DeriveCapabilities is pure; the sandboxes and policy come from plan.
 func DeriveCapabilities(plan DeploymentPlan, opt Optional) Capabilities {
-	var sb []SandboxProviderID
+	var (
+		sb       []SandboxProviderID
+		tiers    []string
+		profiles []string
+	)
 	if plan.Sandbox != "" {
 		sb = []SandboxProviderID{plan.Sandbox}
+		tiers = slices.Clone(plan.SandboxPolicy.AllowedTiers)
+		profiles = slices.Clone(plan.SandboxPolicy.AllowedProfiles)
 	}
+	previewMode := plan.SandboxPolicy.PreviewMode
+	if previewMode == "" {
+		previewMode = PreviewModeDisabled
+	}
+	isolationAvail := plan.Sandbox != "" && opt.IsolationAvailable
+	strongIso := isolationAvail && opt.StrongIsolation
 	return Capabilities{
-		Form:          plan.Form,
-		Identity:      string(plan.Identity),
-		Sandboxes:     sb,
-		WebSearch:     opt.WebSearch,
-		BlobPublicURL: plan.Blob == BlobS3 && (plan.Cfg.PresignEndpoint != "" || plan.Cfg.PresignPublicOrigin != ""),
-		CloudSpace:    opt.CloudSpace,
-		Memory:        opt.Memory,
-		Pairing:       opt.Pairing,
+		Form:               plan.Form,
+		Identity:           string(plan.Identity),
+		Sandboxes:          sb,
+		SandboxTiers:       tiers,
+		SandboxProfiles:    profiles,
+		PreviewMode:        previewMode,
+		IsolationAvailable: isolationAvail,
+		StrongIsolation:    strongIso,
+		WebSearch:          opt.WebSearch,
+		BlobPublicURL:      plan.Blob == BlobS3 && (plan.Cfg.PresignEndpoint != "" || plan.Cfg.PresignPublicOrigin != ""),
+		CloudSpace:         opt.CloudSpace,
+		Memory:             opt.Memory,
+		Pairing:            opt.Pairing,
+		MachinesEnabled:    opt.MachinesEnabled || opt.Pairing,
 	}
 }

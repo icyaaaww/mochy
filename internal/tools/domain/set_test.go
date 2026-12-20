@@ -67,14 +67,14 @@ func TestSelect(t *testing.T) {
 // brings Read and Grep, after its own tools, when nothing else chose them.
 func TestModelOrder(t *testing.T) {
 	groups := map[string]string{
-		"exec_command": "shell", "use_environment": "shell", "query_environments": "shell",
-		"Read": "fs", "Edit": "fs", "Write": "fs", "Glob": "fs", "Grep": "fs", "update_plan": "todo",
+		"exec_command": "shell", "Environment": "shell",
+		"Read": "fs", "Edit": "fs", "Write": "fs", "Glob": "fs", "Tree": "fs", "Grep": "fs", "update_plan": "todo",
 		"WebSearch": "web", "WebFetch": "web", "activate_skill": GroupSkills,
 		"TaskStop": "shell", "write_stdin": "shell", "AskUserQuestion": "interaction",
 		"Zeta": "fs", "Alpha": "web",
 	}
-	want := []string{"exec_command", "use_environment", "query_environments",
-		"Read", "Edit", "Write", "Glob", "Grep", "update_plan", "WebSearch", "WebFetch",
+	want := []string{"exec_command", "Environment",
+		"Read", "Edit", "Write", "Glob", "Tree", "Grep", "update_plan", "WebSearch", "WebFetch",
 		"activate_skill", "TaskStop", "write_stdin", "AskUserQuestion", "Alpha", "Zeta"}
 	sel := tool.Selection{Groups: []string{"interaction", "web", "runner"}, Skills: []string{"pdf"}}
 	reversed := slices.Clone(want)
@@ -106,7 +106,7 @@ func TestModelOrder(t *testing.T) {
 			{"web brings the readers", names(Select(r, tool.Selection{Groups: []string{"web", "interaction"}})),
 				[]string{"WebSearch", "WebFetch", "Read", "Grep", "TaskStop", "write_stdin", "AskUserQuestion", "Alpha"}},
 			{"fs keeps its readers in its place", names(Select(r, tool.Selection{Groups: []string{"web", "fs"}})),
-				[]string{"Read", "Edit", "Write", "Glob", "Grep", "WebSearch", "WebFetch", "TaskStop", "write_stdin", "AskUserQuestion", "Alpha", "Zeta"}},
+				[]string{"Read", "Edit", "Write", "Glob", "Tree", "Grep", "WebSearch", "WebFetch", "TaskStop", "write_stdin", "AskUserQuestion", "Alpha", "Zeta"}},
 			{"no web, no readers", names(Select(r, tool.Selection{Groups: []string{"interaction"}})),
 				[]string{"TaskStop", "write_stdin", "AskUserQuestion"}},
 		} {
@@ -233,5 +233,82 @@ func TestAgentBringsReadForAttachments(t *testing.T) {
 	}
 	if got := r.Groups(); !slices.Equal(got, []string{GroupFS, GroupImage, GroupWeb}) {
 		t.Fatalf("Groups() = %v, want [fs image web]", got)
+	}
+}
+
+func TestFSPermissionsAndS3Selection(t *testing.T) {
+	cases := []struct {
+		name        string
+		sel         tool.Selection
+		cloudOn     bool
+		want        FSPerms
+		wantCanCopy bool
+	}{
+		{"fs with cloud", tool.Selection{Mode: "agent", Groups: []string{GroupFS}}, true,
+			FSPerms{AllowNativeFS: true, AllowSpaceFS: true, AllowAttachments: true}, true},
+		{"fs desktop without cloud", tool.Selection{Mode: "agent", Groups: []string{GroupFS}}, false,
+			FSPerms{AllowNativeFS: true, AllowSpaceFS: false, AllowAttachments: true}, true},
+		{"runner alias with cloud", tool.Selection{Mode: "agent", Groups: []string{"runner"}}, true,
+			FSPerms{AllowNativeFS: true, AllowSpaceFS: true, AllowAttachments: true}, true},
+		{"legacy s3-only with cloud", tool.Selection{Mode: "agent", Groups: []string{GroupS3}}, true,
+			FSPerms{AllowNativeFS: false, AllowSpaceFS: true, AllowAttachments: true}, true},
+		{"legacy s3-only desktop without cloud", tool.Selection{Mode: "agent", Groups: []string{GroupS3}}, false,
+			FSPerms{AllowNativeFS: false, AllowSpaceFS: false, AllowAttachments: true}, false},
+		{"s3+fs with cloud", tool.Selection{Mode: "agent", Groups: []string{GroupS3, GroupFS}}, true,
+			FSPerms{AllowNativeFS: true, AllowSpaceFS: true, AllowAttachments: true}, true},
+		{"vision agent without fs/s3", tool.Selection{Mode: "agent", MainAcceptsImages: true}, true,
+			FSPerms{AllowNativeFS: false, AllowSpaceFS: false, AllowAttachments: true}, false},
+		{"chat mode denies all", tool.Selection{Mode: "chat", Groups: []string{GroupFS, GroupS3}}, true,
+			FSPerms{}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := FSPermissions(tc.sel, tc.cloudOn); got != tc.want {
+				t.Fatalf("FSPermissions = %+v, want %+v", got, tc.want)
+			}
+			if got := AgentCanCopyAttachments(tc.sel, tc.cloudOn); got != tc.wantCanCopy {
+				t.Fatalf("AgentCanCopyAttachments = %v, want %v", got, tc.wantCanCopy)
+			}
+		})
+	}
+
+	r := NewRegistry[string]()
+	plain := tool.Traits{Group: GroupFS, Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes}
+	for _, name := range []string{ToolRead, ToolEdit, ToolWrite, ToolDelete, ToolGlob, ToolTree, "Grep", ToolCopy, ToolMove, ToolFileInfo, ToolFileDownloadLink} {
+		if err := r.Register(name, name, plain, ToolShape{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.Freeze()
+
+	// Legacy s3-only selects all space-capable FS tools in modelOrder and excludes Grep.
+	gotS3 := names(Select(r, tool.Selection{Mode: "agent", Groups: []string{GroupS3}}))
+	wantS3 := []string{ToolRead, ToolEdit, ToolWrite, ToolDelete, ToolGlob, ToolTree, ToolCopy, ToolMove, ToolFileInfo, ToolFileDownloadLink}
+	if !slices.Equal(gotS3, wantS3) {
+		t.Fatalf("Select(s3) = %v, want %v", gotS3, wantS3)
+	}
+	// Full fs includes Grep as well.
+	gotFS := names(Select(r, tool.Selection{Mode: "agent", Groups: []string{GroupFS}}))
+	wantFS := []string{ToolRead, ToolEdit, ToolWrite, ToolDelete, ToolGlob, ToolTree, "Grep", ToolCopy, ToolMove, ToolFileInfo, ToolFileDownloadLink}
+	if !slices.Equal(gotFS, wantFS) {
+		t.Fatalf("Select(fs) = %v, want %v", gotFS, wantFS)
+	}
+}
+
+func TestEnvironmentFocusChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name, args string
+		want       bool
+	}{
+		{"use_environment", `{"environment_id":"m-1"}`, true},
+		{"Environment", `{"action":"switch","environment_id":"m-1"}`, true},
+		{"Environment", `{"action":"create"}`, true},
+		{"Environment", `{"action":"list"}`, false},
+		{"Environment", `{"action":"configure"}`, false},
+		{"Preview", `{"action":"create"}`, false},
+	} {
+		if got := ChangesEnvironment(tc.name, tc.args); got != tc.want {
+			t.Errorf("%s %s: focus change=%v, want %v", tc.name, tc.args, got, tc.want)
+		}
 	}
 }

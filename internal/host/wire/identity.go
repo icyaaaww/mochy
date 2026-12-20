@@ -19,6 +19,8 @@ import (
 // and profiles it logs in to.
 type identityStack struct {
 	app.IdentityProvider
+	// Sessions verifies and checks liveness of deployment sessions (non-nil on OIDC).
+	Sessions *identityapp.Sessions
 	// Account serves the old frontend's account routes; nil when the
 	// provider has no interactive login (local).
 	Account identity.AccountRoutes
@@ -39,7 +41,7 @@ func (a *Assembler) identity(plan hostdomain.DeploymentPlan, db store.DB, profil
 	if err != nil {
 		return identityStack{}, err
 	}
-	st := identityStack{IdentityProvider: idp, TimeZone: identityhttp.TimeZone(profiles)}
+	st := identityStack{IdentityProvider: idp, Sessions: sessions, TimeZone: identityhttp.TimeZone(profiles)}
 	if idp.Provider.Routes() != nil {
 		st.Account = identityhttp.New(profiles)
 	}

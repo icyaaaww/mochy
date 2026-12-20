@@ -21,7 +21,7 @@ func TestTextsMatchOldSource(t *testing.T) {
 		{"read_file.go:93", ErrNegativeOffset.Error(), "offset must not be negative"},
 		{"read_file.go:96", ErrLimitTooSmall.Error(), "limit must be at least 1"},
 		{"read_file.go:114 (exec_command)", ReadDirError("d").Error(), "d is a directory, not a file. Use exec_command with ls to list directory contents"},
-		{"space directory", SpaceDirError("space:/docs/", "docs").Error(), `space:/docs/ is a directory, not a file. Use cloud_tree with path "docs" to list its files`},
+		{"space directory", SpaceDirError("space:/docs/", "docs").Error(), `space:/docs/ is a directory, not a file. Use Glob with pattern "space:/docs/**" to list its files`},
 		{"read image over cap", FileTooLargeError(17 << 20).Error(),
 			"Image file (17.0MB) exceeds maximum allowed size (16.0MB). Resize or compress the image before reading it."},
 		{"read image over cap unknown size", FileTooLargeError(0).Error(),
@@ -57,8 +57,7 @@ func TestTextsMatchOldSource(t *testing.T) {
 		{"grep.go:142", GrepText(GrepArgs{OutputMode: GrepCount}, "a:2\n", false), "a:2\n\nFound 2 total occurrences across 1 file."},
 		{"grep.go:162", GrepTruncatedNote, "\n\n(Search output was truncated at the size limit; results are incomplete. Use a more specific pattern, path or glob.)"},
 		{"grep.go:342", GrepText(GrepArgs{OutputMode: GrepContent}, "", false), "No matches found."},
-		{"output_storage.go:43", SpillNote, "\n\nOutputs over 30,000 bytes return a partial preview and, when a sandbox is available, a saved file " +
-			"path. Use Read with offset/limit or Grep on that path to inspect omitted content. A saved result can still be incomplete when marked partial."},
+		{"persisted result guidance", SavedNote("/tmp/result"), "Full output saved to /tmp/result; Read or Grep it for the omitted part."},
 		{"output_storage.go:153", UnsavedText("Shell", "x", UnsavedNoWorld)[strings.Index(UnsavedText("Shell", "x", UnsavedNoWorld), "\n\n[Output"):],
 			"\n\n[Output exceeds the inline limit. Not saved: sandbox unavailable; enable a sandbox and Read/Grep tools to retrieve large results. " +
 				"Remaining content is unavailable; retry with a narrower request.]"},

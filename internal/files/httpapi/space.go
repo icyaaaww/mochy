@@ -19,15 +19,19 @@ import (
 const sniffBytes = 512
 
 type fileOut struct {
-	ID          string             `json:"id"`
-	Name        string             `json:"name"`
-	Path        string             `json:"path"`
-	IsDir       bool               `json:"is_dir"`
-	Size        int64              `json:"size"`
-	ContentType string             `json:"content_type"`
-	CreatedAt   string             `json:"created_at"`
-	PreviewKind domain.PreviewKind `json:"preview_kind"`
-	Previewable bool               `json:"previewable"`
+	SessionVersion kernel.Seq         `json:"session_version,omitempty"`
+	SessionTree    kernel.TreeID      `json:"session_tree,omitempty"`
+	SessionTitle   string             `json:"session_title,omitempty"`
+	ID             string             `json:"id"`
+	FileID         string             `json:"file_id,omitempty"`
+	Name           string             `json:"name"`
+	Path           string             `json:"path"`
+	IsDir          bool               `json:"is_dir"`
+	Size           int64              `json:"size"`
+	ContentType    string             `json:"content_type"`
+	CreatedAt      string             `json:"created_at"`
+	PreviewKind    domain.PreviewKind `json:"preview_kind"`
+	Previewable    bool               `json:"previewable"`
 }
 
 type listOut struct {
@@ -52,6 +56,7 @@ func entryOut(owner kernel.OwnerID, e domain.EntryView) fileOut {
 	pv := domain.PreviewFromName(e.Path.Base())
 	return fileOut{
 		ID:          encodeID(keyOf(owner, e.Path.String())),
+		FileID:      string(e.FileID),
 		Name:        e.Path.Base(),
 		Path:        e.Path.String(),
 		Size:        e.Size,
@@ -88,28 +93,62 @@ func (d *deps) listFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_path", err.Error())
 		return
 	}
-	b, err := d.space.Browse(r.Context(), p.Owner, dir, r.URL.Query().Get("q"))
+	q := r.URL.Query().Get("q")
+	if dir.IsRoot() && q == "" {
+		if err := d.space.EnsureDefaultFolders(r.Context(), p.Owner); err != nil {
+			d.log.ErrorContext(r.Context(), "files/httpapi: seed default folders", "err", err)
+			writeError(w, http.StatusInternalServerError, "storage_error", "failed to list files")
+			return
+		}
+	}
+	b, err := d.space.Browse(r.Context(), p.Owner, dir, q)
 	if err != nil {
 		d.log.ErrorContext(r.Context(), "files/httpapi: list", "err", err)
 		writeError(w, http.StatusInternalServerError, "storage_error", "failed to list files")
 		return
 	}
-	all := make([]fileOut, 0, len(b.Dirs)+len(b.Entries))
-	for _, x := range b.Dirs {
-		all = append(all, dirOut(p.Owner, x))
+	total := len(b.Dirs) + len(b.Entries)
+	offset = min(offset, total)
+	end := min(offset+limit, total)
+	dirs := b.Dirs[min(offset, len(b.Dirs)):min(end, len(b.Dirs))]
+	page := make([]fileOut, 0, end-offset)
+	for _, x := range dirs {
+		page = append(page, dirOut(p.Owner, x))
 	}
-	for _, e := range b.Entries {
-		all = append(all, entryOut(p.Owner, e))
+	if dir.String() == "Uploads" && len(dirs) > 0 && d.activity != nil {
+		if err := d.labelUploads(r, p.Owner, dirs, page); err != nil {
+			d.log.ErrorContext(r.Context(), "files/httpapi: load session titles", "err", err)
+		}
 	}
-	offset = min(offset, len(all))
-	end := min(offset+limit, len(all))
+	for _, e := range b.Entries[max(0, offset-len(b.Dirs)):max(0, end-len(b.Dirs))] {
+		page = append(page, entryOut(p.Owner, e))
+	}
 	writeJSON(w, http.StatusOK, listOut{
-		Files:       all[offset:end],
-		Total:       len(all),
+		Files:       page,
+		Total:       total,
 		Limit:       limit,
 		Offset:      offset,
 		CurrentPath: current,
 	})
+}
+
+func (d *deps) labelUploads(r *http.Request, owner kernel.OwnerID, dirs []domain.Path, page []fileOut) error {
+	trees, err := d.space.UploadTrees(r.Context(), owner, dirs)
+	if err != nil {
+		return err
+	}
+	ids := make([]kernel.TreeID, 0, len(trees))
+	for _, id := range trees {
+		ids = append(ids, id)
+	}
+	titles, err := d.activity.TreeTitles(r.Context(), owner, ids)
+	for i, dir := range dirs {
+		id := trees[dir]
+		page[i].SessionTree = id
+		page[i].SessionTitle = titles[id].Title
+		page[i].SessionVersion = titles[id].Version
+	}
+	return err
 }
 
 // uploadFile stores a multipart upload in the caller's cloud space,
@@ -132,7 +171,7 @@ func (d *deps) uploadFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_path", err.Error())
 		return
 	}
-	_, err = d.space.Put(r.Context(), p.Owner, target, f.data, f.mediaType, nil)
+	ev, err := d.space.Put(r.Context(), p.Owner, target, f.data, f.mediaType, nil)
 	if errors.Is(err, domain.ErrTooLarge) {
 		writeError(w, http.StatusRequestEntityTooLarge, codeTooLarge, fmt.Sprintf("file too large: max %d bytes", d.maxSize))
 		return
@@ -145,6 +184,7 @@ func (d *deps) uploadFile(w http.ResponseWriter, r *http.Request) {
 	pv := domain.SniffStoredPreview(f.name, f.mediaType, f.data[:min(len(f.data), sniffBytes)])
 	writeJSON(w, http.StatusCreated, fileOut{
 		ID:          encodeID(keyOf(p.Owner, rel)),
+		FileID:      string(ev.FileID),
 		Name:        f.name,
 		Path:        rel,
 		Size:        int64(len(f.data)),
@@ -179,14 +219,28 @@ func (d *deps) deleteFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	fp, ok := d.filePath(w, r, p)
-	if !ok {
-		return
+	force, impactToken := parseForceDelete(r)
+	rawID := r.PathValue("id")
+	var err error
+	if domain.IsFileID(rawID) {
+		err = d.space.DeleteEntryByFileIDWithImpact(r.Context(), p.Owner, domain.FileID(rawID), "", force, impactToken, nil)
+	} else {
+		fp, ok := d.filePath(w, r, p)
+		if !ok {
+			return
+		}
+		err = d.space.DeleteEntryWithImpact(r.Context(), p.Owner, fp, "", force, impactToken, nil)
 	}
-	err := d.space.Delete(r.Context(), p.Owner, fp, nil)
+	var conflict *domain.DeleteConflictError
 	switch {
+	case errors.As(err, &conflict):
+		writeDeleteConflict(w, conflict)
+		return
 	case errors.Is(err, domain.ErrNotFound):
 		writeError(w, http.StatusNotFound, "file_not_found", "file not found")
+		return
+	case errors.Is(err, domain.ErrProtectedPrefix):
+		writeError(w, http.StatusForbidden, "protected_prefix", err.Error())
 		return
 	case err != nil:
 		d.log.ErrorContext(r.Context(), "files/httpapi: delete file", "err", err)
@@ -201,7 +255,7 @@ func (d *deps) spaceDownloadURL(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	fp, ok := d.filePath(w, r, p)
+	fp, ok := d.resolveFilePath(w, r, p)
 	if !ok {
 		return
 	}
@@ -228,19 +282,31 @@ func (d *deps) fileContent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rel, err := decodeKey(p.Owner, r.PathValue("id"))
-	switch {
-	case errors.Is(err, errBadID):
-		writeError(w, http.StatusBadRequest, "invalid_path", err.Error())
-		return
-	case err != nil:
-		writeError(w, http.StatusForbidden, "forbidden", "access denied")
-		return
-	}
-	fp, err := domain.ParsePath(rel)
-	if err != nil {
-		writeError(w, http.StatusUnsupportedMediaType, "unsupported_file_node", "folders cannot be previewed")
-		return
+	var fp domain.Path
+	rawID := r.PathValue("id")
+	if domain.IsFileID(rawID) {
+		ev, err := d.space.StatByFileID(r.Context(), p.Owner, domain.FileID(rawID))
+		if err != nil {
+			d.readError(w, r, err)
+			return
+		}
+		fp = ev.Path
+	} else {
+		rel, err := decodeKey(p.Owner, rawID)
+		switch {
+		case errors.Is(err, errBadID):
+			writeError(w, http.StatusBadRequest, "invalid_path", err.Error())
+			return
+		case err != nil:
+			writeError(w, http.StatusForbidden, "forbidden", "access denied")
+			return
+		}
+		var perr error
+		fp, perr = domain.ParsePath(rel)
+		if perr != nil {
+			writeError(w, http.StatusUnsupportedMediaType, "unsupported_file_node", "folders cannot be previewed")
+			return
+		}
 	}
 	v, err := d.space.Stat(r.Context(), p.Owner, fp)
 	if err != nil {
@@ -327,6 +393,8 @@ func (d *deps) readError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, errChanged):
 		writeError(w, http.StatusConflict, "file_changed", errChanged.Error())
+	case errors.Is(err, domain.ErrObjectDeleted):
+		writeError(w, http.StatusGone, "attachment_deleted", "file was deleted")
 	case errors.Is(err, domain.ErrNotFound):
 		writeError(w, http.StatusNotFound, "file_not_found", "file not found")
 	case errors.Is(err, domain.ErrTooLarge):

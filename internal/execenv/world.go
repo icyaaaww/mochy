@@ -98,6 +98,20 @@ type Searcher interface {
 	Grep(ctx context.Context, q GrepQuery) (GrepResult, error)
 }
 
+// Renamer is an FS that renames or moves a file or directory within the same
+// world without copying bytes through the caller. It is optional: an FS without
+// it, or whose Rename returns ErrUnsupported, leaves the move to copy+remove.
+//
+// srcGuard constrains src (a directory rejects any non-Any srcGuard with
+// ErrVersionConflict). dstGuard constrains dst (e.g. CreateIfAbsent refuses
+// overwriting an existing destination, or IfVersion requires a matching
+// destination version). Missing parent directories of dst are created after
+// guards pass. A missing src returns fs.ErrNotExist (or ErrVersionConflict
+// when srcGuard requires a version); a guard failure returns ErrVersionConflict.
+type Renamer interface {
+	Rename(ctx context.Context, src, dst Target, srcGuard, dstGuard Guard) error
+}
+
 // GrepMode is what a search prints, in rg's format: matching lines, the
 // names of matching files, or a count per file.
 type GrepMode string

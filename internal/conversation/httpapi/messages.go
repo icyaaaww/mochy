@@ -13,6 +13,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/conversation/app"
 	"github.com/mochyai/mochy/internal/conversation/domain"
+	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/resourceuri"
@@ -53,6 +54,8 @@ type messagePartJSON struct {
 	QuotedRef string `json:"quoted_ref,omitempty"`
 	// OriginKey merges every occurrence of one picture (wire.ImageOriginKey).
 	OriginKey string `json:"origin_key,omitempty"`
+	// Deleted is true when the user deleted the underlying file and revoked this attachment.
+	Deleted bool `json:"deleted,omitempty"`
 }
 
 // messageNodeJSON is wire.Node.Public() with image parts carrying their
@@ -428,16 +431,16 @@ func (h *handler) encodeRowWindow(ctx context.Context, owner kernel.OwnerID, row
 			CreatedAt:    formatRowTime(row.At),
 			StartsBranch: row.StartsBranch,
 			Siblings:     siblingsOf(row.Siblings),
-			Node:         h.encodeNode(ctx, owner, row.Node, &remaining, origin),
+			Node:         h.encodeNode(ctx, owner, row.Branch, row.Node, &remaining, origin),
 		}
-		out[i-start].Node.View.ResolvedAttachments = h.resolvedByRef(ctx, owner, reached[i], &remaining)
+		out[i-start].Node.View.ResolvedAttachments = h.resolvedByRef(ctx, owner, row.Branch, reached[i], &remaining)
 	}
 	return out
 }
 
 // encodeNode is n as history shows it; origin finds the originals of its
 // scaled copies among the rows shown with it.
-func (h *handler) encodeNode(ctx context.Context, owner kernel.OwnerID, n wire.Node, inlineRemaining *int64,
+func (h *handler) encodeNode(ctx context.Context, owner kernel.OwnerID, branch kernel.BranchID, n wire.Node, inlineRemaining *int64,
 	origin func(resourceuri.AttachmentRef) (string, bool)) messageNodeJSON {
 	pub := n.Public()
 	var parts []messagePartJSON
@@ -445,9 +448,21 @@ func (h *handler) encodeNode(ctx context.Context, owner kernel.OwnerID, n wire.N
 		parts = make([]messagePartJSON, 0, len(pub.Parts))
 		attach := wire.AttachmentIndices(pub.Parts)
 		for i, p := range pub.Parts {
-			out := h.encodePart(ctx, owner, p, inlineRemaining)
-			if img, ok := p.(wire.Image); ok {
-				imageRefs(&out, pub.ID, attach[i], img, origin)
+			if f, ok := p.(wire.File); ok && f.Internal {
+				continue
+			}
+			refID := ""
+			if attach[i] >= 0 && branch != "" {
+				refID = filesdomain.FormatConvRefID(branch, pub.ID, attach[i])
+			}
+			out := h.encodePart(ctx, owner, refID, p, inlineRemaining)
+			switch pt := p.(type) {
+			case wire.Image:
+				imageRefs(&out, pub.ID, attach[i], pt, origin)
+			case wire.File:
+				if pt.Key != "" {
+					out.Ref = resourceuri.FormatAttachment(pub.ID, attach[i])
+				}
 			}
 			parts = append(parts, out)
 		}
@@ -502,17 +517,34 @@ func viewOf(n wire.Node) nodeViewJSON {
 // encodePart is p in its stored shape, an image with its preview. Part is a
 // closed set: EncodePart fails only on a type this server does not know,
 // which shows as an empty part.
-func (h *handler) encodePart(ctx context.Context, owner kernel.OwnerID, p wire.Part, inlineRemaining *int64) messagePartJSON {
+func (h *handler) encodePart(ctx context.Context, owner kernel.OwnerID, refID string, p wire.Part, inlineRemaining *int64) messagePartJSON {
 	j, err := wire.EncodePart(p)
 	if err != nil {
 		h.log.WarnContext(ctx, "conversation/httpapi: encode part", "err", err)
 		return messagePartJSON{}
 	}
 	out := messagePartJSON{PartJSON: j}
-	if _, ok := p.(wire.Image); ok {
+	switch pt := p.(type) {
+	case wire.Image:
+		if pt.Key != "" && h.isAttachmentDeleted(ctx, owner, refID, filesdomain.FileID(pt.FileID), pt.Key) {
+			out.Deleted = true
+			return out
+		}
 		h.previewImage(ctx, owner, &out, inlineRemaining)
+	case wire.File:
+		if pt.Key != "" && h.isAttachmentDeleted(ctx, owner, refID, filesdomain.FileID(pt.FileID), pt.Key) {
+			out.Deleted = true
+		}
 	}
 	return out
+}
+
+func (h *handler) isAttachmentDeleted(ctx context.Context, owner kernel.OwnerID, refID string, fileID filesdomain.FileID, key string) bool {
+	if h.files == nil || key == "" {
+		return false
+	}
+	err := h.files.Refs().CheckRefLive(ctx, owner, refID, fileID, key)
+	return errors.Is(err, filesdomain.ErrObjectDeleted)
 }
 
 // previewImage keeps the durable blob key and attaches its preview.

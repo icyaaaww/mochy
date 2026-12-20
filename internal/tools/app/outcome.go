@@ -12,6 +12,8 @@ import (
 	"github.com/mochyai/mochy/internal/execenv"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/domain"
@@ -102,10 +104,10 @@ func settle(ctx context.Context, err error) (toolrt.Outcome, error) {
 }
 
 // shape fits the text of a final result of tool name for the model. A
-// long result is saved to the World when it has a file system and
-// previewed; without one, or when the write fails, the preview says it was
-// not saved.
-func shape(ctx context.Context, name tool.ToolName, w execenv.World, exec kernel.ExecID, o toolrt.Outcome) toolrt.Outcome {
+// long result is saved to blob attachment storage (never waking or writing
+// into a machine) and previewed with an attachment:/ reference; when storage
+// is unavailable or fails, the preview says it was not saved.
+func shape(ctx context.Context, name tool.ToolName, images ImageStore, owner kernel.OwnerID, exec kernel.ExecID, o toolrt.Outcome) toolrt.Outcome {
 	if o.Deferred != nil || o.Result == nil {
 		return o
 	}
@@ -114,20 +116,30 @@ func shape(ctx context.Context, name tool.ToolName, w execenv.World, exec kernel
 		return o
 	}
 	var (
-		out  string
-		card domain.Output
+		out      string
+		card     domain.Output
+		filePart *schema.ToolOutputPart
 	)
 	switch {
-	case w == nil || !w.Capabilities().FS:
-		out, card = domain.UnsavedText(name, text, domain.UnsavedNoWorld), domain.UnsavedOutput(name, text, domain.UnsavedNoWorld)
+	case images == nil:
+		out, card = domain.UnsavedText(name, text, domain.UnsavedNoStore), domain.UnsavedOutput(name, text, domain.UnsavedNoStore)
 	default:
-		s := domain.ShapeText(name, text, exec)
-		if spill(ctx, w, s.Spill.Path, s.Saved) != nil {
+		attachIdx := 0
+		for _, p := range o.Result.Parts {
+			if p.Type == schema.ToolPartTypeImage || p.Type == schema.ToolPartTypeFile {
+				attachIdx++
+			}
+		}
+		s := domain.ShapeText(name, text, wire.PendingAttachmentRef(attachIdx))
+		const mime = "text/plain; charset=utf-8"
+		key, err := images.PutImage(ctx, owner, mime, strings.NewReader(s.Saved))
+		if err != nil {
 			out, card = domain.UnsavedText(name, text, domain.UnsavedFailed), domain.UnsavedOutput(name, text, domain.UnsavedFailed)
 		} else {
 			out, o.Spill, card = s.Text, s.Spill, s.Output
+			fp := msg.ToolFilePart(key, string(exec)+".txt", mime, int64(len(s.Saved)))
+			filePart = &fp
 		}
-		card.EnvironmentID = environmentID(w)
 	}
 	o.Display = withDisplay(o.Display, domain.OutputKey, card)
 	parts := []schema.ToolOutputPart{{Type: schema.ToolPartTypeText, Text: out}}
@@ -135,6 +147,9 @@ func shape(ctx context.Context, name tool.ToolName, w execenv.World, exec kernel
 		if p.Type != schema.ToolPartTypeText {
 			parts = append(parts, p)
 		}
+	}
+	if filePart != nil {
+		parts = append(parts, *filePart)
 	}
 	o.Result = &schema.ToolResult{Parts: parts}
 	return o
@@ -147,17 +162,6 @@ func spill(ctx context.Context, w execenv.World, path, text string) error {
 	}
 	_, err = w.FS().Write(ctx, t, []byte(text), execenv.Any())
 	return err
-}
-
-// environmentWorld is a call's world that knows the id of the environment
-// it opened (environment's CallWorld).
-type environmentWorld interface{ EnvironmentID() string }
-
-func environmentID(w execenv.World) string {
-	if e, ok := w.(environmentWorld); ok {
-		return e.EnvironmentID()
-	}
-	return ""
 }
 
 // withDisplay is display with key set to v. A display that is not a JSON

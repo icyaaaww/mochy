@@ -89,7 +89,7 @@ func encodeExtras(r *wire.Registry, origin string, extra map[string]any, callIDs
 // media parts and is encoded into wire.Image/wire.File rather than dropped.
 func dropExtra(r *wire.Registry, origin string, m map[string]any) {
 	for k := range m {
-		if k == BlobKeyExtra {
+		if k == BlobKeyExtra || k == FileIDExtra || k == FileSizeExtra || k == FileInternalExtra {
 			continue
 		}
 		r.DropWritten(origin, k)
@@ -141,7 +141,7 @@ func outputPart(p schema.MessageOutputPart) (wire.Part, error) {
 		return wire.Reasoning{Text: p.Reasoning.Text, Signature: p.Reasoning.Signature}, nil
 	case p.Type == schema.ChatMessagePartTypeImageURL && p.Image != nil:
 		key, err := blobOf(p.Image.MessagePartCommon, p.Extra)
-		return wire.Image{Key: key, Mime: p.Image.MIMEType}, err
+		return wire.Image{Key: key, FileID: OutputFileID(p), Size: OutputFileSize(p), Mime: p.Image.MIMEType}, err
 	}
 	return nil, fmt.Errorf("%w: output part %q", ErrUnsupported, p.Type)
 }
@@ -216,10 +216,10 @@ func inputPart(p schema.MessageInputPart) (wire.Part, error) {
 			return wire.Image{Mime: c.MIMEType, Data: *c.Base64Data}, nil
 		}
 		key, err := blobOf(p.Image.MessagePartCommon, p.Extra)
-		return wire.Image{Key: key, Mime: p.Image.MIMEType}, err
+		return wire.Image{Key: key, FileID: InputFileID(p), Size: InputFileSize(p), Mime: p.Image.MIMEType}, err
 	case p.Type == schema.ChatMessagePartTypeFileURL && p.File != nil:
 		key, err := blobOf(p.File.MessagePartCommon, p.Extra)
-		return wire.File{Key: key, Name: p.File.Name, Mime: p.File.MIMEType}, err
+		return wire.File{Key: key, FileID: InputFileID(p), Name: p.File.Name, Mime: p.File.MIMEType, Size: InputFileSize(p), Internal: InputFileInternal(p)}, err
 	}
 	return nil, fmt.Errorf("%w: input part %q", ErrUnsupported, p.Type)
 }

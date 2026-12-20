@@ -2,27 +2,145 @@ import { computed } from 'vue'
 import { useMachineStore } from '@/features/machines/stores/machineStore'
 import { isEphemeralConversationId } from '@/shared/utils/conversationId'
 
-// The machine a mount control shows and sets for a conversation. A new
-// conversation (a draft, with no id; or the demo, which a send turns into one)
-// shows and sets the owner's default machine, which its first message mounts;
-// any other shows and sets its own mount.
-export function useConversationMount(conversationId: () => string | null | undefined) {
+// The execution environment set (Mounts=0..N, Focus=1) and live lock state a session
+// panel control shows and updates. A new draft shows and sets the owner's default machine;
+// a persisted conversation manages its branch's mounted machines, worlds, focus, and lock.
+export function useConversationMount(
+  conversationId: () => string | null | undefined,
+  lockedOverride?: () => boolean
+) {
   const machines = useMachineStore()
   const isNew = computed(() => {
     const id = conversationId()
     return !id || isEphemeralConversationId(id)
   })
-  const mountedId = computed(() =>
-    isNew.value ? machines.defaultMachineId : machines.mountOf(conversationId())
+  const hasAuthoritativeEnv = computed(() => {
+    const id = conversationId()
+    return !isNew.value && Boolean(id && machines.branchEnvs[id])
+  })
+  const branchEnv = computed(() => {
+    const id = conversationId()
+    return !isNew.value && id ? machines.branchEnvOf(id) : null
+  })
+  const envLocked = computed(() => {
+    if (isNew.value) return Boolean(lockedOverride?.())
+    const id = conversationId()
+    return Boolean(lockedOverride?.()) || machines.isEnvLocked(id)
+  })
+  const mountedMachineIds = computed<string[]>(() => {
+    if (isNew.value) {
+      if (envLocked.value) return []
+      return machines.defaultMachineId ? [machines.defaultMachineId] : []
+    }
+    return machines.mountedMachineIdsOf(conversationId())
+  })
+  const mountedWorlds = computed(() =>
+    isNew.value ? [] : machines.mountedWorldsOf(conversationId())
   )
+  const focusMachineId = computed(() => {
+    if (isNew.value) {
+      if (envLocked.value) return ''
+      return machines.defaultMachineId
+    }
+    if (hasAuthoritativeEnv.value) return branchEnv.value?.focusMachineId ?? ''
+    return machines.mountOf(conversationId())
+  })
+  const focusWorldId = computed(() => branchEnv.value?.focusWorldId ?? '')
+  const mountedId = focusMachineId
+  const mounted = computed(() => machines.machineView(focusMachineId.value))
+
+  const focusLabel = computed(() => {
+    if (mounted.value) return mounted.value.name
+    if (branchEnv.value?.focusName) return branchEnv.value.focusName
+    const focusedWorld = mountedWorlds.value.find((w) => w.world_id === focusWorldId.value)
+    if (focusedWorld?.name) return focusedWorld.name
+    if (envLocked.value && machines.sandbox) return '独立沙箱'
+    if (machines.sandbox) return '工作区'
+    return '未选择'
+  })
+
+  const mountedCount = computed(() => {
+    const baseSandboxCount = machines.sandbox && mountedWorlds.value.length === 0 ? 1 : 0
+    return mountedMachineIds.value.length + mountedWorlds.value.length + baseSandboxCount
+  })
+
   const error = computed(() =>
     isNew.value ? machines.defaultError : machines.mountError(conversationId())
   )
-  const mounted = computed(() => machines.machineView(mountedId.value))
+
   const choose = async (machineId: string) => {
     const id = conversationId()
     if (isNew.value) await machines.chooseDefault(machineId)
     else if (id) await machines.commitMount(id, machineId)
   }
-  return { isNew, mountedId, mounted, error, choose }
+
+  const mountMachine = async (machineId: string) => {
+    const id = conversationId()
+    if (isNew.value) {
+      await machines.chooseDefault(machineId)
+      return true
+    }
+    if (!id) return false
+    return machines.mountMachine(id, machineId)
+  }
+
+  const unmountMachine = async (machineId: string) => {
+    const id = conversationId()
+    if (isNew.value) {
+      if (machines.defaultMachineId === machineId) await machines.chooseDefault('')
+      return true
+    }
+    if (!id) return false
+    return machines.unmountMachine(id, machineId)
+  }
+
+  const mountWorld = async (worldId: string) => {
+    const id = conversationId()
+    if (isNew.value || !id) return false
+    return machines.mountWorld(id, worldId)
+  }
+
+  const unmountWorld = async (worldId: string) => {
+    const id = conversationId()
+    if (isNew.value || !id) return false
+    return machines.unmountWorld(id, worldId)
+  }
+
+  const switchFocus = async (target: { machine_id?: string; world_id?: string }) => {
+    const id = conversationId()
+    if (isNew.value) {
+      await machines.chooseDefault(target.machine_id ?? '')
+      return true
+    }
+    if (!id) return false
+    return machines.switchFocus(id, target)
+  }
+
+  const setLocked = async (locked: boolean) => {
+    const id = conversationId()
+    if (isNew.value || !id) return false
+    return machines.setEnvLocked(id, locked)
+  }
+
+  return {
+    isNew,
+    isIsolated: envLocked,
+    envLocked,
+    mountedMachineIds,
+    mountedWorlds,
+    focusMachineId,
+    focusWorldId,
+    focusLabel,
+    mountedCount,
+    mountedId,
+    mounted,
+    error,
+    choose,
+    mountMachine,
+    unmountMachine,
+    mountWorld,
+    unmountWorld,
+    switchFocus,
+    setLocked,
+  }
 }

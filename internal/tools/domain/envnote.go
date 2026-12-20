@@ -25,3 +25,14 @@ func CreatedNote(c CreatedEnv) string {
 func CreatedExecNote(c CreatedEnv) string {
 	return fmt.Sprintf("Environment auto-created: %s (%s)\n", c.ID, c.Info())
 }
+
+// EnvironmentLabel keeps stored lifecycle values out of model-facing text.
+func EnvironmentLabel(kind string) string {
+	switch kind {
+	case "persistent_workspace":
+		return "workspace"
+	case "ephemeral_sandbox":
+		return "sandbox"
+	}
+	return kind
+}

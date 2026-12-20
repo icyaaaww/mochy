@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -20,7 +19,6 @@ import (
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/app"
-	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
 // wallClock is the real clock; production wires kernel/wallclock.
@@ -59,16 +57,9 @@ type env struct {
 	execs   []kernel.ExecID
 }
 
-// removeSpills deletes the results the env's calls saved under /tmp.
-func (e *env) removeSpills() {
-	for _, x := range e.execs {
-		os.Remove(domain.SpillPath(x))
-	}
-}
-
 func newEnv(t *testing.T, tools []toolrt.Tool) *env {
 	t.Helper()
-	return newEnvWith(t, app.Deps{Clock: wallClock{}}, tools)
+	return newEnvWith(t, app.Deps{Clock: wallClock{}, Images: newFakeImageBlobs()}, tools)
 }
 
 // newEnvWith is newEnv with d's clock and yield; Worlds is the env's backend.
@@ -91,7 +82,6 @@ func newEnvWith(t *testing.T, d app.Deps, tools []toolrt.Tool) *env {
 		t.Fatal(err)
 	}
 	e := &env{back: b, prov: p, ref: ref, world: w, cat: cat, runExec: "run-exec-" + rand.Text()}
-	t.Cleanup(e.removeSpills)
 	return e
 }
 

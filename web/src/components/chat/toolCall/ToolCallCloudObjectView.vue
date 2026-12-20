@@ -8,11 +8,12 @@ const props = defineProps<{
   object: FriendlyCloudObjectView
 }>()
 
-const expiry = computed(() =>
-  props.object.expiresInSeconds > 0
-    ? `${formatDuration(props.object.expiresInSeconds * 1000)}内有效`
-    : ''
-)
+const expiry = computed(() => {
+  if (props.object.expiresInSeconds > 0) {
+    return `${formatDuration(props.object.expiresInSeconds * 1000)}内有效`
+  }
+  return props.object.permanent ? '长期有效' : ''
+})
 
 function formatModTime(value: string): string {
   const date = new Date(value)

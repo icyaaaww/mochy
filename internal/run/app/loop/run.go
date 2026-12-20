@@ -100,7 +100,7 @@ func (a *attempt) runAgent(ctx context.Context, plan *domain.CompiledPlan) error
 func (a *attempt) callSpec(purpose string) modelapp.CallSpec {
 	pullHint := ""
 	if purpose != PurposeCompaction && !a.isPureImage() && a.hasCloudPull() {
-		pullHint = fmt.Sprintf("use %s with the attachment:/ URI above to inspect or crop the lossless original", toolsdomain.ToolCloudPull)
+		pullHint = fmt.Sprintf("use %s with the attachment:/ URI above to inspect or crop the lossless original", toolsdomain.ToolCopy)
 	}
 	return modelapp.CallSpec{Owner: a.spec.Owner, Tree: a.spec.Tree, Branch: a.spec.Branch,
 		Run: a.spec.Run, Root: a.spec.RootRun, Parent: a.spec.ParentRun, RunExec: a.spec.Exec, Lease: a.spec.Lease,

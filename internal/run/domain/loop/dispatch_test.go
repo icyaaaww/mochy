@@ -41,8 +41,8 @@ func TestClassifyDispatch(t *testing.T) {
 }
 
 func TestPlanTakeover(t *testing.T) {
-	traits := func(name string) ToolTraits {
-		switch name {
+	traits := func(c OpenCall) ToolTraits {
+		switch c.Name {
 		case "read":
 			return ToolTraits{Idempotent: true, ConcurrentSafe: true}
 		case "exec":
@@ -53,7 +53,7 @@ func TestPlanTakeover(t *testing.T) {
 			return ToolTraits{Idempotent: false, ConcurrentSafe: true}
 		case "note":
 			return ToolTraits{Idempotent: false, ConcurrentSafe: false}
-		case "ask", "use_environment":
+		case "ask", "Environment":
 			return ToolTraits{Defers: tool.DeferQuestion}
 		case "agent":
 			return ToolTraits{Idempotent: true, ConcurrentSafe: true, Defers: tool.DeferDelegation}
@@ -121,10 +121,10 @@ func TestPlanTakeover(t *testing.T) {
 		}
 	})
 
-	t.Run("denied use_environment blocks world calls but allows parking and non-world calls", func(t *testing.T) {
+	t.Run("denied Environment blocks world calls but allows parking and non-world calls", func(t *testing.T) {
 		v := AttemptView{Open: []OpenCall{
-			{Key: CallKey{"n", 0}, Name: "use_environment"},
-			{Key: CallKey{"n", 1}, Name: "use_environment"},
+			{Key: CallKey{"n", 0}, Name: "Environment"},
+			{Key: CallKey{"n", 1}, Name: "Environment"},
 			{Key: CallKey{"n", 2}, Name: "agent"},
 			{Key: CallKey{"n", 3}, Name: "read"},
 			{Key: CallKey{"n", 4}, Name: "note"},

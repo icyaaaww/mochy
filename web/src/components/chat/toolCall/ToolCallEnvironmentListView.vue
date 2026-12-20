@@ -18,7 +18,13 @@ const STATE_LABELS: Record<Exclude<FriendlyEnvironmentState, ''>, string> = {
   unmounted: '未挂载',
 }
 
-const visible = computed(() => props.list.environments.slice(0, MAX_VISIBLE))
+const visible = computed(() => {
+  const { environments, currentId } = props.list
+  const rows = environments.slice(0, MAX_VISIBLE)
+  if (!currentId || rows.some((env) => env.id === currentId)) return rows
+  const current = environments.find((env) => env.id === currentId)
+  return current ? [current, ...rows.slice(0, MAX_VISIBLE - 1)] : rows
+})
 const hiddenCount = computed(() => props.list.environments.length - visible.value.length)
 </script>
 
@@ -42,6 +48,9 @@ const hiddenCount = computed(() => props.list.environments.length - visible.valu
           <span class="min-w-0 shrink truncate text-ink-soft" :title="env.id">
             {{ env.name || env.id }}
           </span>
+          <span v-if="list.currentId && list.currentId === env.id" class="shrink-0 text-primary"
+            >当前</span
+          >
           <span v-if="env.platform" class="min-w-0 truncate font-mono" :title="env.platform">
             {{ env.platform }}
           </span>

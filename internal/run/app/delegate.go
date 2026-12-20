@@ -10,6 +10,8 @@ import (
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
+	envapp "github.com/mochyai/mochy/internal/environment/app"
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
@@ -82,6 +84,9 @@ var childRefusals = []error{
 	convdomain.ErrToolCallOpen,
 	inboxdomain.ErrInboxFull,
 	inboxdomain.ErrItemTooLarge,
+	envdomain.ErrIsolatedBoundaryRefused,
+	envdomain.ErrIsolationRequiresSandbox,
+	ErrEnvPolicyMismatch,
 }
 
 func isChildRefusal(err error) bool {
@@ -268,13 +273,24 @@ func (u *Attempts) childPlan(ctx context.Context, parent domain.Record, call Del
 	if err != nil {
 		return AdmissionPlan{}, err
 	}
+	parentB, err := branchBoundary(ctx, u.stores.EnvBranches, parent.Branch)
+	if err != nil {
+		return AdmissionPlan{}, err
+	}
 	at := domain.Placement{Exec: call.Deferred.Exec, Tree: kernel.NewID[kernel.TreeID]("t"), Branch: kernel.NewID[kernel.BranchID]("b")}
 	target := domain.NewTree()
 	sub := &SubagentPlan{Title: in.Title, Call: in.Call, Context: true, ParentTree: parent.Tree, ParentBranch: parent.Branch,
 		Fork: in.Fork, Background: in.Background}
 	switch {
 	case in.Session != "":
-		at.Branch, target, sub = in.Session, domain.ExistingBranch(in.Session), &SubagentPlan{Call: in.Call, Background: in.Background}
+		targetB, berr := branchBoundary(ctx, u.stores.EnvBranches, in.Session)
+		if berr != nil {
+			return AdmissionPlan{}, berr
+		}
+		if !parentB.Equal(targetB) {
+			return AdmissionPlan{}, envdomain.ErrIsolatedBoundaryRefused
+		}
+		at.Branch, target, sub = in.Session, domain.ExistingBranch(in.Session), &SubagentPlan{Call: in.Call, ParentBranch: parent.Branch, Background: in.Background}
 		st, err := branchStatus(ctx, u.branches, parent.Owner, in.Session)
 		if err != nil {
 			return AdmissionPlan{}, err
@@ -301,6 +317,9 @@ func (u *Attempts) childPlan(ctx context.Context, parent domain.Record, call Del
 	if req.Config, err = u.childConfig(ctx, parent, at.Branch, in); err != nil {
 		return AdmissionPlan{}, err
 	}
+	if cfg, err := agentapp.DecodeRunConfig(req.Config.Body); err == nil && cfg.EffectiveDefaultLockEnv() && !parentB.IsIsolated() {
+		return AdmissionPlan{}, ErrEnvPolicyMismatch
+	}
 	if cfg, err := agentapp.DecodeRunConfig(parent.Config.Body); err == nil {
 		sub.Agent = string(cfg.Source.ID)
 	}
@@ -310,8 +329,22 @@ func (u *Attempts) childPlan(ctx context.Context, parent domain.Record, call Del
 	}
 	return AdmissionPlan{Owner: child.Owner, Run: &child, WorkItemID: kernel.NewID[string]("w"), Branch: at.Branch, Tree: at.Tree,
 		RootBranch: child.Lineage.RootBranch, Key: req.AdmitKey, RequestHash: req.RequestHash,
-		Config: req.Config, QueueIfBusy: in.Session != "",
+		Config: req.Config, QueueIfBusy: in.Session != "", Boundary: parentB,
 		Target: target, Message: &msg.Message{Role: "user", Content: in.Task}, ToolCall: call.ToolCall, Delegate: sub}, nil
+}
+
+func branchBoundary(ctx context.Context, repo envapp.BranchEnvRepo, b kernel.BranchID) (envdomain.Boundary, error) {
+	if repo == nil || b == "" {
+		return envdomain.PersonalBoundary(), nil
+	}
+	e, _, err := repo.Get(ctx, b)
+	if errors.Is(err, store.ErrNotFound) {
+		return envdomain.PersonalBoundary(), nil
+	}
+	if err != nil {
+		return envdomain.Boundary{}, err
+	}
+	return e.Boundary(), nil
 }
 
 // childConfig is the config call's sub-agent runs with: a follow-up's is

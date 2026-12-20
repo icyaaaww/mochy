@@ -127,6 +127,9 @@ func (s *Service) closeStream(ctx context.Context, lease kernel.LeaseRef, m doma
 	if err := s.stopStream(ctx, m, !first); err != nil {
 		return workapp.Fail(err, nil)
 	}
+	// Process stop succeeded: release monitor_stream hold so the 24h output
+	// retention window stays sleepable while preserving output until release.
+	s.releaseHold(ctx, m)
 	if first {
 		return workdomain.Outcome{Kind: workdomain.OutcomeSucceeded, Next: &release}
 	}
@@ -134,11 +137,11 @@ func (s *Service) closeStream(ctx context.Context, lease kernel.LeaseRef, m doma
 }
 
 // stopStream kills m's process, after releasing its record with release.
-// It reports what kept that from being done, or kept for the machine's
-// connection.
+// Cleanup uses NoWake so sleeping sandboxes defer record release without
+// waking; on a live world it stops/releases the process directly.
 func (s *Service) stopStream(ctx context.Context, m domain.Monitor, release bool) error {
 	key := domain.StreamKey(m.ID)
-	return s.letGo(ctx, m, []execenv.StartKey{key}, func(w execenv.World) error {
+	return s.letGo(ctx, m, true, []execenv.StartKey{key}, func(w execenv.World) error {
 		if release {
 			if err := s.release(ctx, w, key); err != nil {
 				return err

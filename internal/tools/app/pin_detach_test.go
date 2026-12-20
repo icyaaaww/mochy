@@ -70,6 +70,15 @@ func (b *pinTestBranches) Get(ctx context.Context, _ kernel.BranchID) (*envdomai
 	return envdomain.RestoreBranchEnv(b.snap), b.ver, nil
 }
 
+func (b *pinTestBranches) GetIn(_ store.Snapshot, id kernel.BranchID) (*envdomain.BranchEnv, int64, error) {
+	return b.Get(context.Background(), id)
+}
+
+func (b *pinTestBranches) LockShared(ctx context.Context, id kernel.BranchID) (*envdomain.BranchEnv, error) {
+	e, _, err := b.Get(ctx, id)
+	return e, err
+}
+
 func (b *pinTestBranches) Save(_ context.Context, e *envdomain.BranchEnv, expected int64) (int64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -222,10 +231,10 @@ func newPinEnv(t *testing.T) (*pinTestBranches, *envapp.ResolveWorld, *memFS, *m
 	return branches, rw, fsA, fsB
 }
 
-func registerGatingCloud(t *testing.T, space app.Space) *app.Catalog {
+func registerGatingCloud(t *testing.T, space app.CloudSpace) *app.Catalog {
 	t.Helper()
 	cat, err := app.RegisterTools(t.Context(), app.Deps{Clock: wallClock{}},
-		app.CloudTools(app.CloudDeps{Space: space, Clock: wallClock{}, MaxFileSize: 1 << 20}))
+		app.GeneralTools(app.GeneralDeps{CloudSpace: space, Clock: wallClock{}, MaxFileSize: 1 << 20}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,11 +260,11 @@ func TestCloudPullPinWorldAndSwitch(t *testing.T) {
 			}
 			callW := envapp.CallWorld(roundW)
 			yieldNow := make(chan struct{})
-			args := `{"dest":"/cloud"}`
+			args := `{"source":"space:/","dest":"/cloud"}`
 			if mode == "run_in_background" {
-				args = `{"dest":"/cloud","run_in_background":true}`
+				args = `{"source":"space:/","dest":"/cloud","run_in_background":true}`
 			}
-			inv := cloudCall(domain.ToolCloudPull, args, callW, nil, yieldNow)
+			inv := cloudCall(domain.ToolCopy, args, callW, nil, yieldNow)
 
 			type execRes struct {
 				o   toolrt.Outcome
@@ -331,7 +340,7 @@ func TestCloudPullPinWorldFailureAbortsForeground(t *testing.T) {
 		}
 		branches.unmount("mA")
 
-		inv := cloudCall(domain.ToolCloudPull, `{"dest":"/cloud","run_in_background":true}`, envapp.CallWorld(roundW), nil, make(chan struct{}))
+		inv := cloudCall(domain.ToolCopy, `{"source":"space:/","dest":"/cloud","run_in_background":true}`, envapp.CallWorld(roundW), nil, make(chan struct{}))
 		o, err := cat.Execute(t.Context(), inv)
 		if err != nil {
 			t.Fatalf("expected error outcome, got err=%v", err)
@@ -363,7 +372,7 @@ func TestCloudPullPinWorldFailureAbortsForeground(t *testing.T) {
 		}
 		branches.onGet = func(context.Context) error { return execenv.ErrUnavailable }
 
-		inv := cloudCall(domain.ToolCloudPull, `{"dest":"/cloud","run_in_background":true}`, envapp.CallWorld(roundW), nil, make(chan struct{}))
+		inv := cloudCall(domain.ToolCopy, `{"source":"space:/","dest":"/cloud","run_in_background":true}`, envapp.CallWorld(roundW), nil, make(chan struct{}))
 		o, err := cat.Execute(t.Context(), inv)
 		if err != nil {
 			t.Fatalf("expected error outcome, got err=%v", err)
@@ -407,7 +416,7 @@ func TestCloudPullPinWorldFailureAbortsForeground(t *testing.T) {
 			err error
 		}
 		resCh := make(chan execRes, 1)
-		inv := cloudCall(domain.ToolCloudPull, `{"dest":"/cloud","run_in_background":true}`, envapp.CallWorld(roundW), nil, make(chan struct{}))
+		inv := cloudCall(domain.ToolCopy, `{"source":"space:/","dest":"/cloud","run_in_background":true}`, envapp.CallWorld(roundW), nil, make(chan struct{}))
 		go func() {
 			o, err := cat.Execute(ctx, inv)
 			resCh <- execRes{o, err}
@@ -454,7 +463,7 @@ func TestCloudPullPinWorldFailureAbortsForeground(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		inv := cloudCall(domain.ToolCloudPull, `{"dest":"/cloud","run_in_background":true}`, envapp.CallWorld(roundW), nil, make(chan struct{}))
+		inv := cloudCall(domain.ToolCopy, `{"source":"space:/","dest":"/cloud","run_in_background":true}`, envapp.CallWorld(roundW), nil, make(chan struct{}))
 		o, err := cat.Execute(t.Context(), inv)
 		if err != nil || o.IsError || o.Deferred == nil || o.Deferred.Kind != tool.DeferBackground {
 			t.Fatalf("Execute = %+v, %v; want background deferred", o, err)

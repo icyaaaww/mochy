@@ -9,6 +9,7 @@ import {
   Folder,
   Laptop,
   Layers,
+  Lock,
   Settings,
   Share2,
   SlidersHorizontal,
@@ -18,15 +19,16 @@ import { useEventListener } from '@/shared/composables/useEventListener'
 import Collapse from '@/shared/ui/Collapse.vue'
 import { useFollowHeight } from '@/shared/ui/useFollowHeight'
 import { useMachineStore } from '@/features/machines/stores/machineStore'
+import { useCapabilitiesStore } from '@/shared/stores/capabilitiesStore'
 import { useConversationMount } from './conversationMount'
 import type { DraftConfig, ToolOption, WorkMode } from '@/features/agent/sessionTypes'
 import { formatPercent, formatTokens, type ConversationUsage } from '@/features/chat/usage'
 import type { SessionPanelLayout } from '@/shared/stores/preferenceStore'
 import SessionTile from './SessionTile.vue'
-import SessionComingSoon from './SessionComingSoon.vue'
 import SessionPanelSections, { type PanelSection } from './SessionPanelSections.vue'
 import type { SessionResource } from './sessionResources'
 import type { MonitorRow } from './sessionMonitors'
+import type { SessionFileRow } from './sessionFiles'
 
 // The session's own corner: quick switches, what it holds, what it has used.
 // drawer = a side column (a page on phones); tiles = a control-center popover.
@@ -46,8 +48,15 @@ const props = defineProps<{
   running: SessionResource[]
   ended: SessionResource[]
   monitors: { active: MonitorRow[]; ended: MonitorRow[] }
+  files?: SessionFileRow[]
+  filesLoading?: boolean
+  filesError?: string
   /** The 管理 button's text, naming what it opens: 管理 Agent, 管理模型. */
   manageLabel: string
+  envLocked?: boolean
+  presetLocked?: boolean
+  isolated?: boolean
+  presetIsolated?: boolean
 }>()
 const emit = defineEmits<{
   close: []
@@ -57,32 +66,86 @@ const emit = defineEmits<{
   compact: []
   stop: [item: SessionResource]
   open: [item: SessionResource]
+  'open-file': [file: SessionFileRow]
+  'retry-files': []
   'cancel-monitor': [row: MonitorRow]
   'update-tools': [tools: string[]]
   'update-skills': [skills: string[]]
+  'toggle-lock': [locked: boolean]
+  'update-isolated': [value: boolean]
 }>()
 
 const machines = useMachineStore()
-const { mounted } = useConversationMount(() => props.conversationId)
-// With one place to work or none there is no computer to choose: the tile
-// stays where it is, its value veiled under why. Until the devices and the
-// sandbox are read it shows as usual.
-const machineNote = computed(() => {
+const capabilities = useCapabilitiesStore()
+const lockOverride = () => Boolean(props.envLocked ?? props.isolated)
+const { isNew, envLocked, mounted, focusLabel, mountedCount, setLocked } = useConversationMount(
+  () => props.conversationId,
+  lockOverride
+)
+const presetLockActive = computed(() => Boolean(props.presetLocked ?? props.presetIsolated))
+const lockBusy = ref(false)
+const lockUnavailableNotice = computed(
+  () =>
+    presetLockActive.value &&
+    isNew.value &&
+    capabilities.loaded &&
+    capabilities.sandboxes.length === 0
+)
+
+const canToggleLock = computed(() => {
+  if (props.mode === 'chat') return false
+  if (isNew.value) return capabilities.sandboxes.length > 0 || envLocked.value
+  return true
+})
+
+async function handleToggleLock() {
+  if (lockBusy.value || !canToggleLock.value) return
+  const next = !envLocked.value
+  if (isNew.value) {
+    emit('toggle-lock', next)
+    emit('update-isolated', next)
+    return
+  }
+  lockBusy.value = true
+  try {
+    await setLocked(next)
+    emit('toggle-lock', next)
+  } finally {
+    lockBusy.value = false
+  }
+}
+
+const envTileNote = computed(() => {
   if (!machines.loaded || machines.sandbox === null || machines.choosesMount) return undefined
   if (machines.hostId) return '仅本机'
-  return machines.machines.length ? '仅一台设备' : '没有设备'
+  if (machines.machines.length) return '仅一台设备'
+  // The server's workspace is the one place to work, not an absence of places.
+  return machines.sandbox || capabilities.sandboxes.length > 0 ? '仅工作区' : '没有设备'
 })
+
+const envTileValue = computed(() => {
+  const base = focusLabel.value
+  if (mountedCount.value > 1) return `${base} · ${mountedCount.value}`
+  return base
+})
+
+const sessionFiles = computed(() => props.files ?? [])
+const activeFileCount = computed(() => sessionFiles.value.filter((file) => !file.deleted).length)
 
 const tiles = computed(() => ({
   machine: {
     icon: Laptop,
-    label: '电脑',
-    // Without a sandbox no machine is not a choice: the conversation has yet
-    // to pick one.
-    value: mounted.value ? mounted.value.name : machines.sandbox ? '不使用' : '未选择',
-    note: machineNote.value,
-    on: !!mounted.value,
+    label: '环境',
+    value: envTileValue.value,
+    note: envTileNote.value,
+    on: !!mounted.value || mountedCount.value > 0,
     lamp: mounted.value ? (mounted.value.online ? ('ok' as const) : ('off' as const)) : undefined,
+  },
+  lock: {
+    icon: Lock,
+    label: '锁定环境',
+    value: envLocked.value ? '已锁定 · 只读' : '未锁定',
+    on: envLocked.value,
   },
   tools: {
     icon: SlidersHorizontal,
@@ -108,7 +171,6 @@ const tiles = computed(() => ({
   monitor: {
     icon: Eye,
     label: 'Monitor',
-    // A half-width tile: a description would crowd out the count.
     value: props.monitors.active.length ? `${props.monitors.active.length} 个运行中` : '无',
     on: props.monitors.active.length > 0,
     lamp: props.monitors.active.length ? ('run' as const) : undefined,
@@ -124,6 +186,12 @@ const tiles = computed(() => ({
           : `${formatTokens(props.usage.context)} · ${formatPercent(props.usage.share)}`,
     on: false,
   },
+  files: {
+    icon: Folder,
+    label: '文件',
+    value: activeFileCount.value ? `${activeFileCount.value} 个` : '无',
+    on: activeFileCount.value > 0,
+  },
 }))
 const sectionProps = computed(() => ({
   draft: props.draft,
@@ -136,28 +204,20 @@ const sectionProps = computed(() => ({
   running: props.running,
   ended: props.ended,
   monitors: props.monitors,
+  files: sessionFiles.value,
+  filesLoading: Boolean(props.filesLoading),
+  filesError: props.filesError || '',
+  envLocked: envLocked.value,
 }))
-const quickIdleNote = 'Chat 模式只对话，电脑、能力和 Skills 不生效。'
-// Areas planned but not built yet: shown as such, so they are not forgotten.
-const comingSoon = [
-  {
-    key: 'files',
-    title: '文件',
-    icon: Folder,
-    preview: '5 个',
-    rows: [
-      { title: 'timeout-report.md', detail: '生成 · 云空间 · 4.2 KB' },
-      { title: 'gateway.yaml', detail: '读取 · MacBook Pro · 1.1 KB' },
-    ],
-  },
-]
+const quickIdleNote = 'Chat 模式只对话，环境、能力和 Skills 不生效。'
 
 const sectionTitle: Record<PanelSection, string> = {
-  machine: '电脑',
+  machine: '环境与电脑',
   tools: '能力',
   imageModel: '默认画图模型',
   skills: 'Skills',
   running: '运行中',
+  files: '文件',
   monitor: 'Monitor',
   usage: '用量',
 }
@@ -169,12 +229,9 @@ const pageDepth = (p: PanelSection | null) => (p === 'imageModel' ? 2 : p ? 1 : 
 const backPage = () => {
   page.value = page.value === 'imageModel' ? 'tools' : null
 }
-// Drilling in slides the page in from the right; going back, from the left.
 const drill = ref<'in' | 'out'>('in')
 watch(page, (next, last) => (drill.value = pageDepth(next) >= pageDepth(last) ? 'in' : 'out'))
 
-// A swap of what is shown (a page drilled into, another quick tile unfolded) moves the
-// box to its new height on the layout spring; a list growing inside a page does not.
 let swapping = false
 const markSwap = () => {
   swapping = true
@@ -195,31 +252,23 @@ useFollowHeight(
   () => detailStage.value,
   () => swapping
 )
-// Computer, tools and skills only act in Agent mode: in Chat their tiles rest, as one.
+
 const quickIdle = computed(() => props.mode === 'chat')
 watch(quickIdle, (idle) => {
   if (idle) expanded.value = null
 })
-// The computer section closes when there stops being a choice of where to work.
-watch(
-  () => machines.choosesMount,
-  (chooses) => {
-    if (chooses) return
-    if (expanded.value === 'machine') expanded.value = null
-    if (page.value === 'machine') page.value = null
-  }
-)
+
 watch(
   () => props.open,
   (open) => {
     if (!open) {
       page.value = null
       if (expanded.value === 'imageModel') expanded.value = 'tools'
-    }
-    // Online state and default machine can be stale; refresh each time the panel opens.
-    else {
+    } else {
       void machines.load()
       void machines.loadDefault()
+      void capabilities.load()
+      if (props.conversationId) void machines.loadMount(props.conversationId)
     }
   }
 )
@@ -228,15 +277,12 @@ useEventListener(
   'keydown',
   (event: KeyboardEvent) => {
     if (event.key !== 'Escape' || !props.open) return
-    // Consumed: closing this is not the first press of the double-Esc stop.
     event.preventDefault()
     if (page.value) backPage()
     else if (expanded.value === 'imageModel') expanded.value = 'tools'
     else emit('close')
   }
 )
-// The popover closes on a click elsewhere; the capsule toggles it itself. Read from
-// the click's path: a tile that drills in is gone from the page by the time it lands.
 const inside = (event: Event) =>
   event
     .composedPath()
@@ -270,23 +316,45 @@ useEventListener(
         </button>
       </header>
       <div class="panel-body">
+        <p
+          v-if="lockUnavailableNotice"
+          role="status"
+          class="lock-unavailable-note"
+          data-testid="lock-unavailable-notice"
+        >
+          默认锁定环境需要沙箱部署
+        </p>
         <div class="quick-row">
           <SessionTile
-            v-for="key in ['machine', 'tools', 'skills'] as const"
-            :key="key"
-            v-bind="tiles[key]"
+            v-bind="tiles.machine"
             :disabled="quickIdle"
-            :selected="expanded === key || (key === 'tools' && expanded === 'imageModel')"
-            @click="
-              expanded =
-                expanded === key || (key === 'tools' && expanded === 'imageModel') ? null : key
-            "
+            :selected="expanded === 'machine'"
+            @click="expanded = expanded === 'machine' ? null : 'machine'"
+          />
+          <SessionTile
+            v-bind="tiles.lock"
+            :class="{ 'is-toggle-on': envLocked }"
+            :disabled="quickIdle || !canToggleLock || lockBusy"
+            :aria-pressed="envLocked"
+            data-testid="session-lock-tile"
+            @click="handleToggleLock"
+          />
+          <SessionTile
+            v-bind="tiles.tools"
+            :disabled="quickIdle"
+            :selected="expanded === 'tools' || expanded === 'imageModel'"
+            @click="expanded = expanded === 'tools' || expanded === 'imageModel' ? null : 'tools'"
+          />
+          <SessionTile
+            v-bind="tiles.skills"
+            :disabled="quickIdle"
+            :selected="expanded === 'skills'"
+            @click="expanded = expanded === 'skills' ? null : 'skills'"
           />
         </div>
         <p v-if="quickIdle" class="quick-note">{{ quickIdleNote }}</p>
         <Collapse :open="!!expanded" :hold="expanded" lazy>
           <template #default="{ held }">
-            <!-- The box takes the height; the card's padding is inside it. -->
             <div ref="detailBox" class="quick-detail-box">
               <div ref="detailStage" class="quick-detail">
                 <div v-if="held === 'imageModel'" class="sub-head">
@@ -327,9 +395,17 @@ useEventListener(
             @open="emit('open', $event)"
           />
         </section>
-        <section v-for="soon in comingSoon" :key="soon.key" :data-coming-soon="soon.key">
-          <h3 class="section-head">{{ soon.title }}</h3>
-          <SessionComingSoon :rows="soon.rows" />
+        <section data-testid="session-files-section">
+          <h3 class="section-head">
+            {{ sectionTitle.files }}
+            <span v-if="activeFileCount" class="count">{{ activeFileCount }}</span>
+          </h3>
+          <SessionPanelSections
+            section="files"
+            v-bind="sectionProps"
+            @open-file="emit('open-file', $event)"
+            @retry-files="emit('retry-files')"
+          />
         </section>
         <section>
           <h3 class="section-head">
@@ -373,14 +449,30 @@ useEventListener(
         <div ref="tilesStage" class="tiles-stage">
           <Transition :name="`drill-${drill}`">
             <div v-if="!page" key="grid" class="tiles-view">
+              <p
+                v-if="lockUnavailableNotice"
+                role="status"
+                class="lock-unavailable-note"
+                data-testid="lock-unavailable-notice"
+              >
+                默认锁定环境需要沙箱部署
+              </p>
               <div class="tile-grid">
                 <SessionTile
-                  v-for="key in ['machine', 'tools', 'skills'] as const"
-                  :key="key"
-                  v-bind="tiles[key]"
+                  v-bind="tiles.machine"
                   :disabled="quickIdle"
-                  @click="page = key"
+                  @click="page = 'machine'"
                 />
+                <SessionTile
+                  v-bind="tiles.lock"
+                  :class="{ 'is-toggle-on': envLocked }"
+                  :disabled="quickIdle || !canToggleLock || lockBusy"
+                  :aria-pressed="envLocked"
+                  data-testid="session-lock-tile"
+                  @click="handleToggleLock"
+                />
+                <SessionTile v-bind="tiles.tools" :disabled="quickIdle" @click="page = 'tools'" />
+                <SessionTile v-bind="tiles.skills" :disabled="quickIdle" @click="page = 'skills'" />
                 <SessionTile
                   :icon="Share2"
                   label="截图"
@@ -388,23 +480,14 @@ useEventListener(
                   :disabled="!canShare"
                   @click="emit('share')"
                 />
+                <SessionTile v-bind="tiles.monitor" @click="page = 'monitor'" />
                 <SessionTile
-                  v-for="key in ['running', 'usage'] as const"
+                  v-for="key in ['running', 'usage', 'files'] as const"
                   :key="key"
                   v-bind="tiles[key]"
                   class="tile-wide"
                   @click="page = key"
                 />
-                <SessionTile
-                  v-for="soon in comingSoon"
-                  :key="soon.key"
-                  :icon="soon.icon"
-                  :label="soon.title"
-                  :value="soon.preview"
-                  :data-coming-soon="soon.key"
-                  note="开发中"
-                />
-                <SessionTile v-bind="tiles.monitor" @click="page = 'monitor'" />
               </div>
               <p v-if="quickIdle" class="quick-note">{{ quickIdleNote }}</p>
               <div class="tiles-foot">
@@ -434,6 +517,8 @@ useEventListener(
                   v-bind="sectionProps"
                   @stop="emit('stop', $event)"
                   @open="emit('open', $event)"
+                  @open-file="emit('open-file', $event)"
+                  @retry-files="emit('retry-files')"
                   @cancel-monitor="emit('cancel-monitor', $event)"
                   @update-tools="emit('update-tools', $event)"
                   @update-skills="emit('update-skills', $event)"

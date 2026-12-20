@@ -73,7 +73,7 @@ func newDesktop(cfg config, env func() localExecEnv, ui hostui.UI) (*desktop, er
 		},
 		Identity: map[domain.IdentityKind]func(domain.RawConfig, identity.BuiltinDeps) (app.IdentityProvider, error){
 			domain.IdentityLocal: func(domain.RawConfig, identity.BuiltinDeps) (app.IdentityProvider, error) {
-				return app.IdentityProvider{Provider: p, Local: &ext}, nil
+				return app.IdentityProvider{Provider: p, Local: &ext, BootID: p.BootID()}, nil
 			},
 		},
 	}
@@ -195,7 +195,10 @@ func localMachine(dir string, env func() localExecEnv) func(context.Context, *ma
 		if err != nil {
 			return nil, err
 		}
-		l, err := inproc.Start(ctx, svc, x, owner, machinedomain.InstallID(install), metadata())
+		meta := metadata()
+		meta.WorkDir = filepath.ToSlash(home)
+		meta.Shell = x.Shell()
+		l, err := inproc.Start(ctx, svc, x, owner, machinedomain.InstallID(install), meta)
 		if err != nil {
 			x.Close()
 			return nil, err

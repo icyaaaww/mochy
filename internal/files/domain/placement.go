@@ -3,12 +3,17 @@ package domain
 import (
 	"fmt"
 	"time"
+
+	"github.com/mochyai/mochy/internal/kernel"
 )
 
-// Placement is the pure result of PlaceEntry and RemoveEntry. The app
-// persists it in one Apply and enqueues a reclaim for each Released ID.
+// Placement is the pure result of PlaceEntry and RemoveEntry. CandidateRelease
+// lists replaced or unlinked object IDs; the app releases an object only after
+// confirming zero space entries and zero active references remain under the
+// owner namespace lock.
 type Placement struct {
-	// Objects are the changed objects: the new one and the released one.
+	Owner kernel.OwnerID
+	// Objects are the newly bound objects to persist.
 	Objects []Object
 	// Entry is the entry to write; nil when DeleteEntry is set.
 	Entry *SpaceEntry
@@ -17,7 +22,9 @@ type Placement struct {
 	Path        Path
 	// Expected is the entry token the write is conditioned on.
 	Expected EntryToken
-	Released []ObjectID
+	// CandidateRelease holds objects whose refcount must be rechecked before
+	// transitioning to Released and enqueueing reclaim.
+	CandidateRelease []ObjectID
 	// Noop: the entry already points at the object; nothing to write.
 	Noop bool
 }
@@ -29,36 +36,66 @@ type Placement struct {
 func PlaceEntry(a Actor, p Path, cur *SpaceEntry, curObj *Object, newObj Object, obs *Observed,
 	expected EntryToken, g GrantTable, now time.Time) (Placement, error) {
 	if cur != nil && cur.object == newObj.id && newObj.state == Bound {
-		return Placement{Entry: cur, Path: p, Expected: cur.Token(), Noop: true}, nil
+		return Placement{Owner: cur.owner, Entry: cur, Path: p, Expected: cur.Token(), Noop: true}, nil
 	}
 	if err := g.CanWrite(a, newObj.owner, p); err != nil {
 		return Placement{}, err
 	}
-	if got := tokenOf(cur); expected != got {
+	if !TokenMatches(expected, cur) {
+		var got EntryToken
+		if cur != nil {
+			got = cur.Token()
+		}
 		return Placement{}, fmt.Errorf("%w: entry %s is at %q, expected %q", ErrVersionConflict, p, got, expected)
 	}
 	if err := newObj.bind(a.Owner, p, obs, now); err != nil {
 		return Placement{}, err
 	}
-	e := &SpaceEntry{owner: newObj.owner, path: p, object: newObj.id, decl: newObj.decl, modified: now}
-	pl := Placement{Objects: []Object{newObj}, Entry: e, Path: p, Expected: expected}
-	if curObj != nil {
-		curObj.release()
-		pl.Objects = append(pl.Objects, *curObj)
-		pl.Released = []ObjectID{curObj.id}
+	fileID := NewFileID()
+	var version int64 = 1
+	createdAt := now
+	if cur != nil {
+		if cur.fileID != "" {
+			fileID = cur.fileID
+		}
+		version = cur.version + 1
+		if version <= 1 {
+			version = 2
+		}
+		if !cur.createdAt.IsZero() {
+			createdAt = cur.createdAt
+		}
+	}
+	e := &SpaceEntry{
+		owner:     newObj.owner,
+		path:      p,
+		fileID:    fileID,
+		object:    newObj.id,
+		version:   version,
+		decl:      newObj.decl,
+		createdAt: createdAt,
+		modified:  now,
+	}
+	pl := Placement{Owner: newObj.owner, Objects: []Object{newObj}, Entry: e, Path: p, Expected: expected}
+	if curObj != nil && curObj.id != newObj.id {
+		pl.CandidateRelease = []ObjectID{curObj.id}
 	}
 	return pl, nil
 }
 
-// RemoveEntry deletes cur and releases its object.
+// RemoveEntry deletes cur and records its object as a release candidate.
 func RemoveEntry(a Actor, cur SpaceEntry, curObj Object, expected EntryToken, g GrantTable) (Placement, error) {
 	if err := g.CanWrite(a, cur.owner, cur.path); err != nil {
 		return Placement{}, err
 	}
-	if expected != cur.Token() {
+	if !TokenMatches(expected, &cur) {
 		return Placement{}, fmt.Errorf("%w: entry %s is at %q, expected %q", ErrVersionConflict, cur.path, cur.Token(), expected)
 	}
-	curObj.release()
-	return Placement{Objects: []Object{curObj}, DeleteEntry: true, Path: cur.path,
-		Expected: expected, Released: []ObjectID{curObj.id}}, nil
+	return Placement{
+		Owner:            cur.owner,
+		DeleteEntry:      true,
+		Path:             cur.path,
+		Expected:         expected,
+		CandidateRelease: []ObjectID{curObj.id},
+	}, nil
 }

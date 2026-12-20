@@ -51,12 +51,18 @@ func ImageTools(d ImageDeps) []toolrt.Tool {
 	return []toolrt.Tool{generateImageTool(d)}
 }
 
-const generateImageDesc = `Generate or edit images using an image generation model.
+func generateImageDesc(hasSpace bool) string {
+	extraPaths := "active-environment paths"
+	if hasSpace {
+		extraPaths = "active-environment paths or space:/ paths"
+	}
+	return `Generate or edit images using an image generation model.
 - prompt is required and should clearly describe the desired image or edit.
 - model is optional: omit it to use the default image model, or pass an id or name from the available image models listed in the conversation context.
-- reference_images accepts attachment:/<node_id>/<n> handles from conversation history for image-to-image editing or fusion; workspace paths or space:/ paths are accepted only when file tools are enabled.
+- reference_images accepts attachment:/<node_id>/<n> handles from conversation history for image-to-image editing or fusion; ` + extraPaths + ` are accepted only when file tools are enabled.
 - aspect_ratio, resolution, quality, background, and n are optional; omit any parameter to let the image model use its default.
 - Returns a plain-text receipt with an attachment:/<node_id>/<n> reference for each image. The images show only inside this tool call, not in your reply: to show one to the user, write it on its own line in your reply as Markdown ![](attachment:/<node_id>/<n>); to examine one visually, Read its attachment:/ reference.`
+}
 
 // imageReceiptTail ends the receipt: where the images show, and how the
 // model shows one to the user or looks at it.
@@ -103,11 +109,16 @@ func generateImageTool(d ImageDeps) toolrt.Tool {
 		Modes:          []string{"agent"},
 		NoSpill:        true,
 	}
+	hasSpace := d.CloudSpace != nil
+	refDesc := "Optional reference image handles (attachment:/<node_id>/<n>, or active-environment paths when file tools are enabled)"
+	if hasSpace {
+		refDesc = "Optional reference image handles (attachment:/<node_id>/<n>, or active-environment/space:/ paths when file tools are enabled)"
+	}
 	return outcomeTool{
-		info: info(ToolGenerateImage, generateImageDesc, map[string]*schema.ParameterInfo{
+		info: info(ToolGenerateImage, generateImageDesc(hasSpace), map[string]*schema.ParameterInfo{
 			"prompt":           str("Detailed prompt describing the image to generate or edit"),
 			"model":            str("Optional image model ID or name from the available image models listed in context; omit to use the default"),
-			"reference_images": strs("Optional reference image handles (attachment:/<node_id>/<n>, or workspace/space:/ paths when file tools are enabled)"),
+			"reference_images": strs(refDesc),
 			"aspect_ratio":     str("Optional aspect ratio such as 1:1, 16:9, 3:4"),
 			"resolution":       str("Optional output resolution such as 1K, 2K, 4K"),
 			"quality":          str("Optional quality tier such as low, medium, high"),

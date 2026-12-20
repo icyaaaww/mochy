@@ -25,22 +25,31 @@ import (
 // ToolGlob is the name of the file name search tool.
 const ToolGlob = domain.ToolGlob
 
-// globDesc is 5c7889d tools.go:137-141 verbatim, with the saved-output note.
-const globDesc = `Fast file pattern matching tool that works with any codebase size.
-- Supports glob patterns like "**/*.js" or "src/**/*.ts"
+func globDesc(hasSpace bool) string {
+	spaceBullet := ""
+	if hasSpace {
+		spaceBullet = "\n- Supports File Space paths (e.g. path=\"space:/\" or \"space:/folder\") without starting a machine; prefer Tree to inspect folder hierarchy"
+	}
+	return `Fast file pattern matching tool that works with any codebase size.
+- Supports glob patterns like "**/*.js" or "src/**/*.ts"` + spaceBullet + `
 - Returns matching file paths sorted by modification time
 - Use this tool when you need to find files by name patterns
-- When you are doing an open ended search that may require multiple rounds of globbing and grepping, use the Agent tool instead` + domain.SpillNote
+- When you are doing an open ended search that may require multiple rounds of globbing and grepping, use the Agent tool instead`
+}
 
 var errPatternRequired = errors.New("pattern is required")
 
 func globFiles(cloud CloudSpace) toolrt.Tool {
+	hasSpace := cloud != nil
+	dirLead := "Directory in the active environment to search in."
+	if hasSpace {
+		dirLead = "Directory in the active environment or File Space (space:/) to search in."
+	}
+	pathDesc := dirLead + ` Omit to use the current working directory (do not pass "null" or "undefined").`
 	return fn{
-		info: info(ToolGlob, globDesc, map[string]*schema.ParameterInfo{
+		info: info(ToolGlob, globDesc(hasSpace), map[string]*schema.ParameterInfo{
 			"pattern": str("The glob pattern to match files against"),
-			"path": str("The directory to search in. If not specified the current working directory will be used. " +
-				"IMPORTANT: Omit this field to use the default directory. DO NOT enter 'undefined' or 'null' - simply omit it " +
-				"for the default behavior. Must be a valid directory path if provided."),
+			"path":    str(pathDesc),
 		}, "pattern"),
 		traits: pure(GroupFS, tool.Yes, tool.Needs{}),
 		run: func(ctx context.Context, sc toolrt.Scope, args string) (string, error) {
@@ -51,13 +60,23 @@ func globFiles(cloud CloudSpace) toolrt.Tool {
 			if a.Pattern == "" {
 				return "", errPatternRequired
 			}
+			perms := fsPerms(sc, cloud)
 			if spaceGlob(a) {
+				if cloud == nil {
+					return "", errCloudUnavailable
+				}
+				if !perms.AllowSpaceFS {
+					return "", errSpaceFSDenied
+				}
 				return globCloud(ctx, cloud, sc, a)
 			}
 			for _, p := range []string{a.Pattern, a.Path} {
 				if _, err := worldPath(p); err != nil {
 					return "", err
 				}
+			}
+			if !perms.AllowNativeFS {
+				return "", errNativeFSDenied
 			}
 			if !sc.PathPolicy.AllowsSpace(toolrt.PathSpaceWorld) {
 				return "", fmt.Errorf("%w: world paths are outside run policy", toolrt.ErrPathDenied)
@@ -176,7 +195,8 @@ func searchRoot(ctx context.Context, fsys execenv.FS, dir string) (execenv.Targe
 	return root, nil
 }
 
-var errGlobLimit = errors.New("cloud glob limit reached")
+//lint:ignore ST1005 model-facing guidance text, worded as the model reads it
+var errGlobLimit = errors.New("File Space scan limit reached")
 
 // cloudGlobMaxScan caps how many metadata entries one cloud Glob inspects
 // across paginated Space.Walk calls before stopping early.
@@ -232,7 +252,7 @@ func spaceDir(raw string) (filesdomain.Path, error) {
 		return filesdomain.Path{}, err
 	case ref.Kind != resourceuri.KindSpace:
 		//lint:ignore ST1005 model-facing guidance text, worded as the model reads it
-		return filesdomain.Path{}, fmt.Errorf("A space:/ pattern searches the space; the path must be a space:/ reference too, not %q", raw)
+		return filesdomain.Path{}, fmt.Errorf("A space:/ pattern searches File Space; the path must be a space:/ reference too, not %q", raw)
 	}
 	return parseCloudDir(ref.Path)
 }
@@ -351,7 +371,7 @@ func globCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, a domain.
 		hits = hits[:domain.GlobMaxResults]
 	}
 	if len(hits) == 0 && truncated {
-		return "No files found\n(Results are truncated after scanning the cloud metadata limit. Consider using a more specific path or pattern.)", nil
+		return "No files found\n(Results are truncated after reaching the File Space scan limit. Consider using a more specific path or pattern.)", nil
 	}
 	files := make([]string, 0, len(hits))
 	for _, h := range hits {

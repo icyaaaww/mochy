@@ -17,8 +17,8 @@ func TestFrozenContextNoteConstantsUnchanged(t *testing.T) {
 	if ambientContextNote != wantAmbient {
 		t.Fatalf("ambientContextNote changed:\ngot:  %q\nwant: %q", ambientContextNote, wantAmbient)
 	}
-	if untrustedDataNote != wantUntrusted {
-		t.Fatalf("untrustedDataNote changed:\ngot:  %q\nwant: %q", untrustedDataNote, wantUntrusted)
+	if legacyUntrustedDataNote != wantUntrusted {
+		t.Fatalf("legacyUntrustedDataNote changed:\ngot:  %q\nwant: %q", legacyUntrustedDataNote, wantUntrusted)
 	}
 }
 
@@ -33,7 +33,7 @@ func TestLegacyTimelinesPreservePrefixAcrossDeploy(t *testing.T) {
 
 	baseSkillBody := "Skill text mentioning trust=\"untrusted\" inside its own docs."
 	layout1Text := WrapSystemReminder(renderSkillsCatalog([]wire.SkillSummary{{Name: "helper", Description: baseSkillBody}}) + "\n\n" + ambientContextNote)
-	layout2LegacyText := WrapSystemReminder(renderSkillsCatalog([]wire.SkillSummary{{Name: "helper", Description: "desc"}}) + "\n\n" + untrustedDataNote + "\n\n" + ambientContextNote)
+	layout2LegacyText := WrapSystemReminder(renderSkillsCatalog([]wire.SkillSummary{{Name: "helper", Description: "desc"}}) + "\n\n" + legacyUntrustedDataNote + "\n\n" + ambientContextNote)
 
 	t.Run("layout 1 with tools and skill mentioning trust=untrusted stays on old epoch and appends one delta", func(t *testing.T) {
 		es := timeline(wUser("u1", "start"))

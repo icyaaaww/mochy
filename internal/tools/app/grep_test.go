@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/app"
 )
@@ -97,14 +99,22 @@ func TestGrepFallbackCases(t *testing.T) {
 	}
 }
 
-// rg alone: type filters and multiline.
+// plainFS hides execenv.Searcher so tests can exercise the process rg path.
+type plainFS struct{ execenv.FS }
+
+type plainFSWorld struct{ execenv.World }
+
+func (w plainFSWorld) FS() execenv.FS { return plainFS{w.World.FS()} }
+
+// rg alone via Process (without Searcher): type filters and multiline.
 func TestGrepRgOnly(t *testing.T) {
 	if !worldHasRg() {
 		t.Skip("rg is not on PATH")
 	}
 	s := grepSession(t)
-	wantExact(t, s.call(t, app.ToolGrep, args("pattern", "Hello", "type", "go")), false, "Found 1 file\na.go")
-	wantExact(t, s.call(t, app.ToolGrep, args("pattern", "Hello.*hello", "multiline", true, "output_mode", "count")), false,
+	w := plainFSWorld{World: s.world}
+	wantExact(t, s.callIn(t, w, args("pattern", "Hello", "type", "go")), false, "Found 1 file\na.go")
+	wantExact(t, s.callIn(t, w, args("pattern", "Hello.*hello", "multiline", true, "output_mode", "count")), false,
 		"a.go:1\n\nFound 1 total occurrence across 1 file.")
 }
 
@@ -166,9 +176,45 @@ func TestGrepUsesWorldSearch(t *testing.T) {
 	if !errors.Is(o.Err, execenv.ErrUnavailable) {
 		t.Fatalf("unavailable outcome err = %v, want ErrUnavailable", o.Err)
 	}
-	// A Searcher that has no search after all leaves it to the processes.
+	// A Searcher that has no search after all leaves it to the rg process path
+	// when rg is installed, or returns a clear error without falling back to grep.
 	fs.err = execenv.ErrUnsupported
-	wantExact(t, s.callIn(t, w, args("pattern", "Hello", "glob", "*.go")), false, "Found 1 file\na.go")
+	if worldHasRg() {
+		wantExact(t, s.callIn(t, w, args("pattern", "Hello", "glob", "*.go")), false, "Found 1 file\na.go")
+	} else {
+		wantText(t, s.callIn(t, w, args("pattern", "Hello", "glob", "*.go")), true, "ripgrep (rg) is not installed")
+	}
+}
+
+// missingRgProcess exits 127 on every start, simulating a world with no rg.
+type missingRgProcess struct {
+	execenv.Process
+	cmds *[]execenv.Cmd
+}
+
+func (p missingRgProcess) Start(ctx context.Context, key execenv.StartKey, c execenv.Cmd) error {
+	*p.cmds = append(*p.cmds, c)
+	return p.Process.Start(ctx, key, execenv.Cmd{Argv: []string{"/bin/sh", "-c", "exit 127"}})
+}
+
+type missingRgWorld struct {
+	execenv.World
+	cmds *[]execenv.Cmd
+}
+
+func (w missingRgWorld) FS() execenv.FS           { return plainFS{w.World.FS()} }
+func (w missingRgWorld) Process() execenv.Process { return missingRgProcess{w.World.Process(), w.cmds} }
+
+// TestGrepErrorsWithoutSearcherOrRG verifies Grep fails cleanly instead of
+// silently degrading to POSIX grep when neither Searcher nor rg is available.
+func TestGrepErrorsWithoutSearcherOrRG(t *testing.T) {
+	s := grepSession(t)
+	var cmds []execenv.Cmd
+	o := s.callIn(t, missingRgWorld{World: s.world, cmds: &cmds}, args("pattern", "Hello", "type", "go"))
+	wantText(t, o, true, "ripgrep (rg) is not installed")
+	if len(cmds) != 1 || len(cmds[0].Argv) == 0 || cmds[0].Argv[0] != "rg" {
+		t.Fatalf("commands = %+v, want single rg attempt with no grep fallback", cmds)
+	}
 }
 
 // shellWorld answers every command as a shell that cannot parse it would:
@@ -178,6 +224,7 @@ type shellWorld struct {
 	cmds *[]execenv.Cmd
 }
 
+func (w shellWorld) FS() execenv.FS           { return plainFS{w.World.FS()} }
 func (w shellWorld) Process() execenv.Process { return shellProcess{w.World.Process(), w.cmds} }
 
 type shellProcess struct {
@@ -201,4 +248,59 @@ func TestGrepFailureIsNotNoMatches(t *testing.T) {
 	if len(cmds) != 1 || cmds[0].Script != "" || len(cmds[0].Argv) == 0 || cmds[0].Argv[0] != "rg" {
 		t.Fatalf("commands = %+v, want rg as argv", cmds)
 	}
+}
+
+// Grep searches UTF-8 text attachment:/<node_id>/<n> handles directly without
+// any World, rejects image/binary/missing attachments cleanly, and refuses
+// space:/ paths with guidance without requiring a World.
+func TestGrepAttachmentWithoutWorld(t *testing.T) {
+	blobs := newFakeImageBlobs()
+	blobs.seed("u/alice/spill", "text/plain; charset=utf-8", []byte("alpha line\nTarget KEY=BLAZE-91483\nomega line\ntarget again\n"))
+	blobs.seed("u/alice/log", "text/plain; charset=utf-8", []byte(strings.Repeat("2026-12-20 INFO heartbeat ok\n", 600_000)+"2026-12-20 ERROR code=LOG-7788\n2026-12-20 INFO recovered\n"))
+	blobs.seed("u/alice/img", "image/png", makePNGBytes(t, 8, 8))
+	blobs.seed("u/alice/bin", "application/pdf", []byte("%PDF-1.7\x00\x01"))
+	conv := &fakeConvImages{entries: map[string]fakeConvEntry{
+		"alice|b1|n1|0": {key: "u/alice/spill", mime: "text/plain; charset=utf-8"},
+		"alice|b1|n4|0": {key: "u/alice/log", mime: "text/plain; charset=utf-8"},
+		"alice|b1|n2|0": {key: "u/alice/img", mime: "image/png"},
+		"alice|b1|n3|0": {key: "u/alice/bin", mime: "application/pdf"},
+	}}
+	cat, err := app.RegisterTools(context.Background(), app.Deps{}, app.GeneralTools(app.GeneralDeps{
+		Images:       blobs,
+		Conversation: conv,
+		CloudSpace:   newMemSpace(),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(branch kernel.BranchID, a map[string]any) toolrt.Outcome {
+		t.Helper()
+		o, err := cat.Execute(context.Background(), toolrt.Invocation{
+			Scope: toolrt.Scope{Owner: "alice", Branch: branch, Selection: tool.Selection{Mode: "agent", Groups: []string{app.GroupFS}}},
+			Name:  app.ToolGrep,
+			Args:  jsonArgs(a),
+		})
+		if err != nil {
+			t.Fatalf("Execute(Grep): %v", err)
+		}
+		return o
+	}
+
+	wantExact(t, call("b1", args("pattern", "BLAZE-91483", "path", "attachment:/n1/0")), false, "Found 1 file\nattachment:/n1/0")
+	wantExact(t, call("b1", args("pattern", "no-such-token", "path", "attachment:/n1/0")), false, "No files found")
+	wantExact(t, call("b1", args("pattern", "target", "path", "attachment:/n1/0", "-i", true, "output_mode", "count")), false,
+		"attachment:/n1/0:2\n\nFound 2 total occurrences across 1 file.")
+	wantExact(t, call("b1", args("pattern", "BLAZE-91483", "path", "attachment:/n1/0", "output_mode", "content", "-C", 1, "-n", true)), false,
+		"1-alpha line\n2:Target KEY=BLAZE-91483\n3-omega line")
+	wantExact(t, call("b1", args("pattern", "BLAZE.*omega", "path", "attachment:/n1/0", "multiline", true, "output_mode", "count")), false,
+		"attachment:/n1/0:1\n\nFound 1 total occurrence across 1 file.")
+	// Streamed >16 MiB user-uploaded log attachment is searched past PersistLimit with context.
+	wantExact(t, call("b1", args("pattern", "LOG-7788", "path", "attachment:/n4/0", "output_mode", "content", "-C", 1, "-n", true)), false,
+		"600000-2026-12-20 INFO heartbeat ok\n600001:2026-12-20 ERROR code=LOG-7788\n600002-2026-12-20 INFO recovered")
+
+	wantText(t, call("b1", args("pattern", "(", "path", "attachment:/n1/0")), true, "search failed:")
+	wantText(t, call("b1", args("pattern", "x", "path", "attachment:/n2/0")), true, "cannot Grep image attachment")
+	wantText(t, call("b1", args("pattern", "x", "path", "attachment:/n3/0")), true, "cannot Grep binary attachment")
+	wantText(t, call("b2", args("pattern", "x", "path", "attachment:/n1/0")), true, "not a stored attachment on this conversation branch")
+	wantText(t, call("b1", args("pattern", "x", "path", "space:/docs")), true, "not File Space (space:/)")
 }

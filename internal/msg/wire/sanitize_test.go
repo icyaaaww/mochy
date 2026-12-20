@@ -92,10 +92,18 @@ func TestSanitizedKeepsCleanNode(t *testing.T) {
 // as a change at every boundary and open a new epoch each time.
 func TestSanitizedEnvKeepsEveryField(t *testing.T) {
 	e := EnvState{
-		Skills:         []SkillSummary{{Name: "s", Description: "d"}},
-		SavedAgents:    []PresetSummary{{ID: "a", Name: "n", Description: "d"}},
-		ImageModels:    []ImageModelSummary{{ID: "im", Name: "Img", Description: "d"}},
-		CloudSpace:     CloudSpaceState{Available: true, SpaceID: "sp", LastSpaceID: "sp", HostScope: "h", ReadCloudOff: true},
+		Skills:      []SkillSummary{{Name: "s", Description: "d"}},
+		SavedAgents: []PresetSummary{{ID: "a", Name: "n", Description: "d"}},
+		ImageModels: []ImageModelSummary{{ID: "im", Name: "Img", Description: "d"}},
+		CloudSpace:  CloudSpaceState{Available: true, SpaceID: "sp", LastSpaceID: "sp", HostScope: "h", ReadCloudOff: true},
+		ExecEnv: &ExecEnvState{
+			FocusKind: "persistent_workspace",
+			FocusID:   "w_1",
+			FocusName: "工作区",
+			OS:        "linux", Arch: "amd64", Shell: "/bin/sh", WorkDir: "/work", Image: "debian:12",
+			EnvLocked: true,
+			Mounted:   []MountedEnv{{Kind: "user_machine", ID: "m1", Name: "Mac"}},
+		},
 		WebMonth:       "May 2026",
 		MemoryEnabled:  true,
 		MemorySections: []string{"home", "work"},

@@ -5,6 +5,7 @@ import (
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
+	envapp "github.com/mochyai/mochy/internal/environment/app"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
@@ -39,6 +40,8 @@ type Stores struct {
 	Claim workapp.ClaimLocal
 	// Activity is the list every writer Tx folds its changes into last.
 	Activity actapp.Binder
+	// WorldHolds binds sandbox world hold operations to background-handoff Txs.
+	WorldHolds func(store.Tx) envapp.TxHolds
 }
 
 // Transactor opens the attempt's writer Txs; store.DB is one.
@@ -79,11 +82,12 @@ func (s Stores) inbox(l *actapp.Listing) inboxapp.Repos {
 // AppendAtHead appends nodes to b at its head under lease, which the
 // caller acquired in l's Tx, so no other writer moves the head meanwhile.
 func (s Stores) AppendAtHead(ctx context.Context, l *actapp.Listing, b kernel.BranchID, lease kernel.LeaseRef, nodes []wire.Node) (kernel.Seq, error) {
-	v, err := s.conv(l).Branches().WriteView(ctx, b)
-	if err != nil {
-		return 0, err
+	entries := NodeEntries(nodes)
+	stored := make([]wire.Entry, len(entries))
+	for i, e := range entries {
+		stored[i] = wire.SanitizedEntry(e)
 	}
-	_, head, err := s.AppendEntries(ctx, l, b, v.Head, &lease, NodeEntries(nodes))
+	_, head, err := convapp.NewAppendEntries().DoAtHead(ctx, s.conv(l), b, &lease, stored)
 	return head, err
 }
 

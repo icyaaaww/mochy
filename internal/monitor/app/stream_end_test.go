@@ -211,27 +211,24 @@ func TestStreamWaitsForTheBucket(t *testing.T) {
 	})
 }
 
-// A stream told to stop after its first lines ends done with them, and
-// is closed in the same two claims as any other.
-func TestStreamNotRecurringEndsWithItsFirstLines(t *testing.T) {
+// A stream that finishes naturally ends exited with its lines, and is
+// closed in two claims: first keeping its output until ReleaseAt, then
+// releasing, fencing, and closing the row.
+func TestStreamExitClosesInTwoClaims(t *testing.T) {
 	both(t, func(t *testing.T, f *fx) {
-		f.world.script("follow", run{out: "first\nsecond\n", hang: true})
-		req := streamOf("follow")
-		req.Recurring = ptr(false)
-		m := f.create(f.in("c1", req))
+		f.world.script("follow", run{out: "first\nsecond\n"})
+		m := f.create(f.in("c1", streamOf("follow")))
 		key := domain.StreamKey(m.ID)
 		a := f.follow()
-		f.waitTimer(start.Add(domain.StreamPoll))
-		f.to(start.Add(domain.StreamPoll))
-		wantOutcome(t, a.end(t), workdomain.OutcomeSucceeded, ptr(start.Add(domain.StreamPoll)))
+		wantOutcome(t, a.end(t), workdomain.OutcomeSucceeded, ptr(start))
 		r := f.row(m.ID)
-		if got := f.outputs(branch); r.EndReason != domain.EndDone || !slices.Equal(got, []string{endKey(m) + "=first\nsecond"}) {
+		if got := f.outputs(branch); r.EndReason != domain.EndExited || !slices.Equal(got, []string{endKey(m) + "=first\nsecond"}) {
 			t.Fatalf("ended %q with %q", r.EndReason, got)
 		}
 		release := r.ReleaseAt()
 		wantOutcome(t, f.fire(), workdomain.OutcomeSucceeded, &release)
-		if f.world.alive(key) || !f.world.has(key) {
-			t.Fatal("the first close did not stop the process, or let its output go")
+		if !f.world.has(key) {
+			t.Fatal("the first close let the exited stream's output go before ReleaseAt")
 		}
 		f.to(release)
 		wantOutcome(t, f.fire(), workdomain.OutcomeSucceeded, nil)

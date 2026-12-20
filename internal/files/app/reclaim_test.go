@@ -77,7 +77,7 @@ func TestReclaimKeepsLiveAndWaitsForReleased(t *testing.T) {
 		}
 		v1 := f.mustWrite(user, "a", "v1", "")
 		f.mustWrite(user, "a", "v2", v1.Token)
-		old := domain.ObjectID(v1.Token)
+		old := v1.ObjectID
 		f.clock.advance(pendingTTL + testPolicy.UploadGrace)
 
 		tests := []struct {
@@ -106,10 +106,10 @@ func TestReclaimKeepsLiveAndWaitsForReleased(t *testing.T) {
 func TestReclaimOtherOwnerIsNoop(t *testing.T) {
 	runStore(t, func(t *testing.T, f *fx) {
 		v := f.mustWrite(user, "a", "x", "")
-		if at, err := f.reclaimRun("u2", domain.ObjectID(v.Token), app.StageReleased); err != nil || !at.IsZero() {
+		if at, err := f.reclaimRun("u2", v.ObjectID, app.StageReleased); err != nil || !at.IsZero() {
 			t.Fatalf("= %v, %v", at, err)
 		}
-		if _, _, ok := f.object(user.Owner, domain.ObjectID(v.Token)); !ok {
+		if _, _, ok := f.object(user.Owner, v.ObjectID); !ok {
 			t.Fatal("other owner's reclaim deleted the row")
 		}
 	})

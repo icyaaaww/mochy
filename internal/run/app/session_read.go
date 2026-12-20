@@ -10,6 +10,7 @@ import (
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -20,6 +21,7 @@ import (
 )
 
 type ReadSessionOptions struct {
+	Caller                kernel.BranchID `json:"-"`
 	Session               kernel.BranchID `json:"session_id"`
 	Cursor                string          `json:"cursor,omitempty"`
 	TurnLimit             *int            `json:"turnLimit,omitempty"`
@@ -51,6 +53,19 @@ func (s SessionReads) Read(ctx context.Context, o kernel.OwnerID, a ReadSessionO
 	}
 	if a.Session == "" || n < 0 || n > 20000 {
 		return nil, errors.New("expected session_id and maxOutputCharsPerItem 0–20000")
+	}
+	if a.Caller != "" && s.EnvBranches != nil {
+		callerB, err := branchBoundary(ctx, s.EnvBranches, a.Caller)
+		if err != nil {
+			return nil, err
+		}
+		targetB, err := branchBoundary(ctx, s.EnvBranches, a.Session)
+		if err != nil {
+			return nil, err
+		}
+		if !callerB.Equal(targetB) {
+			return nil, envdomain.ErrIsolatedBoundaryRefused
+		}
 	}
 	if a.FromSeq != nil || a.ToSeq != nil {
 		if a.FromSeq == nil || *a.FromSeq < 1 {

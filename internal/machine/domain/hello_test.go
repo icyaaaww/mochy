@@ -81,6 +81,30 @@ func TestApplyHelloChangesOnlyOnDifference(t *testing.T) {
 		got.DisplayName != "" || got.WorkDir != "/home/me" || got.Shell != "/bin/bash" {
 		t.Fatalf("meta %+v", got)
 	}
+	// A partial reconnect hello omitting WorkDir and Shell preserves prior values.
+	hello.Meta = Metadata{Hostname: "box2", OS: "linux", Arch: "arm64"}
+	vh, err = VerifyHello(m, TransportWS, n, ed25519.Sign(priv, HelloSigningBytes(n.Value, m.ID(), hello.Version)), hello, t0.Add(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, changed := m.ApplyHello(vh); !changed {
+		t.Fatal("partial reconnect at new time did not update lastSeen")
+	}
+	if got := m.Metadata(); got.WorkDir != "/home/me" || got.Shell != "/bin/bash" || got.DaemonVersion != "0.7.0" {
+		t.Fatalf("partial reconnect wiped metadata: %+v", got)
+	}
+	// Reporting a new non-empty WorkDir updates it without touching Shell.
+	hello.Meta = Metadata{WorkDir: "/srv/app"}
+	vh, err = VerifyHello(m, TransportWS, n, ed25519.Sign(priv, HelloSigningBytes(n.Value, m.ID(), hello.Version)), hello, t0.Add(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, changed := m.ApplyHello(vh); !changed {
+		t.Fatal("non-empty WorkDir update at same timestamp must report changed")
+	}
+	if got := m.Metadata(); got.WorkDir != "/srv/app" || got.Shell != "/bin/bash" {
+		t.Fatalf("updated metadata = %+v", got)
+	}
 }
 
 func TestRevokedMachine(t *testing.T) {

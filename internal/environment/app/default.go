@@ -12,6 +12,10 @@ import (
 // that are not revoked, on a deployment with or without a sandbox
 // (domain.DefaultMachine).
 func ownerDefault(ctx context.Context, r DefaultsRepo, o kernel.OwnerID, owned []domain.MachineInfo, sandbox bool) (domain.MachineInfo, bool, error) {
+	if len(owned) == 0 || (!sandbox && len(owned) == 1) {
+		m, ok := domain.DefaultMachine("", false, owned, sandbox)
+		return m, ok, nil
+	}
 	def, set, err := r.Default(ctx, o)
 	if err != nil {
 		return domain.MachineInfo{}, false, err
@@ -41,6 +45,12 @@ func mountDefault(ctx context.Context, s MachineStatus, r BranchEnvRepo, p kerne
 		return err
 	}
 	return changeBranch(ctx, r, p, b, func(e *domain.BranchEnv) (bool, error) {
+		if !e.AllowsAutoDefault(m.Machine) {
+			if e.EnvLocked() {
+				return false, domain.ErrIsolatedBoundaryRefused
+			}
+			return false, &domain.ErrMachineUnmounted{Machine: m.Machine}
+		}
 		return true, e.ApplyApproval(m, at)
 	})
 }

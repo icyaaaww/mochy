@@ -96,6 +96,9 @@ func (u *ListMachines) Do(ctx context.Context, p kernel.Principal, b kernel.Bran
 	if err != nil {
 		return nil, err
 	}
+	if e.EnvLocked() && len(e.Mounts()) == 0 {
+		return []MachineView{}, nil
+	}
 	all, err := u.status.ListMachines(ctx, p)
 	if err != nil {
 		return nil, err
@@ -103,22 +106,30 @@ func (u *ListMachines) Do(ctx context.Context, p kernel.Principal, b kernel.Bran
 	active := make([]machinedomain.StatusView, 0, len(all))
 	owned := make([]domain.MachineInfo, 0, len(all))
 	for _, m := range all {
-		if m.Presence != machinedomain.PresenceRevoked {
-			active = append(active, m)
-			owned = append(owned, domain.MachineInfo{
-				Machine: m.ID,
-				Owner:   m.Owner,
-				Host:    m.Origin == machinedomain.OriginLocal,
-			})
+		if m.Presence == machinedomain.PresenceRevoked {
+			continue
 		}
+		if e.EnvLocked() && !e.Mounted(m.ID) {
+			continue
+		}
+		active = append(active, m)
+		owned = append(owned, domain.MachineInfo{
+			Machine: m.ID,
+			Owner:   m.Owner,
+			Host:    m.Origin == machinedomain.OriginLocal,
+		})
 	}
-	def, _, err := ownerDefault(ctx, u.defaults, p.Owner, owned, u.sandbox)
-	if err != nil {
-		return nil, err
+	var def kernel.MachineID
+	if !e.EnvLocked() {
+		d, _, err := ownerDefault(ctx, u.defaults, p.Owner, owned, u.sandbox)
+		if err != nil {
+			return nil, err
+		}
+		def = d.Machine
 	}
 	out := make([]MachineView, len(active))
 	for i, m := range active {
-		out[i] = machineView(m, e, def.Machine)
+		out[i] = machineView(m, e, def)
 	}
 	return out, nil
 }
@@ -133,6 +144,12 @@ func (u *ListMachines) Get(ctx context.Context, p kernel.Principal, b kernel.Bra
 	if err != nil {
 		return MachineView{}, err
 	}
+	if e.EnvLocked() {
+		if !e.Mounted(m) {
+			return MachineView{}, domain.ErrIsolatedBoundaryRefused
+		}
+		return machineView(st, e, ""), nil
+	}
 	def, _, err := pairedDefault(ctx, u.machines, u.defaults, p.Owner, u.sandbox)
 	if err != nil {
 		return MachineView{}, err
@@ -144,7 +161,7 @@ func (u *ListMachines) Get(ctx context.Context, p kernel.Principal, b kernel.Bra
 // default machine.
 func machineView(st machinedomain.StatusView, e *domain.BranchEnv, def kernel.MachineID) MachineView {
 	mounted := e.Mounted(st.ID)
-	return MachineView{Status: st, Mounted: mounted, Unasked: mounted || st.ID == def}
+	return MachineView{Status: st, Mounted: mounted, Unasked: mounted || (st.ID == def && e.AllowsAutoDefault(st.ID))}
 }
 
 // ownedStatus is o's machine m, ErrUnknownEnvironment for one o does not
@@ -220,6 +237,9 @@ func (u *UseMachine) Do(ctx context.Context, c UseCall) (UseOutcome, error) {
 	if err != nil {
 		return UseOutcome{}, err
 	}
+	if e.EnvLocked() && !e.Mounted(c.Machine) {
+		return UseOutcome{}, domain.ErrIsolatedBoundaryRefused
+	}
 	if err := view.offline(c.Machine); err != nil {
 		return UseOutcome{}, err
 	}
@@ -254,7 +274,7 @@ func (u *UseMachine) defaultOrAsk(ctx context.Context, c UseCall, e *domain.Bran
 	if err != nil {
 		return UseOutcome{}, err
 	}
-	if !ok || def.Machine != c.Machine {
+	if !ok || def.Machine != c.Machine || !e.AllowsAutoDefault(c.Machine) {
 		return UseOutcome{Ask: approvalIntent(ctx, u.status, c.Principal.Owner, e, view)}, nil
 	}
 	if err := mountDefault(ctx, u.status, u.branches, c.Principal, c.Branch, def, u.clock.Now()); err != nil {

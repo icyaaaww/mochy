@@ -11,11 +11,15 @@ import type {
 export interface TurnInputContentPart {
   // image_quote: an image already in the conversation, named by its attachment:/
   // reference; the server resolves its stored key and type.
-  type: 'text' | 'binary' | 's3_key' | 'image_quote'
+  type: 'text' | 'binary' | 's3_key' | 'image_quote' | 'file'
   text?: string
   data?: string
   mimeType?: string
   s3Key?: string
+  objectId?: string
+  fileId?: string
+  name?: string
+  size?: number
   quotedRef?: string
 }
 
@@ -36,6 +40,10 @@ export interface TurnInput {
   clientInstanceId?: string
   // User-machine mount: omitted = keep current, "" = unmount, "m-…" = mount.
   machineId?: string
+  // Execution environment boundary for new trees: 'isolated' pins an untrusted isolated world.
+  envPolicy?: 'default' | 'isolated'
+  // Explicit per-conversation lock override on tree creation (overrides preset default_lock_env).
+  lockEnv?: boolean
   state?: Record<string, JsonValue>
   messages: TurnInputMessage[]
   tools?: JsonValue[]
@@ -263,6 +271,10 @@ export interface NativeMessagePart {
   origin_key?: string
   name?: string
   mime?: string
+  size?: number
+  file_id?: string
+  object_id?: string
+  deleted?: boolean
   data?: string
   call?: string
   args?: string
@@ -318,6 +330,10 @@ export interface NativeMessageView {
 export interface ResolvedAttachment {
   key: string
   mime: string
+  file_id?: string
+  name?: string
+  size?: number
+  deleted?: boolean
   url?: string
   // Inline bytes (base64) where the server sends no link, as on the desktop.
   data?: string

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/mochyai/mochy/internal/environment/domain"
 	"github.com/mochyai/mochy/internal/execenv"
@@ -146,18 +147,23 @@ func TestCallWorldKeepsItsEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The branch is left nowhere to run: no focus and nothing mounted.
+	// A focus change alone leaves the in-flight call on its still-mounted machine.
 	if err := NewSetFocus(h.repos(), allowAllAccess()).Do(ctx, me, root, domain.Focus{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewDetachMount(h.repos(), allowAllAccess()).Do(ctx, me, root, laptop); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := call.FS().Write(ctx, tg, []byte("hi"), execenv.Any()); err != nil {
-		t.Fatalf("write after the focus changed mid-call = %v, want the call's own world", err)
+		t.Fatalf("write after focus cleared mid-call = %v, want the call's own world", err)
 	}
 	if call.Ref() == (execenv.Ref{}) {
 		t.Fatal("the call's Ref is zero after an operation")
+	}
+	// Detaching the machine revokes even an already-opened in-flight CallWorld immediately.
+	if err := NewDetachMount(h.repos(), allowAllAccess()).Do(ctx, me, root, laptop); err != nil {
+		t.Fatal(err)
+	}
+	var unmounted *domain.ErrMachineUnmounted
+	if _, err := call.FS().Write(ctx, tg, []byte("bye"), execenv.Any()); !errors.As(err, &unmounted) || unmounted.Machine != laptop {
+		t.Fatalf("write after detach mid-call = %v, want *ErrMachineUnmounted(m1)", err)
 	}
 	if _, err := CallWorld(round).FS().Resolve(ctx, "a.txt"); !errors.Is(err, domain.ErrNoFocus) {
 		t.Fatalf("next call after clearing focus = %v, want ErrNoFocus", err)
@@ -171,8 +177,8 @@ func TestCallWorldKeepsItsEnvironment(t *testing.T) {
 }
 
 // After the user unmounts the focused machine, resolving still gives a
-// world, and its every operation names the unmounted machine; nothing
-// falls back to another environment, and a running call keeps its world.
+// world, and its every operation — including subsequent ops on an already-
+// opened CallWorld — immediately fails with *ErrMachineUnmounted.
 func TestUnmountedFocusFailsEachOperation(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
@@ -187,14 +193,15 @@ func TestUnmountedFocusFailsEachOperation(t *testing.T) {
 	if err := NewDetachMount(h.repos(), allowAllAccess()).Do(ctx, me, root, laptop); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := running.FS().Resolve(ctx, "b.txt"); err != nil {
-		t.Fatalf("running call after unmount = %v, want it unaffected", err)
+	var unmounted *domain.ErrMachineUnmounted
+	if _, err := running.FS().Resolve(ctx, "b.txt"); !errors.As(err, &unmounted) || unmounted.Machine != laptop {
+		t.Fatalf("running call after unmount = %v, want ErrMachineUnmounted(m1)", err)
 	}
 	w, err := h.resolve.Do(ctx, root)
 	if err != nil {
 		t.Fatalf("Resolve after unmount = %v, want a world", err)
 	}
-	var unmounted *domain.ErrMachineUnmounted
+	unmounted = nil
 	if _, err := CallWorld(w).FS().Resolve(ctx, "a.txt"); !errors.As(err, &unmounted) || unmounted.Machine != laptop {
 		t.Fatalf("operation after unmount = %v, want ErrMachineUnmounted(m1)", err)
 	}
@@ -249,4 +256,102 @@ func TestResolveDefaultMountDoesNotOverwriteConcurrentFocus(t *testing.T) {
 	if s := h.branches.snap(t, root); s.Focus.Machine != other {
 		t.Fatalf("branch focus = %q, want %q preserved", s.Focus.Machine, other)
 	}
+}
+
+type testHints struct {
+	ch chan store.Hint
+}
+
+func (h *testHints) Publish(store.Tx, string, []byte) error { return nil }
+func (h *testHints) Subscribe(ctx context.Context, _ ...string) <-chan store.Hint {
+	out := make(chan store.Hint, 8)
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ev := <-h.ch:
+				out <- ev
+			}
+		}
+	}()
+	return out
+}
+
+func TestResolveWorldHintInvalidationRejectsDetachedMachine(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := newHarness(t)
+	bus := &testHints{ch: make(chan store.Hint, 8)}
+	h.resolve.WithHints(bus)
+
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		h.resolve.WatchHints(ctx)
+	}()
+
+	// Open a handle on laptop via ResolveWorld.
+	w, err := h.resolve.Do(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tg, err := w.FS().Resolve(ctx, "hello.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.FS().Write(ctx, tg, []byte("ok"), execenv.Any()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate another pod detaching the machine in DB and emitting the branch hint.
+	e, ver, err := h.branches.Get(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Detach(laptop); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.branches.Save(ctx, e, ver); err != nil {
+		t.Fatal(err)
+	}
+	prevGen, _ := h.resolve.branchInvalidationGen(root)
+	bus.ch <- store.Hint{Topic: BranchHintTopic, Payload: []byte(root)}
+
+	deadline := time.Now().Add(2 * time.Second)
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if cur, ok := h.resolve.branchInvalidationGen(root); ok && cur != prevGen {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("WatchHints did not observe BranchHintTopic")
+		}
+		<-tick.C
+	}
+
+	// Subsequent call on the cached world handle must revalidate and reject the detached focus.
+	_, _, err = w.FS().Read(ctx, tg, 0, 10)
+	if err == nil {
+		t.Fatal("Read after remote detach returned nil error; want rejection")
+	}
+
+	// ResyncTopic bumps global invalidation for every branch.
+	beforeResync, _ := h.resolve.branchInvalidationGen("other-branch")
+	bus.ch <- store.Hint{Topic: store.ResyncTopic}
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		if cur, ok := h.resolve.branchInvalidationGen("other-branch"); ok && cur != beforeResync {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("WatchHints did not observe store.ResyncTopic")
+		}
+		<-tick.C
+	}
+
+	cancel()
+	<-watchDone
 }

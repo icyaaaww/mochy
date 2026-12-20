@@ -73,6 +73,18 @@ func apiError(w http.ResponseWriter, status int, code, msg string) {
 	kit.JSON(w, status, map[string]string{"error": code, "message": msg})
 }
 
+func writeDeleteConflict(w http.ResponseWriter, ce *filesdomain.DeleteConflictError) {
+	code := "delete_confirmation_required"
+	if ce.Drifted {
+		code = "delete_impact_changed"
+	}
+	kit.JSON(w, http.StatusConflict, map[string]any{
+		"error":   code,
+		"message": ce.Error(),
+		"impact":  ce.Impact,
+	})
+}
+
 // encodeID is the old opaque id: the object key, base64url.
 func encodeID(key string) string { return base64.RawURLEncoding.EncodeToString([]byte(key)) }
 

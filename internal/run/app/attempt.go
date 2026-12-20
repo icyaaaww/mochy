@@ -3,9 +3,13 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
+	"sync"
 	"time"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
+	envapp "github.com/mochyai/mochy/internal/environment/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/run/domain"
@@ -109,6 +113,32 @@ func (u *Attempts) RunAttempt(ctx context.Context, a Attempt) (AttemptResult, er
 func (u *Attempts) runAttempt(ctx context.Context, a Attempt) (AttemptResult, error) {
 	ctx, release := u.stops.Watch(ctx, kernel.ExecOf(a.Run), a.Owner)
 	defer release()
+	// Attach lazy run-hold spec: pure non-sandbox turns incur zero world-hold
+	// SQL; the first sandbox world opened in this attempt acquires a run hold
+	// and registers its WithoutCancel release callback here.
+	var (
+		holdMu       sync.Mutex
+		holdReleases = map[string]func(){}
+	)
+	defer func() {
+		holdMu.Lock()
+		rels := maps.Clone(holdReleases)
+		holdMu.Unlock()
+		for _, rel := range rels {
+			rel()
+		}
+	}()
+	ctx = envapp.WithRunHold(ctx, envapp.RunHoldSpec{
+		HoldKey:   "run:" + string(a.Run),
+		AttemptID: fmt.Sprintf("%s:%d", a.Run, a.Lease.Gen),
+		OnAcquire: func(worldID string, rel func()) {
+			holdMu.Lock()
+			if _, exists := holdReleases[worldID]; !exists {
+				holdReleases[worldID] = rel
+			}
+			holdMu.Unlock()
+		},
+	})
 	r, err := u.runs.Get(ctx, a.Run)
 	if err != nil {
 		return AttemptResult{}, err

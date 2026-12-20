@@ -115,10 +115,16 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		}
 	}
 	clk := wallclock.Clock{}
-	cat := catalog(app.IdentityProvider{Provider: idp}, oidcProvider(cfg, clk, logger))
-	if cfg.Raw.Sandbox == domain.SandboxDocker {
-		cat.Exec = map[domain.SandboxProviderID]func(domain.RawConfig) (execenv.Provisioner, error){
-			domain.SandboxDocker: dockerSandbox(cfg.Sandbox, logger)}
+	cat := catalog(app.IdentityProvider{Provider: idp, BootID: idp.BootID()}, oidcProvider(cfg, clk, logger))
+	switch cfg.Raw.Sandbox {
+	case domain.SandboxDocker:
+		cat.Exec = map[domain.SandboxProviderID]func(domain.DeploymentPlan) (execenv.Provisioner, error){
+			domain.SandboxDocker: dockerSandbox(cfg.Sandbox, logger),
+		}
+	case domain.SandboxE2B:
+		cat.Exec = map[domain.SandboxProviderID]func(domain.DeploymentPlan) (execenv.Provisioner, error){
+			domain.SandboxE2B: e2bSandbox(cfg.E2B, logger),
+		}
 	}
 	opt := wire.Options{Version: version, Deploy: cfg.Deploy, SkillsDirs: cfg.SkillsDirs,
 		SiteURL: cfg.SiteURL, BaseURL: cfg.BaseURL, ModelAttachmentKey: cfg.ModelAttachmentKey,

@@ -22,7 +22,7 @@ func TestInheritFocus(t *testing.T) {
 	}
 	parent := h.branches.snap(t, root)
 
-	if err := InheritFocus(ctx, h.branches, owner, tree, root, "b2"); err != nil {
+	if _, err := InheritFocus(ctx, h.branches, owner, tree, root, "b2"); err != nil {
 		t.Fatal(err)
 	}
 	want := parent
@@ -38,14 +38,14 @@ func TestInheritFocus(t *testing.T) {
 	if err := NewSetFocus(h.repos(), allowAllAccess()).Do(ctx, me, "b2", domain.Focus{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := InheritFocus(ctx, h.branches, owner, tree, root, "b2"); err != nil {
+	if _, err := InheritFocus(ctx, h.branches, owner, tree, root, "b2"); err != nil {
 		t.Fatal(err)
 	}
 	if got := h.branches.snap(t, "b2"); !got.Focus.None() {
 		t.Fatalf("re-admission overwrote the child focus: %+v", got)
 	}
 
-	if err := InheritFocus(ctx, h.branches, owner, tree, "missing", "b3"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := InheritFocus(ctx, h.branches, owner, tree, "missing", "b3"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("InheritFocus from a missing parent = %v", err)
 	}
 	if _, _, err := h.branches.Get(ctx, "b3"); !errors.Is(err, store.ErrNotFound) {
@@ -167,8 +167,8 @@ func TestSessionMachine(t *testing.T) {
 	if err := u.Set(ctx, me, root, "m2"); err != nil {
 		t.Fatal(err)
 	}
-	if s := h.branches.snap(t, root); s.Focus.Machine != laptop || len(s.Mounts) != 1 || s.Mounts[0].Machine != "m2" {
-		t.Fatalf("after mounting m2: %+v; want m2 alone and the focus kept", s)
+	if s := h.branches.snap(t, root); s.Focus.Machine != laptop || len(s.Mounts) != 2 || s.Mounts[0].Machine != laptop || s.Mounts[1].Machine != "m2" {
+		t.Fatalf("after mounting m2: %+v; want m1+m2 mounted and focus kept", s)
 	}
 	for _, m := range []kernel.MachineID{"mx", "mr", "m9"} {
 		if err := u.Set(ctx, me, root, m); !errors.Is(err, domain.ErrForeignOwner) {
@@ -181,10 +181,10 @@ func TestSessionMachine(t *testing.T) {
 	if err := u.Set(ctx, me, "nope", "m2"); !errors.Is(err, domain.ErrForeignOwner) {
 		t.Fatalf("unknown branch = %v", err)
 	}
-	if got, err := u.Get(ctx, me, root); err != nil || got != "m2" {
-		t.Fatalf("Get = %q, %v; want m2 kept after the rejected mounts", got, err)
+	if got, err := u.Get(ctx, me, root); err != nil || got != laptop {
+		t.Fatalf("Get = %q, %v; want m1 kept first after the rejected mounts", got, err)
 	}
-	h.machines["m2"] = domain.MachineInfo{Machine: "m2", Owner: owner, Revoked: true}
+	h.machines[laptop] = domain.MachineInfo{Machine: laptop, Owner: owner, Revoked: true}
 	if got, err := u.Get(ctx, me, root); err != nil || got != "" {
 		t.Fatalf("Get revoked = %q, %v; want none", got, err)
 	}
@@ -282,7 +282,7 @@ func TestBranchEnvHidesNonVisibleBranch(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
 	hidden := kernel.BranchID("b-legacy-hidden")
-	if err := InheritFocus(ctx, h.branches, owner, tree, root, hidden); err != nil {
+	if _, err := InheritFocus(ctx, h.branches, owner, tree, root, hidden); err != nil {
 		t.Fatalf("seed legacy hidden env row: %v", err)
 	}
 	access := actapp.NewBranchAccess(fakeEnvReadDB{}, actapp.NewGetSessions(func(_ store.Snapshot, q actapp.SessionPage) ([]actapp.SessionEntry, error) {

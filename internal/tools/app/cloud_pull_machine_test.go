@@ -137,47 +137,47 @@ func TestCloudPullLargeAttachmentAndFilesOnMachineWorld(t *testing.T) {
 			conv := &pullAttachmentConv{entries: map[string]convapp.StoredAttachment{
 				string(owner) + "|b1|n1|0": {Key: "k/big", Name: "recording.bin", Mime: "application/octet-stream"},
 			}}
-			cat, err := app.RegisterTools(t.Context(), app.Deps{}, app.CloudTools(app.CloudDeps{
-				Space: sp, Images: blobs, Conversation: conv, Clock: fixedClock{}, MaxFileSize: 100 << 20,
+			cat, err := app.RegisterTools(t.Context(), app.Deps{}, app.GeneralTools(app.GeneralDeps{
+				CloudSpace: sp, Images: blobs, Conversation: conv, Clock: fixedClock{}, MaxFileSize: 100 << 20,
 			}))
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			// 1. Pull 25 MiB attachment into relative dest on machine world.
-			inv := cloudCall(domain.ToolCloudPull, `{"path":"attachment:/n1/0","dest":"att"}`, w, nil, nil)
+			// 1. Copy 25 MiB attachment into relative dest dir on machine world.
+			inv := cloudCall(domain.ToolCopy, `{"source":"attachment:/n1/0","dest":"att/"}`, w, nil, nil)
 			inv.Scope.Branch = "b1"
 			res, err := cat.Execute(t.Context(), inv)
 			if err != nil {
-				t.Fatalf("pull attachment execute: %v", err)
+				t.Fatalf("copy attachment execute: %v", err)
 			}
-			out := decodeOut[app.PullOutput](t, res)
+			out := decodeOut[app.CopyOutput](t, res)
 			if out.New != 1 || out.Errors != 0 {
-				t.Fatalf("pull attachment = %+v, want New=1 Errors=0", out)
+				t.Fatalf("copy attachment = %+v, want New=1 Errors=0", out)
 			}
-			written, err := os.ReadFile(filepath.Join(root, "att", "n1", "0-recording.bin"))
+			written, err := os.ReadFile(filepath.Join(root, "att", "0-recording.bin"))
 			if err != nil {
-				t.Fatalf("read pulled attachment: %v", err)
+				t.Fatalf("read copied attachment: %v", err)
 			}
 			if !bytes.Equal(written, bigBytes) {
-				t.Fatalf("pulled attachment mismatch: got %d bytes, want %d", len(written), len(bigBytes))
+				t.Fatalf("copied attachment mismatch: got %d bytes, want %d", len(written), len(bigBytes))
 			}
 
-			// Re-pull deduplicates without reopening the blob.
+			// Re-copy deduplicates without reopening the blob.
 			opensBefore := blobs.openCount["k/big"]
 			res2, err := cat.Execute(t.Context(), inv)
 			if err != nil {
-				t.Fatalf("re-pull attachment execute: %v", err)
+				t.Fatalf("re-copy attachment execute: %v", err)
 			}
-			out2 := decodeOut[app.PullOutput](t, res2)
+			out2 := decodeOut[app.CopyOutput](t, res2)
 			if out2.Unchanged != 1 || out2.New != 0 || blobs.openCount["k/big"] != opensBefore {
-				t.Fatalf("re-pull = %+v opens=%d want=%d", out2, blobs.openCount["k/big"], opensBefore)
+				t.Fatalf("re-copy = %+v opens=%d want=%d", out2, blobs.openCount["k/big"], opensBefore)
 			}
 
-			// 2. Pull cloud directory containing Unix '\' filename via streamPull + Extract.
-			pullOut := decodeOut[app.PullOutput](t, runCloud(t, cat, domain.ToolCloudPull, `{"path":"docs","dest":"pulled"}`, w, nil))
+			// 2. Copy cloud directory containing Unix '\' filename via streamPull + Extract.
+			pullOut := decodeOut[app.CopyOutput](t, runCloud(t, cat, domain.ToolCopy, `{"source":"space:/docs","dest":"pulled"}`, w, nil))
 			if pullOut.New != 2 || pullOut.Errors != 0 {
-				t.Fatalf("pull docs = %+v, want New=2 Errors=0", pullOut)
+				t.Fatalf("copy docs = %+v, want New=2 Errors=0", pullOut)
 			}
 			for rel, want := range map[string]string{
 				`a\b.txt`:    "backslash-on-unix",
@@ -189,8 +189,8 @@ func TestCloudPullLargeAttachmentAndFilesOnMachineWorld(t *testing.T) {
 				}
 			}
 
-			// 3. Push from 1.2 machine world falls back cleanly when Archive returns ErrUnsupported.
-			pushOut := decodeOut[app.PushOutput](t, runCloud(t, cat, domain.ToolCloudPush, `{"path":"pulled","dest":"roundtrip"}`, w, nil))
+			// 3. Copy from 1.2 machine world falls back cleanly when Archive returns ErrUnsupported.
+			pushOut := decodeOut[app.CopyOutput](t, runCloud(t, cat, domain.ToolCopy, `{"source":"pulled","dest":"space:/roundtrip"}`, w, nil))
 			if pushOut.New != 2 || string(sp.data["roundtrip/normal.txt"]) != "hello-machine" {
 				t.Fatalf("push roundtrip = %+v", pushOut)
 			}
@@ -318,8 +318,8 @@ func TestCloudPushBatchReaderOnMachineWorld(t *testing.T) {
 		want["proj/"+weirdRel] = []byte("slash-ok")
 
 		sp := newMemSpace()
-		cat := cloudCatalog(t, sp, 4<<20, false)
-		out := decodeOut[app.PushOutput](t, runCloud(t, cat, domain.ToolCloudPush, `{"path":"proj","dest":"proj"}`, w, nil))
+		cat := cloudCatalog(t, sp, 4<<20)
+		out := decodeOut[app.CopyOutput](t, runCloud(t, cat, domain.ToolCopy, `{"source":"proj","dest":"space:/proj"}`, w, nil))
 		if out.New != 501 || out.Updated != 0 || out.Unchanged != 0 {
 			t.Fatalf("push 501 files = %+v", out)
 		}
@@ -351,8 +351,8 @@ func TestCloudPushBatchReaderOnMachineWorld(t *testing.T) {
 			}
 		}
 		sp := newMemSpace()
-		cat := cloudCatalog(t, sp, 4<<20, false)
-		out := decodeOut[app.PushOutput](t, runCloud(t, cat, domain.ToolCloudPush, `{"path":"mix","dest":"mix"}`, w, nil))
+		cat := cloudCatalog(t, sp, 4<<20)
+		out := decodeOut[app.CopyOutput](t, runCloud(t, cat, domain.ToolCopy, `{"source":"mix","dest":"space:/mix"}`, w, nil))
 		if out.New != 5 || gets.Load() != 1 || reads.Load() < 2 {
 			t.Fatalf("mixed push = %+v, fs.get=%d fs.read=%d", out, gets.Load(), reads.Load())
 		}
@@ -383,8 +383,8 @@ func TestCloudPushBatchReaderOnMachineWorld(t *testing.T) {
 			t.Fatal(err)
 		}
 		sp := newMemSpace()
-		cat := cloudCatalog(t, sp, 4<<20, false)
-		o := runCloud(t, cat, domain.ToolCloudPush, `{"path":"grow","dest":"grow"}`, w, nil)
+		cat := cloudCatalog(t, sp, 4<<20)
+		o := runCloud(t, cat, domain.ToolCopy, `{"source":"grow","dest":"space:/grow"}`, w, nil)
 		if !o.IsError || !errors.Is(o.Err, execenv.ErrVersionConflict) {
 			t.Fatalf("grown over 1 MiB got %+v, want ErrVersionConflict", o)
 		}
@@ -403,8 +403,8 @@ func TestCloudPushBatchReaderOnMachineWorld(t *testing.T) {
 			}
 		}
 		sp := newMemSpace()
-		cat := cloudCatalog(t, sp, 1<<20, false)
-		out := decodeOut[app.PushOutput](t, runCloud(t, cat, domain.ToolCloudPush, `{"path":"v12","dest":"v12"}`, w, nil))
+		cat := cloudCatalog(t, sp, 1<<20)
+		out := decodeOut[app.CopyOutput](t, runCloud(t, cat, domain.ToolCopy, `{"source":"v12","dest":"space:/v12"}`, w, nil))
 		if out.New != 5 || gets.Load() != 0 || reads.Load() < 5 {
 			t.Fatalf("1.2 fallback = %+v, fs.get=%d fs.read=%d", out, gets.Load(), reads.Load())
 		}

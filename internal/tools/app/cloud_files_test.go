@@ -448,21 +448,28 @@ func (c *countingWalkSpace) Walk(ctx context.Context, o kernel.OwnerID, p filesd
 	})
 }
 
-// Grep remains strictly World-only: without a World it fails with ErrNeedsWorld;
-// with a World, cloud paths are rejected with clear guidance to use cloud_pull.
+// Grep searches native World paths (and text attachment:/ handles without a
+// World): native paths fail with ErrNeedsWorld when no World is attached, and
+// space:/ paths are rejected with clear guidance to use Copy (with or without a
+// World) without touching cloud objects.
 func TestGrepRejectsCloudPathsWithCloudPullHint(t *testing.T) {
 	sp := newMemSpace()
 	sp.seed("notes/a.md", "needle\n")
 	s := newCloudSession(t, sp)
 
-	// Without a World: Grep requires an environment.
-	wantText(t, s.callNoWorld(t, app.ToolGrep, args("pattern", "needle", "path", resourceuri.FormatSpace("notes"))),
+	// Without a World: native path requires an environment.
+	wantText(t, s.callNoWorld(t, app.ToolGrep, args("pattern", "needle", "path", ".")),
 		true, domain.ErrNeedsWorld.Error())
 
-	// With a World: Grep rejects cloud paths and points to cloud_pull.
+	// Without a World: space:/ path is rejected with Copy guidance directly.
+	oNoWorld := s.callNoWorld(t, app.ToolGrep, args("pattern", "needle", "path", resourceuri.FormatSpace("notes")))
+	wantText(t, oNoWorld, true, domain.ToolCopy)
+	wantText(t, oNoWorld, true, "not File Space (space:/)")
+
+	// With a World: Grep rejects cloud paths and points to Copy.
 	o := s.callWithWorld(t, app.ToolGrep, args("pattern", "needle", "path", resourceuri.FormatSpace("notes")))
-	wantText(t, o, true, domain.ToolCloudPull)
-	wantText(t, o, true, "not the space")
+	wantText(t, o, true, domain.ToolCopy)
+	wantText(t, o, true, "not File Space (space:/)")
 	if sp.gets.Load() != 0 {
 		t.Fatalf("Grep touched cloud objects: gets=%d", sp.gets.Load())
 	}
@@ -485,7 +492,7 @@ func TestCloudToolsUnavailableWhenDisabled(t *testing.T) {
 		{"glob pattern", app.ToolGlob, args("pattern", resourceuri.FormatSpace("notes/*.md"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			wantText(t, s.callNoWorld(t, tc.tool, tc.args), true, "the cloud space is not available")
+			wantText(t, s.callNoWorld(t, tc.tool, tc.args), true, "File Space is unavailable")
 		})
 	}
 }

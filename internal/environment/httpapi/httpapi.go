@@ -19,20 +19,25 @@ import (
 
 // UseCases are the use cases the routes call.
 type UseCases struct {
-	GetBranchEnv *app.GetBranchEnv
-	SetFocus     *app.SetFocus
-	MountMachine *app.MountMachine
-	DetachMount  *app.DetachMount
-	Default      *app.OwnerDefault
+	GetBranchEnv  *app.GetBranchEnv
+	SetFocus      *app.SetFocus
+	MountMachine  *app.MountMachine
+	MountWorld    *app.MountWorld
+	DetachMount   *app.DetachMount
+	DetachWorld   *app.DetachWorld
+	SetBranchLock *app.SetBranchLock
+	Default       *app.OwnerDefault
 	// NotFound is the storage seam's not-found error (store.ErrNotFound),
 	// which the use cases return for a missing branch or machine. This
 	// entry may not import store, so host passes it in.
 	NotFound error
-	// Environments enables the user environment listing, file browser, preview
-	// and upload routes when non-nil.
+	// Environments enables the user environment listing, lifecycle, file browser,
+	// preview and upload routes when non-nil.
 	Environments *app.UserEnvironments
-	UploadLimit  int64
-	Log          *slog.Logger
+	// Previews enables the web preview grant and open-ticket routes when non-nil.
+	Previews    *app.Previews
+	UploadLimit int64
+	Log         *slog.Logger
 }
 
 // Register adds the environment routes to mux. The request ctx must carry the
@@ -41,17 +46,33 @@ func Register(mux *http.ServeMux, u UseCases) {
 	h := handler{u}
 	mux.HandleFunc("GET /branches/{branch}/environment", h.getBranchEnv)
 	mux.HandleFunc("PUT /branches/{branch}/environment/focus", h.setFocus)
+	mux.HandleFunc("PUT /branches/{branch}/environment/lock", h.setLock)
 	mux.HandleFunc("POST /branches/{branch}/environment/mounts", h.mount)
 	mux.HandleFunc("DELETE /branches/{branch}/environment/mounts", h.detachAll)
 	mux.HandleFunc("DELETE /branches/{branch}/environment/mounts/{machine}", h.detach)
+	mux.HandleFunc("DELETE /branches/{branch}/environment/world-mounts/{world}", h.detachWorld)
 	mux.HandleFunc("GET /environment/default", h.getDefault)
 	mux.HandleFunc("PUT /environment/default", h.setDefault)
 	if u.Environments != nil {
 		mux.HandleFunc("GET /environments", h.listEnvironments)
+		mux.HandleFunc("POST /environments", h.createEnvironment)
 		mux.HandleFunc("GET /environments/{id}", h.inspectEnvironment)
+		mux.HandleFunc("PATCH /environments/{id}", h.renameEnvironment)
+		mux.HandleFunc("PATCH /environments/{id}/spec", h.upgradeEnvironmentSpec)
+		mux.HandleFunc("POST /environments/{id}/wake", h.wakeEnvironment)
+		mux.HandleFunc("POST /environments/{id}/sleep", h.sleepEnvironment)
+		mux.HandleFunc("DELETE /environments/{id}", h.deleteEnvironment)
 		mux.HandleFunc("GET /environments/{id}/files", h.listFiles)
 		mux.HandleFunc("GET /environments/{id}/files/content", h.fileContent)
 		mux.HandleFunc("POST /environments/{id}/files", h.uploadFile)
+	}
+	if u.Previews != nil {
+		mux.HandleFunc("GET /environments/previews", h.listPreviews)
+		mux.HandleFunc("POST /environments/previews", h.createPreview)
+		mux.HandleFunc("DELETE /environments/previews/{id}", h.revokePreview)
+		mux.HandleFunc("POST /environments/previews/{id}/open-ticket", h.mintPreviewOpenTicket)
+		mux.HandleFunc("GET /environments/{id}/previews", h.listWorldPreviews)
+		mux.HandleFunc("POST /environments/{id}/previews", h.createWorldPreview)
 	}
 }
 
@@ -126,8 +147,14 @@ var errorCodes = []struct {
 }{
 	{errBadRequest, http.StatusBadRequest, "bad_request"},
 	{domain.ErrForeignOwner, http.StatusNotFound, "not_found"},
+	{app.ErrUnknownEnvironment, http.StatusNotFound, "not_found"},
+	{domain.ErrIsolatedBoundaryRefused, http.StatusForbidden, "isolated_boundary_refused"},
+	{domain.ErrIsolationRequiresSandbox, http.StatusServiceUnavailable, "isolation_requires_sandbox"},
+	{app.ErrNoSandbox, http.StatusServiceUnavailable, "sandbox_unavailable"},
 	{domain.ErrMountNotActive, http.StatusConflict, "mount_not_active"},
 	{domain.ErrMachineRevoked, http.StatusConflict, "machine_revoked"},
+	{domain.ErrWorldBusy, http.StatusConflict, "world_busy"},
+	{domain.ErrLegacyNoVolumeUpgrade, http.StatusConflict, "legacy_no_volume_upgrade"},
 }
 
 // writeErr answers err; notFound is UseCases.NotFound. The 404 message is
@@ -136,6 +163,11 @@ var errorCodes = []struct {
 func (h handler) writeErr(w http.ResponseWriter, r *http.Request, err, notFound error) {
 	if notFound != nil && errors.Is(err, notFound) {
 		err = domain.ErrForeignOwner
+	}
+	var denied *app.ErrSandboxDenied
+	if errors.As(err, &denied) {
+		writeError(w, http.StatusForbidden, "forbidden", "access denied")
+		return
 	}
 	for _, c := range errorCodes {
 		if !errors.Is(err, c.err) {

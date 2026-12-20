@@ -1,5 +1,6 @@
 import type { DraftConfig, PresetOverride } from './overrideSchema'
-export type { WorkMode } from './types'
+import type { AgentEnvPolicy } from './types'
+export type { AgentEnvPolicy, WorkMode } from './types'
 export type { DraftConfig, PresetOverride, SessionOverrideKey } from './overrideSchema'
 
 export interface SaveTargetSnapshot {
@@ -13,6 +14,7 @@ export interface SaveTargetSnapshot {
   baseDescription?: string
   baseMode?: 'agent' | 'chat'
   baseMemorySections?: string[]
+  baseEnvPolicy?: AgentEnvPolicy
 }
 
 export interface ToolOption {

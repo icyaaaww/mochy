@@ -665,4 +665,49 @@ describe('ChatImages: pictures arriving while the reply is made', () => {
     wrapper = mount(ChatImages, { props: { items: [{ src: A }] } })
     expect(wrapper.attributes('data-flow-clip')).toBe('y')
   })
+
+  it('renders a calm [附件已删除] placeholder for deleted attachments without retry loops', async () => {
+    const resolve = vi.fn().mockResolvedValue({
+      'attachment:/n-del/0': { key: '', mime: 'image/png', origin_key: '', deleted: true },
+    })
+    const refreshHost = createSessionImageRefresh((id) => id ?? undefined, resolve, vi.fn())
+
+    wrapper = mount(ChatImages, {
+      props: {
+        items: [{ src: '', ref: 'attachment:/n-del/0', name: 'old.png', deleted: true }],
+        conversationId: 'branch-del',
+      },
+      global: {
+        provide: { [SESSION_IMAGE_REFRESH_KEY as symbol]: refreshHost },
+      },
+    })
+
+    const placeholder = wrapper.get('[data-testid="chat-image-deleted"]')
+    expect(placeholder.text()).toContain('[附件已删除]')
+    expect(wrapper.find('[data-testid="chat-image-refresh"]').exists()).toBe(false)
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it('transitions to terminal [附件已删除] when resolution reports deleted: true', async () => {
+    const resolve = vi.fn().mockResolvedValue({
+      'attachment:/n-gone/0': { key: '', mime: 'image/png', origin_key: '', deleted: true },
+    })
+    const refreshHost = createSessionImageRefresh((id) => id ?? undefined, resolve, vi.fn())
+
+    wrapper = mount(ChatImages, {
+      props: {
+        items: [{ src: 'https://signed.example.test/gone.png', ref: 'attachment:/n-gone/0' }],
+        conversationId: 'branch-gone',
+      },
+      global: {
+        provide: { [SESSION_IMAGE_REFRESH_KEY as symbol]: refreshHost },
+      },
+    })
+
+    await wrapper.get('img').trigger('error')
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(1))
+    await flushPromises()
+    expect(wrapper.get('[data-testid="chat-image-deleted"]').text()).toContain('[附件已删除]')
+    expect(wrapper.find('[data-testid="chat-image-refresh"]').exists()).toBe(false)
+  })
 })

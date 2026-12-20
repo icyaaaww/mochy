@@ -94,6 +94,7 @@ describe('agentApi (native /api/*)', () => {
         tools: ['runner', 'web'],
         skills: ['review'],
         memory_sections: [],
+        envPolicy: 'default',
         created_at: '2026-11-20T00:00:00Z',
         updated_at: '2026-11-21T00:00:00Z',
       },
@@ -318,5 +319,44 @@ describe('agentApi (native /api/*)', () => {
 
     get.mockRejectedValue(createHttpStatusError(500, 'Internal Server Error', {}))
     await expect(fetchMemorySections()).rejects.toThrow()
+  })
+
+  it('persists default_lock_env independently without writing legacy env_policy, while reading both', async () => {
+    const serverAgent = {
+      id: 'agent_iso',
+      kind: 'user',
+      version: 1,
+      read_only: false,
+      spec: {
+        name: 'Sandbox Reviewer',
+        instructions: 'Review untrusted repo.',
+        mode: 'agent' as const,
+        default_lock_env: true,
+      },
+    }
+    post.mockResolvedValueOnce({ data: serverAgent })
+    const created = await createAgent({
+      name: 'Sandbox Reviewer',
+      system_prompt: 'Review untrusted repo.',
+      envPolicy: 'isolated',
+    })
+    expect(created.envPolicy).toBe('isolated')
+    const createdBody = post.mock.calls.at(-1)?.[1] as { spec: Record<string, unknown> }
+    expect(createdBody.spec.default_lock_env).toBe(true)
+    expect(createdBody.spec).not.toHaveProperty('env_policy')
+
+    put.mockResolvedValueOnce({
+      data: { ...serverAgent, version: 2, spec: { ...serverAgent.spec, default_lock_env: false } },
+    })
+    const updated = await updateAgent('agent_iso', {
+      version: 1,
+      name: 'Sandbox Reviewer',
+      system_prompt: 'Review untrusted repo.',
+      envPolicy: 'default',
+    })
+    expect(updated.envPolicy).toBe('default')
+    const updatedBody = put.mock.calls.at(-1)?.[1] as { spec: Record<string, unknown> }
+    expect(updatedBody.spec.default_lock_env).toBe(false)
+    expect(updatedBody.spec).not.toHaveProperty('env_policy')
   })
 })

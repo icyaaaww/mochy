@@ -450,12 +450,12 @@ func TestDetachedTransferForwardsProgressToCurrentEmitter(t *testing.T) {
 			space.seed("a.txt", "aaa")
 			release := make(chan struct{})
 			cat, err := app.RegisterTools(t.Context(), app.Deps{Clock: wallClock{}},
-				app.CloudTools(app.CloudDeps{Space: blockedSpace{space, release}, Clock: wallClock{}, MaxFileSize: 1 << 20}))
+				app.GeneralTools(app.GeneralDeps{CloudSpace: blockedSpace{space, release}, Clock: wallClock{}, MaxFileSize: 1 << 20}))
 			if err != nil {
 				t.Fatal(err)
 			}
 			retired, current := &progressLog{}, &progressLog{}
-			inv := cloudCall(domain.ToolCloudPull, `{"run_in_background":true}`, memWorld{newMemFS(false, nil)}, retired, make(chan struct{}))
+			inv := cloudCall(domain.ToolCopy, `{"source":"space:/","dest":"/cloud","run_in_background":true}`, memWorld{newMemFS(false, nil)}, retired, make(chan struct{}))
 			out, err := cat.Execute(t.Context(), inv)
 			if err != nil || out.Deferred == nil {
 				t.Fatalf("start: %+v, %v", out, err)
@@ -487,13 +487,13 @@ func TestDetachedTransferForwardsProgressToCurrentEmitter(t *testing.T) {
 			space.seed("a.txt", "aaa")
 			release := make(chan struct{})
 			cat, err := app.RegisterTools(t.Context(), app.Deps{Clock: wallClock{}},
-				app.CloudTools(app.CloudDeps{Space: blockedSpace{space, release}, Clock: wallClock{}, MaxFileSize: 1 << 20}))
+				app.GeneralTools(app.GeneralDeps{CloudSpace: blockedSpace{space, release}, Clock: wallClock{}, MaxFileSize: 1 << 20}))
 			if err != nil {
 				t.Fatal(err)
 			}
 			retired, current := &progressLog{}, &progressLog{}
 			batch := make(chan struct{})
-			inv := cloudCall(domain.ToolCloudPull, `{}`, memWorld{newMemFS(false, nil)}, retired, batch)
+			inv := cloudCall(domain.ToolCopy, `{"source":"space:/","dest":"/cloud"}`, memWorld{newMemFS(false, nil)}, retired, batch)
 			fgDone := make(chan struct{})
 			var out toolrt.Outcome
 			var fgErr error
@@ -539,12 +539,12 @@ func TestDetachedTransferForwardsProgressToCurrentEmitter(t *testing.T) {
 			space.seed("a.txt", "aaa")
 			release := make(chan struct{})
 			cat, err := app.RegisterTools(t.Context(), app.Deps{Clock: wallClock{}},
-				app.CloudTools(app.CloudDeps{Space: blockedSpace{space, release}, Clock: wallClock{}, MaxFileSize: 1 << 20}))
+				app.GeneralTools(app.GeneralDeps{CloudSpace: blockedSpace{space, release}, Clock: wallClock{}, MaxFileSize: 1 << 20}))
 			if err != nil {
 				t.Fatal(err)
 			}
 			retired := &progressLog{}
-			inv := cloudCall(domain.ToolCloudPull, `{"run_in_background":true}`, memWorld{newMemFS(false, nil)}, retired, make(chan struct{}))
+			inv := cloudCall(domain.ToolCopy, `{"source":"space:/","dest":"/cloud","run_in_background":true}`, memWorld{newMemFS(false, nil)}, retired, make(chan struct{}))
 			out, err := cat.Execute(t.Context(), inv)
 			if err != nil || out.Deferred == nil {
 				t.Fatalf("start: %+v, %v", out, err)

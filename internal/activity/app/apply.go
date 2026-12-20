@@ -12,7 +12,16 @@ import (
 // of the writer's own Tx: r is bound to that Tx, so the list changes
 // exactly when the write commits (D-r1-1). It opens no Tx, does no I/O and
 // does not retry; an error fails the whole write (D-int-40).
-type Apply struct{}
+type Apply struct {
+	known map[kernel.BranchID]route
+}
+
+// route is where a branch's activity entry lives: its tree and owner, both
+// fixed for the life of the entry.
+type route struct {
+	tree  kernel.TreeID
+	owner kernel.OwnerID
+}
 
 func NewApply() *Apply { return &Apply{} }
 
@@ -28,7 +37,7 @@ func (a *Apply) Do(ctx context.Context, r Repos, changes []domain.Fact) error {
 	var order []kernel.TreeID
 	trees := map[kernel.BranchID]kernel.TreeID{}
 	for _, f := range changes {
-		t, o, ok, err := treeOf(ctx, r, trees, f)
+		t, o, ok, err := treeOf(ctx, r, trees, a.known, f)
 		if err != nil {
 			return err
 		}
@@ -112,8 +121,8 @@ func tasksChanged(facts []domain.Fact) bool {
 // treeOf is the tree f folds into and its owner: the fact's own tree for
 // TreeDeleted and BranchForked, else the tree of its routed branch, from a
 // fork earlier in the batch (owner left to that fork) or the branch's row.
-// trees caches the lookups.
-func treeOf(ctx context.Context, r Repos, trees map[kernel.BranchID]kernel.TreeID, f domain.Fact) (kernel.TreeID, kernel.OwnerID, bool, error) {
+// trees caches the lookups; known holds routes a writer read already.
+func treeOf(ctx context.Context, r Repos, trees map[kernel.BranchID]kernel.TreeID, known map[kernel.BranchID]route, f domain.Fact) (kernel.TreeID, kernel.OwnerID, bool, error) {
 	switch f := f.(type) {
 	case domain.TreeDeleted:
 		return f.Tree, f.Owner, true, nil
@@ -127,6 +136,10 @@ func treeOf(ctx context.Context, r Repos, trees map[kernel.BranchID]kernel.TreeI
 	b := domain.RouteFact(f)
 	if t, ok := trees[b]; ok {
 		return t, "", true, nil
+	}
+	if k, ok := known[b]; ok {
+		trees[b] = k.tree
+		return k.tree, k.owner, true, nil
 	}
 	e, found, err := r.Entries.Get(ctx, b)
 	if err != nil || !found {

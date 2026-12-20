@@ -105,3 +105,29 @@ func (s *Sessions) End(ctx context.Context, token string) error {
 	}
 	return nil
 }
+
+// SessionAlive reports whether sessionID (32 lowercase hex digits of the
+// session token's SHA-256 prefix) names a live, unexpired session. It is
+// strictly read-only and never renews the session's idle TTL.
+func (s *Sessions) SessionAlive(ctx context.Context, sessionID string) (bool, error) {
+	if len(sessionID) != 32 {
+		return false, nil
+	}
+	raw, err := hex.DecodeString(sessionID)
+	if err != nil || len(raw) != 16 {
+		return false, nil
+	}
+	var prefix [16]byte
+	copy(prefix[:], raw)
+	sess, err := s.store.GetByIDPrefix(ctx, prefix)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, undetermined("session alive", err)
+	}
+	if err := sess.Check(s.clock.Now()); err != nil {
+		return false, nil
+	}
+	return true, nil
+}

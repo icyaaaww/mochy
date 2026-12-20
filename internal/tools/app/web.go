@@ -91,36 +91,17 @@ func webTraits() tool.Traits {
 // from the call, so a rerun names the same source.
 func webSource(exec kernel.ExecID) wire.SourceID { return wire.SourceID("web:" + string(exec)) }
 
-// webSearchDesc includes citation guidance, the saved-output note, and
-// the background note.
-var webSearchDesc = `- Allows Claude to search the web and use the results to inform responses
+const webSearchDesc = `- Allows you to search the web and use the results to inform responses
 - Provides up-to-date information for current events and recent data
-- Returns search result information formatted as search result blocks, including links as markdown hyperlinks
-- Use this tool for accessing information beyond Claude's knowledge cutoff
+- Returns a title and URL for each result, plus a snippet when available.
+- Use this tool for accessing information beyond your knowledge cutoff
 - Searches are performed automatically within a single API call
 
 ## Citations
 
-Cite sources in the final response using Markdown links:
+After the punctuation of the sentence you are supporting, cite the page directly as ` + "`[short source title](https://example.com/page)`" + `. Use a separate link for each source. Avoid search result pages and bare URLs. Keep citations out of code blocks, off standalone lines, and near the related statements.
 
-- Cite a single source as ` + "`[short descriptive source title](https://example.com/page)`" + `.
-- Cite multiple sources with separate Markdown links, for example
-  ` + "`[first source](https://example.com/one), [second source](https://example.com/two)`" + `.
-- Link directly to the page that supports the claim. Do not link to search result
-  pages or use bare URLs.
-
-Formatting of citations:
-
-- Place each citation as near as possible to the claim it supports, normally at
-  the end of the sentence or paragraph and after punctuation.
-- Do not place citations inside code fences.
-- Do not put citations on a line by themselves or collect all citations at the
-  end of the response.
-
-If you browse the internet, cite statements supported by web sources. Each cited
-source must directly support the associated claim. Prefer primary and
-authoritative sources, and use sources from different domains when the response
-benefits from multiple perspectives.
+Cite web sources for factual claims drawn from your search. Prefer primary or authoritative sources. Use sources from different domains when different perspectives would help.
 
 Usage notes:
   - Domain filtering is supported to include or block specific websites
@@ -128,8 +109,7 @@ Usage notes:
 
 IMPORTANT - Use the correct year in search queries:
   - Use the current year from the conversation context when searching for recent information, documentation, or current events.
-  - Example: If the user asks for "latest React docs", search for "React documentation" with the current year, NOT last year` +
-	domain.SpillNote + domain.AutoBackgroundNote
+  - Example: If the user asks for "latest React docs", search for "React documentation" with the current year, NOT last year`
 
 type searchArgs struct {
 	Query          string   `json:"query"`
@@ -179,22 +159,9 @@ func webSearch(s *Web) toolrt.Tool {
 	}
 }
 
-// webFetchDesc is 5c7889d web_fetch.go:31-45 verbatim, with Shell for
-// exec_command, the saved-output note and the background note.
-var webFetchDesc = `IMPORTANT: WebFetch WILL FAIL for authenticated or private URLs. Before using this tool, check if the URL points to an authenticated service (e.g. Google Docs, Confluence, Jira, GitHub). If so, look for a specialized MCP tool that provides authenticated access.
-
-- Fetches content from a specified URL and converts HTML to clean markdown
-- Takes a URL and returns the extracted page content as markdown
-- Large results are saved in the sandbox; use Read with offset/limit or Grep on the returned path
-- Use this tool when you need to retrieve and analyze web content
-
-Usage notes:
-  - IMPORTANT: If an MCP-provided web fetch tool is available, prefer using that tool instead of this one, as it may have fewer restrictions.
-  - The URL must be a fully-formed valid URL
-  - HTTP URLs will be automatically upgraded to HTTPS
-  - Does not modify the website; large results may be saved to a local sandbox file
-  - For GitHub URLs, prefer using the gh CLI via ` + domain.ToolShell + ` instead (e.g., gh pr view, gh issue view, gh api).` +
-	domain.SpillNote + domain.AutoBackgroundNote
+const webFetchDesc = `Fetch a public HTTP(S) URL and extract its readable content as Markdown.
+- Fails on private, localhost, or authenticated URLs (cookies, logins, VPNs).
+- The URL must be fully formed; HTTP is automatically upgraded to HTTPS.`
 
 type fetchArgs struct {
 	URL string `json:"url"`

@@ -11,6 +11,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	envapp "github.com/mochyai/mochy/internal/environment/app"
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/monitor/app"
 	"github.com/mochyai/mochy/internal/monitor/domain"
@@ -53,7 +54,7 @@ func (outputTool) Info(context.Context) (*schema.ToolInfo, error) {
 		ParamsOneOf: toolrt.Params(map[string]*schema.ParameterInfo{
 			"task_id": {Type: schema.String, Required: true, Desc: "Stream monitor task_id."},
 			"from": {Type: schema.Integer, Required: true,
-				Desc: "Start byte offset from a notice or the previous read's to."},
+				Desc: "Start byte offset (0, an offset from a notice, or the previous read's to)."},
 			"max_bytes": {Type: schema.Integer,
 				Desc: fmt.Sprintf("Max bytes to read (default %d, max %d).", domain.DefaultOutputRead, domain.MaxOutputRead)},
 		})}, nil
@@ -79,7 +80,7 @@ func (t outputTool) InvokableRun(ctx context.Context, raw string, opts ...einoto
 	case a.MaxBytes != nil:
 		max = min(*a.MaxBytes, domain.MaxOutputRead)
 	}
-	r, err := t.svc.Output(ctx, sc.Owner, domain.ID(a.TaskID), *a.From, max)
+	r, err := t.svc.Output(ctx, sc.Owner, sc.Branch, domain.ID(a.TaskID), *a.From, max)
 	if err != nil {
 		return "", outputError(a.TaskID, *a.From, max, err)
 	}
@@ -92,6 +93,8 @@ func outputError(id string, from int64, max int, err error) error {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return fmt.Errorf("%w: %s", toolrt.ErrTaskNotFound, id)
+	case errors.Is(err, envdomain.ErrIsolatedBoundaryRefused):
+		return fmt.Errorf("monitor %s belongs to a different isolation boundary and cannot be read from this conversation", id)
 	case errors.Is(err, app.ErrNotStream):
 		return fmt.Errorf("monitor %s is not a stream: MonitorOutput reads the output of a monitor created with a command and none of interval_ms, at and cron", id)
 	case errors.Is(err, app.ErrReleased):

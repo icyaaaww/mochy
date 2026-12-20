@@ -80,10 +80,10 @@ func TestDeleteTree(t *testing.T) {
 		if got, want := names(f.browse("", "")), []string{"proj2/", "proj"}; !slices.Equal(got, want) {
 			t.Fatalf("after delete = %v, want %v", got, want)
 		}
-		if obj, _, _ := f.object(user.Owner, domain.ObjectID(a.Token)); obj.State() != domain.Released {
+		if obj, _, _ := f.object(user.Owner, a.ObjectID); obj.State() != domain.Released {
 			t.Fatalf("deleted file's object is %s", obj.State())
 		}
-		if _, ok := f.reclaim(domain.ObjectID(a.Token), app.StageReleased); !ok {
+		if _, ok := f.reclaim(a.ObjectID, app.StageReleased); !ok {
 			t.Fatal("deleted file's object has no reclaim")
 		}
 		if err := app.NewDeleteTree(f.db, f.bind, f.clock, f.cfg).Do(f.ctx, user, domain.Path{}); !errors.Is(err, domain.ErrInvalidPath) {

@@ -1,3 +1,5 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { usePreviewRevocations } from '@/shared/stores/previewRevocations'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createWireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
 import type { StreamHandlerConfig } from '@/features/chat/composables/streamHandlerContract'
@@ -58,6 +60,22 @@ function findAssistant(
 // ---------------------------------------------------------------------------
 
 describe('createAgUiStreamHandler', () => {
+  it('invalidates a closed preview even when the chat card is off screen', () => {
+    setActivePinia(createPinia())
+    const { handler } = makeHandler()
+    const state = usePreviewRevocations()
+    for (const tool of ['Read', 'Preview']) {
+      handler.handleEvent({ type: 'TOOL_CALL_START', toolCallId: tool, toolCallName: tool })
+      handler.handleEvent({ type: 'TOOL_CALL_END', toolCallId: tool })
+      handler.handleEvent({
+        type: 'TOOL_CALL_RESULT',
+        toolCallId: tool,
+        content: JSON.stringify({ preview_id: 'pv-live', closed: true }),
+      })
+      expect(Boolean(state.revokedPreviewIds['pv-live'])).toBe(tool === 'Preview')
+    }
+  })
+
   beforeEach(() => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))

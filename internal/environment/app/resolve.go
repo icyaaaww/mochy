@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 
 	"github.com/mochyai/mochy/internal/environment/domain"
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
+	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 // ResolveWorld gives agent mode a branch's world. The returned World is lazy:
@@ -30,14 +34,24 @@ import (
 // offline one is ErrMachineOffline and is not focused. Otherwise no focus
 // is ErrNoFocus.
 type ResolveWorld struct {
-	status   MachineStatus
-	branches BranchEnvRepo
-	defaults DefaultsRepo
-	machine  Provisioner
-	sandbox  Provisioner // nil without one
-	plan     SandboxPlan
-	machines Machines
-	clock    kernel.Clock
+	status    MachineStatus
+	branches  BranchEnvRepo
+	defaults  DefaultsRepo
+	readRepos ReadBinder
+	machine   Provisioner
+	sandbox   Provisioner // nil without one
+	lifecycle *Lifecycle  // nil in legacy/unit setups without worlds table
+	plan      SandboxPlan
+	machines  Machines
+	clock     kernel.Clock
+
+	// Instance-scoped invalidation driven by store.Hints ("environment.branch"
+	// + store.ResyncTopic). Zero package-level mutable state.
+	hints       store.Hints
+	hintsActive atomic.Bool
+	invMu       sync.RWMutex
+	resyncGen   uint64
+	branchGen   map[kernel.BranchID]uint64
 }
 
 func NewResolveWorld(r Repos, w Worlds, sb SandboxPlan, m Machines, s MachineStatus, c kernel.Clock) (*ResolveWorld, error) {
@@ -52,6 +66,75 @@ func NewResolveWorld(r Repos, w Worlds, sb SandboxPlan, m Machines, s MachineSta
 		}
 	}
 	return u, nil
+}
+
+// WithLifecycle attaches the unified Lifecycle coordinator so all sandbox
+// resolutions and target reopens route through AcquireAndOpen.
+func (u *ResolveWorld) WithLifecycle(l *Lifecycle) *ResolveWorld {
+	u.lifecycle = l
+	return u
+}
+
+// WithHints attaches the store.Hints bus for cross-process branch invalidation.
+// Call WatchHints(ctx) to start consuming hints.
+func (u *ResolveWorld) WithHints(h store.Hints) *ResolveWorld {
+	u.hints = h
+	return u
+}
+
+// WithReadBinder attaches a snapshot binder so ExecutionContextAt can read
+// defaults on a caller-owned store.Snapshot without opening a new transaction.
+func (u *ResolveWorld) WithReadBinder(b ReadBinder) *ResolveWorld {
+	u.readRepos = b
+	return u
+}
+
+// WatchHints subscribes to BranchHintTopic (and store.ResyncTopic) on the
+// attached hint bus until ctx is canceled. While active, cached callOpener
+// handles skip redundant DB reads unless this branch or the bus resynced;
+// when inactive, callOpener always revalidates against the store.
+func (u *ResolveWorld) WatchHints(ctx context.Context) {
+	if u.hints == nil {
+		return
+	}
+	ch := u.hints.Subscribe(ctx, BranchHintTopic)
+	u.hintsActive.Store(true)
+	defer u.hintsActive.Store(false)
+	for h := range ch {
+		u.invMu.Lock()
+		if h.Topic == store.ResyncTopic || len(h.Payload) == 0 {
+			u.resyncGen++
+		} else {
+			if u.branchGen == nil {
+				u.branchGen = make(map[kernel.BranchID]uint64)
+			}
+			u.branchGen[kernel.BranchID(h.Payload)]++
+		}
+		u.invMu.Unlock()
+	}
+}
+
+// InvalidateBranch marks branch b's cached handles stale on this instance.
+func (u *ResolveWorld) InvalidateBranch(b kernel.BranchID) {
+	u.invMu.Lock()
+	if b == "" {
+		u.resyncGen++
+	} else {
+		if u.branchGen == nil {
+			u.branchGen = make(map[kernel.BranchID]uint64)
+		}
+		u.branchGen[b]++
+	}
+	u.invMu.Unlock()
+}
+
+// branchInvalidationGen returns the monotonic invalidation generation for b
+// and whether the hint subscription is currently active.
+func (u *ResolveWorld) branchInvalidationGen(b kernel.BranchID) (uint64, bool) {
+	u.invMu.RLock()
+	gen := u.resyncGen + u.branchGen[b]
+	u.invMu.RUnlock()
+	return gen, u.hintsActive.Load()
 }
 
 // Do is branch b's world for a round, checked without changing anything:
@@ -89,6 +172,12 @@ func (u *ResolveWorld) target(ctx context.Context, b kernel.BranchID) (*domain.B
 			return err
 		}
 		if n.pin != nil {
+			if !e.Mounted(n.pin.Machine) && !e.AllowsAutoDefault(n.pin.Machine) {
+				if e.EnvLocked() {
+					return domain.ErrIsolatedBoundaryRefused
+				}
+				return &domain.ErrMachineUnmounted{Machine: n.pin.Machine}
+			}
 			if err := requireOnline(ctx, u.status, e.Owner(), n.pin.Machine); err != nil {
 				return err
 			}
@@ -134,30 +223,59 @@ type nextOp struct {
 // deployment's sandbox, the machine e mounts while the owner still holds
 // it, else the owner's default machine; none is ErrNoFocus.
 func (u *ResolveWorld) next(ctx context.Context, e *domain.BranchEnv) (nextOp, error) {
+	n, _, err := u.nextAt(ctx, nil, e)
+	return n, err
+}
+
+func (u *ResolveWorld) nextAt(ctx context.Context, sn store.Snapshot, e *domain.BranchEnv) (nextOp, map[kernel.MachineID]*machinedomain.Machine, error) {
 	switch f := e.Focus(); {
 	case f.Machine != "":
 		m, err := e.Target()
-		return nextOp{machine: m}, err
+		return nextOp{machine: m}, nil, err
+	case f.OnSandbox() || e.FocusWorldID() != "":
+		if u.sandbox != nil {
+			return nextOp{sandbox: true}, nil, nil
+		}
 	case u.sandbox != nil:
-		return nextOp{sandbox: true}, nil
+		return nextOp{sandbox: true}, nil, nil
 	}
-	owned, err := paired(ctx, u.machines, e.Owner())
+	all, err := ownedMachinesAt(ctx, sn, u.machines, e.Owner())
 	if err != nil {
-		return nextOp{}, err
+		return nextOp{}, nil, err
+	}
+	var (
+		owned []domain.MachineInfo
+		byID  map[kernel.MachineID]*machinedomain.Machine
+	)
+	if len(all) > 0 {
+		byID = make(map[kernel.MachineID]*machinedomain.Machine, len(all))
+	}
+	for _, m := range all {
+		byID[m.ID()] = m
+		if !m.Revoked() {
+			owned = append(owned, infoOf(m))
+		}
 	}
 	for _, m := range owned {
 		if e.Mounted(m.Machine) {
-			return nextOp{machine: m.Machine, pin: &m}, nil
+			return nextOp{machine: m.Machine, pin: &m}, byID, nil
 		}
 	}
-	def, ok, err := ownerDefault(ctx, u.defaults, e.Owner(), owned, false)
+	if e.EnvLocked() {
+		return nextOp{}, byID, domain.ErrIsolationRequiresSandbox
+	}
+	defaults := u.defaults
+	if sn != nil && u.readRepos != nil {
+		defaults = u.readRepos(sn).Defaults
+	}
+	def, ok, err := ownerDefault(ctx, defaults, e.Owner(), owned, false)
 	switch {
 	case err != nil:
-		return nextOp{}, err
-	case !ok:
-		return nextOp{}, domain.ErrNoFocus
+		return nextOp{}, byID, err
+	case !ok || !e.AllowsAutoDefault(def.Machine):
+		return nextOp{}, byID, domain.ErrNoFocus
 	}
-	return nextOp{machine: def.Machine, pin: &def}, nil
+	return nextOp{machine: def.Machine, pin: &def}, byID, nil
 }
 
 // openMachine ensures and opens m's world for owner o. ErrNotFound from
@@ -201,6 +319,9 @@ func (u *ResolveWorld) revoke(ctx context.Context, b kernel.BranchID, m kernel.M
 			return err
 		}
 		_, err = u.branches.Save(ctx, e, v)
+		if err == nil {
+			u.InvalidateBranch(b)
+		}
 		return err
 	})
 }

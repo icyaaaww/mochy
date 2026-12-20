@@ -40,32 +40,26 @@ func TestRgArgv(t *testing.T) {
 	}
 }
 
-// Ports of fsearch_test.go TestGrep_* and grep_test.go TestGrep_Fallback*:
-// the grep a world without rg runs, path last.
-func TestGrepFallbackArgv(t *testing.T) {
-	base := []string{"grep", "-rsHIE", "--exclude-dir=.git", "--exclude-dir=.svn", "--exclude-dir=.hg",
-		"--exclude-dir=.bzr", "--exclude-dir=.jj", "--exclude-dir=.sl"}
-	with := func(tail ...string) []string { return append(slices.Clone(base), tail...) }
-	for _, tc := range []struct {
-		name string
-		args GrepArgs
-		want []string
-	}{
-		{"files mode", GrepArgs{Pattern: "hello"}, with("-l", "hello", "dir")},
-		{"count mode", GrepArgs{Pattern: "a", OutputMode: "count"}, with("-c", "a", "dir")},
-		{"content numbers by default", GrepArgs{Pattern: "a", OutputMode: "content"}, with("-n", "a", "dir")},
-		{"content without numbers", GrepArgs{Pattern: "a", OutputMode: "content", LineNumbers: ptr(false)}, with("a", "dir")},
-		{"case insensitive", GrepArgs{Pattern: "a", CaseInsensitive: ptr(true)}, with("-i", "-l", "a", "dir")},
-		{"context", GrepArgs{Pattern: "a", OutputMode: "content", ContextC: ptr(1)}, with("-n", "-C", "1", "a", "dir")},
-		{"-B and -A", GrepArgs{Pattern: "a", OutputMode: "content", Before: ptr(2), After: ptr(4)}, with("-n", "-B", "2", "-A", "4", "a", "dir")},
-		{"brace glob expands", GrepArgs{Pattern: "a", Glob: "src/*.{ts,tsx}"}, with("--include=*.ts", "--include=*.tsx", "-l", "a", "dir")},
-		{"comma globs", GrepArgs{Pattern: "a", Glob: "*.go,*.py"}, with("--include=*.go", "--include=*.py", "-l", "a", "dir")},
-		{"dash pattern", GrepArgs{Pattern: "-x", OutputMode: "content"}, with("-n", "-e", "-x", "dir")},
-		{"type and multiline ignored", GrepArgs{Pattern: "a", Type: "go", Multiline: ptr(true)}, with("-l", "a", "dir")},
-	} {
-		if got := GrepFallbackArgv(tc.args, "dir"); !slices.Equal(got, tc.want) {
-			t.Errorf("%s:\n got %q\nwant %q", tc.name, got, tc.want)
-		}
+// TestGrepQuery verifies that GrepArgs maps faithfully into execenv.GrepQuery
+// for providers implementing execenv.Searcher.
+func TestGrepQuery(t *testing.T) {
+	q := GrepQuery(GrepArgs{
+		Pattern:         "-flag",
+		Glob:            "*.{ts,tsx} *.go,*.py",
+		Type:            "ts",
+		OutputMode:      GrepContent,
+		Context:         ptr(3),
+		Before:          ptr(1),
+		CaseInsensitive: ptr(true),
+		Multiline:       ptr(true),
+	}, "src")
+	if q.Path != "src" || q.Pattern != "-flag" || q.Type != "ts" || q.Mode != GrepContent ||
+		!q.IgnoreCase || !q.Multiline || !q.LineNumbers || q.Before != 3 || q.After != 3 {
+		t.Fatalf("GrepQuery = %+v", q)
+	}
+	wantGlobs := []string{"!.git", "!.svn", "!.hg", "!.bzr", "!.jj", "!.sl", "*.{ts,tsx}", "*.go", "*.py"}
+	if !slices.Equal(q.Globs, wantGlobs) {
+		t.Fatalf("Globs = %q, want %q", q.Globs, wantGlobs)
 	}
 }
 

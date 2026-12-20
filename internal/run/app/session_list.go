@@ -11,6 +11,8 @@ import (
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
+	envapp "github.com/mochyai/mochy/internal/environment/app"
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -26,6 +28,7 @@ type SessionReads struct {
 	Exec         *execapp.Service
 	Inbox        *inboxapp.Service
 	Conversation *convapp.Service
+	EnvBranches  envapp.BranchEnvRepo
 }
 
 type SessionSummary struct {
@@ -114,6 +117,7 @@ func validSeqRangeCursor(r seqRangeCursor) bool {
 }
 
 type ListSessionOptions struct {
+	Caller kernel.BranchID `json:"-"`
 	Mode   string
 	Limit  *int
 	Cursor string
@@ -132,7 +136,38 @@ func (s SessionReads) List(ctx context.Context, o kernel.OwnerID, a ListSessionO
 	if err != nil {
 		return nil, err
 	}
+	var (
+		filterBoundary bool
+		callerB        envdomain.Boundary
+	)
+	if a.Caller != "" && s.EnvBranches != nil {
+		callerB, err = branchBoundary(ctx, s.EnvBranches, a.Caller)
+		if err != nil {
+			return nil, err
+		}
+		filterBoundary = true
+	}
 	out := map[string]any{}
+	var (
+		pins  []SessionSummary
+		items []SessionSummary
+	)
+	if history && filterBoundary {
+		matched, nextCur, err := s.listFilteredHistory(ctx, o, c, limit, callerB)
+		if err != nil {
+			return nil, err
+		}
+		if matched == nil {
+			matched = []SessionSummary{}
+		}
+		out["sessions"] = matched
+		if nextCur != "" {
+			out["nextCursor"] = nextCur
+		} else {
+			out["nextCursor"] = nil
+		}
+		return out, nil
+	}
 	err = s.DB.Read(ctx, func(_ context.Context, sn store.Snapshot) error {
 		work, err := s.sessionWork(sn, o)
 		if err != nil {
@@ -154,26 +189,135 @@ func (s SessionReads) List(ctx context.Context, o kernel.OwnerID, a ListSessionO
 				}
 			}
 		} else {
-			var pins []actapp.SessionEntry
-			pins, rows, err = s.Activity.Recent(sn, o, slices.Collect(maps.Keys(work)), limit)
+			fetchLimit := limit
+			if filterBoundary {
+				fetchLimit = max(limit*4, 200)
+			}
+			var rawPins []actapp.SessionEntry
+			rawPins, rows, err = s.Activity.Recent(sn, o, slices.Collect(maps.Keys(work)), fetchLimit)
 			if err != nil {
 				return err
 			}
-			ps := make([]SessionSummary, len(pins))
-			for i, e := range pins {
-				ps[i] = summary(e, work[e.Branch])
-				ps[i].PinIndex = i + 1
+			pins = make([]SessionSummary, len(rawPins))
+			for i, e := range rawPins {
+				pins[i] = summary(e, work[e.Branch])
+				pins[i].PinIndex = i + 1
 			}
-			out["pinnedSessions"] = ps
 		}
-		items := make([]SessionSummary, len(rows))
+		items = make([]SessionSummary, len(rows))
 		for i, e := range rows {
 			items[i] = summary(e, work[e.Branch])
 		}
-		out["sessions"] = items
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	if filterBoundary {
+		items, err = s.filterByBoundary(ctx, items, callerB)
+		if err != nil {
+			return nil, err
+		}
+		if len(items) > limit {
+			items = items[:limit]
+		}
+		if !history {
+			pins, err = s.filterByBoundary(ctx, pins, callerB)
+			if err != nil {
+				return nil, err
+			}
+			for i := range pins {
+				pins[i].PinIndex = i + 1
+			}
+		}
+	}
+	if !history {
+		if pins == nil {
+			pins = []SessionSummary{}
+		}
+		out["pinnedSessions"] = pins
+	}
+	if items == nil {
+		items = []SessionSummary{}
+	}
+	out["sessions"] = items
+	return out, nil
+}
+
+// listFilteredHistory paginates activity history while filtering by callerB
+// BEFORE applying limit, so nextCursor only ever encodes a matching same-boundary
+// branch and never leaks foreign or personal session IDs.
+func (s SessionReads) listFilteredHistory(ctx context.Context, o kernel.OwnerID, c sessionCursor, limit int, callerB envdomain.Boundary) ([]SessionSummary, string, error) {
+	batchSize := max(limit*2, 50)
+	curTime, curID := c.Time, c.ID
+	var (
+		matched     []SessionSummary
+		matchedRows []actapp.SessionEntry
+	)
+	for len(matched) <= limit {
+		var (
+			work map[kernel.BranchID]execapp.SessionWork
+			rows []actapp.SessionEntry
+		)
+		if err := s.DB.Read(ctx, func(_ context.Context, sn store.Snapshot) error {
+			var err error
+			work, err = s.sessionWork(sn, o)
+			if err != nil {
+				return err
+			}
+			rows, err = s.Activity.History(sn, o, curTime, curID, batchSize)
+			return err
+		}); err != nil {
+			return nil, "", err
+		}
+		if len(rows) == 0 {
+			break
+		}
+		for _, r := range rows {
+			b, err := branchBoundary(ctx, s.EnvBranches, r.Branch)
+			if err != nil {
+				return nil, "", err
+			}
+			if !b.Equal(callerB) {
+				continue
+			}
+			matched = append(matched, summary(r, work[r.Branch]))
+			matchedRows = append(matchedRows, r)
+			if len(matched) > limit {
+				break
+			}
+		}
+		if len(rows) < batchSize {
+			break
+		}
+		last := rows[len(rows)-1]
+		curTime, curID = last.LastActivityAt, last.Branch
+	}
+	var nextCur string
+	if len(matched) > limit {
+		matched = matched[:limit]
+		lastMatch := matchedRows[limit-1]
+		var err error
+		nextCur, err = kernel.EncodePageCursor(sessionCursor{Owner: o, Time: lastMatch.LastActivityAt, ID: lastMatch.Branch})
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	return matched, nextCur, nil
+}
+
+func (s SessionReads) filterByBoundary(ctx context.Context, in []SessionSummary, want envdomain.Boundary) ([]SessionSummary, error) {
+	out := make([]SessionSummary, 0, len(in))
+	for _, item := range in {
+		b, err := branchBoundary(ctx, s.EnvBranches, item.ID)
+		if err != nil {
+			return nil, err
+		}
+		if want.Equal(b) {
+			out = append(out, item)
+		}
+	}
+	return out, nil
 }
 
 // RecentVisibleSessionsIn returns up to limit non-hidden, non-deleted,

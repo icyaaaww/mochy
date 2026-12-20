@@ -14,6 +14,8 @@ export interface MachineMountHooks {
   markSynced: (conversationId: string, machineId: string) => void
   // The server changed the mount during a run (machine_mount event).
   applyServerMount: (conversationId: string, machineId: string) => void
+  // The server created a branch locked to an isolated environment boundary.
+  markIsolated?: (conversationId: string) => void
 }
 
 let registered: MachineMountHooks | undefined

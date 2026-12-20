@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/mochyai/mochy/internal/machine/proto"
 )
 
 // rawBody returned from a handler is sent directly as the call body without
@@ -18,6 +19,7 @@ type rawBody []byte
 type handler func(e *Executor, ctx context.Context, payload []byte) (any, error)
 
 var handlers = map[string]handler{
+	"preview.loopback": decode(func(e *Executor, ctx context.Context, r proto.PreviewRequest) (any, error) { return e.preview(ctx, r) }),
 	OpWorldEnsure:      decode(func(e *Executor, _ context.Context, r EnsureReq) (any, error) { return e.ensure(r) }),
 	OpWorldDestroy:     decode(func(e *Executor, _ context.Context, r DestroyReq) (any, error) { return nil, e.destroy(r.World) }),
 	OpFSResolve:        decode(func(e *Executor, _ context.Context, r PathReq) (any, error) { return e.resolve(r) }),
@@ -25,6 +27,7 @@ var handlers = map[string]handler{
 	OpFSRead:           decode(func(e *Executor, ctx context.Context, r FSReadReq) (any, error) { return e.readFile(ctx, r) }),
 	OpFSWrite:          decode(func(e *Executor, ctx context.Context, r FSWriteReq) (any, error) { return e.writeFile(ctx, r) }),
 	OpFSRemove:         decode(func(e *Executor, ctx context.Context, r FSRemoveReq) (any, error) { return nil, e.removeFile(ctx, r) }),
+	OpFSRename:         decode(func(e *Executor, ctx context.Context, r FSRenameReq) (any, error) { return nil, e.renameFile(ctx, r) }),
 	OpFSReadDir:        decode(func(e *Executor, _ context.Context, r PathReq) (any, error) { return e.readDir(r) }),
 	OpFSWalk:           decode(func(e *Executor, ctx context.Context, r WalkReq) (any, error) { return e.walk(ctx, r) }),
 	OpFSPut:            func(e *Executor, ctx context.Context, p []byte) (any, error) { return nil, e.putFiles(ctx, p) },

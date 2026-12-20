@@ -37,6 +37,7 @@ func TestRepository(t *testing.T) {
 			{"SandboxFocus", testSandboxFocus},
 			{"CrossSession", testCrossSession},
 			{"OwnerDefaults", testOwnerDefaults},
+			{"BranchBoundaryAndFocusWorld", testBranchBoundaryAndFocusWorld},
 		} {
 			t.Run(c.name, func(t *testing.T) { c.fn(t, db) })
 		}
@@ -191,7 +192,7 @@ func testBindRollsBack(t *testing.T, db store.DB) {
 	ctx := context.Background()
 	abort := errors.New("abort")
 	err := db.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-		r := environmentdata.Bind(tx).Branches
+		r := environmentdata.Binder(db)(tx).Branches
 		if _, err := r.Save(ctx, domain.NewBranchEnv("b-rb", owner, "t-1"), 0); err != nil {
 			return err
 		}
@@ -290,7 +291,7 @@ func testOwnerDefaults(t *testing.T, db store.DB) {
 	want("other owner", b, "", false)
 	errRollback := errors.New("rollback")
 	err := db.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-		if err := environmentdata.Bind(tx).Defaults.SetDefault(ctx, b, "m3", at); err != nil {
+		if err := environmentdata.Binder(db)(tx).Defaults.SetDefault(ctx, b, "m3", at); err != nil {
 			return err
 		}
 		return errRollback
@@ -299,4 +300,75 @@ func testOwnerDefaults(t *testing.T, db store.DB) {
 		t.Fatal(err)
 	}
 	want("rolled back", b, "", false)
+}
+
+func testBranchBoundaryAndFocusWorld(t *testing.T, db store.DB) {
+	ctx := context.Background()
+	r := environmentdata.New(db).Branches
+
+	iso, err := domain.NewBranchEnvWithBoundary("b-iso", owner, "t-iso", domain.IsolatedBoundary("bound-uuid-1"))
+	must(t, "new isolated", err)
+	iso.FocusWorld("w-iso-1", domain.SandboxFocus{Key: "isolated/bound-uuid-1", Handle: "c1"})
+	v, err := r.Save(ctx, iso, 0)
+	must(t, "insert isolated", err)
+
+	got, gv, err := r.Get(ctx, "b-iso")
+	must(t, "get isolated", err)
+	if v != 1 || gv != 1 || got.Boundary() != domain.IsolatedBoundary("bound-uuid-1") || got.FocusWorldID() != "w-iso-1" {
+		t.Fatalf("isolated round-trip = v=%d/%d %+v", v, gv, got.Snapshot())
+	}
+
+	// Inherit copies immutable boundary and focus_world_id.
+	must(t, "inherit isolated", db.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		return environmentdata.InheritFocus(ctx, tx, owner, "t-iso", "b-iso", "b-iso-child")
+	}))
+	child, _, err := r.Get(ctx, "b-iso-child")
+	must(t, "get isolated child", err)
+	if child.Boundary() != domain.IsolatedBoundary("bound-uuid-1") || child.FocusWorldID() != "w-iso-1" {
+		t.Fatalf("isolated child = %+v", child.Snapshot())
+	}
+
+	// Live lock toggle updates trust, boundary_id, env_locked, and focus_world_id under version CAS.
+	unlocked, uv, err := r.Get(ctx, "b-iso")
+	must(t, "get before unlock", err)
+	unlocked.FocusWorld("w-iso-2", domain.SandboxFocus{Key: "isolated/bound-uuid-1", Handle: "c2"})
+	unlocked.SetEnvLocked(false)
+	uv, err = r.Save(ctx, unlocked, uv)
+	must(t, "save unlocked", err)
+	afterUnlock, _, err := r.Get(ctx, "b-iso")
+	must(t, "get after unlock", err)
+	if afterUnlock.EnvLocked() || afterUnlock.Boundary() != domain.PersonalBoundary() || afterUnlock.FocusWorldID() != "w-iso-2" {
+		t.Fatalf("after unlock: locked=%v boundary=%+v focusWorldID=%q", afterUnlock.EnvLocked(), afterUnlock.Boundary(), afterUnlock.FocusWorldID())
+	}
+	afterUnlock.SetEnvLocked(true)
+	_, err = r.Save(ctx, afterUnlock, uv)
+	must(t, "save relocked", err)
+	afterRelock, _, err := r.Get(ctx, "b-iso")
+	must(t, "get after relock", err)
+	if !afterRelock.EnvLocked() || afterRelock.Boundary() != domain.IsolatedBoundary("lock-t-iso") || !afterRelock.WorldMounted("w-iso-2") {
+		t.Fatalf("after relock: locked=%v boundary=%+v mountedWorlds=%v", afterRelock.EnvLocked(), afterRelock.Boundary(), afterRelock.MountedWorlds())
+	}
+
+	// BackfillBranchFocusWorldID sets focus_world_id only when empty.
+	legacy := domain.NewBranchEnv("b-legacy", owner, "t-leg")
+	legacy.FocusSandbox(domain.SandboxFocus{Key: "branch/b-legacy", Handle: "c-old"})
+	_, err = r.Save(ctx, legacy, 0)
+	must(t, "insert legacy", err)
+	var updated int64
+	must(t, "backfill", db.InTx(ctx, func(_ context.Context, tx store.Tx) error {
+		n, err := environmentdata.BackfillBranchFocusWorldID(tx, "branch/b-legacy", "w-legacy-1")
+		if err != nil {
+			return err
+		}
+		tx.OnCommit(func() { updated = n })
+		return nil
+	}))
+	if updated != 1 {
+		t.Fatalf("backfill affected %d, want 1", updated)
+	}
+	legGot, _, err := r.Get(ctx, "b-legacy")
+	must(t, "get legacy", err)
+	if legGot.FocusWorldID() != "w-legacy-1" {
+		t.Fatalf("legacy focus_world_id = %q, want w-legacy-1", legGot.FocusWorldID())
+	}
 }

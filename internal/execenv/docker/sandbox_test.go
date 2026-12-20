@@ -38,8 +38,8 @@ func TestInventory(t *testing.T) {
 		t.Fatalf("Describe = %+v", d)
 	}
 	limits, _, err := docker.Exec(ctx, p, ref, "sh", "-c", "cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max /sys/fs/cgroup/cpu.max")
-	if err != nil || strings.Fields(limits)[0] != "536870912" || strings.Fields(limits)[1] != "512" || strings.Fields(limits)[2] != "50000" {
-		t.Fatalf("limits = %q, %v; want 512MiB, 512 pids, 0.5 core", limits, err)
+	if err != nil || strings.Fields(limits)[0] != "2147483648" || strings.Fields(limits)[1] != "1024" || strings.Fields(limits)[2] != "200000" {
+		t.Fatalf("limits = %q, %v; want 2GiB, 1024 pids, 2.0 cores", limits, err)
 	}
 	owned, err := p.Owned(ctx, owner)
 	if err != nil || len(owned) != 1 || owned[0].Ref != ref || owned[0].Key != key {

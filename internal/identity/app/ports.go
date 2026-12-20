@@ -41,6 +41,9 @@ type SessionStore interface {
 	// s.Created in the same Tx.
 	Create(ctx context.Context, hash [32]byte, s domain.Session) error
 	Get(ctx context.Context, hash [32]byte) (domain.Session, error) // ErrNotFound
+	// GetByIDPrefix reads a session by the 16-byte prefix of its token hash
+	// (the binary form of SessionID) without renewing it.
+	GetByIDPrefix(ctx context.Context, prefix [16]byte) (domain.Session, error) // ErrNotFound
 	// Renew sets the renewal time to at unless the stored one is already
 	// after at-domain.SessionRenewEvery, so of concurrent renewals one
 	// writes and the others change nothing.

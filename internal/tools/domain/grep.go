@@ -1,7 +1,6 @@
 package domain
 
 import (
-	"path"
 	"strconv"
 	"strings"
 
@@ -158,30 +157,4 @@ func GrepQuery(a GrepArgs, dir string) execenv.GrepQuery {
 	}
 	q.Before, q.After = max(intOf(a.Before), 0), max(intOf(a.After), 0)
 	return q
-}
-
-// GrepFallbackArgv is the grep command for a world without rg, silent about
-// unreadable files. As the old fallback, it ignores type and multiline;
-// globs match names.
-func GrepFallbackArgv(a GrepArgs, dir string) []string {
-	argv := []string{"grep", "-rsHIE"}
-	for _, d := range vcsDirs {
-		argv = append(argv, "--exclude-dir="+d)
-	}
-	for _, g := range a.globs() {
-		for _, e := range ExpandBraces(g) {
-			argv = append(argv, "--include="+path.Base(e))
-		}
-	}
-	if isSet(a.CaseInsensitive) {
-		argv = append(argv, "-i")
-	}
-	switch a.mode() {
-	case GrepFiles:
-		argv = append(argv, "-l")
-	case GrepCount:
-		argv = append(argv, "-c")
-	}
-	argv = append(append(argv, a.contextFlags()...), a.pattern()...)
-	return append(argv, dir)
 }

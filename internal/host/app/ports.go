@@ -55,6 +55,9 @@ type IdentityProvider struct {
 	Provider identity.Provider
 	// Local is non-nil only for identity/local: desktop's fixed External.
 	Local *identity.External
+	// BootID is non-empty for identity/local: a crypto-random per-process ID
+	// used to bind local preview cookies to the current process lifetime.
+	BootID string
 	// Admins is the operator's allowlist for the provider's subjects
 	// (OIDC_ADMIN_SUBS); a single-user subject is admin without it.
 	Admins []identitydomain.SubjectRef

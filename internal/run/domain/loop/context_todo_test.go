@@ -9,12 +9,14 @@ import (
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
-func TestContextEpochTodoGuidePresenceAndOrder(t *testing.T) {
+const oldTodoGuideHeading = "Task list (update_plan):"
+
+func TestContextEpochKeepsOnlyActiveTodoState(t *testing.T) {
 	readSnap := snapOf(toolsdomain.ToolRead, "Read files", `{"type":"object"}`, 1)
 	searchSnap := snapOf(toolsdomain.ToolWebSearch, "Web search", `{"type":"object"}`, 1)
 	todoSnap := snapOf(toolsdomain.ToolUpdatePlan, "Task list", `{"type":"object"}`, 1)
 
-	t.Run("included when update_plan is in DesiredTools and ordered after WebMonth before DisabledTools", func(t *testing.T) {
+	t.Run("omitted even when update_plan is enabled", func(t *testing.T) {
 		snaps := map[string]wire.ToolSnapshot{}
 		// Historical Bash call forces Bash into DisabledTools on this epoch.
 		bashSnap := snapOf("Bash", "Run bash", `{"type":"object"}`, 1)
@@ -40,17 +42,15 @@ func TestContextEpochTodoGuidePresenceAndOrder(t *testing.T) {
 			t.Fatalf("kind = %v, want ReconcileEpoch", res.Kind)
 		}
 		txt := wire.ContextText(res.Entry)
-		if !strings.Contains(txt, todoEpochGuide) {
-			t.Fatalf("epoch text missing todoEpochGuide:\n%s", txt)
+		if strings.Contains(txt, oldTodoGuideHeading) {
+			t.Fatalf("epoch repeats the tool's task list guide:\n%s", txt)
 		}
 		monthIdx := strings.Index(txt, "Current month/year for time-sensitive web searches:")
-		todoIdx := strings.Index(txt, todoEpochGuide)
 		disabledIdx := strings.Index(txt, "The following declared tools are currently disabled or unavailable")
 		untrustedIdx := strings.Index(txt, untrustedDataNote)
 		ambientIdx := strings.Index(txt, ambientContextNote)
-		if !(monthIdx >= 0 && monthIdx < todoIdx && todoIdx < disabledIdx && disabledIdx < untrustedIdx && untrustedIdx < ambientIdx) {
-			t.Fatalf("unexpected section order (month=%d todo=%d disabled=%d untrusted=%d ambient=%d):\n%s",
-				monthIdx, todoIdx, disabledIdx, untrustedIdx, ambientIdx, txt)
+		if !(untrustedIdx >= 0 && untrustedIdx < disabledIdx && disabledIdx < monthIdx && monthIdx < ambientIdx) {
+			t.Fatalf("unexpected section order:\n%s", txt)
 		}
 		if strings.Contains(txt, "Active task list carried across context compaction") {
 			t.Fatalf("uncompacted epoch must not include compaction carry section:\n%s", txt)
@@ -69,8 +69,8 @@ func TestContextEpochTodoGuidePresenceAndOrder(t *testing.T) {
 		if res.Kind != ReconcileEpoch {
 			t.Fatalf("kind = %v, want ReconcileEpoch", res.Kind)
 		}
-		if txt := wire.ContextText(res.Entry); strings.Contains(txt, todoEpochGuide) {
-			t.Fatalf("epoch without update_plan must not include todoEpochGuide:\n%s", txt)
+		if txt := wire.ContextText(res.Entry); strings.Contains(txt, oldTodoGuideHeading) {
+			t.Fatalf("epoch without update_plan must not include oldTodoGuideHeading:\n%s", txt)
 		}
 	})
 
@@ -96,13 +96,13 @@ func TestContextEpochTodoGuidePresenceAndOrder(t *testing.T) {
 		if res.Kind != ReconcileEpoch {
 			t.Fatalf("kind = %v, want ReconcileEpoch", res.Kind)
 		}
-		if txt := wire.ContextText(res.Entry); strings.Contains(txt, todoEpochGuide) {
-			t.Fatalf("epoch with disabled historical update_plan must not include todoEpochGuide:\n%s", txt)
+		if txt := wire.ContextText(res.Entry); strings.Contains(txt, oldTodoGuideHeading) {
+			t.Fatalf("epoch with disabled historical update_plan must not include oldTodoGuideHeading:\n%s", txt)
 		}
 	})
 }
 
-func TestContextDeltaIncludesTodoGuideWhenAdded(t *testing.T) {
+func TestContextDeltaDoesNotRepeatTodoGuideWhenAdded(t *testing.T) {
 	readSnap := snapOf(toolsdomain.ToolRead, "Read files", `{"type":"object"}`, 1)
 	todoSnap := snapOf(toolsdomain.ToolUpdatePlan, "Task list", `{"type":"object"}`, 1)
 	snaps := map[string]wire.ToolSnapshot{}
@@ -117,12 +117,12 @@ func TestContextDeltaIncludesTodoGuideWhenAdded(t *testing.T) {
 	if ep.Kind != ReconcileEpoch {
 		t.Fatalf("initial kind = %v, want ReconcileEpoch", ep.Kind)
 	}
-	if strings.Contains(wire.ContextText(ep.Entry), todoEpochGuide) {
-		t.Fatalf("initial epoch without update_plan should not carry todoEpochGuide")
+	if strings.Contains(wire.ContextText(ep.Entry), oldTodoGuideHeading) {
+		t.Fatalf("initial epoch without update_plan should not carry oldTodoGuideHeading")
 	}
 	es = commitReconcile(t, es, snaps, ep)
 
-	// Adding update_plan via Delta emits todoEpochGuide once.
+	// The delta announces the tool without repeating its instructions.
 	added := reconcile(ReconcileInput{
 		Entries:      es,
 		Snapshots:    snaps,
@@ -133,8 +133,8 @@ func TestContextDeltaIncludesTodoGuideWhenAdded(t *testing.T) {
 		t.Fatalf("add update_plan kind = %v, want ReconcileDelta", added.Kind)
 	}
 	deltaText := wire.ContextText(added.Entry)
-	if !strings.Contains(deltaText, "Added tools now available: update_plan.") || !strings.Contains(deltaText, todoEpochGuide) {
-		t.Fatalf("delta text missing Added tools or todoEpochGuide:\n%s", deltaText)
+	if !strings.Contains(deltaText, "Added tools now available: update_plan.") || strings.Contains(deltaText, oldTodoGuideHeading) {
+		t.Fatalf("delta should announce the tool without its guide:\n%s", deltaText)
 	}
 	es = commitReconcile(t, es, snaps, added)
 
@@ -202,8 +202,7 @@ func TestPostCompactionEpochCarriesNumberedTodosAndStaysFrozen(t *testing.T) {
 	if ep2.Kind != ReconcileEpoch || ep2.Reason != wire.EpochReasonCompaction {
 		t.Fatalf("post-compaction = (%v, %q), want (ReconcileEpoch, %q)", ep2.Kind, ep2.Reason, wire.EpochReasonCompaction)
 	}
-	wantCarry := todoEpochGuide +
-		"\n\nActive task list carried across context compaction (1-based):\n" +
+	wantCarry := "Active task list carried across context compaction (1-based):\n" +
 		"1. [completed] Inspect code\n" +
 		"2. [in_progress] Edit handler\n" +
 		"3. [pending] Run tests"
@@ -265,8 +264,8 @@ func TestPostCompactionEpochCarriesNumberedTodosAndStaysFrozen(t *testing.T) {
 		t.Fatalf("second compaction kind = %v, want ReconcileEpoch", ep3.Kind)
 	}
 	ep3Text := wire.ContextText(ep3.Entry)
-	if !strings.Contains(ep3Text, todoEpochGuide) {
-		t.Fatalf("second compaction epoch missing todoEpochGuide:\n%s", ep3Text)
+	if strings.Contains(ep3Text, oldTodoGuideHeading) {
+		t.Fatalf("second compaction repeats the tool guide:\n%s", ep3Text)
 	}
 	if strings.Contains(ep3Text, "Active task list carried across context compaction") {
 		t.Fatalf("completed list must not be carried across compaction:\n%s", ep3Text)
@@ -354,8 +353,8 @@ func TestPostCompactionEpochFoldsOnlyPreCompactionPrefix(t *testing.T) {
 			t.Fatalf("kind = %v, want ReconcileEpoch", ep.Kind)
 		}
 		txt := wire.ContextText(ep.Entry)
-		if !strings.Contains(txt, todoEpochGuide) {
-			t.Fatalf("epoch text missing todoEpochGuide:\n%s", txt)
+		if strings.Contains(txt, oldTodoGuideHeading) {
+			t.Fatalf("epoch repeats the tool guide:\n%s", txt)
 		}
 		if strings.Contains(txt, "Active task list carried across context compaction") {
 			t.Fatalf("tail-only plan must not be carried in pre-tail compaction epoch:\n%s", txt)
@@ -387,7 +386,7 @@ func TestPlanRenameReplacesOldDeclarationWithHistory(t *testing.T) {
 	checkDisabled(disabled)
 	in.DesiredTools = []wire.ToolSnapshot{current}
 	migrated := reconcile(in)
-	if migrated.Kind != ReconcileEpoch || len(migrated.Folded.Tools) != 1 || migrated.Folded.Tools[0].Name != current.Name || !strings.Contains(wire.ContextText(migrated.Entry), "update_plan(") {
+	if migrated.Kind != ReconcileEpoch || len(migrated.Folded.Tools) != 1 || migrated.Folded.Tools[0].Name != current.Name || strings.Contains(wire.ContextText(migrated.Entry), oldTodoGuideHeading) {
 		t.Fatalf("unexpected plan declarations: %+v, %s", migrated.Folded.Tools, wire.ContextText(migrated.Entry))
 	}
 	in.Entries = commitReconcile(t, in.Entries, snaps, migrated)

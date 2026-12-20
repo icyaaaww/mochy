@@ -7,6 +7,7 @@ import (
 	"github.com/mochyai/mochy/internal/environment/domain"
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 // SandboxPlan is the deployment's sandbox: the Worlds key of its provider,
@@ -20,9 +21,7 @@ type SandboxPlan struct {
 // Runs reports whether the deployment runs a sandbox.
 func (p SandboxPlan) Runs() bool { return p.Provider != "" }
 
-// Created is the sandbox world a tool call's first operation made, which
-// the call's result notes (the old "Environment auto-created"): its short
-// ID, work dir and image.
+// Created identifies the sandbox provisioned by a tool call.
 type Created struct {
 	ID, WorkDir, Image string
 }
@@ -57,14 +56,21 @@ func sandboxSpec(e *domain.BranchEnv) execenv.Spec {
 // caller whose move landed gets the Created note. The opening carries the
 // key of the world actually opened, the default one after a fallback.
 func (u *ResolveWorld) openSandbox(ctx context.Context, e *domain.BranchEnv, allowFallback bool) (opening, error) {
+	if u.lifecycle != nil {
+		return u.openSandboxLifecycle(ctx, e, allowFallback)
+	}
 	from := e.Focus().Sandbox
 	f := from
+	defKey := defaultSandbox(e.Branch())
+	if e.IsIsolated() {
+		defKey = domain.SandboxFocus{Key: IsolatedBranchWorldKey(e.Boundary().ID, e.Branch())}
+	}
 	if f == (domain.SandboxFocus{}) {
-		f = defaultSandbox(e.Branch())
+		f = defKey
 	}
 	w, err := u.openFocus(ctx, e, f)
-	if allowFallback && errors.Is(err, execenv.ErrNotFound) && f.Key != defaultSandbox(e.Branch()).Key {
-		f = defaultSandbox(e.Branch())
+	if allowFallback && errors.Is(err, execenv.ErrNotFound) && f.Key != defKey.Key {
+		f = defKey
 		w, err = u.openFocus(ctx, e, f)
 	}
 	if err != nil {
@@ -75,16 +81,147 @@ func (u *ResolveWorld) openSandbox(ctx context.Context, e *domain.BranchEnv, all
 	if to == from {
 		return o, nil
 	}
-	moved, err := u.refocus(ctx, e.Branch(), from, to)
+	moved, err := u.refocus(ctx, e.Branch(), from, to, "")
 	if err != nil || !moved {
 		return o, err
 	}
-	c, err := describeCreated(ctx, u.sandbox, w)
+	c, err := describeCreated(ctx, u.sandbox, w, "")
 	if err != nil {
 		return opening{}, err
 	}
 	o.created = &c
 	return o, nil
+}
+
+func (u *ResolveWorld) openSandboxLifecycle(ctx context.Context, e *domain.BranchEnv, allowFallback bool) (opening, error) {
+	req, _, err := u.sandboxAcquireTarget(ctx, e)
+	if err != nil {
+		if !allowFallback {
+			return opening{}, err
+		}
+		req = u.defaultAcquireReq(ctx, e, true)
+	}
+	fromWorldID := e.FocusWorldID()
+	fromFocus := e.Focus().Sandbox
+
+	var runSpec *RunHoldSpec
+	if rs, ok := RunHoldFrom(ctx); ok && rs.HoldKey != "" {
+		runSpec = &rs
+		req.Hold = &domain.Hold{
+			HoldKey:       rs.HoldKey,
+			Kind:          domain.HoldRun,
+			PreventsSleep: true,
+			AttemptID:     rs.AttemptID,
+		}
+	}
+
+	opened, err := u.lifecycle.AcquireAndOpen(ctx, req)
+	if err != nil && allowFallback && (errors.Is(err, domain.ErrWorldReclaimed) || errors.Is(err, execenv.ErrNotFound)) && req.WorldID != "" {
+		defReq := u.defaultAcquireReq(ctx, e, true)
+		defReq.Hold = req.Hold
+		opened, err = u.lifecycle.AcquireAndOpen(ctx, defReq)
+	}
+	if err != nil {
+		return opening{}, err
+	}
+	if runSpec != nil && runSpec.OnAcquire != nil {
+		runSpec.OnAcquire(opened.Row.ID, opened.Release)
+	}
+
+	o := opening{
+		world:   opened.World,
+		key:     execenv.WorldKey(opened.Row.WorldKey),
+		worldID: opened.Row.ID,
+	}
+	to := domain.SandboxFocus{Key: opened.Row.WorldKey, Handle: opened.World.Ref().Handle}
+	if to == fromFocus && fromWorldID == opened.Row.ID {
+		return o, nil
+	}
+	moved, err := u.refocus(ctx, e.Branch(), fromFocus, to, opened.Row.ID)
+	if err != nil || !moved {
+		return o, err
+	}
+	if opened.Created {
+		c, err := describeCreated(ctx, u.sandbox, opened.World, opened.Row.ID)
+		if err != nil {
+			return opening{}, err
+		}
+		o.created = &c
+	}
+	return o, nil
+}
+
+// sandboxAcquireTarget resolves the focused world or the key the next operation
+// will acquire. It never starts a world or modifies the branch.
+func (u *ResolveWorld) sandboxAcquireTarget(ctx context.Context, e *domain.BranchEnv) (AcquireReq, domain.World, error) {
+	return u.sandboxAcquireTargetAt(ctx, nil, e, true)
+}
+
+func (u *ResolveWorld) sandboxAcquireTargetAt(ctx context.Context, sn store.Snapshot, e *domain.BranchEnv, withTitle bool) (AcquireReq, domain.World, error) {
+	if id := e.FocusWorldID(); id != "" {
+		var (
+			row domain.World
+			err error
+		)
+		if sn != nil {
+			row, err = u.lifecycle.worlds.GetIn(sn, id)
+		} else {
+			row, err = u.lifecycle.worlds.Get(ctx, id)
+		}
+		if errors.Is(err, store.ErrNotFound) || row.Reclaimed() {
+			return AcquireReq{}, domain.World{}, ErrTargetGone
+		}
+		if err != nil {
+			return AcquireReq{}, domain.World{}, err
+		}
+		if err := domain.CheckSandboxWorld(u.mountedScope(e), row, ""); err != nil {
+			return AcquireReq{}, domain.World{}, &ErrSandboxDenied{Reason: err}
+		}
+		return AcquireReq{Owner: e.Owner(), WorldID: row.ID, Boundary: e.Boundary()}, row, nil
+	}
+	if key := e.Focus().Sandbox.Key; key != "" && !e.IsIsolated() {
+		primary := key == PrimaryWorldKey(e.Owner())
+		return AcquireReq{
+			Owner: e.Owner(), WorldKey: key, Primary: primary,
+			Boundary: domain.PersonalBoundary(), Persistent: primary,
+		}, domain.World{}, nil
+	}
+	return u.defaultAcquireReq(ctx, e, withTitle), domain.World{}, nil
+}
+
+func (u *ResolveWorld) mountedScope(e *domain.BranchEnv) domain.SandboxScope {
+	return domain.SandboxScope{
+		Auth: u.plan.Auth, Owner: e.Owner(), Boundary: e.Boundary(),
+		MountedWorlds: e.MountedWorlds(),
+	}
+}
+
+func (u *ResolveWorld) defaultAcquireReq(ctx context.Context, e *domain.BranchEnv, withTitle bool) AcquireReq {
+	if e.IsIsolated() {
+		name := "临时沙箱"
+		if withTitle && u.lifecycle != nil && u.lifecycle.branchAccess != nil {
+			if title, err := u.lifecycle.branchAccess.BranchTitle(ctx, e.Owner(), e.Branch()); err == nil && title != "" {
+				name = "临时沙箱 · " + title
+			}
+		}
+		return AcquireReq{
+			Owner:          e.Owner(),
+			WorldKey:       IsolatedBranchWorldKey(e.Boundary().ID, e.Branch()),
+			Name:           name,
+			SourceTreeID:   e.Tree(),
+			SourceBranchID: e.Branch(),
+			Boundary:       e.Boundary(),
+			Persistent:     false,
+		}
+	}
+	return AcquireReq{
+		Owner:      e.Owner(),
+		WorldKey:   PrimaryWorldKey(e.Owner()),
+		Name:       domain.DefaultWorkspaceName,
+		Primary:    true,
+		Boundary:   domain.PersonalBoundary(),
+		Persistent: true,
+	}
 }
 
 // openFocus opens f: by key it is ensured (made, started or replaced), and
@@ -103,7 +240,7 @@ func (u *ResolveWorld) openFocus(ctx context.Context, e *domain.BranchEnv, f dom
 // refocus moves branch b's sandbox focus from to to, unless the focus
 // changed meanwhile (another call moved it, or the agent switched); it
 // reports whether this call moved it.
-func (u *ResolveWorld) refocus(ctx context.Context, b kernel.BranchID, from, to domain.SandboxFocus) (bool, error) {
+func (u *ResolveWorld) refocus(ctx context.Context, b kernel.BranchID, from, to domain.SandboxFocus, worldID string) (bool, error) {
 	moved := false
 	err := retryCAS(func() error {
 		moved = false
@@ -114,10 +251,15 @@ func (u *ResolveWorld) refocus(ctx context.Context, b kernel.BranchID, from, to 
 		if f := e.Focus(); f.Machine != "" || f.Sandbox != from {
 			return nil
 		}
-		e.FocusSandbox(to)
+		if worldID != "" {
+			e.FocusWorld(worldID, to)
+		} else {
+			e.FocusSandbox(to)
+		}
 		if _, err := u.branches.Save(ctx, e, v); err != nil {
 			return err
 		}
+		u.InvalidateBranch(b)
 		moved = true
 		return nil
 	})
@@ -126,12 +268,12 @@ func (u *ResolveWorld) refocus(ctx context.Context, b kernel.BranchID, from, to 
 
 // describeCreated is w as the Created note shows it: the work dir is the
 // root its paths resolve against, the image the provider's description.
-func describeCreated(ctx context.Context, p Provisioner, w execenv.World) (Created, error) {
+func describeCreated(ctx context.Context, p Provisioner, w execenv.World, worldID string) (Created, error) {
 	root, err := w.FS().Resolve(ctx, ".")
 	if err != nil {
 		return Created{}, err
 	}
-	c := Created{ID: ShortID(w.Ref().Handle), WorkDir: root.Path}
+	c := Created{ID: SandboxID(worldID, ShortID(w.Ref().Handle)), WorkDir: root.Path}
 	if inv, ok := p.(execenv.Inventory); ok {
 		d, err := inv.Describe(ctx, w.Ref())
 		if err != nil {
@@ -142,10 +284,7 @@ func describeCreated(ctx context.Context, p Provisioner, w execenv.World) (Creat
 	return c, nil
 }
 
-// EnvironmentID is the id the user and the model know the world the
-// call's first operation opened by: the machine's id, or the sandbox
-// world's short id (the one query_environments lists). It is "" before
-// that operation, or when w is not a call's world (CallWorld).
+// EnvironmentID matches the ID returned by Environment once the call opens a world.
 func (w *lazyWorld) EnvironmentID() string {
 	c, ok := w.o.(*callOpener)
 	if !ok {
@@ -159,7 +298,7 @@ func (w *lazyWorld) EnvironmentID() string {
 	case c.op.machine != "":
 		return string(c.op.machine)
 	}
-	return ShortID(c.op.world.Ref().Handle)
+	return SandboxID(c.op.worldID, ShortID(c.op.world.Ref().Handle))
 }
 
 // Created is the sandbox world the call's first operation made, nil when

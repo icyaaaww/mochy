@@ -57,6 +57,21 @@ describe('ToolCallEnvironmentListView', () => {
     expect(wrapper.text()).toContain('共 3 个')
   })
 
+  it('keeps the current environment visible beyond the row limit', () => {
+    const environments = Array.from({ length: 10 }, (_, i) =>
+      env({ id: 'm-' + i, name: 'Computer ' + i })
+    )
+    const wrapper = mount(ToolCallEnvironmentListView, {
+      props: { list: view({ currentId: 'm-9', environments }) },
+    })
+    const rows = wrapper.findAll('li')
+    expect(rows).toHaveLength(8)
+    expect(
+      rows.some((row) => row.text().includes('Computer 9') && row.text().includes('当前'))
+    ).toBe(true)
+    expect(wrapper.text()).toContain('共 10 个')
+  })
+
   it('caps the rows and counts the rest', () => {
     const environments = Array.from({ length: 10 }, (_, i) => env({ id: `m-${i}`, name: `pc${i}` }))
     const wrapper = mountView(view({ environments }))

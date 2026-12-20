@@ -56,14 +56,14 @@ func TestMonitorToolParameters(t *testing.T) {
 
 // Monitor is a shell tool that does not need a world by its traits: one
 // without a command runs on a branch with no environment; its
-// CompatVersion moved to 2 when a command alone became a stream and to 3
-// when cron came, so open epochs bake it again. MonitorList is in every
-// run; MonitorOutput stays in the shell group alongside Monitor. All are
-// safe to dispatch again.
+// CompatVersion moved to 2 when a command alone became a stream, to 3
+// when cron came, and to 4 when recurring became schedule-only, so open
+// epochs bake it again. MonitorList is in every run; MonitorOutput stays
+// in the shell group alongside Monitor. All are safe to dispatch again.
 func TestMonitorToolTraits(t *testing.T) {
 	want := map[string]tool.Traits{
 		toolsdomain.ToolMonitor: {Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes,
-			Group: toolsapp.GroupShell, NoSpill: true, CompatVersion: 3},
+			Group: toolsapp.GroupShell, NoSpill: true, CompatVersion: 4},
 		toolsdomain.ToolMonitorList: {Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes,
 			Group: toolsapp.GroupShell, NoSpill: true, EveryRun: true},
 		toolsdomain.ToolMonitorOutput: {Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes,
@@ -123,26 +123,28 @@ func TestMonitorDescriptionCarriesItsRules(t *testing.T) {
 	mon := inspect(toolsdomain.ToolMonitor)
 	for _, want := range []string{
 		"TaskStop(task_id)",
-		"MonitorList",
 		"after compaction",
-		"never pass relative text",
+		"never relative text",
 		"interval_ms",
 		"cron",
 		"time_zone_defaulted",
 		"next_fire_at",
 		"run `date`",
-		"recurring=false",
-		"kind=user_machine",
+		"For interval_ms and cron only (default true)",
+		"Omit for at and streams (command alone), which already run once",
+		"pass larger if first fire is >7d out",
+		"ask before installing software, deleting files, or changing global config",
+		"type=user_machine",
 		"curl -s",
 		"2>/dev/null",
-		"60s",
-		"no loop, sleep, --watch",
-		"Empty/whitespace output",
+		"60s timeout",
+		"no loop, sleep, or --watch",
+		"Empty/whitespace output is quiet",
 		"identical to the last event is skipped",
 		"not timestamps",
-		"126/127",
+		"Exit 126/127",
 		"1 MiB",
-		"5 in a row",
+		"5 in a row end the monitor",
 		"grep --line-buffered",
 		"fflush()",
 		"sed -u",
@@ -150,7 +152,7 @@ func TestMonitorDescriptionCarriesItsRules(t *testing.T) {
 		"at most 80 characters",
 		"reference active skills by name",
 		"600000",
-		"when repeating without command",
+		">= 10 minutes between ticks",
 		"RFC 3339",
 		"5-field wall-clock cron",
 		"IANA time zone",
@@ -173,7 +175,7 @@ func TestMonitorDescriptionCarriesItsRules(t *testing.T) {
 	}
 
 	out := inspect(toolsdomain.ToolMonitorOutput)
-	for _, want := range []string{"byte offset", "{from, to, text}", "16384", "65536"} {
+	for _, want := range []string{"byte offset", "Returns {from, to, text}", "16384", "65536"} {
 		if !strings.Contains(out.text, want) {
 			t.Errorf("MonitorOutput schema lacks %q", want)
 		}
@@ -184,9 +186,9 @@ func TestMonitorDescriptionCarriesItsRules(t *testing.T) {
 		got      int
 		maxBytes int
 	}{
-		{toolsdomain.ToolMonitor, mon.bytes, 3580},
+		{toolsdomain.ToolMonitor, mon.bytes, 4200},
 		{toolsdomain.ToolMonitorList, list.bytes, 350},
-		{toolsdomain.ToolMonitorOutput, out.bytes, 560},
+		{toolsdomain.ToolMonitorOutput, out.bytes, 550},
 	} {
 		if tc.got > tc.maxBytes {
 			t.Errorf("%s serialized schema = %d bytes, want <= %d", tc.name, tc.got, tc.maxBytes)
@@ -313,6 +315,7 @@ func TestMonitorRefusalsWriteNothing(t *testing.T) {
 			{`{"description":"d","prompt":"p","interval_ms":60000,"command":"  "}`, "command must not be blank"},
 			{`{"description":"d","prompt":"p","interval_ms":60000}`, "the least for this monitor is 600000"},
 			{`{"description":"d","prompt":"p","at":"2026-12-04T10:00:00Z","recurring":true}`, "at fires once; use interval_ms or cron to repeat"},
+			{`{"description":"d","prompt":"p","command":"tail -f log","recurring":false}`, "stream (command alone) already runs once"},
 			{`{"description":"d","prompt":"p","at":"2026-12-04 10:00"}`, "not an RFC 3339 time"},
 			{`{"description":"d","prompt":"p","at":"2026-12-20T10:00:00Z"}`, "pass expires_in_ms of at least"},
 			{`{"description":"d","prompt":"p","interval_ms":600000,"expires_in_ms":0}`, "it must be positive"},

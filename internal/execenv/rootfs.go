@@ -49,7 +49,10 @@ type RootFS struct {
 	beforeSecondStat func() // test hook invoked between bounded Read and post-read fstat
 }
 
-var _ FS = (*RootFS)(nil)
+var (
+	_ FS      = (*RootFS)(nil)
+	_ Renamer = (*RootFS)(nil)
+)
 
 // NewRootFS returns a confined host FS rooted at dir. The directory is not
 // created until the first write that creates a file.
@@ -579,6 +582,160 @@ func (f *RootFS) Remove(ctx context.Context, t Target, g Guard) error {
 		}
 		return mapRootErr(root.Remove(rel))
 	})
+}
+
+func (f *RootFS) Rename(ctx context.Context, src, dst Target, srcGuard, dstGuard Guard) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	srcRel, err := f.relOf(src)
+	if err != nil {
+		return err
+	}
+	dstRel, err := f.relOf(dst)
+	if err != nil {
+		return err
+	}
+	if srcRel == "." || dstRel == "." {
+		return fmt.Errorf("%w: cannot rename root directory", ErrOutsideRoot)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	_, srcRequireVer := srcGuard.Version()
+	root, err := f.openRoot(false)
+	if err != nil {
+		if srcRequireVer && errors.Is(err, fs.ErrNotExist) {
+			return ErrVersionConflict
+		}
+		return err
+	}
+	defer root.Close()
+	if err := walkRootParents(root, srcRel, false); err != nil {
+		if srcRequireVer && errors.Is(err, fs.ErrNotExist) {
+			return ErrVersionConflict
+		}
+		return err
+	}
+
+	srcInfo, err := root.Lstat(srcRel)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) && srcRequireVer {
+			return ErrVersionConflict
+		}
+		return mapRootErr(err)
+	}
+	if srcInfo.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("%w: refusing rename of symlink %s", ErrOutsideRoot, srcRel)
+	}
+	var srcVer Version
+	if srcInfo.IsDir() {
+		if srcGuard != Any() {
+			return ErrVersionConflict
+		}
+	} else {
+		if !srcInfo.Mode().IsRegular() {
+			return fmt.Errorf("%s: not a regular file", srcRel)
+		}
+		if srcInfo.Size() > contentHashMax {
+			srcVer = rootMetaVersion(srcInfo)
+		} else {
+			srcVer, err = rootFileVersion(ctx, root, srcRel)
+			if err != nil {
+				return err
+			}
+		}
+		if err := srcGuard.Check(true, srcVer); err != nil {
+			return err
+		}
+	}
+
+	if srcRel == dstRel {
+		if srcInfo.IsDir() {
+			if dstGuard != Any() {
+				return ErrVersionConflict
+			}
+			return nil
+		}
+		return dstGuard.Check(true, srcVer)
+	}
+	if srcInfo.IsDir() && strings.HasPrefix(dstRel, srcRel+"/") {
+		return fmt.Errorf("execenv: cannot rename directory %s into its own subtree %s", srcRel, dstRel)
+	}
+
+	if err := checkRootRenameDst(ctx, root, dstRel, srcInfo.IsDir(), dstGuard); err != nil {
+		return err
+	}
+	if err := walkRootParents(root, dstRel, true); err != nil {
+		return err
+	}
+	return CommitAround(ctx, func() error {
+		if dstGuard == CreateIfAbsent() && !srcInfo.IsDir() {
+			linkErr := root.Link(srcRel, dstRel)
+			switch {
+			case linkErr == nil:
+				return mapRootErr(root.Remove(srcRel))
+			case errors.Is(linkErr, fs.ErrExist):
+				return ErrVersionConflict
+			}
+		}
+		if dstGuard == CreateIfAbsent() {
+			if _, serr := root.Lstat(dstRel); serr == nil {
+				return ErrVersionConflict
+			} else if !errors.Is(serr, fs.ErrNotExist) {
+				return mapRootErr(serr)
+			}
+		}
+		return mapRootErr(root.Rename(srcRel, dstRel))
+	})
+}
+
+func checkRootRenameDst(ctx context.Context, root *os.Root, dstRel string, srcIsDir bool, dstGuard Guard) error {
+	parentErr := walkRootParents(root, dstRel, false)
+	if errors.Is(parentErr, fs.ErrNotExist) {
+		return dstGuard.Check(false, "")
+	}
+	if parentErr != nil {
+		return parentErr
+	}
+	dstInfo, err := root.Lstat(dstRel)
+	if errors.Is(err, fs.ErrNotExist) {
+		return dstGuard.Check(false, "")
+	}
+	if err != nil {
+		return mapRootErr(err)
+	}
+	if dstInfo.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("%w: refusing rename over symlink %s", ErrOutsideRoot, dstRel)
+	}
+	if dstInfo.IsDir() {
+		if dstGuard != Any() {
+			return ErrVersionConflict
+		}
+		if !srcIsDir {
+			return fmt.Errorf("%s: is a directory", dstRel)
+		}
+		return nil
+	}
+	if srcIsDir {
+		if dstGuard != Any() {
+			return ErrVersionConflict
+		}
+		return fmt.Errorf("%s: not a directory", dstRel)
+	}
+	if !dstInfo.Mode().IsRegular() {
+		return fmt.Errorf("%s: not a regular file", dstRel)
+	}
+	var dstVer Version
+	if dstInfo.Size() > contentHashMax {
+		dstVer = rootMetaVersion(dstInfo)
+	} else {
+		dstVer, err = rootFileVersion(ctx, root, dstRel)
+		if err != nil {
+			return err
+		}
+	}
+	return dstGuard.Check(true, dstVer)
 }
 
 func (f *RootFS) ReadDir(ctx context.Context, t Target) ([]Info, error) {

@@ -119,3 +119,23 @@
 - 后果：只有 IP、没有域名的部署可以拿到 HTTPS，但用不了 passkey 这类依赖 WebAuthn 的登录方式。
 - 我们的处理：影响按 IP 部署时的身份方案选择，目前没有专门代码。
 - 适用：2026 年起。
+
+## 沙箱底座、网络隔离与云端 MicroVM
+
+### 中性 Debian 默认镜像与 `cmd/sandbox-helper`
+
+- 事实：不同用户可能自带任意 Linux 基础镜像（Alpine、Debian、Ubuntu 等），不保证容器内预装 `rg`、GNU `find` 或 `socat`。
+- 我们的处理：默认沙箱镜像切为中性 Debian 基础镜像，并配套极简静态编译二进制 `cmd/sandbox-helper`（内置 `execenv/fsearch` 文件搜索、有界目录列举 `ls`、以及供预览代理转发容器回环端口的 5 字节帧式 `dial`）。Docker 与 E2B 提供方按架构自动投递该辅助二进制，容器内 `rg` 不可用时无缝回退到 `mochy-helper grep`。
+- 适用：`cmd/sandbox-helper`、`internal/execenv/fsearch`、`internal/execenv/docker`、`internal/execenv/e2b`。
+
+### Docker 托管网桥 `mochy-sandbox` 与宿主机防火墙
+
+- 事实：Docker 默认 `bridge` 网络允许容器互通、直接访问宿主机回环/网关和云元数据地址（`169.254.169.254`），不适合承载不可信隔离环境。
+- 我们的处理：`cmd/server` 拒绝不安全的 `network_mode`（`bridge`、`host`、`container:*`），默认接入托管网桥 `mochy-sandbox`（开启 ICC 禁止容器互通），配合 `scripts/sandbox/setup-firewall.sh` 封锁私网/链路本地/元数据段并可选启用金丝雀连通性探针（`CanaryAddr`）。只有强隔离运行时（如 Kata/gVisor）或防火墙探针通过时，`/api/capabilities` 才对外宣告 `isolation_available = true`（`MOCHY_SANDBOX_REQUIRE_FIREWALL` 可控）。
+- 适用：单机与自建 Docker 沙箱部署。
+
+### E2B 云端 MicroVM 沙箱（`--sandbox=e2b`）
+
+- 事实：多实例云端在无特权宿主机或追求硬件虚拟化强隔离时，可以直接对接 Firecracker MicroVM 的 E2B 协议（不依赖本地 Docker daemon）。
+- 我们的处理：`internal/execenv/e2b` 以纯 Go 标准库实现 E2B Control Plane（创建带 `Idempotency-Key`、分页列表、原生 `pause`/`connect` 休眠与冷恢复、`timeout` 续期、销毁）与 `envd` Connect-RPC（流式进程、文件读写、PTY 终端与通过 `mochy-helper dial` 转发的回环预览拨号）。默认强制 `allowPublicTraffic: false` 并校验私网段在 `denyOut` 中；缺失有效隔离配置时 fail-closed，拒绝宣告强隔离。桌面端（`cmd/desktop`）按架构规则禁止链接 E2B 与 Docker。
+- 适用：单机与多实例云端（`cmd/server --sandbox=e2b` 或 `e2b.enabled: true`）。

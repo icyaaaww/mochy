@@ -36,6 +36,8 @@ interface ApiAgentSpec {
   tool_groups?: string[]
   skills?: string[]
   memory_sections?: string[]
+  env_policy?: string
+  default_lock_env?: boolean
 }
 
 interface ApiAgent {
@@ -112,6 +114,8 @@ const agentFromApi = (a: ApiAgent): Agent => ({
   description: a.spec.description ?? '',
   ...configFieldsFromApi(a.spec),
   memory_sections: [...(a.spec.memory_sections ?? [])],
+  envPolicy:
+    a.spec.default_lock_env === true || a.spec.env_policy === 'isolated' ? 'isolated' : 'default',
   created_at: a.created_at ?? '',
   updated_at: a.updated_at ?? '',
 })
@@ -130,6 +134,11 @@ const specToApi = (req: CreateAgentRequest | UpdateAgentRequest): ApiAgentSpec =
   tool_groups: [...(req.tools ?? [])],
   skills: [...(req.skills ?? [])],
   ...(req.memory_sections ? { memory_sections: [...req.memory_sections] } : {}),
+  ...(req.envPolicy !== undefined
+    ? {
+        default_lock_env: req.envPolicy === 'isolated',
+      }
+    : {}),
 })
 
 const runApi = <T>(op: (signal: AbortSignal) => Promise<T>, retryCount = 0): Promise<T> =>

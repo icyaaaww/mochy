@@ -38,6 +38,7 @@ type FoldedState struct {
 	SavedAgents            []wire.PresetSummary
 	ImageModels            []wire.ImageModelSummary
 	CloudSpace             wire.CloudSpaceState
+	ExecEnv                *wire.ExecEnvState
 	ReadCloudHinted        bool
 	WebMonth               string
 	// EpochHasMemory reports whether the active epoch carries non-empty
@@ -179,6 +180,7 @@ func foldEpochState(ep wire.ContextEpoch, ref wire.NodeRef, idx int, epText, ins
 		SavedAgents:            normalizePresets(ep.Env.SavedAgents),
 		ImageModels:            normalizeImageModels(ep.Env.ImageModels),
 		CloudSpace:             normalizeCloudSpace(ep.Env.CloudSpace),
+		ExecEnv:                normalizeExecEnv(ep.Env.ExecEnv),
 		WebMonth:               ep.Env.WebMonth,
 		EpochHasMemory:         hasMemory,
 		Memory:                 EpochMemoryScope(ep),
@@ -279,6 +281,9 @@ func applyContextDelta(st *FoldedState, d wire.ContextDelta) {
 		}
 		st.CloudSpace = cs
 	}
+	if d.ExecEnv != nil {
+		st.ExecEnv = normalizeExecEnv(d.ExecEnv)
+	}
 	switch {
 	case !st.CloudSpace.Available, st.CloudSpace.ReadCloudOff:
 		st.ReadCloudHinted = false
@@ -319,6 +324,7 @@ func cloneFolded(f FoldedState) FoldedState {
 	out.Skills = slices.Clone(f.Skills)
 	out.SavedAgents = slices.Clone(f.SavedAgents)
 	out.ImageModels = slices.Clone(f.ImageModels)
+	out.ExecEnv = f.ExecEnv.Clone()
 	out.Memory.Sections = slices.Clone(f.Memory.Sections)
 	out.HistoricalTools = maps.Clone(f.HistoricalTools)
 	if out.HistoricalTools == nil {
@@ -411,6 +417,34 @@ func normalizeCloudSpace(cs wire.CloudSpaceState) wire.CloudSpaceState {
 		cs.SpaceID = ""
 	}
 	return cs
+}
+
+func normalizeExecEnv(ee *wire.ExecEnvState) *wire.ExecEnvState {
+	if ee == nil {
+		return nil
+	}
+	out := *ee
+	out.Mounted = nil
+	if len(ee.Mounted) > 0 {
+		type key struct{ kind, id string }
+		seen := make(map[key]wire.MountedEnv, len(ee.Mounted))
+		for _, m := range ee.Mounted {
+			if m.ID == "" {
+				continue
+			}
+			seen[key{m.Kind, m.ID}] = m
+		}
+		if len(seen) > 0 {
+			out.Mounted = make([]wire.MountedEnv, 0, len(seen))
+			for _, m := range seen {
+				out.Mounted = append(out.Mounted, m)
+			}
+			slices.SortFunc(out.Mounted, func(a, b wire.MountedEnv) int {
+				return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ID, b.ID))
+			})
+		}
+	}
+	return &out
 }
 
 // nextCloudSpace is the space state to record from live; readOff is
@@ -522,6 +556,7 @@ func isDeltaEmpty(d wire.ContextDelta) bool {
 		len(d.ImageModelsUpdated) == 0 &&
 		len(d.ImageModelsRemoved) == 0 &&
 		d.CloudSpace == nil &&
+		d.ExecEnv == nil &&
 		d.WebMonth == "" &&
 		len(d.AddNotes) == 0
 }

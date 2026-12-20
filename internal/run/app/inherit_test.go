@@ -19,7 +19,7 @@ func env(t *testing.T, d fx, b kernel.BranchID) *envdomain.BranchEnv {
 	var e *envdomain.BranchEnv
 	err := d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
 		var err error
-		e, _, err = environmentdata.Bind(tx).Branches.Get(ctx, b)
+		e, _, err = environmentdata.Binder(d.DB)(tx).Branches.Get(ctx, b)
 		return err
 	})
 	if err != nil {
@@ -32,7 +32,7 @@ func env(t *testing.T, d fx, b kernel.BranchID) *envdomain.BranchEnv {
 func focus(t *testing.T, d fx, b kernel.BranchID, m kernel.MachineID) {
 	t.Helper()
 	err := d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-		r := environmentdata.Bind(tx).Branches
+		r := environmentdata.Binder(d.DB)(tx).Branches
 		e, v, err := r.Get(ctx, b)
 		if err != nil {
 			return err
@@ -78,7 +78,7 @@ func TestRootForkInheritsLastActiveBranch(t *testing.T) {
 		}
 		c := commitFork(t, d, "c", root.Tree, rundomain.ForkFromRoot(root.Tree))
 		e := env(t, d, c)
-		if e.Focus().Machine != "m-b" || !e.Mounted("m-b") || e.Mounted("m-root") {
+		if e.Focus().Machine != "m-b" || !e.Mounted("m-b") {
 			t.Fatalf("root fork env focus %v mounts %v, want branch b's", e.Focus(), e.Mounts())
 		}
 	})
@@ -98,7 +98,7 @@ func TestForkCopiesParentAtForkTime(t *testing.T) {
 			t.Fatalf("sibling b focus %v mounts %v, want m1 only", e.Focus(), e.Mounts())
 		}
 		c := commitFork(t, d, "c", a.Tree, rundomain.ForkAtNo(a.Tree, no))
-		if e := env(t, d, c); e.Focus().Machine != "m2" || e.Mounted("m1") || !e.Mounted("m2") {
+		if e := env(t, d, c); e.Focus().Machine != "m2" || !e.Mounted("m1") || !e.Mounted("m2") {
 			t.Fatalf("later fork focus %v mounts %v, want a's current", e.Focus(), e.Mounts())
 		}
 	})
@@ -136,8 +136,8 @@ func TestAdmitCarriesTheMount(t *testing.T) {
 		if _, err := d.Stores.Admit(ctx, p); err != nil {
 			t.Fatal(err)
 		}
-		if e := env(t, d, p.Branch); e.Focus().Machine != "m1" || e.Mounted("m1") || !e.Mounted("m2") {
-			t.Fatalf("mounted fork: focus %v mounts %v; want m2 alone, focus kept", e.Focus(), e.Mounts())
+		if e := env(t, d, p.Branch); e.Focus().Machine != "m1" || !e.Mounted("m1") || !e.Mounted("m2") {
+			t.Fatalf("mounted fork: focus %v mounts %v; want m1+m2 mounted, focus kept", e.Focus(), e.Mounts())
 		}
 		q := plan(t, "c", rundomain.ForkAtNo(a.Tree, no), a.Tree, "b-c")
 		q.Mount = &envapp.SendMount{Detach: true}

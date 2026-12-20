@@ -29,6 +29,13 @@ func (r reader) Snapshot(ctx context.Context, fn func(app.Reader) error) error {
 	})
 }
 
+func (r reader) At(sn store.Snapshot) app.Reader {
+	if sn == nil {
+		return r
+	}
+	return reader{db: r.db, run: func(_ context.Context, f func(store.Snapshot) error) error { return f(sn) }}
+}
+
 func (r reader) GetPairing(ctx context.Context, id domain.PairingID) (*domain.Pairing, int64, error) {
 	return r.pairing(ctx, `id = ?`, string(id))
 }

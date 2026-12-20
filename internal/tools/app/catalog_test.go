@@ -39,8 +39,8 @@ func allTools(s web.Searcher) []toolrt.Tool {
 // at registration and preserve modelOrder.
 func TestCatalogSelect(t *testing.T) {
 	e := newEnv(t, allTools(fakeSearcher{}))
-	wantAll := []string{"exec_command", "Read", "Edit", "Write", "Delete", "Glob", "Grep",
-		"update_plan", "WebSearch", "WebFetch", "TaskStop", "write_stdin"}
+	wantAll := []string{"exec_command", "Read", "Edit", "Write", "Delete", "Glob", "Tree", "Grep",
+		"update_plan", "Copy", "Move", "WebSearch", "WebFetch", "TaskStop", "write_stdin"}
 	snaps, traits := e.cat.Select(owner, allGroups)
 	if got := snapNames(snaps); !slices.Equal(got, wantAll) {
 		t.Fatalf("Select(allGroups) = %v, want %v", got, wantAll)
@@ -106,7 +106,7 @@ func TestCatalogSelect(t *testing.T) {
 func TestListTools(t *testing.T) {
 	e := newEnv(t, allTools(fakeSearcher{}))
 	list := e.cat.ListTools()
-	if len(list) != 12 || list[0].Name != "Delete" {
+	if len(list) != 15 || list[0].Name != "Copy" {
 		t.Fatalf("ListTools = %+v", list)
 	}
 	for _, l := range list {

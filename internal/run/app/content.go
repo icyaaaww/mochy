@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"strings"
 
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/msg"
@@ -12,12 +13,14 @@ import (
 // content of m as the inbox stores it: Text is m's Content, or else its
 // text parts joined (domain.JoinText); Files holds each stored image as
 // imageFile and each inline one (its store failed) as
-// inboxdomain.InlineImage. Quoted names, for each image at the same
-// place in Files, the attachment it quotes (msg.InputQuotedRef), and is
-// nil when no image quotes one. Any other part is rejected.
+// inboxdomain.InlineImage; Attachments holds non-image stored files. Quoted
+// names, for each image at the same place in Files, the attachment it quotes
+// (msg.InputQuotedRef), and is nil when no image quotes one. Any other part
+// is rejected.
 func content(m *msg.Message) (inboxdomain.Content, error) {
 	texts := make([]string, 0, len(m.UserInputMultiContent))
 	var files []string
+	var attachments []inboxdomain.Attachment
 	var quoted []*resourceuri.AttachmentRef
 	anyQuoted := false
 	for _, p := range m.UserInputMultiContent {
@@ -48,6 +51,19 @@ func content(m *msg.Message) (inboxdomain.Content, error) {
 				q, anyQuoted = &ref, true
 			}
 			quoted = append(quoted, q)
+		case p.Type == "file_url" && p.File != nil && p.File.Base64Data == nil && p.File.URL == nil:
+			key, ok := msg.InputBlobKey(p)
+			key = strings.TrimSpace(key)
+			if !ok || key == "" {
+				return inboxdomain.Content{}, fmt.Errorf("run: %w: file without stored key", ErrUnsupportedContent)
+			}
+			attachments = append(attachments, inboxdomain.Attachment{
+				Key:    key,
+				FileID: msg.InputFileID(p),
+				Name:   p.File.Name,
+				Mime:   p.File.MIMEType,
+				Size:   msg.InputFileSize(p),
+			})
 		default:
 			return inboxdomain.Content{}, fmt.Errorf("run: %w: %q", ErrUnsupportedContent, p.Type)
 		}
@@ -55,7 +71,7 @@ func content(m *msg.Message) (inboxdomain.Content, error) {
 	if !anyQuoted {
 		quoted = nil
 	}
-	c := inboxdomain.Content{Text: m.Content, Files: files, Quoted: quoted}
+	c := inboxdomain.Content{Text: m.Content, Files: files, Attachments: attachments, Quoted: quoted}
 	if c.Text == "" {
 		c.Text = domain.JoinText(texts)
 	}

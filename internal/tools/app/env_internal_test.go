@@ -31,13 +31,14 @@ func TestEnvErrorText(t *testing.T) {
 		err  error
 		want []string
 	}{
-		{"offline", &envapp.ErrMachineOffline{Machine: "m-1", Name: "Alice Mac"}, []string{`"Alice Mac"`, "offline", "mochy run"}},
+		{"offline", &envapp.ErrMachineOffline{Machine: "m-1", Name: "Alice Mac"}, []string{`"Alice Mac"`, "offline", "reconnect the machine client"}},
 		{"unmounted by the user", fmt.Errorf("x: %w", &envdomain.ErrMachineUnmounted{Machine: "m-1"}),
-			[]string{"m-1", "unmounted", "use_environment"}},
-		{"unknown", fmt.Errorf("%w: m-9", envapp.ErrUnknownEnvironment), []string{"not found", "query_environments"}},
+			[]string{"m-1", "unmounted", "Environment"}},
+		{"unknown", fmt.Errorf("%w: m-9", envapp.ErrUnknownEnvironment), []string{"not found", "Environment"}},
+		{"server isolation", fmt.Errorf("%w: firewall probe failed", envapp.ErrIsolationUnavailable), []string{"server administrator", "Do not retry"}},
 		{"refused", envapp.ErrMountRefused, []string{"did not allow"}},
 		{"bare execenv offline", fmt.Errorf("%w: %w: %w", domain.ErrWorldOffline, execenv.ErrOffline, execenv.ErrUnavailable),
-			[]string{"offline", "reconnect", "use_environment"}},
+			[]string{"offline", "reconnect", "Environment"}},
 		{"transient world unreachable", fmt.Errorf("%w: %w", domain.ErrWorldOffline, execenv.ErrUnavailable),
 			[]string{"temporarily unreachable", "retry"}},
 	} {
@@ -58,11 +59,10 @@ func TestEnvErrorText(t *testing.T) {
 		})
 	}
 	offline := errorOutcome(&envapp.ErrMachineOffline{Machine: "m-1", Name: "Alice Mac"})
-	if got := resultText(offline.Result); got != `{"error":"user machine \"Alice Mac\" (m-1) is offline: ask the user to start `+
-		"`mochy run`"+` on it"}` {
+	if got := resultText(offline.Result); got != `{"error":"user machine \"Alice Mac\" (m-1) is offline: ask the user to reconnect the machine client on it"}` {
 		t.Fatalf("offline = %s", got)
 	}
-	// A tool's own text for the error stays: use_environment adds where a
+	// A tool's own text for the error stays: Environment adds where a
 	// sandbox runs that a container is somewhere else to go.
 	own := &agentError{msg: "offline, or switch to a container", err: &envapp.ErrMachineOffline{Machine: "m-1"}}
 	if got := resultText(errorOutcome(own).Result); got != `{"error":"offline, or switch to a container"}` {
@@ -82,16 +82,19 @@ func TestEnvErrorText(t *testing.T) {
 // Port of TestAgentManager_QueryEnvironmentsExplainsMountAccess and
 // TestMachine_MetaMountedAndMountFields: a machine is a user_machine with
 // typed meta.mounted and meta.mount, and one not mounted says how to get
-// it: mounted without asking when the environment says use_environment
+// it: mounted without asking when the environment says Environment
 // needs no approval for it, else asked for.
 func TestMachineInfo(t *testing.T) {
 	on := machinedomain.StatusView{ID: "m-on", Name: "Mac", Presence: machinedomain.PresenceOnline,
 		Meta: machinedomain.Metadata{Hostname: "mbp"}, Capabilities: machinedomain.Capabilities{OS: "darwin", Arch: "arm64"}}
 	for _, unasked := range []bool{false, true} {
 		mounted := machineInfo(envapp.MachineView{Status: on, Mounted: true, Unasked: unasked})
-		if mounted.Kind != "user_machine" || mounted.Meta["mounted"] != "true" || mounted.Meta["mount"] != "prompt" ||
+		if mounted.Type != "user_machine" || mounted.Meta["mounted"] != "true" ||
 			mounted.Meta["status"] != "online" || mounted.Meta["os"] != "darwin" || mounted.Meta["hostname"] != "mbp" {
 			t.Fatalf("mounted = %+v", mounted)
+		}
+		if _, hasMount := mounted.Meta["mount"]; hasMount {
+			t.Fatalf("deprecated meta.mount must not be present: %+v", mounted.Meta)
 		}
 		if _, ok := mounted.Meta["access"]; ok {
 			t.Fatalf("a mounted machine has no access note: %+v", mounted.Meta)
@@ -99,33 +102,47 @@ func TestMachineInfo(t *testing.T) {
 	}
 	off := machineInfo(envapp.MachineView{Status: machinedomain.StatusView{ID: "m-off"}})
 	if off.Meta["mounted"] != "false" || off.Meta["status"] != "offline" ||
-		off.Meta["access"] != "not mounted: use_environment asks the user first" {
+		off.Meta["access"] != "not mounted: Environment asks the user first" {
 		t.Fatalf("unmounted = %+v", off)
 	}
 	def := machineInfo(envapp.MachineView{Status: on, Unasked: true})
-	if def.Meta["mounted"] != "false" || def.Meta["access"] != "not mounted: use_environment mounts it without asking" {
+	if def.Meta["mounted"] != "false" || def.Meta["access"] != "not mounted: Environment mounts it without asking" {
 		t.Fatalf("unmounted default = %+v", def)
 	}
 	b, err := json.Marshal(off)
-	if err != nil || !strings.Contains(string(b), `"Kind":"user_machine"`) {
+	if err != nil || !strings.Contains(string(b), `"type":"user_machine"`) {
 		t.Fatalf("wire = %s %v", b, err)
+	}
+	ws := containerInfo(envapp.SandboxView{WorldID: "w-1", Name: "Dev", Lifecycle: envdomain.LifecyclePersistentWorkspace, Persistent: true, Image: "debian:12", WorkDir: "/work"})
+	if ws.Type != "workspace" || ws.Meta["name"] != "Dev" || ws.Meta["image"] != "debian:12" {
+		t.Fatalf("workspace info = %+v", ws)
+	}
+	if _, has := ws.Meta["lifecycle"]; has {
+		t.Fatalf("workspace meta must not duplicate lifecycle: %+v", ws.Meta)
+	}
+	if _, has := ws.Meta["persistent"]; has {
+		t.Fatalf("workspace meta must not duplicate persistent: %+v", ws.Meta)
+	}
+	sb := containerInfo(envapp.SandboxView{WorldID: "sb-1", Lifecycle: envdomain.LifecycleEphemeralSandbox, Image: "alpine"})
+	if sb.Type != "sandbox" {
+		t.Fatalf("sandbox info = %+v", sb)
 	}
 }
 
 // Port of 9fe5a2d Manager.Switch and machine/backend.go detail: the
-// machine use_environment switched to is its platform and, while online,
+// machine Environment switched to is its platform and, while online,
 // the work dir and shell its client reported, without the listing's
-// status and mount fields; query_environments lists both.
+// status and mount fields; Environment lists both.
 func TestMachineDetail(t *testing.T) {
 	meta := machinedomain.Metadata{Hostname: "mbp", WorkDir: "/Users/me", Shell: "/bin/zsh"}
 	caps := machinedomain.Capabilities{OS: "darwin", Arch: "arm64"}
 	on := envapp.MachineView{Status: machinedomain.StatusView{ID: "m-on", Name: "Mac", Presence: machinedomain.PresenceOnline,
 		Meta: meta, Capabilities: caps}, Mounted: true}
 	out, err := useResult(envapp.UseOutcome{Focused: on})
-	want := `{"environment_id":"m-on","info":{"ID":"m-on","Kind":"user_machine","WorkDir":"/Users/me",` +
-		`"Meta":{"arch":"arm64","hostname":"mbp","name":"Mac","os":"darwin","shell":"/bin/zsh"}}}`
+	want := `{"environment_id":"m-on","info":{"id":"m-on","type":"user_machine","work_dir":"/Users/me",` +
+		`"meta":{"arch":"arm64","hostname":"mbp","name":"Mac","os":"darwin","shell":"/bin/zsh"}}}`
 	if err != nil || out.text != want {
-		t.Fatalf("use_environment = %s, %v\nwant %s", out.text, err, want)
+		t.Fatalf("Environment = %s, %v\nwant %s", out.text, err, want)
 	}
 	listed := machineInfo(on)
 	if listed.WorkDir != "/Users/me" || listed.Meta["shell"] != "/bin/zsh" || listed.Meta["status"] != "online" || listed.Meta["mounted"] != "true" {
@@ -138,24 +155,54 @@ func TestMachineDetail(t *testing.T) {
 	}
 }
 
-// use_environment without an ID asks for a new container, which this server
-// does not run; query_environments rejects an unknown scope.
+// An explicit create asks for a new container, which this server
+// does not run; Environment rejects an unknown scope.
 func TestEnvToolArguments(t *testing.T) {
 	ctx := context.Background()
-	if _, err := useEnvironment(nil, nil).run(ctx, toolrt.Scope{}, `{}`); !errors.Is(err, envapp.ErrNoSandbox) {
+	if _, err := environmentTool(EnvDeps{}).run(ctx, toolrt.Scope{}, `{"action":"create"}`); !errors.Is(err, envapp.ErrNoSandbox) {
 		t.Fatalf("no id = %v", err)
 	}
-	_, err := queryEnvironments(nil, nil, nil).run(ctx, toolrt.Scope{}, `{"scope":"tree"}`)
+	_, err := environmentTool(EnvDeps{Sandboxes: &envapp.Sandboxes{}}).run(ctx, toolrt.Scope{}, `{"action":"list","scope":"tree"}`)
 	if err == nil || err.Error() != `invalid scope: "tree" (use 'session' or 'all')` {
 		t.Fatalf("bad scope = %v", err)
 	}
+	for _, bad := range []string{`{}`, `{"action":"switch"}`, `{"action":"configure"}`, `{"action":"create","profile":"heavy"}`, `{"action":"create","environment_id":"x"}`, `{"action":"switch","scope":"all"}`} {
+		if _, err := environmentTool(EnvDeps{}).run(ctx, toolrt.Scope{}, bad); err == nil || errors.Is(err, envapp.ErrNoSandbox) {
+			t.Fatalf("invalid Environment request %s: %v", bad, err)
+		}
+	}
 	for _, bad := range []string{`{"scope":1}`, `{`} {
-		if _, err := queryEnvironments(nil, nil, nil).run(ctx, toolrt.Scope{}, bad); err == nil || !strings.Contains(err.Error(), "invalid arguments") {
+		if _, err := environmentTool(EnvDeps{}).run(ctx, toolrt.Scope{}, bad); err == nil || !strings.Contains(err.Error(), "invalid arguments") {
 			t.Fatalf("malformed %s = %v", bad, err)
 		}
-		if _, err := useEnvironment(nil, nil).run(ctx, toolrt.Scope{}, bad); err == nil {
-			t.Fatalf("use_environment malformed %s succeeded", bad)
-		}
+	}
+
+	noSandboxInfo, err := environmentTool(EnvDeps{}).Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noSandboxSchema, err := noSandboxInfo.ParamsOneOf.ToJSONSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	noSandboxJSON, _ := json.Marshal(struct {
+		Desc   string `json:"desc"`
+		Params any    `json:"params"`
+	}{noSandboxInfo.Desc, noSandboxSchema})
+	if strings.Contains(string(noSandboxJSON), `"create"`) || strings.Contains(string(noSandboxJSON), `"scope"`) || strings.Contains(strings.ToLower(string(noSandboxJSON)), "sandbox") {
+		t.Fatalf("no-sandbox Environment schema leaked sandbox/create/scope: %s", noSandboxJSON)
+	}
+	if _, err := environmentTool(EnvDeps{}).run(ctx, toolrt.Scope{}, `{"action":"list","scope":"all"}`); err == nil || !strings.Contains(err.Error(), "scope") {
+		t.Fatalf("no-sandbox Environment(list, scope=all) = %v, want scope rejection", err)
+	}
+	withSandboxInfo := environmentToolInfo(true)
+	withSandboxSchema, err := withSandboxInfo.ParamsOneOf.ToJSONSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	withSandboxJSON, _ := json.Marshal(withSandboxSchema)
+	if !strings.Contains(string(withSandboxJSON), `"create"`) {
+		t.Fatalf("sandbox Environment schema missing create: %s", withSandboxJSON)
 	}
 }
 
@@ -187,14 +234,13 @@ func TestUseResultMachineMount(t *testing.T) {
 	}
 }
 
-// Omitting environment_id creates a fresh sandbox container on each call, so
-// use_environment is not replay-idempotent while query_environments is.
+// Only list is safe to replay after an interruption.
 func TestEnvToolsIdempotencyTraits(t *testing.T) {
-	if tr := useEnvironment(nil, nil).Traits(); tr.Idempotent != tool.No || tr.Yieldable != tool.No || tr.Defers != tool.DeferQuestion {
-		t.Fatalf("use_environment traits = %+v", tr)
+	if tr := environmentTool(EnvDeps{}).Traits(); tr.Idempotent != tool.No || tr.Yieldable != tool.No || tr.Defers != tool.DeferQuestion {
+		t.Fatalf("Environment traits = %+v", tr)
 	}
-	if tr := queryEnvironments(nil, nil, nil).Traits(); tr.Idempotent != tool.Yes || tr.Yieldable != tool.No {
-		t.Fatalf("query_environments traits = %+v", tr)
+	if tr := domain.CallTraits(domain.ToolEnvironment, `{"action":"list"}`, environmentTool(EnvDeps{}).Traits()); tr.Defers != "" || tr.Idempotent != tool.Yes || tr.Yieldable != tool.No {
+		t.Fatalf("Environment traits = %+v", tr)
 	}
 }
 
@@ -205,9 +251,13 @@ func TestCurrentOf(t *testing.T) {
 		in   envapp.Current
 		want *currentEnv
 	}{
-		{envapp.Current{Kind: envapp.CurrentMachine, ID: "m-1"}, &currentEnv{ID: "m-1", Kind: kindUserMachine}},
-		{envapp.Current{Kind: envapp.CurrentSandbox, ID: "abc"}, &currentEnv{ID: "abc", Kind: kindContainer}},
-		{envapp.Current{Kind: envapp.CurrentSandbox}, &currentEnv{Kind: kindContainer}},
+		{envapp.Current{Kind: envapp.CurrentMachine, ID: "m-1"}, &currentEnv{ID: "m-1", Type: kindUserMachine}},
+		{envapp.Current{Kind: envapp.CurrentMachine, ID: "m-1", Predicted: true}, &currentEnv{ID: "m-1", Type: kindUserMachine, Predicted: true, Status: predictedTargetStatus}},
+		{envapp.Current{Kind: envapp.CurrentSandbox, ID: "abc"}, &currentEnv{ID: "abc", Type: "sandbox"}},
+		{envapp.Current{Kind: envapp.CurrentSandbox}, &currentEnv{Type: "workspace", Status: "No specific environment selected. The first command or environment file operation will use the default workspace, starting it if needed."}},
+		{envapp.Current{Kind: envapp.CurrentSandbox, EnvLocked: true}, &currentEnv{Type: "sandbox", Status: "No specific environment selected. The first command or environment file operation will use this session's isolated sandbox, starting it if needed."}},
+		{envapp.Current{Kind: envapp.CurrentSandbox, WorldID: "existing", Lifecycle: envdomain.LifecyclePersistentWorkspace}, &currentEnv{ID: "existing", Type: "workspace"}},
+		{envapp.Current{Kind: envapp.CurrentSandbox, WorldID: "primary", Lifecycle: envdomain.LifecyclePersistentWorkspace, Predicted: true}, &currentEnv{ID: "primary", Type: "workspace", Predicted: true, Status: predictedTargetStatus}},
 		{envapp.Current{}, nil},
 	} {
 		got := currentOf(c.in)
@@ -223,18 +273,18 @@ func TestCurrentOf(t *testing.T) {
 // deployment runs one.
 func TestOfflineText(t *testing.T) {
 	local := envErrorText(&envapp.ErrMachineOffline{Machine: "m-h", Name: "Mac", Local: true})
-	if !strings.Contains(local, "restart Mochy") || strings.Contains(local, "mochy run") || strings.Contains(local, "container") {
+	if !strings.Contains(local, "restart the desktop app") || strings.Contains(local, "mochy run") || strings.Contains(local, "container") {
 		t.Fatalf("local offline = %q", local)
 	}
 	pairedNoSandbox := envErrorText(&envapp.ErrMachineOffline{Machine: "m-p", Name: "Box"})
-	if !strings.Contains(pairedNoSandbox, "`mochy run`") || strings.Contains(pairedNoSandbox, "container") || strings.Contains(pairedNoSandbox, "switch") {
+	if !strings.Contains(pairedNoSandbox, "reconnect the machine client") || strings.Contains(pairedNoSandbox, "container") || strings.Contains(pairedNoSandbox, "switch") {
 		t.Fatalf("paired offline without sandbox = %q", pairedNoSandbox)
 	}
 }
 
 // ownerMachines is owner o1's paired machines m1 and m2, both online and
 // neither mounted on o1's branch b1, with def as o1's choice of default
-// ("" a choice of none): the reads query_environments makes of the
+// ("" a choice of none): the reads Environment makes of the
 // environment's ports.
 type ownerMachines struct {
 	envapp.BranchEnvRepo
@@ -277,14 +327,14 @@ func (ownerMachines) OwnedMachines(context.Context, kernel.OwnerID) ([]*machined
 	return out, nil
 }
 
-// query_environments tells the model, listing or inspecting by id, that
-// use_environment mounts the owner's default machine without asking and
+// Environment tells the model, listing or inspecting by id, that
+// Environment mounts the owner's default machine without asking and
 // asks the user first for any other machine not mounted; with no default,
 // every one asks.
 func TestQueryEnvironmentsNamesTheMachineMountedWithoutAsking(t *testing.T) {
 	const (
-		asks    = "not mounted: use_environment asks the user first"
-		unasked = "not mounted: use_environment mounts it without asking"
+		asks    = "not mounted: Environment asks the user first"
+		unasked = "not mounted: Environment mounts it without asking"
 	)
 	for _, tc := range []struct {
 		name string
@@ -301,16 +351,17 @@ func TestQueryEnvironmentsNamesTheMachineMountedWithoutAsking(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			q := queryEnvironments(envapp.NewListMachines(f, repos, f, envapp.SandboxPlan{}), nil, cur)
+			q := environmentTool(EnvDeps{List: envapp.NewListMachines(f, repos, f, envapp.SandboxPlan{}), Current: cur})
 			access := func(args string) map[string]string {
 				t.Helper()
-				out, err := q.run(context.Background(), toolrt.Scope{Owner: "o1", Branch: "b1"}, args)
+				result, err := q.run(context.Background(), toolrt.Scope{Owner: "o1", Branch: "b1"}, args)
+				out := result.text
 				var got struct{ Environments []environmentInfo }
 				if err == nil {
 					err = json.Unmarshal([]byte(out), &got)
 				}
 				if err != nil {
-					t.Fatalf("query_environments %s = %s, %v", args, out, err)
+					t.Fatalf("Environment %s = %s, %v", args, out, err)
 				}
 				notes := map[string]string{}
 				for _, e := range got.Environments {
@@ -318,11 +369,11 @@ func TestQueryEnvironmentsNamesTheMachineMountedWithoutAsking(t *testing.T) {
 				}
 				return notes
 			}
-			if got := access(`{}`); !maps.Equal(got, tc.want) {
+			if got := access(`{"action":"list"}`); !maps.Equal(got, tc.want) {
 				t.Fatalf("listed access = %v; want %v", got, tc.want)
 			}
 			for id, want := range tc.want {
-				if got := access(`{"environment_id":"` + id + `"}`); !maps.Equal(got, map[string]string{id: want}) {
+				if got := access(`{"action":"list","environment_id":"` + id + `"}`); !maps.Equal(got, map[string]string{id: want}) {
 					t.Fatalf("%s inspected access = %v; want %q", id, got, want)
 				}
 			}

@@ -9,6 +9,8 @@ import (
 	"fmt"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
+	agentapp "github.com/mochyai/mochy/internal/agent/app"
+	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	envapp "github.com/mochyai/mochy/internal/environment/app"
@@ -98,6 +100,9 @@ type SendInput struct {
 	Deliver    inboxdomain.Delivery
 	// Mount is the machine the message mounts: nil keeps the mount, "" unmounts.
 	Mount *kernel.MachineID
+	// EnvPolicy, when set to "isolated" on an existing branch, verifies the
+	// branch is already isolated and fails with ErrEnvPolicyMismatch otherwise.
+	EnvPolicy string
 }
 
 // Send admits a run on an idle branch or queues the message for the run
@@ -111,7 +116,7 @@ func (a *Admission) Send(ctx context.Context, p kernel.Principal, in SendInput) 
 func sendAdmission(p kernel.Principal, in SendInput) admission {
 	return admission{owner: p.Owner, target: domain.ExistingBranch(in.Branch), kind: domain.KindUser,
 		key: in.Key, message: in.Message, sent: in.Sent, clientID: in.ClientID, agent: in.Agent, queueIfBusy: !in.RejectBusy,
-		queue: in.Queue, deliver: in.Deliver, mount: in.Mount}
+		queue: in.Queue, deliver: in.Deliver, mount: in.Mount, envPolicy: in.EnvPolicy}
 }
 
 // AdmitRunInput starts a run on a new tree or on a fork; Sent and ClientID
@@ -127,6 +132,12 @@ type AdmitRunInput struct {
 	Queue    bool
 	// Mount is the machine the message mounts: nil keeps the mount, "" unmounts.
 	Mount *kernel.MachineID
+	// EnvPolicy optionally requests an isolated trust boundary ("isolated") on
+	// a new tree. Ignored on non-NewTree targets.
+	EnvPolicy string
+	// LockEnv, when non-nil on a new tree, explicitly sets whether the tree
+	// starts with environment locking enabled, overriding preset default_lock_env.
+	LockEnv *bool
 }
 
 func (a *Admission) AdmitRun(ctx context.Context, p kernel.Principal, in AdmitRunInput) (AdmitOutput, error) {
@@ -134,8 +145,11 @@ func (a *Admission) AdmitRun(ctx context.Context, p kernel.Principal, in AdmitRu
 		in.Queue && in.Target.Kind != domain.TargetNewTree {
 		return AdmitOutput{}, fmt.Errorf("%w: AdmitRun target %q", domain.ErrInvalidRun, in.Target.Kind)
 	}
+	if in.EnvPolicy != agentdomain.EnvPolicyDefault && in.EnvPolicy != agentdomain.EnvPolicyIsolated {
+		return AdmitOutput{}, fmt.Errorf("%w: invalid env_policy %q", domain.ErrInvalidRun, in.EnvPolicy)
+	}
 	return a.admit(ctx, admission{owner: p.Owner, target: in.Target, kind: domain.KindUser,
-		key: in.Key, message: in.Message, sent: in.Sent, clientID: in.ClientID, agent: in.Agent, queue: in.Queue, mount: in.Mount})
+		key: in.Key, message: in.Message, sent: in.Sent, clientID: in.ClientID, agent: in.Agent, queue: in.Queue, mount: in.Mount, envPolicy: in.EnvPolicy, lockEnv: in.LockEnv})
 }
 
 // RegenerateInput reruns Branch on a new branch of its tree, appending no
@@ -236,6 +250,8 @@ type admission struct {
 	// already prepared when the turn was queued.
 	mount         *kernel.MachineID
 	sendMount     *envapp.SendMount
+	envPolicy     string
+	lockEnv       *bool
 	switchChannel bool
 	channel       string
 }
@@ -329,6 +345,20 @@ func (a *Admission) buildAdmissionPlan(ctx context.Context, in admission, hash, 
 	if err != nil {
 		return builtAdmission{}, err
 	}
+	built, err := a.buildAdmissionPlanAt(ctx, in, req, at, active, status, hash, sentHash)
+	if err != nil && in.target.Kind == domain.TargetExisting && !status.Deleted && a.access != nil && a.stores.Activity != nil {
+		ok, aerr := a.access.Exists(ctx, in.owner, in.target.Branch)
+		if aerr != nil {
+			return builtAdmission{}, aerr
+		}
+		if !ok {
+			return builtAdmission{}, convdomain.ErrBranchNotFound
+		}
+	}
+	return built, err
+}
+
+func (a *Admission) buildAdmissionPlanAt(ctx context.Context, in admission, req domain.AdmitRequest, at domain.Placement, active *domain.Record, status convdomain.BranchStatus, hash, sentHash []byte) (builtAdmission, error) {
 	if in.kind == domain.KindCompact {
 		if err := domain.CheckSlot(active, status); err != nil {
 			return builtAdmission{}, err
@@ -382,6 +412,9 @@ func (a *Admission) buildAdmissionPlan(ctx context.Context, in admission, hash, 
 	if err != nil {
 		return builtAdmission{}, err
 	}
+	if ic.fileCount > 0 && len(req.Config.Body) > 0 && (run.pure || run.cfg.Mode != agentdomain.ModeAgent) {
+		return builtAdmission{}, fmt.Errorf("%w: file attachments require agent mode", ErrUnsupportedContent)
+	}
 	if ic.oversizedPixels != nil && !a.canPullAttachments(run.cfg) {
 		return builtAdmission{}, ic.oversizedPixels
 	}
@@ -395,6 +428,31 @@ func (a *Admission) buildAdmissionPlan(ctx context.Context, in admission, hash, 
 	plan.Config = req.Config
 	plan.PureImage = run.pure
 	plan.Isolated = run.pure || ic.oversizedPixels != nil || in.isolated
+	var (
+		presetEnvPolicy   string
+		presetDefaultLock bool
+	)
+	if len(req.Config.Body) > 0 {
+		if cfg, decErr := agentapp.DecodeRunConfig(req.Config.Body); decErr == nil {
+			presetEnvPolicy = cfg.EnvPolicy
+			presetDefaultLock = cfg.EffectiveDefaultLockEnv()
+		}
+	}
+	wantsLockedNewTree := in.envPolicy == agentdomain.EnvPolicyIsolated || presetDefaultLock
+	if in.lockEnv != nil {
+		wantsLockedNewTree = *in.lockEnv
+	}
+	wantsIsolatedExisting := in.envPolicy == agentdomain.EnvPolicyIsolated || presetEnvPolicy == agentdomain.EnvPolicyIsolated
+	if in.target.Kind == domain.TargetNewTree {
+		if wantsLockedNewTree {
+			if in.mount != nil && *in.mount != "" {
+				return builtAdmission{}, envdomain.ErrIsolatedBoundaryRefused
+			}
+			plan.Boundary = envdomain.IsolatedBoundary("lock-" + string(at.Tree))
+		}
+	} else if wantsIsolatedExisting {
+		plan.RequireIsolated = true
+	}
 	// A pure-image turn runs alone, a pure-image run has no round boundary to
 	// deliver at, and a >64M-pixel turn relying on cloud_pull runs isolated
 	// under its own config: all wait for a run end and never merge into
@@ -504,7 +562,12 @@ func (a *Admission) place(ctx context.Context, owner kernel.OwnerID, t domain.Ad
 		if err != nil {
 			return at, nil, st, err
 		}
-		if !st.Deleted && a.access != nil {
+		// When Stores.Activity is wired, admitIn checks BranchVisible inside
+		// the admission Tx (reusing the same activity read for Flush), so the
+		// happy path avoids a separate read-only Tx here; error paths in
+		// buildAdmissionPlan still check a.access.Exists so hidden branches
+		// never leak pre-Tx validation errors.
+		if !st.Deleted && a.access != nil && a.stores.Activity == nil {
 			ok, err := a.access.Exists(ctx, owner, t.Branch)
 			if err != nil {
 				return at, nil, st, err
@@ -620,9 +683,11 @@ func hashRequestMessage(in admission, m *msg.Message) ([]byte, error) {
 		Message       *msg.Message
 		ClientID      string `json:",omitempty"`
 		Agent         *AgentSelection
+		EnvPolicy     string `json:",omitempty"`
+		LockEnv       *bool  `json:",omitempty"`
 		SwitchChannel bool   `json:",omitempty"`
 		Channel       string `json:",omitempty"`
-	}{in.kind, in.target, m, in.clientID, in.agent, in.switchChannel, in.channel})
+	}{in.kind, in.target, m, in.clientID, in.agent, in.envPolicy, in.lockEnv, in.switchChannel, in.channel})
 	if err != nil {
 		return nil, fmt.Errorf("run: hash request: %w", err)
 	}

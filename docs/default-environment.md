@@ -25,6 +25,10 @@
 
 ## 3. 现在的做法
 
+给模型的开场提醒先说明文件空间和只读限制，再介绍执行环境类型，最后列出当前执行目标和本会话已批准的其他环境。当前目标先写 ID，再写名称和类型。用户电脑补充已上报的操作系统、架构、默认 Shell 和工作目录，工作区和沙箱补充已记录的工作目录和镜像。缺失的字段省略，其他环境只列名称、类型和 ID。
+
+即使没有选焦点，也按实际执行规则查询已有工作区或电脑。读取提醒不会挂载、唤醒或创建环境。只有首次操作会新建环境时，才提示新建。
+
 ### 3.1 默认电脑是用户的设置
 
 - environment 的表 `environment_owner_defaults`，每个用户一行：某台电脑的 id，或空串表示明确选了“不用”；没有行表示从没选过。读写经 `DefaultsRepo`（`environment/app/ports.go`、`environment/data/defaults.go`）。
@@ -52,7 +56,7 @@
 4. 有生效的默认电脑（含没有沙箱时唯一的那台）：在线就直接挂上并设为焦点、写进分支，不发卡片；离线报 `ErrMachineOffline`，不挂。第 3、4 步均由 `ResolveWorld.target` 在 `retryCAS` 内经 `requireOnline`、`ApplyApproval` 和 `branches.Save` 按版本写回分支。
 5. 其余：`ErrNoFocus`。
 
-`use_environment` 切到非默认电脑时照旧发卡片。
+`Environment`（`action="switch"`）切到非默认电脑时照旧发卡片。
 
 第 3、4 步选中后，在第一次真正碰到执行环境的操作时写进分支（只搜网页、记待办的轮次只查不写），之后分支有焦点，不再查挂载和默认值。
 
@@ -61,14 +65,14 @@
 - 第 3、4 步是“没有焦点时在哪里执行”，管所有无焦点的分支：没有经过第一条消息的子 agent 分支、改之前就有的老会话、迁移过来的会话。挂着电脑就用挂着的那台，没挂才挂上默认电脑；选中的设为焦点。
 - 桌面上两步会先后作用于同一台电脑：第一条消息挂上本机，第一次执行时第 3 步再把焦点设到本机。挂载是幂等的，不会重复挂。
 
-`use_environment` 切到未挂载的电脑时（`UseMachine.defaultOrAsk`），如果它就是生效的默认电脑，经 `environment/app/default.go` 的 `mountDefault`（`changeBranch` 按 CAS 写）直接挂上并设为焦点，不发卡片；其他电脑照旧发卡片。
+`Environment`（`action="switch"`）切到未挂载的电脑时（`UseMachine.defaultOrAsk`），如果它就是生效的默认电脑，经 `environment/app/default.go` 的 `mountDefault`（`changeBranch` 按 CAS 写）直接挂上并设为焦点，不发卡片；其他电脑照旧发卡片。
 
 ### 3.3 三种形态下的行为
 
 | 场景 | 桌面（没有沙箱） | single 和 cloud（有沙箱） | single（没有沙箱） |
 |---|---|---|---|
 | 从没选过，新会话跑命令 | 挂上本机并设为焦点，不弹卡片 | 用沙箱（不变） | 只有一台电脑：挂上它并设为焦点，不弹卡片；多台：照旧报没有焦点 |
-| 新会话前选了电脑 X | X 成为默认；之后无焦点的分支直接用 X | X 成为默认；新会话挂上 X，命令仍在沙箱，`use_environment` 切到 X 不弹卡片 | 同桌面 |
+| 新会话前选了电脑 X | X 成为默认；之后无焦点的分支直接用 X | X 成为默认；新会话挂上 X，命令仍在沙箱，`Environment` 切到 X 不弹卡片 | 同桌面 |
 | 选了“不用” | 界面不再提供；只有本机时，存过的“不用”也挡不住本机 | 新会话不再带挂载 | 界面不再提供；只有一台电脑时存过的也挡不住它，多台时报没有焦点 |
 | 默认电脑被撤销 | —（桌面不能配对） | 不再算默认，不悄悄换成别的电脑 | 只剩一台时用它；还有多台时不再算默认，报没有焦点 |
 | 会话进行中改挂载 | 只改这个会话，默认值不变 | 同左 | 同左 |
@@ -83,25 +87,24 @@ system prompt 和审批模型没改；工具描述的改动见 3.5。`host/` 只
 - 有沙箱的部署：解析路径上不读默认值，没有新增查询。
 - 没有沙箱的部署：无焦点的分支如果已经挂着用户仍持有的电脑，解析直接选中该挂载，不读默认值（0 次）；未挂电脑而按默认电脑解析时，只检查不触发执行操作的轮次在 `ResolveWorld.Do` 里读一次默认值，第一次真正碰到执行环境的操作在 `ResolveWorld.Do` 和 `ResolveWorld.target` 里各经 `next` 读一次默认值（共 2 次），写回分支后之后不再读。默认值是“不用”或电脑离线时，每轮检查仍会读默认值。
 - 选择默认电脑：一次 upsert。
-- `query_environments`：列出电脑时复用已读出的状态列表、只多读一次默认值标出默认电脑（按单个 id 查询时仍读一次电脑列表和默认值）；没有焦点、没有沙箱时再算一次 `current`。
+- `Environment`（`action="list"`）：列出电脑时复用已读出的状态列表、只多读一次默认值标出默认电脑（按单个 id 查询时仍读一次电脑列表和默认值）；没有焦点、没有沙箱时再算一次 `current`。
 - 子 agent：开始时读一次父分支的焦点；结束时子 agent 用过环境就再读一次它所在父分支的焦点，算 `same_environment`；前台委派结束时还要读一次父执行，找它所在的分支。报告要投给另一个分支时（委派后父级换了分支），按那个分支再生成一份。
 
 ### 3.5 agent 看到的环境事实
 
 不往上下文里写“你在本地”之类的话，也不按形态改工具集；agent 需要的都是调用时的事实，会话挪到别的形态照样成立。
 
-- `query_environments` 的结果多一项 `current`：下一条命令或文件操作在哪儿执行。有焦点用焦点，否则按 3.2 的顺序此刻会选的那个（`ResolveWorld.Current`，只读）：沙箱（还没建时 ID 为空）、分支挂着的电脑、默认电脑，或者 null（没有地方）。
-- `query_environments` 列出的电脑没挂上时，`meta.access` 说怎么用上它：默认电脑是 `use_environment` 不问就挂上，其他电脑是先问用户。
-- `use_environment` 和 `query_environments` 的描述不再以“有沙箱”为前提：不切换就在当前环境执行，只有要换地方才调用；不带 id 新建容器只在部署提供容器时可用。
+- `Environment`（`action="list"`）返回 `current`（下一条命令或文件操作在哪儿执行：有焦点用焦点，否则按 3.2 的顺序经只读 `ResolveWorld.Current` 计算，无可用环境时为 `null`）；部署有沙箱且未指定 `environment_id` 时附带 `scope`，各环境统一用单一字段 `type`（`user_machine`、`workspace`、`sandbox`）区分。
+- `Environment` 的描述不以“有沙箱”为前提：不切换就在当前环境执行，只有要换地方才调用；部署没有沙箱时省略 `create` 动作和 `scope` 参数。
 - 子 agent 不再被告知“环境和父级分开”（Agent 工具描述、子会话开头的 `<subagent-context>`）：没有沙箱时它落在同一台默认电脑上。子会话开头只说父级正在用的环境（它的焦点）；Agent 的结果在子 agent 和父级都已经用上环境时多一行 `same_environment`，说两者是不是同一个，不是同一个又要用它的文件时再切换。结果里的 `environment_id` 现在也报沙箱环境的 ID，不只是电脑。
-- 电脑离线的报错按来源写：本服务端自己的主机提示重启 Mochy；配对的电脑提示在那台电脑上运行 `mochy run`；部署有沙箱时才加一句可以切到 container。
+- 电脑离线的报错按来源写：本服务端自己的主机提示请用户重启桌面应用；配对的电脑提示请用户重连该电脑上的客户端；部署有沙箱时才加一句可以切到云端环境。
 
 ## 4. 正反考虑
 
 ### 4.1 为什么默认电脑排在沙箱后面
 
 - 有沙箱的部署上，沙箱是用户不用做任何事就能用的执行环境。默认电脑排在前面，笔记本一离线，所有新会话和子 agent 的工具就都跑不了。
-- 排在后面，single 和 cloud 的无焦点解析一点不变；用户想在某台电脑上干活，新会话会带上它，agent 用 `use_environment` 切过去不用再批一次。
+- 排在后面，single 和 cloud 的无焦点解析一点不变；用户想在某台电脑上干活，新会话会带上它，agent 用 `Environment`（`action="switch"`）切过去不用再批一次。
 - 服务端要不要让默认电脑排到沙箱前面，留到第 6 节的服务端那一步。
 
 ### 4.2 为什么只在专用接口写默认值
@@ -129,27 +132,27 @@ system prompt 和审批模型没改；工具描述的改动见 3.5。`host/` 只
 
 - **桌面**：无焦点分支不再弹挂载卡片，直接在本机跑。这是负责人要求的。
 - **所有形态，新会话的电脑选择**：以前只对这一个新会话有效；现在选了就保存为默认，以后的新会话都会带上它作为挂载。
-- **所有形态，`use_environment`**：切到默认电脑不再发卡片。
+- **所有形态，`Environment`（`action="switch"`）**：切到默认电脑不再发卡片。
 - **没有沙箱的服务端**：无焦点分支挂着用户的电脑时直接用挂着的那台（改之前没有焦点时不看挂载）；没挂时，选过默认电脑后，无焦点分支（含子 agent）直接用它；只有一台配对电脑时总是用它，存过的“不用”或失效的选择也挡不住。改之前，没有默认电脑、恰好一台配对电脑时，每个无焦点分支要发一次挂载卡片；这条路连同 run 循环里替它等卡片的部分已经删掉。选择器在只有一台时不出现，“不使用电脑”在没有沙箱时不再提供。负责人认可：没有执行环境就不存在 agent，连上唯一一台电脑就是选择。
 - **桌面**：会话面板的电脑这一格模糊、写“仅本机”、点不开，顶栏不显示“已挂载本机”，也不能再选“不使用电脑”。
-- **所有形态，模型看到的文字**：两个环境工具和 Agent 工具的描述、`query_environments` 里默认电脑的 `meta.access`、子会话开头的说明、电脑离线的报错（3.5）。子会话开头那段是存进子会话的，老的子会话保留原话。
+- **所有形态，模型看到的文字**：`Environment` 与 `Agent` 工具描述、子会话开头的说明、电脑离线的报错（3.5）。子会话开头那段是存进子会话的，老的子会话保留原话。
 
 ### 4.7 安全上少了什么
 
 - 桌面少了第一次执行命令前的那一次停顿。装在自己电脑上，就是为了让 agent 在这台电脑上干活。
-- 服务端上，只有用户自己选为默认的那一台电脑，或没有沙箱时唯一的那台，才会不经卡片挂上；有沙箱的部署上，它还要 agent 用 `use_environment` 切过去才会执行命令。
+- 服务端上，只有用户自己选为默认的那一台电脑，或没有沙箱时唯一的那台，才会不经卡片挂上；有沙箱的部署上，它还要 agent 用 `Environment`（`action="switch"`）切过去才会执行命令。
 - 桌面和没有沙箱的服务端没有了“不使用电脑”这个刹车。负责人认可：agent 不碰电脑就不成其为 agent，要紧急停下就退出 Mochy；更细的控制留给命令级的执行权限（`docs/desktop-first-release-plan.md` 4.1）。
 
 ## 5. 测试
 
 - `environment/domain`：`TestDefaultMachine`：选了某台、选了不用、选的已失效、本机、服务端没有本机；没有沙箱、只有一台时总是它（选过不用、选的已失效也一样），有沙箱或多台时照常。
 - `environment/app`：
-  - `default_test.go`：桌面无焦点直接用本机；没有沙箱时直接用唯一那台；选的默认电脑优先于本机；选了不用或已失效、又有多台时没有焦点；默认电脑离线时报错且不挂，恢复后挂上；已有机器焦点的分支不读默认值；失效的沙箱焦点落到默认电脑；有沙箱的部署上，选了默认电脑也照旧用沙箱；`use_environment` 切到默认电脑不发卡片，切到别的照旧发卡片；`OwnerDefault` 的读、写、清空、选本机、越权拒绝，读出本机 id、唯一那台和 `Sandbox`。
+  - `default_test.go`：桌面无焦点直接用本机；没有沙箱时直接用唯一那台；选的默认电脑优先于本机；选了不用或已失效、又有多台时没有焦点；默认电脑离线时报错且不挂，恢复后挂上；已有机器焦点的分支不读默认值；失效的沙箱焦点落到默认电脑；有沙箱的部署上，选了默认电脑也照旧用沙箱；`Environment` 切到默认电脑不发卡片，切到别的照旧发卡片；`OwnerDefault` 的读、写、清空、选本机、越权拒绝，读出本机 id、唯一那台和 `Sandbox`。
   - `current_test.go`：`Current` 无焦点时报默认电脑或本机，读不改分支；跟着机器焦点；没有沙箱时失效的沙箱焦点让位给默认电脑；有沙箱时报沙箱，建好后报它的 ID；别人的分支拒绝。
 - `environment/data`：`OwnerDefaults`，SQLite 和 PostgreSQL：没设过、设置、覆盖、设成不用、按用户隔离、跟事务一起回滚。
 - `environment/httpapi`、`host/compat/sessions`、`host/wire`：两个入口的路由、状态码、参数校验、权限；兼容层原样返回本机和 `sandbox`；兼容层路由登记在 `host/compat/testdata/frontend-routes.txt`，`wiretest` 据此查鉴权。
 - `tools/app`：`TestCurrentOf`、`TestOfflineText`，工具自带的报错文字不被覆盖。
-- `run`：`run/app/loop` 里 `use_environment` 发卡片的用例（`parallel_approval_test.go`、`approval_session_test.go`）；`run/domain/loop` 的子会话说明和结果原文，含 `same_environment` 的同与不同。
+- `run`：`run/app/loop` 里 `Environment` 发卡片的用例（`parallel_approval_test.go`、`approval_session_test.go`）；`run/domain/loop` 的子会话说明和结果原文，含 `same_environment` 的同与不同。
 - `e2e`：`TestS10DesktopShellOnTheHost`：桌面新会话的命令在本机执行，全程没有审批问题；配对一台电脑的场景（`machine_*`、`restart_machine_test.go` 等）直接在那台电脑上执行，没有批准挂载这一步。
 - 前端：`machineApi.test.ts`（含 `sandbox`）、`machineStore.test.ts`（含 `choosesMount`、未读到时不显示）、`SessionPanel.test.ts`（只有本机时电脑格模糊、写“仅本机”、点不开，没有沙箱时没有“不使用电脑”、显示“未选择”）、`SessionCapsule.test.ts`（只有本机时不显示挂载）、`DevicesView.test.ts`（第一台电脑配对页的说明、配对后重读默认值）、`useChat.machineMount.test.ts`：读默认值和本机、立即保存、失败回退、并发保存、撤销后重读、新会话第一条消息带默认电脑、已有会话选本机只改会话挂载。
 
@@ -162,3 +165,39 @@ system prompt 和审批模型没改；工具描述的改动见 3.5。`host/` 只
    - 部署级的默认值；
    - 带作用域或时限的策略（接近命令级权限，应和命令审批一起设计）。
 3. **没有沙箱时默认电脑离线**：现在报离线、不挂载，等服务端那一步再定要不要退回别的规则。
+
+## 7. 主力与隔离分层、自动休眠与安全预览
+
+### 7.1 主力持久环境与不可信隔离环境
+
+- 每个用户在沙箱部署上默认拥有一个**主力持久环境**（`trust = personal, persistent = true, is_default = true`），挂独立的持久卷（`mochy-home-<world_id>`），用于常规对话；额外的持久环境需要用户显式确认（`confirm_additional_persistent = true`）。
+- 面向不可信代码或隔离预设的会话在建树时选择 `env_policy = "isolated"`（或在 Agent 预设上声明 `env_policy = "isolated"`），绑定不可变的隔离边界（`environment_branches.trust = 'isolated', boundary_id = 'bnd-...'`）。
+  - 隔离会话严禁挂载或切换到个人电脑，也不能接入个人持久环境；委派子 Agent 强制继承同一隔离边界，跨边界的会话读写、发消息和监控输出读取均返回 `403`。
+  - 隔离/锁定会话的 `PathPolicy`（`EnvLockPathPolicy`）与基础策略合并：保留对工作区 `/` 的完整读写与对云空间 `space:/` 的完整只读访问，拒绝所有 `space:/` 写入（包括 `Write`、`Edit`、`Delete`、`Move`、`Copy` 到 `space:/` 等，并在写事务内以 `FOR SHARE` 实时复核锁定状态）；全部云空间工具均强制过 `PathPolicy`。
+  - 没有可用沙箱（含桌面端与 `--sandbox=none`）时，隔离会话在解析执行环境或调用工具时直接失败（`ErrIsolationRequiresSandbox`，fail-closed），绝不静默降级到宿主机或个人电脑。
+
+### Agent 选择环境
+
+桌面、单机和云端共用 `Environment`。普通命令和文件操作直接使用当前或默认环境，无需先调用工具。三个动作沿用原查询、切换和创建用例，不引入额外查询或往返。
+
+- `list` 返回可用环境和当前目标，不切换环境。`scope=all` 会按已有权限规则记录跨会话访问授权。按 ID 查看详情或切换时，优先使用工作区自身的 ID，旧环境沿用短 ID。
+- `switch` 必须提供目标 ID。沿用原有挂载确认和锁定限制。
+- `create` 在支持沙箱时新建临时环境并切过去。空参数不再创建。配置调整和新建持久工作区留给用户在环境面板操作。
+
+验证覆盖空参数、列表不改变焦点、切换审批、创建后焦点和卡片显示。
+
+### 7.2 休眠、回收与持有锁（Holds）
+
+- 沙箱世界记录在 `environment_worlds`，由 `env.sweep` 周期巡检。空闲超过阈值后自动休眠（Docker 走容器停止，E2B 走原生 `pause`），再次访问时自动唤醒（`wake-on-access`）；非持久隔离环境在休眠超期后自动回收。
+- 活跃操作通过 `environment_world_holds` 防休眠或防回收：
+  - 防休眠且防回收（`prevents_sleep = true`）：运行中的工具轮次（懒获取，不碰沙箱的轮次 0 SQL）、后台命令 `bg_exec`、流式监控 `monitor_stream`（停止进程后立即释放，24h 输出保留窗口可休眠）、活跃终端与预览长连接。
+  - 只防回收不防休眠（`prevents_sleep = false`）：定时命令监控 `monitor_clock`（空闲可休眠，下次触发唤醒）。
+- 规格升级（`profile`：`default`/`heavy`；`capability_tier`：`standard`/`elevated`；或 `startup_cmd`）在独立卷上重建容器，保留持久数据；没有独立卷的历史只读层容器拒绝原地升级（`ErrLegacyNoVolumeUpgrade`）。
+
+### 7.3 独立源安全预览
+
+- Agent 仅在用户需要操作或查看正在运行的服务时，先确认端口已监听，再调用 `Preview`。桌面、单机和云端共用同一套操作。云端需配置预览域名。
+- `open` 复用当前用户在同一环境、端口和初始路径下仍有效的入口，保留原有标题和到期时间。新入口默认有效 120 分钟，最长 1440 分钟。`list` 只列出当前环境的有效入口。`close` 用 `preview_id` 撤销入口，服务继续运行。
+- 代理工具 `Preview` 与环境面板创建的预览（`environment_previews`）强制在独立子域源上提供服务：桌面与本机使用 `http://<preview_id>.localhost:<port>`，公网云端配置通配符预览域 `https://<preview_id>.<preview_domain>`。
+- 打开预览先通过主站鉴权接口 `POST /api/environments/previews/{id}/open-ticket` 签发一次性短时票据，在预览源 `/_mochy_preview_auth` 原子核销并种下绑定预览 ID 与会话/进程启动 ID 的隔离 Cookie。
+- 顶层 `host/httpapi` 在 CORS、`/api/` 与 SPA 之前按 `Host` 分发预览流量，未知预览子域恒返 404 不穿透到主站；代理层无条件拦截 `Service-Worker: script`（403 + `Vary: Service-Worker`），校验写请求和 WebSocket 的 `Origin`，剥离主站 Cookie 与 `Authorization` 头，吊销后即时切断访问。

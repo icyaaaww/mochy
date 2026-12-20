@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -30,6 +31,14 @@ type postJSON struct {
 	ClientID string              `json:"client_id,omitempty"`
 	Agent    *app.AgentSelection `json:"agent,omitempty"`
 	Mount    *string             `json:"mount,omitempty"`
+}
+
+// newTreeJSON extends postJSON with optional session-level env_policy
+// ("" | "isolated") and explicit lock_env override for POST /trees.
+type newTreeJSON struct {
+	postJSON
+	EnvPolicy string `json:"env_policy,omitempty"`
+	LockEnv   *bool  `json:"lock_env,omitempty"`
 }
 
 // sendJSON extends postJSON with queue and busy-branch options for
@@ -98,7 +107,7 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, fmt.Errorf("%w: %q", inboxdomain.ErrInvalidDelivery, body.Deliver))
 		return
 	}
-	in, err := h.buildSendInput(r.Context(), p.Owner, &body.postJSON)
+	in, err := h.buildSendInput(r.Context(), p.Owner, &body.postJSON, false)
 	if err == nil {
 		in.Branch, err = pathID[kernel.BranchID](r)
 	}
@@ -123,7 +132,7 @@ func (h *handler) sendNowRoute(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
-	in, err := h.buildSendInput(r.Context(), p.Owner, &body)
+	in, err := h.buildSendInput(r.Context(), p.Owner, &body, false)
 	if err == nil {
 		in.Branch, err = pathID[kernel.BranchID](r)
 	}
@@ -169,19 +178,23 @@ func (h *handler) newTree(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body postJSON
+	var body newTreeJSON
 	if err := decode(r, &body); err != nil {
 		h.writeError(w, r, err)
 		return
 	}
-	in, err := h.buildSendInput(r.Context(), p.Owner, &body)
+	if body.EnvPolicy != agentdomain.EnvPolicyDefault && body.EnvPolicy != agentdomain.EnvPolicyIsolated {
+		h.writeError(w, r, fmt.Errorf("%w: invalid env_policy %q", errBadRequest, body.EnvPolicy))
+		return
+	}
+	in, err := h.buildSendInput(r.Context(), p.Owner, &body.postJSON, true)
 	if err != nil {
 		h.writeError(w, r, err)
 		return
 	}
 	out, err := h.admission.AdmitRun(r.Context(), p, app.AdmitRunInput{
 		Target: domain.NewTree(), Key: in.Key, Message: in.Message, Sent: in.Sent,
-		ClientID: in.ClientID, Agent: in.Agent, Mount: in.Mount,
+		ClientID: in.ClientID, Agent: in.Agent, Mount: in.Mount, EnvPolicy: body.EnvPolicy, LockEnv: body.LockEnv,
 	})
 	h.respondAdmit(w, r, p, in.Key, out, err)
 }
@@ -202,7 +215,7 @@ func (h *handler) fork(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
-	in, err := h.buildSendInput(r.Context(), p.Owner, &body.postJSON)
+	in, err := h.buildSendInput(r.Context(), p.Owner, &body.postJSON, false)
 	if err != nil {
 		h.writeError(w, r, err)
 		return
@@ -286,7 +299,7 @@ func (h *handler) compactBranch(w http.ResponseWriter, r *http.Request) {
 
 // buildSendInput validates postJSON, ingests any inline base64 images via
 // Files.PutImage (inputMessage), and normalizes the agent selection.
-func (h *handler) buildSendInput(ctx context.Context, owner kernel.OwnerID, b *postJSON) (app.SendInput, error) {
+func (h *handler) buildSendInput(ctx context.Context, owner kernel.OwnerID, b *postJSON, isNewTree bool) (app.SendInput, error) {
 	key, err := admitKey(b.Key)
 	if err != nil {
 		return app.SendInput{}, err
@@ -295,7 +308,8 @@ func (h *handler) buildSendInput(ctx context.Context, owner kernel.OwnerID, b *p
 		return app.SendInput{}, fmt.Errorf("%w: message is required", errBadRequest)
 	}
 	in := app.SendInput{Key: key, ClientID: b.ClientID, Mount: trimmedMachine(b.Mount)}
-	if in.Sent, in.Message, err = h.inputMessage(ctx, owner, *b.Message); err != nil {
+	allowFiles := allowsFileParts(b.Agent, isNewTree)
+	if in.Sent, in.Message, err = h.inputMessage(ctx, owner, *b.Message, allowFiles); err != nil {
 		return app.SendInput{}, err
 	}
 	in.Agent, err = h.prepareAgent(ctx, owner, b.Agent)
@@ -303,6 +317,16 @@ func (h *handler) buildSendInput(ctx context.Context, owner kernel.OwnerID, b *p
 		return app.SendInput{}, err
 	}
 	return in, nil
+}
+
+func allowsFileParts(sel *app.AgentSelection, isNewTree bool) bool {
+	if sel == nil {
+		return !isNewTree
+	}
+	if sel.PresetID == agentdomain.BuiltinPrefix+string(agentdomain.ModeChat) {
+		return false
+	}
+	return sel.PresetID != "" || sel.Inline != nil || !isNewTree
 }
 
 // admitKey requires a request identifier, then applies the shared client key rule.

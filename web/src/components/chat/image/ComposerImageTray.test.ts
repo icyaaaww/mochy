@@ -138,4 +138,22 @@ describe('ComposerImageTray', () => {
     await w.get('[aria-label="重试上传 b.png"]').trigger('click')
     expect(w.emitted('retry')).toEqual([['b']])
   })
+
+  it('renders non-image attachments as file cards with filename and formatted size', () => {
+    const { w } = setup([
+      {
+        id: 'doc-1',
+        kind: 'file',
+        name: 'quarterly.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        data: '',
+        size: 3072,
+        s3Key: 'u/1/o/obj_xlsx',
+      },
+    ])
+    const card = w.get('[data-testid="composer-file-card"]')
+    expect(card.text()).toContain('quarterly.xlsx')
+    expect(card.text()).toContain('3.0 KB')
+    expect(w.find('[data-testid="composer-image-preview"]').exists()).toBe(false)
+  })
 })

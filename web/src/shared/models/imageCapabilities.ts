@@ -48,12 +48,16 @@ export interface ImageGenMeta {
 export interface MessageImageItem {
   src: string
   s3Key?: string
+  fileId?: string
   mimeType?: string
+  name?: string
+  size?: number
   ref?: string
   sourceRef?: string
   // The server's key shared by every copy of the same picture.
   originKey?: string
   alt?: string
+  deleted?: boolean
 }
 
 export interface ModelCapabilityLike {

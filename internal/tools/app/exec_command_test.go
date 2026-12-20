@@ -136,7 +136,8 @@ func TestExecCommandKeepsRunningCommandAsSession(t *testing.T) {
 	e := frozenEnv(t)
 	inv, o := e.backgroundAt(t, "building\n", "echo building; "+gated("go")+"; echo done")
 	writeWorldFile(t, e.env, "go", "go")
-	want := "Wall time: 0.0000 seconds\nProcess running with session ID " + string(inv.Exec) + "\nOutput:\nbuilding\n"
+	want := "You will be notified when this command exits.\n" +
+		"Wall time: 0.0000 seconds\nProcess running with session ID " + string(inv.Exec) + "\nOutput:\nbuilding\n"
 	if wall(text(o)) != want || o.Deferred == nil || o.Deferred.Exec != inv.Exec {
 		t.Fatalf("result %q deferred %+v, want %q in the background", text(o), o.Deferred, want)
 	}

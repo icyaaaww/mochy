@@ -1,9 +1,9 @@
 // Package docker is the execenv provider whose worlds are Docker
-// containers, the sandbox of the single-server form. A container is
-// created per WorldKey under a deterministic name, labelled with its owner
-// and Label; its processes run under a shell shim inside the container
-// whose records (claim, pids, output, seal) live in the container itself,
-// so any server process, a restarted one included, reads the same facts.
+// containers. A container is created per WorldKey (or caller-supplied opaque
+// ContainerName), labelled with its owner and Label; its processes run under a
+// shell shim inside the container whose records (claim, pids, output, seal)
+// live in the container itself, so any server process, a restarted one
+// included, reads the same facts.
 package docker
 
 import (
@@ -20,6 +20,8 @@ import (
 	"github.com/docker/docker/client"
 
 	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/kernel/wallclock"
 )
 
 // Image pull policies.
@@ -29,8 +31,52 @@ const (
 	PullNever        = "never"
 )
 
-// Config is the backend's settings; a zero field takes the old runner's
-// default (internal/infra/sandbox/docker/option.go defaultConfig).
+// Named resource profiles and capability tiers.
+const (
+	ProfileDefault = "default"
+	ProfileHeavy   = "heavy"
+
+	TierStandard = "standard"
+	TierElevated = "elevated"
+
+	DefaultBridgeName   = "mochy-sandbox"
+	DefaultBridgeIface  = "br-mochy-sb"
+	DefaultBridgeSubnet = "10.200.0.0/16"
+)
+
+// ProfileSpec holds the container resource limits for a named profile or ceiling.
+type ProfileSpec struct {
+	MemoryBytes int64
+	NanoCPUs    int64
+	ShmSize     int64
+	PidsLimit   int64
+}
+
+// DefaultProfileSpec and HeavyProfileSpec are the built-in sandbox resource
+// profiles; DefaultMaxResourcesSpec bounds overrides.
+var (
+	DefaultProfileSpec = ProfileSpec{
+		MemoryBytes: 2 << 30,
+		NanoCPUs:    2_000_000_000,
+		ShmSize:     256 << 20,
+		PidsLimit:   1024,
+	}
+	HeavyProfileSpec = ProfileSpec{
+		MemoryBytes: 4 << 30,
+		NanoCPUs:    4_000_000_000,
+		ShmSize:     1 << 30,
+		PidsLimit:   4096,
+	}
+	DefaultMaxResourcesSpec = ProfileSpec{
+		MemoryBytes: 8 << 30,
+		NanoCPUs:    8_000_000_000,
+		ShmSize:     2 << 30,
+		PidsLimit:   8192,
+	}
+)
+
+// Config is the backend's settings; zero fields fall back to Defaults.
+// All fields stay comparable so config equality tests remain simple.
 type Config struct {
 	// Provider is the Ref.Provider this backend answers to.
 	Provider    string
@@ -38,7 +84,22 @@ type Config struct {
 	Image       string
 	MemoryBytes int64
 	NanoCPUs    int64
+	ShmSize     int64
 	PidsLimit   int64
+	// DisableInit turns off PID 1 init reaping when true; default enables init.
+	DisableInit bool
+	// Runtime selects an OCI runtime (e.g. runsc, kata-runtime, sysbox-runc).
+	Runtime string
+	// AllowElevated allows CapabilityTier="elevated" with ElevatedCaps.
+	AllowElevated bool
+	// ElevatedCaps is a comma-separated allowlist of extra Linux capabilities
+	// granted only to elevated worlds (never --privileged).
+	ElevatedCaps string
+	// DefaultProfile, HeavyProfile, and MaxResources configure named profiles
+	// and per-world ceilings.
+	DefaultProfile ProfileSpec
+	HeavyProfile   ProfileSpec
+	MaxResources   ProfileSpec
 	// TaskTimeout bounds one helper command the backend runs for a file
 	// operation when the caller set no deadline of its own.
 	TaskTimeout time.Duration
@@ -48,21 +109,43 @@ type Config struct {
 	// WorkDir overrides the per-container work dir ($HOME, else the
 	// image's, else /).
 	WorkDir string
-	// NetworkMode is empty for Docker's default (bridge).
+	// NetworkMode is empty for Docker's default or names the sandbox bridge / "none".
 	NetworkMode string
+	// BridgeName, BridgeIface, BridgeSubnet, DNS, BlockedCIDRs and CanaryAddr
+	// configure the managed single bridge and isolation verification.
+	BridgeName   string
+	BridgeIface  string
+	BridgeSubnet string
+	DNS          string
+	BlockedCIDRs string
+	CanaryAddr   string
+	// HelperDir overrides where sandbox-helper.{amd64,arm64} binaries are located.
+	HelperDir string
+	// IsolationCheckTTL bounds caching of VerifyIsolation results (default 15m).
+	IsolationCheckTTL time.Duration
+	// Clock supplies time for cache TTLs and deadlines; nil uses wallclock.Clock.
+	Clock kernel.Clock
 }
 
-// Defaults are the old runner's defaults.
+// Defaults are the neutral Debian-based defaults and resource quotas.
 var Defaults = Config{
-	Provider:       "docker",
-	LabelPrefix:    "devops",
-	Image:          "ghcr.io/vickko/alpine-toolbox:latest",
-	MemoryBytes:    512 << 20,
-	NanoCPUs:       500_000_000,
-	PidsLimit:      512,
-	TaskTimeout:    60 * time.Second,
-	MaxOutputBytes: 16 << 20,
-	PullPolicy:     PullIfNotPresent,
+	Provider:          "docker",
+	LabelPrefix:       "devops",
+	Image:             "debian:bookworm-slim",
+	MemoryBytes:       DefaultProfileSpec.MemoryBytes,
+	NanoCPUs:          DefaultProfileSpec.NanoCPUs,
+	ShmSize:           DefaultProfileSpec.ShmSize,
+	PidsLimit:         DefaultProfileSpec.PidsLimit,
+	DefaultProfile:    DefaultProfileSpec,
+	HeavyProfile:      HeavyProfileSpec,
+	MaxResources:      DefaultMaxResourcesSpec,
+	TaskTimeout:       60 * time.Second,
+	MaxOutputBytes:    16 << 20,
+	PullPolicy:        PullIfNotPresent,
+	BridgeName:        DefaultBridgeName,
+	BridgeIface:       DefaultBridgeIface,
+	BridgeSubnet:      DefaultBridgeSubnet,
+	IsolationCheckTTL: 15 * time.Minute,
 }
 
 func (c Config) withDefaults() Config {
@@ -73,20 +156,54 @@ func (c Config) withDefaults() Config {
 		}
 		return v
 	}
-	c.Provider, c.LabelPrefix, c.Image = pick(c.Provider, d.Provider), pick(c.LabelPrefix, d.LabelPrefix), pick(c.Image, d.Image)
+	c.Provider = pick(c.Provider, d.Provider)
+	c.LabelPrefix = pick(c.LabelPrefix, d.LabelPrefix)
+	c.Image = pick(c.Image, d.Image)
 	c.PullPolicy = pick(c.PullPolicy, d.PullPolicy)
-	for v, def := range map[*int64]int64{&c.MemoryBytes: d.MemoryBytes, &c.NanoCPUs: d.NanoCPUs, &c.PidsLimit: d.PidsLimit} {
+	c.BridgeName = pick(c.BridgeName, d.BridgeName)
+	c.BridgeIface = pick(c.BridgeIface, d.BridgeIface)
+	c.BridgeSubnet = pick(c.BridgeSubnet, d.BridgeSubnet)
+	for v, def := range map[*int64]int64{
+		&c.MemoryBytes: d.MemoryBytes,
+		&c.NanoCPUs:    d.NanoCPUs,
+		&c.ShmSize:     d.ShmSize,
+		&c.PidsLimit:   d.PidsLimit,
+	} {
 		if *v <= 0 {
 			*v = def
 		}
 	}
+	c.DefaultProfile = fillProfile(c.DefaultProfile, ProfileSpec{
+		MemoryBytes: c.MemoryBytes, NanoCPUs: c.NanoCPUs, ShmSize: c.ShmSize, PidsLimit: c.PidsLimit,
+	})
+	c.HeavyProfile = fillProfile(c.HeavyProfile, d.HeavyProfile)
+	c.MaxResources = fillProfile(c.MaxResources, d.MaxResources)
 	if c.TaskTimeout <= 0 {
 		c.TaskTimeout = d.TaskTimeout
 	}
 	if c.MaxOutputBytes <= 0 {
 		c.MaxOutputBytes = d.MaxOutputBytes
 	}
+	if c.IsolationCheckTTL <= 0 {
+		c.IsolationCheckTTL = d.IsolationCheckTTL
+	}
 	return c
+}
+
+func fillProfile(p, def ProfileSpec) ProfileSpec {
+	if p.MemoryBytes <= 0 {
+		p.MemoryBytes = def.MemoryBytes
+	}
+	if p.NanoCPUs <= 0 {
+		p.NanoCPUs = def.NanoCPUs
+	}
+	if p.ShmSize <= 0 {
+		p.ShmSize = def.ShmSize
+	}
+	if p.PidsLimit <= 0 {
+		p.PidsLimit = def.PidsLimit
+	}
+	return p
 }
 
 // Validate refuses settings the backend cannot run with.
@@ -102,21 +219,77 @@ func (c Config) Validate() error {
 	return nil
 }
 
+// resolveResources selects a container's resource limits from spec's named
+// profile plus explicit overrides, refusing values above MaxResources.
+func (c Config) resolveResources(spec execenv.Spec) (ProfileSpec, error) {
+	var base ProfileSpec
+	switch spec.Profile {
+	case "", ProfileDefault:
+		base = c.DefaultProfile
+	case ProfileHeavy:
+		base = c.HeavyProfile
+	default:
+		return ProfileSpec{}, fmt.Errorf("docker: unknown profile %q", spec.Profile)
+	}
+	if spec.MemoryBytes > 0 {
+		base.MemoryBytes = spec.MemoryBytes
+	}
+	if spec.NanoCPUs > 0 {
+		base.NanoCPUs = spec.NanoCPUs
+	}
+	if spec.ShmSize > 0 {
+		base.ShmSize = spec.ShmSize
+	}
+	if spec.PidsLimit > 0 {
+		base.PidsLimit = spec.PidsLimit
+	}
+	ceil := c.MaxResources
+	if ceil.MemoryBytes > 0 && base.MemoryBytes > ceil.MemoryBytes {
+		return ProfileSpec{}, fmt.Errorf("docker: memory %d exceeds ceiling %d", base.MemoryBytes, ceil.MemoryBytes)
+	}
+	if ceil.NanoCPUs > 0 && base.NanoCPUs > ceil.NanoCPUs {
+		return ProfileSpec{}, fmt.Errorf("docker: nano_cpus %d exceeds ceiling %d", base.NanoCPUs, ceil.NanoCPUs)
+	}
+	if ceil.ShmSize > 0 && base.ShmSize > ceil.ShmSize {
+		return ProfileSpec{}, fmt.Errorf("docker: shm_size %d exceeds ceiling %d", base.ShmSize, ceil.ShmSize)
+	}
+	if ceil.PidsLimit > 0 && base.PidsLimit > ceil.PidsLimit {
+		return ProfileSpec{}, fmt.Errorf("docker: pids_limit %d exceeds ceiling %d", base.PidsLimit, ceil.PidsLimit)
+	}
+	return base, nil
+}
+
 // Provider implements execenv.Provisioner on one Docker daemon. It holds
 // no state a peer needs: per-container probes are caches, and the only
 // thing it keeps alone is a terminal process's attach connection.
 type Provider struct {
-	id  string
-	cli api
-	cfg Config
-	log *slog.Logger
+	id    string
+	cli   api
+	cfg   Config
+	log   *slog.Logger
+	clock kernel.Clock
 
 	mu    sync.Mutex
 	state map[string]*containerState // by container ID
 	ttys  map[ttyKey]*ttyProc
+
+	deferredMu sync.Mutex
+	deferred   map[string]map[execenv.StartKey]struct{}
+
+	isoMu     sync.Mutex
+	isoCache  *isolationCache
+	infoCache *daemonInfoCache
+	isoFlight *isoCall
 }
 
-var _ execenv.Provisioner = (*Provider)(nil)
+var (
+	_ execenv.Provisioner = (*Provider)(nil)
+	_ execenv.Inventory   = (*Provider)(nil)
+	_ execenv.Suspender   = (*Provider)(nil)
+	_ execenv.Dialer      = (*Provider)(nil)
+	_ execenv.Deferrer    = (*Provider)(nil)
+	_ execenv.DaemonInfo  = (*Provider)(nil)
+)
 
 // New makes a client of the daemon the environment or the active Docker
 // CLI context names. It does not connect: Ping, or the first call, does
@@ -149,8 +322,23 @@ func (p *Provider) Ping(ctx context.Context) error {
 
 func newProvider(cli api, cfg Config, log *slog.Logger) *Provider {
 	cfg = cfg.withDefaults()
-	return &Provider{id: cfg.Provider, cli: cli, cfg: cfg, log: log,
-		state: map[string]*containerState{}, ttys: map[ttyKey]*ttyProc{}}
+	clk := cfg.Clock
+	if clk == nil {
+		clk = wallclock.Clock{}
+	}
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	return &Provider{
+		id:       cfg.Provider,
+		cli:      cli,
+		cfg:      cfg,
+		log:      log,
+		clock:    clk,
+		state:    map[string]*containerState{},
+		ttys:     map[ttyKey]*ttyProc{},
+		deferred: map[string]map[execenv.StartKey]struct{}{},
+	}
 }
 
 // Close releases the client.

@@ -44,7 +44,7 @@ func TestReadImageWithoutFiles(t *testing.T) {
 	s := newSession(t)
 	s.put(t, "a.png", encodePNG(t, solid(8, 8)))
 	o := s.call(t, app.ToolReadFile, args("file_path", "a.png"))
-	if want := errText("images cannot be read here: the cloud space is not available"); !o.IsError || text(o) != want {
+	if want := errText("images cannot be read here: File Space is unavailable"); !o.IsError || text(o) != want {
 		t.Fatalf("got %q", text(o))
 	}
 }

@@ -6,6 +6,14 @@ import { transportAdapter } from './transport'
 export interface UploadOptions {
   onProgress?: (percent: number | null) => void
   signal?: AbortSignal
+  headers?: Record<string, string>
+  idemKey?: string
+}
+
+export interface PresignUploadMeta {
+  size?: number
+  sha256?: string
+  idemKey?: string
 }
 
 const reportProgress = (onProgress: UploadOptions['onProgress']) =>
@@ -19,27 +27,59 @@ export const UPLOAD_IDLE_MS = 120_000
 const DIRECT_START_MS = 12_000
 const DIRECT_STALL_MS = 25_000
 
-interface PresignedUrlResponse {
-  upload_url: string
-  s3_key: string
-  expires_in: number
+export interface PresignedUrlResponse {
+  upload_url?: string
+  signed_url?: string
+  s3_key?: string
+  upload_id?: string
+  object_id?: string
+  headers?: Record<string, string>
+  mode?: 'direct' | 'proxy' | (string & {})
+  expires_in?: number
 }
 
-interface UploadToS3Response {
-  s3_key: string
-  meta: { name: string; size: number; content_type: string }
+export interface CommitUploadRequest {
+  upload_id?: string
+  object_id?: string
+}
+
+export interface CommitUploadResponse {
+  object_id?: string
+  s3_key?: string
+  name?: string
+  mime?: string
+  size?: number
+  meta?: { name: string; size: number; content_type: string }
+}
+
+export interface UploadToS3Response {
+  s3_key?: string
+  object_id?: string
+  name?: string
+  mime?: string
+  size?: number
+  meta?: { name: string; size: number; content_type: string }
 }
 
 export const requestPresignedUrl = async (
   filename: string,
   contentType: string,
   path?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  meta?: PresignUploadMeta
 ): Promise<PresignedUrlResponse> => {
   return requestWithPolicy(
     async (signal) => {
-      const body: Record<string, string> = { filename, content_type: contentType }
+      const mime = contentType || 'application/octet-stream'
+      const body: Record<string, string | number> = {
+        filename,
+        content_type: mime,
+        mime,
+      }
       if (path) body.path = path
+      if (meta?.size !== undefined) body.size = meta.size
+      if (meta?.sha256) body.sha256 = meta.sha256
+      if (meta?.idemKey) body.idem_key = meta.idemKey
       const response = await chatApiClient.post<PresignedUrlResponse>(
         '/api/files/presign-upload',
         body,
@@ -48,6 +88,24 @@ export const requestPresignedUrl = async (
       return response.data
     },
     { retryCount: 0, timeoutMs: 10000 },
+    signal
+  )
+}
+
+export const commitUploadedFile = async (
+  payload: CommitUploadRequest,
+  signal?: AbortSignal
+): Promise<CommitUploadResponse> => {
+  return requestWithPolicy(
+    async (signal) => {
+      const response = await chatApiClient.post<CommitUploadResponse>(
+        '/api/files/commit',
+        payload,
+        { signal }
+      )
+      return response.data
+    },
+    { retryCount: 0, timeoutMs: 15000 },
     signal
   )
 }
@@ -66,12 +124,16 @@ export const uploadToPresignedUrl = async (
     sent = loaded
     return loaded >= (total || file.size) ? UPLOAD_IDLE_MS : DIRECT_STALL_MS
   }
+  const headers: Record<string, string> = {
+    'Content-Type': contentType || 'application/octet-stream',
+    ...options.headers,
+  }
   await requestWithPolicy(
     async (signal) => {
       // Use the bare client: signed object-storage URLs must not receive API credentials.
       await axios.put(uploadUrl, file, {
         adapter: transportAdapter,
-        headers: { 'Content-Type': contentType },
+        headers,
         signal,
         onUploadProgress: reportProgress(options.onProgress),
       })
@@ -92,6 +154,7 @@ export const uploadViaBackendProxy = async (
   const formData = new FormData()
   formData.append('file', file, filename || file.name)
   if (path) formData.append('path', path)
+  if (options.idemKey) formData.append('idem_key', options.idemKey)
   return requestWithPolicy(
     async (signal) => {
       const response = await chatApiClient.post<UploadToS3Response>('/api/files/upload', formData, {

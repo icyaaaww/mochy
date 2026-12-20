@@ -104,7 +104,7 @@ skip internal/e2e TestCloudForm no-pg,no-docker the cloud form needs the Postgre
 # ripgrep: the native search is compared with rg, which CI installs.
 skip internal/tools/app TestGrepRgOnly no-rg rg is not on PATH
 skip internal/machine/hostexec TestGrepRgMatchesNative no-rg rg is not on PATH; the native search runs without the comparison
-skip internal/machine/hostexec/fsearch TestGrep_MatchesRg no-rg rg is not on PATH; the native search runs without the comparison
+skip internal/execenv/fsearch TestGrep_MatchesRg no-rg rg is not on PATH; the native search runs without the comparison
 
 # Contract suites: absences each provider declares in contract.NotApplicable.
 contract internal/agent/app TestFakeStoreContract/.* the in-memory store's declared absence of a hint bus
@@ -113,6 +113,7 @@ contract internal/egress/direct TestContract/.* the direct sender's declared abs
 contract internal/egress/egresstest TestSuiteAgainstReferenceSender/.* the reference sender's declared absences
 contract internal/execenv/fake TestContract/.* the fake's declared absences
 contract internal/execenv/docker TestContract/.* the Docker environment's declared absences
+contract internal/execenv/e2b TestContract/.* the E2B environment's declared absences
 contract internal/identity/identitytest Test(RunFake|RunSessionCookie)/.* the fake provider's and the cookie session's declared absences
 contract internal/identity/local TestContract(SharedToken)?/.* the launch-token provider's declared absences
 contract internal/identity/oidc TestContract/.* the OIDC provider's declared absences

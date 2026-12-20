@@ -67,7 +67,7 @@ func (c *converter) message(ctx context.Context, row convdomain.Row) (message, e
 	if row.Node.Role == wire.RoleAssistant {
 		oldBody(m)
 	}
-	c.signImages(ctx, row.Node, m)
+	c.signImages(ctx, row.Branch, row.Node, m)
 	out := message{StartsBranch: row.StartsBranch, Message: m, ID: row.No, Mode: row.Node.Origin.Mode,
 		Session: string(row.Branch), Branch: switcher(row.Siblings), CreatedAt: row.At}
 	if row.ParentNo != 0 {

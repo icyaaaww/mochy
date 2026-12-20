@@ -24,11 +24,35 @@ button.row:disabled {
 }
 /* Only the chosen option of a radio list is tinted. A switch row is aria-checked too, but its
  * state is drawn by its switch: on or off, it rests clear and hovers like any row. */
-.row[role='menuitemradio'][aria-checked='true'] {
+.row[role='menuitemradio'][aria-checked='true'],
+.row.is-focused {
   background: var(--accent-fill-1);
 }
-button.row[role='menuitemradio'][aria-checked='true']:hover:not(:disabled) {
+button.row[role='menuitemradio'][aria-checked='true']:hover:not(:disabled),
+.row.is-focused:hover {
   background: var(--accent-fill-2);
+}
+.row--split {
+  padding: 2px 6px 2px 2px;
+  gap: 4px;
+}
+.row--split:not(.is-focused):hover {
+  background: var(--fill-1);
+}
+.row-hit {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  padding: 6px 8px;
+  border-radius: var(--radius-md);
+  text-align: left;
+}
+.row-hit:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 /* Forced colours drop the tint, at rest and on hover. The chosen option is outlined inside in the
  * system's selection colour and keeps its CanvasText words: words in HighlightText would sit on
@@ -178,6 +202,63 @@ button.row[role='menuitemradio'][aria-checked='true']:hover:not(:disabled) {
 .row-action.is-stop:hover {
   color: var(--danger-ink);
   background: var(--danger-soft);
+}
+.row-action.is-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent-ink);
+  background: var(--accent-fill-1);
+}
+.row-action.is-add:hover:not(:disabled) {
+  background: var(--accent-fill-2);
+}
+.row-action:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.env-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 4px;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  color: var(--ink-3);
+}
+.env-subhead:first-child {
+  padding-top: 2px;
+}
+.env-subhead-title {
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.env-subhead-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+.env-group-sep {
+  height: 1px;
+  background: var(--line);
+  margin: 6px 10px 2px;
+}
+.lock-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 2px 2px 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--fill-1);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  color: var(--ink-2);
+}
+.lock-note-icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--accent-ink);
 }
 .expander {
   display: flex;

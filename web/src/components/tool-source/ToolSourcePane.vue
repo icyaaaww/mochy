@@ -17,9 +17,10 @@ const props = withDefaults(
     messages: Message[]
     mobile?: boolean
     closing?: boolean
+    hosted?: boolean
     runActive?: boolean
   }>(),
-  { mobile: false, closing: false, runActive: undefined }
+  { mobile: false, closing: false, hosted: false, runActive: undefined }
 )
 const emit = defineEmits<{ close: [] }>()
 
@@ -187,8 +188,13 @@ function onKeydown(event: KeyboardEvent) {
 <template>
   <aside
     ref="paneRef"
-    class="tool-source-pane flex h-full min-h-0 flex-col overflow-hidden border border-transparent workspace-material workspace-material-mobile-flat text-ink"
-    :class="{ 'is-closing': closing }"
+    class="tool-source-pane flex h-full min-h-0 flex-col overflow-hidden text-ink"
+    :class="[
+      hosted
+        ? 'tool-source-pane--hosted'
+        : 'border border-transparent workspace-material workspace-material-mobile-flat',
+      { 'is-closing': closing },
+    ]"
     :aria-hidden="closing || undefined"
     :inert="closing || undefined"
     aria-labelledby="tool-source-title"
@@ -301,13 +307,19 @@ function onKeydown(event: KeyboardEvent) {
 </template>
 
 <style scoped>
-.tool-source-pane {
+.tool-source-pane:not(.tool-source-pane--hosted) {
   position: fixed;
   inset: 0;
   z-index: 90;
   padding-top: env(safe-area-inset-top);
   padding-left: env(safe-area-inset-left);
   padding-right: env(safe-area-inset-right);
+}
+.tool-source-pane--hosted {
+  position: static;
+  width: 100%;
+  height: 100%;
+  background: transparent;
 }
 .tool-source-scroll {
   padding-bottom: env(safe-area-inset-bottom);
@@ -319,7 +331,7 @@ function onKeydown(event: KeyboardEvent) {
   display: none;
 }
 @media (max-width: 767px) {
-  .tool-source-pane {
+  .tool-source-pane:not(.tool-source-pane--hosted) {
     /* Opaque full-screen backing on mobile so the chat composer cannot ghost behind code. */
     background-color: var(--plate-solid);
     -webkit-backdrop-filter: none;
@@ -332,7 +344,7 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 @media (min-width: 768px) {
-  .tool-source-pane {
+  .tool-source-pane:not(.tool-source-pane--hosted) {
     padding-top: 0;
     padding-left: 0;
     padding-right: 0;
@@ -340,7 +352,7 @@ function onKeydown(event: KeyboardEvent) {
     inset: var(--shell-edge) var(--shell-edge) var(--shell-edge) auto;
     z-index: 40;
     height: auto;
-    width: var(--file-preview-width);
+    width: var(--inspector-width, var(--file-preview-width, 420px));
     border-radius: var(--radius-2xl);
     opacity: var(--workspace-reveal, 1);
     transform: translateX(calc((1 - var(--workspace-reveal, 1)) * (100% + var(--shell-edge))));

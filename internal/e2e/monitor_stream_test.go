@@ -38,7 +38,7 @@ func streamOutlivesARestart(t *testing.T, eng engine) {
 	r := newMachineRigOn(t, eng)
 	command := fmt.Sprintf(`echo x >> starts; i=1; while [ $i -le %d ]; do echo "tick-$i"; i=$((i+1)); sleep 1; done`, streamTicks)
 	gate := fakeoai.NewGate()
-	r.up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_use", Name: "use_environment", Arguments: useOnce(r.pc.id)}}, Hold: gate},
+	r.up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_use", Name: "Environment", Arguments: useOnce(r.pc.id)}}, Hold: gate},
 		fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_mon", Name: "Monitor", Arguments: jsonArgs(map[string]any{
 			"description": "ticks", "prompt": "look at ticks", "command": command})}}},
 		fakeoai.Text("set"))

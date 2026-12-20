@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/mochyai/mochy/internal/machine/hostexec/fsearch"
+	"github.com/mochyai/mochy/internal/execenv/fsearch"
 )
 
 // OpFSGrep searches file contents on this host, never through a shell: rg

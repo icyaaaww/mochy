@@ -1,5 +1,9 @@
 export interface CloudFile {
   id: string
+  file_id?: string
+  session_tree?: string
+  session_title?: string
+  session_version?: number
   name: string
   path: string
   is_dir: boolean
@@ -8,6 +12,34 @@ export interface CloudFile {
   created_at: string
   preview_kind?: string
   previewable?: boolean
+}
+
+export interface MoveFolderResponse {
+  path: string
+  moved_count: number
+  folder: CloudFile
+}
+
+export interface DeleteImpact {
+  affected_files: number
+  session_count: number
+  total_refs: number
+  sibling_copies: number
+  impact_token: string
+}
+
+export interface FileReference {
+  tree_id: string
+  branch_id: string
+  title: string
+  node_id: string
+  created_at: string
+}
+
+export interface SaveAttachmentRequest {
+  branch_id: string
+  ref: string
+  dest_path: string
 }
 
 export interface CloudFileListResponse {

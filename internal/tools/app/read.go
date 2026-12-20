@@ -17,15 +17,22 @@ import (
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
-// readDesc is form-neutral without cloud space specifics (which are injected
-// via environment context when enabled).
-const readDesc = `Read a file from the active environment. Returns content using cat -n format, with line numbers starting at 1.
-- The file_path must be an absolute path inside the environment.
-- Accepts attachment:/<node_id>/<n> handles from conversation history to inspect attached images.
+func readDesc(hasSpace bool) string {
+	lead := "Read a file from the active environment or a conversation attachment."
+	pathRule := "The file_path must be an absolute path in the active environment or an attachment:/<node_id>/<n> handle from conversation history."
+	copyFrom := "attachments"
+	if hasSpace {
+		lead = "Read a file from the active environment, a conversation attachment, or File Space."
+		pathRule = "The file_path must be an absolute path in the active environment, a File Space reference, or an attachment:/<node_id>/<n> handle from conversation history."
+		copyFrom = "File Space or attachments"
+	}
+	return lead + " Returns content using cat -n format, with line numbers starting at 1.\n" +
+		"- " + pathRule + `
 - Streams from offset (default 1) up to limit lines (if given) and caps each response at 120KB, stopping cleanly on whole lines with a continuation offset when truncated. A single line over 120KB cannot be read directly; search for specific content instead.
-- Scans at most the first 16MB of a file; use shell tools (e.g. head, sed, awk, or grep) to inspect content further into large files.
-- Reads images (PNG, JPG, GIF, WebP) up to 16MB and presents them visually; offset and limit do not apply to images.
-- Cannot read other binary files or directories.`
+- Scans at most the first 16MB. Beyond 16MB, use Grep or shell tools in the active environment, or Grep directly on a text attachment (Copy from ` + copyFrom + ` first if shell tools are needed).
+- Reads images (PNG, JPG, GIF, WebP) up to 16MB (32MB for attachments) and presents them visually; offset and limit do not apply to images.
+- For binary attachments, returns metadata and a Copy hint; cannot read other binary files or directories.`
+}
 
 // readFile is Read. It bounds its own result, so it is never saved to a
 // file: reading a saved result cannot save it again. An attachment:/
@@ -35,9 +42,14 @@ const readDesc = `Read a file from the active environment. Returns content using
 func readFile(images ImageStore, space CloudSpace, conv ConversationImages) toolrt.Tool {
 	traits := pure(GroupFS, tool.Yes, tool.Needs{})
 	traits.NoSpill = true
+	hasSpace := space != nil
+	filePathDesc := "Absolute path in the active environment or an attachment:/<node_id>/<n> reference from conversation history."
+	if hasSpace {
+		filePathDesc = "Absolute path in the active environment, a space:/ path, or an attachment:/<node_id>/<n> reference from conversation history."
+	}
 	return fileTool{
-		info: info(ToolReadFile, readDesc, map[string]*schema.ParameterInfo{
-			"file_path": str("File path inside the environment or an attachment:/<node_id>/<n> reference from conversation history"),
+		info: info(ToolReadFile, readDesc(hasSpace), map[string]*schema.ParameterInfo{
+			"file_path": str(filePathDesc),
 			"offset":    integer("The line number to start reading from. Only provide if the file is too large to read at once."),
 			"limit":     integer("The number of lines to read. Only provide if the file is too large to read at once."),
 		}, "file_path"),
@@ -52,19 +64,25 @@ func readFile(images ImageStore, space CloudSpace, conv ConversationImages) tool
 				return fileOutput{}, nil, err
 			}
 			ref, err := resourceuri.Parse(a.FilePath)
+			perms := fsPerms(sc, space)
 			switch {
 			case err != nil:
 				return fileOutput{}, nil, err
 			case ref.Kind == resourceuri.KindAttachment:
-				canPull := domain.AgentPullsAttachments(sc.Selection, space != nil)
-				out, err := readAttachment(ctx, images, conv, sc, a.FilePath, ref.Attachment, canPull)
-				return out, nil, err
+				canCopy := domain.AgentCanCopyAttachments(sc.Selection, space != nil)
+				return readAttachment(ctx, images, conv, sc, a.FilePath, ref.Attachment, offset, limit, canCopy, perms)
 			case ref.Kind == resourceuri.KindSpace:
-				if !domain.HasGroup(sc.Selection, GroupFS) {
+				if space == nil {
+					return fileOutput{}, nil, errCloudUnavailable
+				}
+				if !perms.AllowSpaceFS {
 					return fileOutput{}, nil, errNoFileTools
 				}
 				return readCloudSpace(ctx, images, space, sc, a.FilePath, ref, offset, limit)
-			case !readsWorld(sc, ref.Path):
+			case !readsWorld(sc, space, ref.Path):
+				if !perms.AllowNativeFS && perms.AllowSpaceFS {
+					return fileOutput{}, nil, errNativeFSDenied
+				}
 				return fileOutput{}, nil, errNoFileTools
 			default:
 				return readWorldFile(ctx, images, sc, ref.Path, offset, limit)
@@ -78,10 +96,10 @@ func readFile(images ImageStore, space CloudSpace, conv ConversationImages) tool
 var errNoFileTools = fmt.Errorf("this run does not have the file tools (the %s tool group): Read takes only attachment:/<node_id>/<n> references here", GroupFS)
 
 // readsWorld reports whether Read may open path in the environment: with
-// the file tools, or for a web run the very file a web result the model
+// native FS permission, or for a web run the very file a web result the model
 // sees was saved to.
-func readsWorld(sc toolrt.Scope, path string) bool {
-	if domain.HasGroup(sc.Selection, GroupFS) {
+func readsWorld(sc toolrt.Scope, space CloudSpace, path string) bool {
+	if fsPerms(sc, space).AllowNativeFS {
 		return true
 	}
 	by := sc.Files.SavedBy(path)

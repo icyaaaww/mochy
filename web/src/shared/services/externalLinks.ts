@@ -17,6 +17,48 @@ type ClickedLink = {
   newContext: boolean
 }
 
+export async function openExternalUrl(href: string): Promise<void> {
+  if (hostUi.available) {
+    await openOnHost(href)
+    return
+  }
+  window.open(href, '_blank', 'noopener,noreferrer')
+}
+
+export interface ExternalWindowHandle {
+  navigate: (href: string) => Promise<void>
+  close: () => void
+}
+
+/**
+ * Reserves a browser tab synchronously inside a click gesture before an async URL
+ * fetch (e.g. preview open-ticket) so popup blockers do not swallow the navigation.
+ * On Desktop (hostUi), skips opening a blank browser window and delegates to the
+ * system browser once the URL is ready.
+ */
+export function prepareExternalWindow(): ExternalWindowHandle {
+  if (hostUi.available || typeof window === 'undefined') {
+    return {
+      navigate: (href) => openExternalUrl(href),
+      close: () => {},
+    }
+  }
+  const popup = window.open('', '_blank')
+  if (popup) popup.opener = null
+  return {
+    navigate: async (href) => {
+      if (popup && !popup.closed) {
+        popup.location.href = href
+        return
+      }
+      await openExternalUrl(href)
+    },
+    close: () => {
+      if (popup && !popup.closed) popup.close()
+    },
+  }
+}
+
 export function installExternalLinks(root: Document, newTab: () => boolean): () => void {
   const onClick = (event: MouseEvent) => {
     const link = clickedLink(event)

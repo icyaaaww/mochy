@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/mochyai/mochy/internal/files/domain"
 )
@@ -111,16 +112,21 @@ func (u *MakeFolder) Do(ctx context.Context, a domain.Actor, p domain.Path) erro
 	if err := u.cfg.grants.CanWrite(a, a.Owner, p); err != nil {
 		return err
 	}
-	return u.tx.do(ctx, func(s Store) error { return s.PutFolder(a.Owner, p) })
+	engine := engineOf(u.tx.t)
+	return u.tx.do(ctx, func(s Store) error {
+		if err := s.LockOwnerNamespace(engine, a.Owner); err != nil {
+			return err
+		}
+		if err := s.PutFolder(a.Owner, p); err != nil {
+			return err
+		}
+		return s.MarkDefaultFoldersSeeded(a.Owner, domain.NewSpaceID(), time.Time{})
+	})
 }
 
-// deleteBatch is how many entries one transaction of DeleteTree removes.
-const deleteBatch = 200
-
-// DeleteTree removes every entry below dir and the folders made there, a
-// batch per transaction; the released objects are reclaimed by work as
-// any replaced object is. An entry at dir itself is a file beside the
-// folder and stays. A failure leaves the batches before it removed.
+// DeleteTree removes every entry below dir and the folders made there in a
+// single metadata transaction under the owner namespace lock. An entry at dir
+// itself is a file beside the folder and stays.
 type DeleteTree struct {
 	tx    txRepos
 	clock Clock
@@ -138,53 +144,47 @@ func (u *DeleteTree) Do(ctx context.Context, a domain.Actor, dir domain.Path) er
 	if err := u.cfg.grants.CanWrite(a, a.Owner, dir); err != nil {
 		return err
 	}
-	for cursor := ""; ; {
-		var next string
-		err := u.tx.do(ctx, func(s Store) error {
-			es, _, n, err := s.ListEntries(a.Owner, dir, cursor, deleteBatch)
-			if err != nil {
-				return err
-			}
-			next = n
-			return u.remove(s, a, dir, es)
-		})
-		if err != nil {
-			return err
-		}
-		if cursor = next; cursor == "" {
-			break
-		}
-	}
-	return u.tx.do(ctx, func(s Store) error { return s.DropFolders(a.Owner, dir) })
-}
-
-func (u *DeleteTree) remove(s Store, a domain.Actor, dir domain.Path, es []domain.EntryView) error {
-	var ch Changes
+	engine := engineOf(u.tx.t)
 	now := u.clock.Now()
-	for _, v := range es {
-		if v.Path == dir {
-			continue
+	return u.tx.do(ctx, func(s Store) error {
+		if err := s.LockOwnerNamespace(engine, a.Owner); err != nil {
+			return err
 		}
-		cur, err := readSlot(s, a.Owner, v.Path)
+		entries, err := s.EntriesBelow(a.Owner, dir)
 		if err != nil {
 			return err
 		}
-		if cur.entry == nil {
-			continue // removed by another writer since the page was read
+		if len(entries) > 0 {
+			ew := make([]EntryWrite, 0, len(entries))
+			fids := make([]domain.FileID, 0, len(entries))
+			candidates := make([]domain.ObjectID, 0, len(entries))
+			for _, v := range entries {
+				if v.Path == dir {
+					continue
+				}
+				if err := u.cfg.grants.CanWrite(a, a.Owner, v.Path); err != nil {
+					return err
+				}
+				ew = append(ew, EntryWrite{Owner: a.Owner, Path: v.Path, Expected: v.Token, Delete: true})
+				if v.FileID != "" {
+					fids = append(fids, v.FileID)
+				}
+				candidates = append(candidates, v.ObjectID)
+			}
+			if len(ew) > 0 {
+				if err := s.Apply(Changes{Entries: ew}); err != nil {
+					return err
+				}
+				if err := s.RevokeReferencesByFiles(a.Owner, fids, now); err != nil {
+					return err
+				}
+				if err := u.cfg.releaseCandidates(s, a.Owner, candidates, now); err != nil {
+					return err
+				}
+			}
 		}
-		pl, err := domain.RemoveEntry(a, *cur.entry, *cur.obj, cur.entry.Token(), u.cfg.grants)
-		if err != nil {
-			return err
-		}
-		one := u.cfg.placementChanges(pl, map[domain.ObjectID]Version{cur.obj.ID(): cur.version}, now)
-		ch.Objects = append(ch.Objects, one.Objects...)
-		ch.Entries = append(ch.Entries, one.Entries...)
-		ch.Reclaim = append(ch.Reclaim, one.Reclaim...)
-	}
-	if len(ch.Entries) == 0 {
-		return nil
-	}
-	return s.Apply(ch)
+		return s.DropFolders(a.Owner, dir)
+	})
 }
 
 // overwriteTries bounds how often PutEntry rereads a path a concurrent

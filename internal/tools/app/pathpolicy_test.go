@@ -49,10 +49,7 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 	}
 
 	clk := wallclock.Clock{}
-	tools := append(
-		app.GeneralTools(app.GeneralDeps{CloudSpace: sp, Clock: clk}),
-		app.CloudTools(app.CloudDeps{Space: sp, Clock: clk, MaxFileSize: 1 << 20, Delete: true})...,
-	)
+	tools := app.GeneralTools(app.GeneralDeps{CloudSpace: sp, Clock: clk, MaxFileSize: 1 << 20})
 	cat, err := app.RegisterTools(ctx, app.Deps{Clock: clk}, tools)
 	if err != nil {
 		t.Fatal(err)
@@ -86,11 +83,11 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 	)
 
 	// Reads outside the jail are denied; reads inside succeed.
-	for _, name := range []string{domain.ToolGetDownloadURL, domain.ToolGetObjectInfo} {
-		if o := call(jail, nil, name, map[string]any{"s3_key": "notes/todo.txt"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+	for _, name := range []string{domain.ToolFileDownloadLink, domain.ToolFileInfo} {
+		if o := call(jail, nil, name, map[string]any{"path": "space:/notes/todo.txt"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
 			t.Fatalf("%s outside root = %+v, want ErrPathDenied", name, o)
 		}
-		if o := call(jail, nil, name, map[string]any{"s3_key": ".agents/memories/global/summary.md"}); o.IsError {
+		if o := call(jail, nil, name, map[string]any{"path": "space:/.agents/memories/global/summary.md"}); o.IsError {
 			t.Fatalf("%s inside root = %+v", name, o)
 		}
 	}
@@ -116,21 +113,6 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 	}
 	if o := call(jail, nil, app.ToolGrep, map[string]any{"path": worldDir + "/other", "pattern": "other"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
 		t.Fatalf("jailed world Grep outside root = %+v, want ErrPathDenied", o)
-	}
-	if o := call(jail, nil, string(domain.ToolCloudTree), map[string]any{"path": "notes"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
-		t.Fatalf("jailed cloud_tree outside root = %+v, want ErrPathDenied", o)
-	}
-	if o := call(jail, nil, string(domain.ToolCloudTree), map[string]any{"path": ".agents/memories"}); o.IsError {
-		t.Fatalf("jailed cloud_tree inside root failed: %v", o.Err)
-	}
-	// A space reference is checked as the path it names.
-	if o := call(jail, nil, string(domain.ToolCloudTree), map[string]any{"path": "space:/.agents/memories"}); o.IsError {
-		t.Fatalf("jailed cloud_tree of a space reference inside root failed: %v", o.Err)
-	} else {
-		wantText(t, o, false, "summary.md")
-	}
-	if o := call(jail, nil, string(domain.ToolCloudTree), map[string]any{"path": "space:/notes"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
-		t.Fatalf("jailed cloud_tree of a space reference outside root = %+v, want ErrPathDenied", o)
 	}
 
 	// Write outside cloud and world roots is denied; Write inside succeeds.
@@ -168,25 +150,25 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 		t.Fatalf("jailed world Edit outside root = %+v, want ErrPathDenied", o)
 	}
 
-	// delete_object outside cloud root is denied.
-	if o := call(jail, nil, string(domain.ToolDeleteObject), map[string]any{"s3_key": "notes/todo.txt"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
-		t.Fatalf("jailed delete_object outside root = %+v, want ErrPathDenied", o)
+	// Delete outside cloud root is denied.
+	if o := call(jail, fc, app.ToolDeleteFile, map[string]any{"file_path": "space:/notes/todo.txt"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+		t.Fatalf("jailed Delete outside root = %+v, want ErrPathDenied", o)
 	}
 
-	// cloud_push: directional single-bad-endpoint checks (both source and dest enforced).
-	if o := call(jail, nil, string(domain.ToolCloudPush), map[string]any{"path": worldDir + "/mem/card.md", "dest": "notes/pushed.md"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
-		t.Fatalf("jailed cloud_push valid world -> outside cloud = %+v, want ErrPathDenied", o)
+	// Copy (World -> space:/): directional single-bad-endpoint checks (both source and dest enforced).
+	if o := call(jail, nil, domain.ToolCopy, map[string]any{"source": worldDir + "/mem/card.md", "dest": "space:/notes/pushed.md"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+		t.Fatalf("jailed Copy valid world -> outside cloud = %+v, want ErrPathDenied", o)
 	}
-	if o := call(jail, nil, string(domain.ToolCloudPush), map[string]any{"path": worldDir + "/other/note.txt", "dest": ".agents/memories/global/pushed.md"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
-		t.Fatalf("jailed cloud_push outside world -> valid cloud = %+v, want ErrPathDenied", o)
+	if o := call(jail, nil, domain.ToolCopy, map[string]any{"source": worldDir + "/other/note.txt", "dest": "space:/.agents/memories/global/pushed.md"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+		t.Fatalf("jailed Copy outside world -> valid cloud = %+v, want ErrPathDenied", o)
 	}
 
-	// cloud_pull: directional single-bad-endpoint checks (both source and dest enforced).
-	if o := call(jail, nil, string(domain.ToolCloudPull), map[string]any{"path": ".agents/memories/global/summary.md", "dest": worldDir + "/other"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
-		t.Fatalf("jailed cloud_pull valid cloud -> outside world = %+v, want ErrPathDenied", o)
+	// Copy (space:/ -> World): directional single-bad-endpoint checks (both source and dest enforced).
+	if o := call(jail, nil, domain.ToolCopy, map[string]any{"source": "space:/.agents/memories/global/summary.md", "dest": worldDir + "/other/"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+		t.Fatalf("jailed Copy valid cloud -> outside world = %+v, want ErrPathDenied", o)
 	}
-	if o := call(jail, nil, string(domain.ToolCloudPull), map[string]any{"path": "notes/todo.txt", "dest": worldDir + "/mem"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
-		t.Fatalf("jailed cloud_pull outside cloud -> valid world = %+v, want ErrPathDenied", o)
+	if o := call(jail, nil, domain.ToolCopy, map[string]any{"source": "space:/notes/todo.txt", "dest": worldDir + "/mem/"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+		t.Fatalf("jailed Copy outside cloud -> valid world = %+v, want ErrPathDenied", o)
 	}
 
 	// 2. A commit check that refuses: the write is reported as refused by the
@@ -246,17 +228,17 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 			t.Fatalf("DenyWrite world Write %s = %+v, want ErrPathDenied", p, o)
 		}
 	}
-	// cloud_push targeting a denied summary path is also blocked.
+	// Copy targeting a denied summary path is also blocked.
 	if err := os.WriteFile(worldDir+"/mem/src.md", []byte("push"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for _, dest := range []string{
-		".agents/memories/global/summary.md",
-		".agents/memories/Global/Summary.md",
-		".agents/memories/sections/new/summary.md",
+		"space:/.agents/memories/global/summary.md",
+		"space:/.agents/memories/Global/Summary.md",
+		"space:/.agents/memories/sections/new/summary.md",
 	} {
-		if o := call(denyPol, nil, string(domain.ToolCloudPush), map[string]any{"path": worldDir + "/mem/src.md", "dest": dest}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
-			t.Fatalf("DenyWrite cloud_push -> %s = %+v, want ErrPathDenied", dest, o)
+		if o := call(denyPol, nil, domain.ToolCopy, map[string]any{"source": worldDir + "/mem/src.md", "dest": dest}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+			t.Fatalf("DenyWrite Copy -> %s = %+v, want ErrPathDenied", dest, o)
 		}
 	}
 	// Reading denied summary and writing a card remain permitted.
@@ -269,7 +251,7 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 
 	// 4. OnRead & WriteCommit hooks: OnRead fires ONLY on non-empty delivered
 	// reads (excluding empty files, past-EOF, RepeatRead, errors, Glob/Grep),
-	// and WriteCommit fires across Write, Edit, cloud_push, and delete_object.
+	// and WriteCommit fires across Write, Edit, Copy, and Delete.
 	sp.seed(".agents/memories/global/cards/empty.md", "")
 	sp.seed(".agents/memories/global/cards/card.md", "hello card\n")
 	var readHits []string
@@ -313,13 +295,18 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 	if len(readHits) != 1 || readHits[0] != ".agents/memories/global/cards/card.md" {
 		t.Fatalf("OnRead hits = %v, want single card.md hit", readHits)
 	}
-	// cloud_push, delete_object, Write, and Edit all invoke WriteCommit with
+	// Copy, Delete, Write, and Edit all invoke WriteCommit with
 	// exact Space and Target across both Cloud and World.
-	if o := call(obsPol, nil, string(domain.ToolCloudPush), map[string]any{"path": worldDir + "/mem/src.md", "dest": ".agents/memories/global/cards/pushed.md"}); o.IsError {
-		t.Fatalf("cloud_push failed: %+v", o)
+	if o := call(obsPol, nil, domain.ToolCopy, map[string]any{"source": worldDir + "/mem/src.md", "dest": "space:/.agents/memories/global/cards/pushed.md"}); o.IsError {
+		t.Fatalf("Copy push failed: %+v", o)
 	}
-	if o := call(obsPol, nil, string(domain.ToolDeleteObject), map[string]any{"s3_key": ".agents/memories/global/cards/pushed.md"}); o.IsError {
-		t.Fatalf("delete_object failed: %+v", o)
+	rPushed := call(obsPol, nil, app.ToolReadFile, map[string]any{"file_path": "space:/.agents/memories/global/cards/pushed.md"})
+	if rPushed.IsError {
+		t.Fatalf("Read pushed failed: %+v", rPushed)
+	}
+	fcPushed := tool.Collect([]tool.FileResult{{CallID: "rp", State: rPushed.File}})
+	if o := call(obsPol, fcPushed, app.ToolDeleteFile, map[string]any{"file_path": "space:/.agents/memories/global/cards/pushed.md"}); o.IsError {
+		t.Fatalf("Delete pushed failed: %+v", o)
 	}
 	if o := call(obsPol, nil, app.ToolWriteFile, map[string]any{"file_path": "space:/.agents/memories/global/cards/cloud-w.md", "content": "alpha\n"}); o.IsError {
 		t.Fatalf("cloud Write failed: %+v", o)

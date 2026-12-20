@@ -2,8 +2,10 @@ package execenv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"path"
 	"time"
 
@@ -14,10 +16,11 @@ import (
 // world is an opened machine world. It holds only the handle, so it keeps
 // working across holder moves and provider restarts.
 type world struct {
-	p     *Provider
-	h     handle
-	caps  execenv.Capabilities
-	proto domain.ProtocolVersion
+	windows bool
+	p       *Provider
+	h       handle
+	caps    execenv.Capabilities
+	proto   domain.ProtocolVersion
 }
 
 func (w *world) Capabilities() execenv.Capabilities { return w.caps }
@@ -163,7 +166,115 @@ func (f fsys) Walk(ctx context.Context, t execenv.Target, spec execenv.WalkSpec)
 // caller leaves is cancelled there.
 const grepWait = 10 * time.Minute
 
-var _ execenv.Searcher = fsys{}
+var (
+	_ execenv.Searcher = fsys{}
+	_ execenv.Renamer  = fsys{}
+)
+
+// maxFallbackRenameBytes caps the file size moved via Read+Write+Remove when
+// connected to a legacy daemon that predates fs.rename.
+const maxFallbackRenameBytes int64 = 128 << 20
+
+// Rename renames src to dst via fs.rename on daemons speaking protocol >= 1.5,
+// and falls back to guarded Read + Write(dst, dstGuard) + Remove(src, srcGuard)
+// on older daemons, cleaning up newly created dst if Remove fails.
+func (f fsys) Rename(ctx context.Context, src, dst execenv.Target, srcGuard, dstGuard execenv.Guard) error {
+	if f.w.proto.AtLeast(domain.ProtoRename) {
+		return execenv.CommitAround(ctx, func() error {
+			req := fsRenameReq{
+				World:    f.w.h.world(),
+				Src:      src.Path,
+				Dst:      dst.Path,
+				SrcGuard: guardOf(srcGuard),
+				DstGuard: guardOf(dstGuard),
+			}
+			return f.w.call(ctx, opFSRename, req, nil, 0)
+		})
+	}
+	return f.renameFallback(ctx, src, dst, srcGuard, dstGuard)
+}
+
+func (f fsys) renameFallback(ctx context.Context, src, dst execenv.Target, srcGuard, dstGuard execenv.Guard) error {
+	_, srcRequireVer := srcGuard.Version()
+	srcInfo, err := f.Stat(ctx, src)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) && srcRequireVer {
+			return execenv.ErrVersionConflict
+		}
+		return err
+	}
+	if path.Clean(src.Path) == path.Clean(dst.Path) {
+		if srcInfo.IsDir {
+			if srcGuard != execenv.Any() || dstGuard != execenv.Any() {
+				return execenv.ErrVersionConflict
+			}
+			return nil
+		}
+		if err := srcGuard.Check(true, srcInfo.Version); err != nil {
+			return err
+		}
+		return dstGuard.Check(true, srcInfo.Version)
+	}
+	if srcInfo.IsDir {
+		if srcGuard != execenv.Any() {
+			return execenv.ErrVersionConflict
+		}
+		return fmt.Errorf("%w: remote daemon predates fs.rename for directories", execenv.ErrUnsupported)
+	}
+	if err := srcGuard.Check(true, srcInfo.Version); err != nil {
+		return err
+	}
+	dstInfo, derr := f.Stat(ctx, dst)
+	dstExisted := false
+	switch {
+	case errors.Is(derr, fs.ErrNotExist):
+		if gerr := dstGuard.Check(false, ""); gerr != nil {
+			return gerr
+		}
+	case derr != nil:
+		return derr
+	case dstInfo.IsDir:
+		if dstGuard != execenv.Any() {
+			return execenv.ErrVersionConflict
+		}
+		return fmt.Errorf("machine: %s is a directory", dst.DisplayPath)
+	default:
+		dstExisted = true
+		if gerr := dstGuard.Check(true, dstInfo.Version); gerr != nil {
+			return gerr
+		}
+	}
+	data, readVer, err := execenv.ReadFile(ctx, f, src, maxFallbackRenameBytes)
+	if err != nil {
+		return err
+	}
+	if int64(len(data)) > maxFallbackRenameBytes {
+		return fmt.Errorf("machine: file %s exceeds legacy rename limit (%d bytes); upgrade daemon for fs.rename", src.DisplayPath, maxFallbackRenameBytes)
+	}
+	if err := srcGuard.Check(true, readVer); err != nil {
+		return err
+	}
+	dstVer, err := f.Write(ctx, dst, data, dstGuard)
+	if err != nil {
+		return err
+	}
+	rmGuard := srcGuard
+	if rmGuard == execenv.Any() {
+		rmGuard = execenv.IfVersion(readVer)
+	}
+	if err := f.Remove(ctx, src, rmGuard); err != nil {
+		if !dstExisted {
+			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if cerr := f.Remove(cleanCtx, dst, execenv.IfVersion(dstVer)); cerr != nil {
+				slog.WarnContext(ctx, "machine: rename fallback failed to clean up destination copy",
+					"dst", dst.DisplayPath, "err", cerr)
+			}
+		}
+		return err
+	}
+	return nil
+}
 
 // Grep searches on the machine itself, never through its shell.
 func (f fsys) Grep(ctx context.Context, q execenv.GrepQuery) (execenv.GrepResult, error) {

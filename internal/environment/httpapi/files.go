@@ -242,6 +242,8 @@ func (h handler) fileError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusUnsupportedMediaType, "unsupported_file_node", err.Error())
 	case errors.Is(err, app.ErrSandboxNotRunning):
 		writeError(w, http.StatusConflict, "container_not_running", "container is not running")
+	case errors.Is(err, execenv.ErrOffline):
+		writeError(w, http.StatusConflict, "machine_offline", "machine is offline")
 	case errors.Is(err, execenv.ErrUnsupported):
 		writeError(w, http.StatusNotImplemented, "file_browser_unavailable", "file browsing is unavailable")
 	default:

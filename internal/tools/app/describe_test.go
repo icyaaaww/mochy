@@ -18,8 +18,8 @@ import (
 // every non-chat set, whatever the groups; chat mode selects no tools.
 func TestSelect(t *testing.T) {
 	e := newEnv(t, allTools(fakeSearcher{}))
-	want := []string{"exec_command", "Read", "Edit", "Write", "Delete", "Glob", "Grep",
-		"update_plan", "WebSearch", "WebFetch", "TaskStop", "write_stdin"}
+	want := []string{"exec_command", "Read", "Edit", "Write", "Delete", "Glob", "Tree", "Grep",
+		"update_plan", "Copy", "Move", "WebSearch", "WebFetch", "TaskStop", "write_stdin"}
 	background := []string{"TaskStop", "write_stdin"}
 	for _, tc := range []struct {
 		name string
@@ -59,6 +59,9 @@ func TestSelect(t *testing.T) {
 	}
 	snaps, traits := e.cat.Select(owner, allGroups)
 	for _, s := range snaps {
+		if strings.Contains(s.Desc, "30,000 bytes") || strings.Contains(s.Desc, "Long-running calls move") {
+			t.Fatalf("%s includes guidance before a handoff or spill: %q", s.Name, s.Desc)
+		}
 		if s.Name == app.ToolReadFile && strings.Contains(s.Desc, "space:/") {
 			t.Fatalf("Read description must stay form-neutral (no space:/): %q", s.Desc)
 		}
@@ -66,7 +69,7 @@ func TestSelect(t *testing.T) {
 	if s := traits[app.ToolExecCommand]; !s.Needs.World || s.Group != app.GroupShell || !s.NoSpill {
 		t.Fatalf("exec_command traits = %+v", s)
 	}
-	for _, name := range []string{app.ToolReadFile, app.ToolWriteFile, app.ToolDeleteFile, app.ToolEditFile, app.ToolGlob} {
+	for _, name := range []string{app.ToolReadFile, app.ToolWriteFile, app.ToolDeleteFile, app.ToolEditFile, app.ToolGlob, app.ToolTree, domain.ToolCopy, domain.ToolMove} {
 		if s := traits[name]; s.Needs.World || s.Group != app.GroupFS {
 			t.Fatalf("%s traits = %+v, want Needs.World=false in GroupFS", name, s)
 		}
@@ -77,15 +80,15 @@ func TestSelect(t *testing.T) {
 	if s := traits[app.ToolEditFile]; s.Idempotent != tool.No || s.Yieldable != tool.No {
 		t.Fatalf("Edit traits = %+v", s)
 	}
-	if s := traits[app.ToolGrep]; !s.Needs.World || s.Group != app.GroupFS {
-		t.Fatalf("Grep traits = %+v, want Needs.World=true in GroupFS", s)
+	if s := traits[app.ToolGrep]; s.Needs.World || s.Group != app.GroupFS {
+		t.Fatalf("Grep traits = %+v, want Needs.World=false in GroupFS", s)
 	}
 	if s := traits[app.ToolWriteStdin]; s.Needs.World || s.Idempotent != tool.No || !s.NoSpill {
 		t.Fatalf("write_stdin traits = %+v", s)
 	}
 	for name, tr := range traits {
 		wantIdem := tool.Yes
-		if name == app.ToolEditFile || name == app.ToolDeleteFile || name == app.ToolWriteStdin {
+		if name == app.ToolEditFile || name == app.ToolDeleteFile || name == app.ToolWriteStdin || name == domain.ToolMove {
 			wantIdem = tool.No
 		}
 		if tr.Idempotent != wantIdem {
@@ -95,11 +98,11 @@ func TestSelect(t *testing.T) {
 
 	withEnv := newEnv(t, append(allTools(fakeSearcher{}), app.EnvTools(app.EnvDeps{})...))
 	_, envTraits := withEnv.cat.Select(owner, tool.Selection{Mode: "agent", Groups: []string{app.GroupShell}})
-	if s := envTraits["use_environment"]; s.Idempotent != tool.No || s.Yieldable != tool.No || s.Group != app.GroupShell || s.Defers != tool.DeferQuestion {
-		t.Fatalf("use_environment traits = %+v", s)
+	if s := envTraits["Environment"]; s.Idempotent != tool.No || s.Yieldable != tool.No || s.Group != app.GroupShell || s.Defers != tool.DeferQuestion {
+		t.Fatalf("Environment switch traits = %+v", s)
 	}
-	if s := envTraits["query_environments"]; s.Idempotent != tool.Yes || s.Yieldable != tool.No || s.Group != app.GroupShell {
-		t.Fatalf("query_environments traits = %+v", s)
+	if s := domain.CallTraits(domain.ToolEnvironment, `{"action":"list"}`, envTraits[domain.ToolEnvironment]); s.Idempotent != tool.Yes || s.Yieldable != tool.No || s.Group != app.GroupShell {
+		t.Fatalf("Environment list traits = %+v", s)
 	}
 }
 

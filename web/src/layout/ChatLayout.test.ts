@@ -58,7 +58,12 @@ const setupMocks = (
   })
   const isLoadingMessages = ref(false)
   const isSettings = ref(false)
+  const isEnvironments = ref(false)
+  const isFiles = ref(false)
   const isDestination = ref(false)
+  const environmentId = ref('')
+  const filesPath = ref('')
+  const mobileFilesDetail = ref(false)
   const openConversation = vi.fn((id: string) => {
     activeConversationId.value = id
   })
@@ -73,22 +78,32 @@ const setupMocks = (
   })
   const cloudSpace = ref(false)
   const sandboxes = ref<string[]>([])
+  const machinesEnabled = ref(false)
   const state = {
     initialConversation,
     activeConversationId,
     showChatSidebar: ref(true),
+    autoHidden: ref(false),
     sidebarView,
     setSidebarView,
     cloudSpace,
     sandboxes,
+    machinesEnabled,
     loadCapabilities: vi.fn(async () => {}),
     conversations,
     activities: ref<Record<string, { running?: boolean }>>({}),
     messages,
     isLoadingMessages,
     isSettings,
+    isEnvironments,
+    isFiles,
     isDestination,
+    environmentId,
+    filesPath,
+    mobileFilesDetail,
     leaveDestination: vi.fn<() => Promise<unknown>>(async () => undefined),
+    goToEnvironments: vi.fn<() => Promise<unknown>>(async () => undefined),
+    goToFiles: vi.fn<() => Promise<unknown>>(async () => undefined),
     settingsSection: ref(''),
     nativeTraversal: ref(false),
     openConversation,
@@ -123,6 +138,9 @@ vi.mock('@/shared/stores/capabilitiesStore', () => ({
       get sandboxes() {
         return state.sandboxes.value
       },
+      get machinesEnabled() {
+        return state.machinesEnabled.value
+      },
       load: state.loadCapabilities,
     }
   },
@@ -146,13 +164,22 @@ vi.mock('@/features/provider', () => ({
 vi.mock('@/shared/composables/useDestinationNav', () => ({
   useDestinationNav: () => ({
     isSettings: current.isSettings,
+    isEnvironments: current.isEnvironments,
+    isFiles: current.isFiles,
     isDestination: current.isDestination,
     settingsSection: current.settingsSection,
     settingsSub: ref([]),
+    environmentId: current.environmentId,
+    filesPath: current.filesPath,
+    mobileFilesDetail: current.mobileFilesDetail,
     leaveDestination: current.leaveDestination,
     toggleSettings: vi.fn(),
     goToSettings: vi.fn(),
     leaveSettingsSection: vi.fn(),
+    goToEnvironments: current.goToEnvironments,
+    leaveEnvironmentDetail: vi.fn(),
+    goToFiles: current.goToFiles,
+    leaveFilesDetail: vi.fn(),
   }),
 }))
 
@@ -203,6 +230,8 @@ vi.mock('@/features/chat', () => ({
   },
   useSidebarResize: () => ({
     sidebarWidth: ref(344),
+    drawerWidth: ref(344),
+    autoHidden: current.autoHidden,
     isDragging: ref(false),
     setContainer: vi.fn(),
     onPointerDown: vi.fn(),
@@ -290,8 +319,10 @@ const ChatCardStub = {
 const paneStubs = {
   ChatCard: ChatCardStub,
   ChatSidebar: makeStub('ChatSidebar'),
-  CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
-  ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
+  FileSpaceMasterTree: makeStub('FileSpaceMasterTree'),
+  FileSpaceDetailView: makeStub('FileSpaceDetailView'),
+  EnvironmentsMasterList: makeStub('EnvironmentsMasterList'),
+  EnvironmentDetailView: makeStub('EnvironmentDetailView'),
   SettingsList: makeStub('SettingsList'),
   SettingsView: makeStub('SettingsView'),
 }
@@ -434,9 +465,13 @@ describe('ChatLayout', () => {
     state.navigateBack.mockImplementation(() => drafts.close())
     const wrapper = mount(ChatLayout, { global: { stubs } })
     await flushPromises()
-    // The card's wrapper is hidden from readers while nothing is shown or the list is.
+    // The plate holding the card (and its inspector) is hidden from readers while
+    // nothing is shown or the list is.
     const hidden = () =>
-      wrapper.get('[data-testid="chat-card"]').element.parentElement!.getAttribute('aria-hidden')
+      wrapper
+        .get('[data-testid="chat-card"]')
+        .element.closest('.detail-plate')!
+        .getAttribute('aria-hidden')
     expect(hidden()).toBe('true')
     state.openDraft(drafts.ensureEmptyDraft().key)
     await flushPromises()
@@ -848,6 +883,34 @@ describe('ChatLayout', () => {
     wrapper.unmount()
   })
 
+  it('opens a temporary list without changing the saved rail mode, and dismisses on selection or outside press', async () => {
+    const state = setupMocks()
+    state.autoHidden.value = true
+    state.showChatSidebar.value = false
+    const wrapper = mount(ChatLayout, { attachTo: document.body, global: { stubs } })
+    await flushPromises()
+    const grip = wrapper.get('[aria-label="展开侧边栏"]')
+    const list = wrapper.getComponent({ name: 'ChatSidebar' }).element
+    expect(list.closest('[inert]')).not.toBeNull()
+    await grip.trigger('click')
+    expect(list.closest('[inert]')).toBeNull()
+    expect((wrapper.get('.sidebar-container').element as HTMLElement).style.width).toBe('48px')
+    await wrapper.get('.sidebar-container').trigger('keydown', { key: 'Escape' })
+    expect(list.closest('[inert]')).not.toBeNull()
+    await grip.trigger('click')
+    expect(list.closest('[inert]')).toBeNull()
+    await wrapper.get('.conversation-sheet').trigger('pointerdown')
+    expect(list.closest('[inert]')).not.toBeNull()
+    await grip.trigger('keydown', { key: 'Enter' })
+    expect(list.closest('[inert]')).toBeNull()
+    wrapper.getComponent({ name: 'ChatSidebar' }).vm.$emit('select', 'c-1')
+    await flushPromises()
+    expect(list.closest('[inert]')).not.toBeNull()
+    expect(state.openConversation).toHaveBeenCalledWith('c-1')
+    expect(state.showChatSidebar.value).toBe(false)
+    wrapper.unmount()
+  })
+
   it('on desktop something always shows beside the list: it never widens over the row', async () => {
     const state = setupMocks()
     const wrapper = mount(ChatLayout, { attachTo: document.body, global: { stubs } })
@@ -968,8 +1031,8 @@ describe('ChatLayout', () => {
       const openTerminal = () => terminal.open({ id: 'container-1', state: 'running' })
       const openToolSource = () =>
         toolSource.open({ anchorId: 'm-1', ids: ['tc-1'], keyboard: false })
-      const layer = state.historyLayers.workspace
-      if (!layer) throw new Error('workspace history layer not registered')
+      const layer = state.historyLayers['workspace-chat']
+      if (!layer) throw new Error('workspace-chat history layer not registered')
       return {
         state,
         wrapper,
@@ -1038,8 +1101,9 @@ describe('ChatLayout', () => {
       const { wrapper, layer, preview, toolSource, openFile, openToolSource } =
         await mountWorkspace(true)
       const bg = [
-        wrapper.findComponent({ name: 'ChatSidebar' }).element.parentElement,
-        wrapper.get('[data-testid="chat-card"]').element.parentElement?.parentElement,
+        wrapper.get('.sidebar-container').element,
+        wrapper.get('[data-testid="chat-card"]').element.parentElement?.parentElement
+          ?.parentElement,
       ]
       openToolSource()
       await openFile()
@@ -1121,8 +1185,10 @@ describe('ChatLayout', () => {
     const panes: Record<string, string> = {
       SettingsView: '@/components/chat/SettingsView.vue',
       SettingsList: '@/components/chat/SettingsList.vue',
-      CloudSpaceSidebar: '@/components/chat/CloudSpaceSidebar.vue',
-      ContainerInspectorSidebar: '@/components/chat/ContainerInspectorSidebar.vue',
+      EnvironmentsMasterList: '@/components/environments/EnvironmentsMasterList.vue',
+      EnvironmentDetailView: '@/components/environments/EnvironmentDetailView.vue',
+      FileSpaceMasterTree: '@/components/cloud-space/FileSpaceMasterTree.vue',
+      FileSpaceDetailView: '@/components/cloud-space/FileSpaceDetailView.vue',
       FilePreviewPane: '@/components/file-preview/FilePreviewPane.vue',
       ContainerTerminalPane: '@/components/container-terminal/ContainerTerminalPane.vue',
       ToolSourcePane: '@/components/tool-source/ToolSourcePane.vue',
@@ -1177,8 +1243,8 @@ describe('ChatLayout', () => {
         '消息',
         '设置',
       ])
-      expect(wrapper.findComponent({ name: 'CloudSpaceSidebar' }).exists()).toBe(false)
-      expect(wrapper.findComponent({ name: 'ContainerInspectorSidebar' }).exists()).toBe(false)
+      expect(wrapper.findComponent({ name: 'FileSpaceMasterTree' }).exists()).toBe(false)
+      expect(wrapper.findComponent({ name: 'EnvironmentsMasterList' }).exists()).toBe(false)
 
       // Enable cloud space only (e.g., single server without Docker sandbox).
       state.cloudSpace.value = true
@@ -1186,30 +1252,30 @@ describe('ChatLayout', () => {
       await flushPromises()
       expect(desktopNav.findAll('button').map((b) => b.attributes('title'))).toEqual([
         '消息',
-        '云空间',
+        '文件空间',
         '设置',
       ])
 
-      await desktopNav.get('button[title="云空间"]').trigger('click')
+      await desktopNav.get('button[title="文件空间"]').trigger('click')
       await flushPromises()
       expect(state.sidebarView.value).toBe('cloud-space')
-      expect(wrapper.findComponent({ name: 'CloudSpaceSidebar' }).exists()).toBe(true)
-      expect(wrapper.findComponent({ name: 'ContainerInspectorSidebar' }).exists()).toBe(false)
+      expect(wrapper.findComponent({ name: 'FileSpaceMasterTree' }).exists()).toBe(true)
+      expect(wrapper.findComponent({ name: 'EnvironmentsMasterList' }).exists()).toBe(false)
 
-      // Enable containers too via deployment sandboxes.
+      // Enable environments too via deployment sandboxes.
       state.sandboxes.value = ['docker']
       await flushPromises()
       expect(desktopNav.findAll('button').map((b) => b.attributes('title'))).toEqual([
         '消息',
-        '云空间',
-        '容器',
+        '文件空间',
+        '环境',
         '设置',
       ])
-      await desktopNav.get('button[title="容器"]').trigger('click')
+      await desktopNav.get('button[title="环境"]').trigger('click')
       await flushPromises()
       expect(state.sidebarView.value).toBe('containers')
-      expect(wrapper.findComponent({ name: 'ContainerInspectorSidebar' }).exists()).toBe(true)
-      expect(wrapper.findComponent({ name: 'CloudSpaceSidebar' }).exists()).toBe(false)
+      expect(wrapper.findComponent({ name: 'EnvironmentsMasterList' }).exists()).toBe(true)
+      expect(wrapper.findComponent({ name: 'FileSpaceMasterTree' }).exists()).toBe(false)
 
       wrapper.unmount()
     })
@@ -1218,27 +1284,31 @@ describe('ChatLayout', () => {
       const state = setupMocks()
       state.cloudSpace.value = true
       state.sandboxes.value = ['docker']
+      // The sidebar view follows the destination route: open /chat/files.
+      state.isFiles.value = true
       state.sidebarView.value = 'cloud-space'
 
       const wrapper = mount(ChatLayout, { global: { stubs: paneStubs } })
       await flushPromises()
-      expect(wrapper.findComponent({ name: 'CloudSpaceSidebar' }).exists()).toBe(true)
+      expect(wrapper.findComponent({ name: 'FileSpaceMasterTree' }).exists()).toBe(true)
 
       // Disabling cloud space falls back immediately to conversations.
       state.cloudSpace.value = false
       await flushPromises()
       expect(state.sidebarView.value).toBe('conversations')
-      expect(wrapper.findComponent({ name: 'CloudSpaceSidebar' }).exists()).toBe(false)
+      expect(wrapper.findComponent({ name: 'FileSpaceMasterTree' }).exists()).toBe(false)
 
-      // Switch to containers, then empty sandboxes -> falls back to conversations.
+      // Switch to environments, then empty sandboxes -> falls back to conversations.
+      state.isFiles.value = false
+      state.isEnvironments.value = true
       state.sidebarView.value = 'containers'
       await flushPromises()
-      expect(wrapper.findComponent({ name: 'ContainerInspectorSidebar' }).exists()).toBe(true)
+      expect(wrapper.findComponent({ name: 'EnvironmentsMasterList' }).exists()).toBe(true)
 
       state.sandboxes.value = []
       await flushPromises()
       expect(state.sidebarView.value).toBe('conversations')
-      expect(wrapper.findComponent({ name: 'ContainerInspectorSidebar' }).exists()).toBe(false)
+      expect(wrapper.findComponent({ name: 'EnvironmentsMasterList' }).exists()).toBe(false)
 
       wrapper.unmount()
     })
@@ -1250,16 +1320,41 @@ describe('ChatLayout', () => {
       state.isDestination.value = true
       state.isSettings.value = true
       state.sidebarView.value = 'cloud-space'
-      state.leaveDestination.mockResolvedValueOnce(true)
+      state.goToEnvironments.mockResolvedValueOnce(true)
 
       const wrapper = mount(ChatLayout, { global: { stubs: paneStubs } })
       await flushPromises()
 
-      await wrapper.get('nav[aria-label="主导航"] button[title="容器"]').trigger('click')
+      await wrapper.get('nav[aria-label="主导航"] button[title="环境"]').trigger('click')
       await flushPromises()
 
-      expect(state.leaveDestination).toHaveBeenCalledTimes(1)
+      expect(state.goToEnvironments).toHaveBeenCalledTimes(1)
       expect(state.sidebarView.value).toBe('cloud-space')
+      wrapper.unmount()
+    })
+
+    it('opens the quoted draft directly on cold /chat/files entry without leaving to stale /chat', async () => {
+      const state = setupMocks(false, null)
+      state.cloudSpace.value = true
+      state.isFiles.value = true
+      state.isDestination.value = true
+      state.sidebarView.value = 'cloud-space'
+
+      const wrapper = mount(ChatLayout, { global: { stubs: paneStubs } })
+      await flushPromises()
+
+      wrapper.findComponent({ name: 'FileSpaceDetailView' }).vm.$emit('quote-file', {
+        id: 'f-1',
+        name: 'readme.md',
+        path: 'space:/docs/readme.md',
+      })
+      await flushPromises()
+
+      expect(state.openDraft).toHaveBeenCalledTimes(1)
+      const draftKey = state.openDraft.mock.calls[0]![0]
+      expect(useChatStore().drafts[draftKey]).toBe('space:/docs/readme.md ')
+      expect(state.leaveDestination).not.toHaveBeenCalled()
+      expect(state.sidebarView.value).toBe('conversations')
       wrapper.unmount()
     })
   })

@@ -31,7 +31,7 @@ func (v Version) AtLeast(o Version) bool {
 }
 
 // Current is the version this package writes.
-var Current = Version{Major: 1, Minor: 4}
+var Current = Version{Major: 1, Minor: 6}
 
 // Type names a message.
 type Type string
@@ -110,6 +110,7 @@ type Capabilities struct {
 	FS        bool   `json:"fs,omitempty"`
 	Process   bool   `json:"process,omitempty"`
 	HTTPRelay bool   `json:"httprelay,omitempty"`
+	Preview   bool   `json:"preview,omitempty"`
 	OS        string `json:"os,omitempty"`
 	Arch      string `json:"arch,omitempty"`
 }

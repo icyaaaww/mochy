@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useImageSources } from './useImageSources'
-import { Image, Quote } from '@/shared/icons'
+import { FileQuestion, Image, Quote } from '@/shared/icons'
 import type { MessageImageItem } from '@/shared/models/imageCapabilities'
 import type { ImageAttachment } from '@/features/chat/types'
+import { isChatImageAttachment } from '@/features/chat/utils/chatImages'
 import { attachmentSrc } from '@/features/chat/utils/imageQuote'
 import ChatImages from './ChatImages.vue'
+import MessageFileAttachments from './MessageFileAttachments.vue'
 import { injectImageLightbox } from './imageLightboxContext'
 
-// A user's images as sent, in their order. New pictures alone show as pictures; quoted
-// pictures alone fold into one compact strip, since the reader has seen them before; a
-// mix keeps its order in one row of small cells, the quoted ones marked.
+// A user's attachments as sent: images keep their ordered picture/quote strip layout;
+// non-image files render as clean preview/download/save cards.
 const props = defineProps<{
   attachments: readonly ImageAttachment[]
   conversationId?: string | null
@@ -18,30 +19,46 @@ const props = defineProps<{
 
 const lightbox = injectImageLightbox()
 
+const imageAttachments = computed(() => props.attachments.filter(isChatImageAttachment))
+const fileAttachments = computed(() =>
+  props.attachments.filter((item) => !isChatImageAttachment(item))
+)
+
 // A quote stands for the stored image it quotes: until the message is read back with its
 // own reference (just sent, or delivered from the queue), it is named by that one.
 const originals = computed<MessageImageItem[]>(() =>
-  props.attachments.map((attachment, index) => ({
-    src: attachmentSrc(attachment),
+  imageAttachments.value.map((attachment, index) => ({
+    src: attachment.deleted ? '' : attachmentSrc(attachment),
     s3Key: attachment.s3Key,
+    fileId: attachment.fileId,
     mimeType: attachment.mimeType,
+    name: attachment.name,
+    size: attachment.size,
     ref: attachment.ref || attachment.quotedRef,
     alt: attachment.name || `第 ${index + 1} 张附图`,
+    deleted: attachment.deleted,
   }))
 )
 
-const quoted = computed(() => props.attachments.map((attachment) => !!attachment.quotedRef))
+const quoted = computed(() => imageAttachments.value.map((attachment) => !!attachment.quotedRef))
 const layout = computed(() => {
+  if (!imageAttachments.value.length) return 'none'
   if (quoted.value.every(Boolean)) return 'quotes'
   return quoted.value.some(Boolean) ? 'band' : 'uploads'
 })
 const numbered = computed(() => originals.value.length >= 2)
-const { items, unavailable, onLoad, onError, revision } = useImageSources(
+const { items, unavailable, deleted, onLoad, onError, revision } = useImageSources(
   () => props.conversationId,
-  () => (layout.value === 'uploads' ? [] : originals.value)
+  () => (layout.value === 'uploads' || layout.value === 'none' ? [] : originals.value)
+)
+
+const allQuotesDeleted = computed(
+  () => layout.value === 'quotes' && items.value.length > 0 && items.value.every(deleted)
 )
 
 function open(index: number) {
+  const target = items.value[index]
+  if (target && deleted(target)) return
   lightbox?.open({
     items: () => items.value,
     index,
@@ -52,66 +69,35 @@ function open(index: number) {
 </script>
 
 <template>
-  <ChatImages
-    v-if="layout === 'uploads'"
-    :items="originals"
-    source="user"
-    numbered
-    :conversation-id="conversationId"
-  />
+  <div class="sent-attachments">
+    <ChatImages
+      v-if="layout === 'uploads'"
+      :items="originals"
+      source="user"
+      numbered
+      :conversation-id="conversationId"
+    />
 
-  <div
-    v-else-if="layout === 'quotes'"
-    data-testid="sent-quote-strip"
-    class="sent-quote-strip"
-    @click="open(0)"
-  >
-    <button
-      v-for="(item, index) in items"
-      :key="index"
-      type="button"
-      data-message-press
-      data-testid="sent-quote-thumb"
-      class="sent-quote-thumb"
-      :aria-label="`查看引用的第 ${index + 1} 张图片`"
-      @click.stop="open(index)"
+    <div
+      v-else-if="layout === 'quotes'"
+      data-testid="sent-quote-strip"
+      class="sent-quote-strip"
+      @click="open(0)"
     >
-      <img
-        v-if="!unavailable(item)"
-        :key="revision(item)"
-        :src="item.src"
-        :alt="item.alt"
-        class="sent-cell-img"
-        @load="onLoad(item)"
-        @error="onError(item)"
-      />
-      <Image v-else :size="14" class="text-ink-3" aria-hidden="true" />
-      <span v-if="numbered" class="sent-order media-theme-dark tabular-nums" aria-hidden="true">
-        {{ index + 1 }}
-      </span>
-    </button>
-    <button type="button" data-message-press class="sent-quote-meta" @click.stop="open(0)">
-      <span class="sent-quote-title">
-        <Quote :size="14" class="sent-quote-mark" aria-hidden="true" />
-        {{ items.length > 1 ? `引用 ${items.length} 张图片` : '引用图片' }}
-      </span>
-      <span class="sent-quote-sub">点击查看完整原图</span>
-    </button>
-  </div>
-
-  <ol v-else data-testid="sent-ordered-band" class="sent-ordered-band" aria-label="发送的图片">
-    <li v-for="(item, index) in items" :key="index">
       <button
+        v-for="(item, index) in items"
+        :key="index"
         type="button"
         data-message-press
-        data-testid="sent-band-cell"
-        class="sent-band-cell"
-        :class="{ 'is-quote': quoted[index] }"
-        :aria-label="`查看第 ${index + 1} 张图片${quoted[index] ? '（引用）' : ''}`"
+        data-testid="sent-quote-thumb"
+        class="sent-quote-thumb"
+        :disabled="deleted(item)"
+        :aria-label="deleted(item) ? '附件已删除' : `查看引用的第 ${index + 1} 张图片`"
         @click.stop="open(index)"
       >
+        <FileQuestion v-if="deleted(item)" :size="14" class="text-ink-3" aria-hidden="true" />
         <img
-          v-if="!unavailable(item)"
+          v-else-if="!unavailable(item)"
           :key="revision(item)"
           :src="item.src"
           :alt="item.alt"
@@ -119,25 +105,109 @@ function open(index: number) {
           @load="onLoad(item)"
           @error="onError(item)"
         />
-        <Image v-else :size="20" class="text-ink-3" aria-hidden="true" />
-        <span class="sent-order media-theme-dark tabular-nums" aria-hidden="true">
+        <Image v-else :size="14" class="text-ink-3" aria-hidden="true" />
+        <span v-if="numbered" class="sent-order media-theme-dark tabular-nums" aria-hidden="true">
           {{ index + 1 }}
         </span>
-        <span
-          v-if="quoted[index]"
-          data-testid="sent-band-quote"
-          class="sent-band-quote"
-          aria-hidden="true"
-        >
-          <Quote :size="12" />
-          <span>引用</span>
-        </span>
       </button>
-    </li>
-  </ol>
+      <button
+        type="button"
+        data-message-press
+        class="sent-quote-meta"
+        :disabled="allQuotesDeleted"
+        @click.stop="open(0)"
+      >
+        <span class="sent-quote-title">
+          <Quote :size="14" class="sent-quote-mark" aria-hidden="true" />
+          {{
+            allQuotesDeleted
+              ? '[附件已删除]'
+              : items.length > 1
+                ? `引用 ${items.length} 张图片`
+                : '引用图片'
+          }}
+        </span>
+        <span v-if="!allQuotesDeleted" class="sent-quote-sub">点击查看完整原图</span>
+      </button>
+    </div>
+
+    <ol
+      v-else-if="layout === 'band'"
+      data-testid="sent-ordered-band"
+      class="sent-ordered-band"
+      aria-label="发送的图片"
+    >
+      <li v-for="(item, index) in items" :key="index">
+        <button
+          type="button"
+          data-message-press
+          data-testid="sent-band-cell"
+          class="sent-band-cell"
+          :class="{ 'is-quote': quoted[index] }"
+          :disabled="deleted(item)"
+          :aria-label="
+            deleted(item)
+              ? '附件已删除'
+              : `查看第 ${index + 1} 张图片${quoted[index] ? '（引用）' : ''}`
+          "
+          @click.stop="open(index)"
+        >
+          <span v-if="deleted(item)" class="sent-deleted-label" data-testid="sent-band-deleted">
+            <FileQuestion :size="16" class="text-ink-3" aria-hidden="true" />
+            <span>已删除</span>
+          </span>
+          <img
+            v-else-if="!unavailable(item)"
+            :key="revision(item)"
+            :src="item.src"
+            :alt="item.alt"
+            class="sent-cell-img"
+            @load="onLoad(item)"
+            @error="onError(item)"
+          />
+          <Image v-else :size="20" class="text-ink-3" aria-hidden="true" />
+          <span class="sent-order media-theme-dark tabular-nums" aria-hidden="true">
+            {{ index + 1 }}
+          </span>
+          <span
+            v-if="quoted[index]"
+            data-testid="sent-band-quote"
+            class="sent-band-quote"
+            aria-hidden="true"
+          >
+            <Quote :size="12" />
+            <span>引用</span>
+          </span>
+        </button>
+      </li>
+    </ol>
+
+    <MessageFileAttachments
+      v-if="fileAttachments.length"
+      :attachments="fileAttachments"
+      :conversation-id="conversationId"
+      align="end"
+    />
+  </div>
 </template>
 
 <style scoped>
+.sent-attachments {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  max-width: 100%;
+}
+.sent-deleted-label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  color: var(--ink-3);
+  font-size: var(--text-meta);
+  line-height: 1;
+}
 .sent-cell-img {
   width: 100%;
   height: 100%;

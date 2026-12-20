@@ -1,14 +1,54 @@
 export type EnvironmentKind = 'container' | 'user_machine'
+export type EnvironmentTrust = 'personal' | 'isolated'
+export type EnvironmentTier = 'primary' | 'persistent' | 'isolated' | (string & {})
+export type EnvironmentLifecycle = 'persistent_workspace' | 'ephemeral_sandbox'
+export type EnvironmentProfile = 'default' | 'heavy' | (string & {})
+export type EnvironmentCapabilityTier = 'standard' | 'elevated' | (string & {})
+export type EnvironmentHoldKind =
+  | 'run'
+  | 'bg_exec'
+  | 'monitor_stream'
+  | 'monitor_clock'
+  | 'terminal'
+  | 'preview_ws'
+  | 'io'
+  | (string & {})
 
 export interface ContainerInfo {
   id: string
+  world_id?: string
+  // Absent on older backends, which only list Docker containers.
+  kind?: EnvironmentKind
+  lifecycle?: EnvironmentLifecycle
+  trust?: EnvironmentTrust
+  tier?: EnvironmentTier
+  persistent?: boolean
+  is_default?: boolean
+  cpu_cores?: number
+  memory_bytes?: number
+  machine_preview?: boolean
+  profile?: EnvironmentProfile
+  capability_tier?: EnvironmentCapabilityTier
   image: string
-  // 'running' | 'exited' | …; user machines report 'running' (online) or 'offline'.
+  // 'running' | 'stopped' | 'exited' | …; user machines report 'running' (online) or 'offline'.
   state: string
   status: string
   created: number
-  // Absent on older backends, which only list Docker containers.
-  kind?: EnvironmentKind
+  last_active_at?: number
+  stopped_at?: number
+  reclaim_at?: number
+  idle_timeout_sec?: number
+  idle_sleep_at?: number
+  stopped_retention_sec?: number
+  auto_destroy_at?: number
+  never_auto_destroy?: boolean
+  source_tree_id?: string
+  source_branch_id?: string
+  source_title?: string
+  startup_cmd?: string
+  available_tiers?: string[]
+  active_holds?: EnvironmentHoldKind[]
+  can_upgrade_spec?: boolean
   name?: string
   os?: string
   arch?: string
@@ -18,11 +58,136 @@ export interface ContainerInfo {
 export const isUserMachine = (env: Pick<ContainerInfo, 'kind'>): boolean =>
   env.kind === 'user_machine'
 
+export const isIsolatedEnvironment = (
+  env: Pick<ContainerInfo, 'kind' | 'lifecycle' | 'trust' | 'tier'>
+): boolean =>
+  !isUserMachine(env) &&
+  (env.lifecycle === 'ephemeral_sandbox' ||
+    (!env.lifecycle && (env.trust === 'isolated' || env.tier === 'isolated')))
+
+export const isEphemeralSandbox = (
+  env: Pick<ContainerInfo, 'kind' | 'lifecycle' | 'trust' | 'tier' | 'persistent'>
+): boolean =>
+  !isUserMachine(env) &&
+  (env.lifecycle === 'ephemeral_sandbox' ||
+    (!env.lifecycle &&
+      (env.trust === 'isolated' || env.tier === 'isolated' || env.persistent === false)))
+
+export const isPersistentWorkspace = (
+  env: Pick<ContainerInfo, 'kind' | 'lifecycle' | 'trust' | 'tier' | 'persistent'>
+): boolean => !isUserMachine(env) && !isEphemeralSandbox(env)
+
+export const isPrimaryPersistentEnvironment = (
+  env: Pick<ContainerInfo, 'kind' | 'lifecycle' | 'trust' | 'tier' | 'persistent' | 'is_default'>
+): boolean =>
+  !isUserMachine(env) &&
+  !isIsolatedEnvironment(env) &&
+  (env.tier === 'primary' || (Boolean(env.persistent) && Boolean(env.is_default)))
+
+export const isOtherPersistentEnvironment = (
+  env: Pick<ContainerInfo, 'kind' | 'lifecycle' | 'trust' | 'tier' | 'persistent' | 'is_default'>
+): boolean =>
+  !isUserMachine(env) && !isIsolatedEnvironment(env) && !isPrimaryPersistentEnvironment(env)
+
+/** Preferred backend path identifier: immutable world_id when available, else container id. */
+export const environmentTargetId = (env: Pick<ContainerInfo, 'id' | 'world_id'>): string =>
+  env.world_id || env.id
+
+export const environmentDisplayName = (
+  env: Pick<
+    ContainerInfo,
+    | 'id'
+    | 'kind'
+    | 'lifecycle'
+    | 'trust'
+    | 'tier'
+    | 'persistent'
+    | 'is_default'
+    | 'name'
+    | 'hostname'
+    | 'source_title'
+  >
+): string => {
+  const named = env.name?.trim()
+  if (named) return named
+  if (isUserMachine(env)) return env.hostname?.trim() || env.id.slice(0, 8)
+  if (isEphemeralSandbox(env)) {
+    const title = env.source_title?.trim()
+    return title ? `临时沙箱 · ${title}` : '临时沙箱'
+  }
+  return env.is_default ? '工作区' : `工作区 · ${env.id.slice(0, 6)}`
+}
+
+export const isRunningState = (state: string | undefined): boolean => state === 'running'
+
+/** Docker uses 'stopped'/'exited'; E2B microVMs report 'paused' when hibernated. */
+export const isStoppedState = (state: string | undefined): boolean =>
+  state === 'stopped' || state === 'exited' || state === 'paused'
+
 export interface ContainerDetail extends ContainerInfo {
   work_dir: string
   network_mode: string
   owner_id?: string
   tree_id?: string
+}
+
+export interface CreateEnvironmentRequest {
+  name?: string
+  trust?: EnvironmentTrust
+  persistent?: boolean
+  confirm_additional_persistent?: boolean
+  profile?: string
+  capability_tier?: string
+  image?: string
+  startup_cmd?: string
+}
+
+export interface RenameEnvironmentRequest {
+  name: string
+}
+
+export interface UploadEnvironmentFileResponse {
+  meta: {
+    name: string
+    path: string
+    size: number
+    content_type: string
+  }
+  message: string
+}
+
+export interface UpgradeEnvironmentSpecRequest {
+  profile?: string
+  capability_tier?: string
+  image?: string
+  startup_cmd?: string
+}
+
+export interface PreviewGrant {
+  id: string
+  target_kind: 'sandbox' | 'local_host' | (string & {})
+  world_id?: string
+  machine_id?: string
+  port: number
+  initial_path: string
+  title?: string
+  expires_at: string
+  created_at: string
+}
+
+export interface CreatePreviewRequest {
+  target_kind?: 'sandbox' | 'local_host'
+  world_id?: string
+  machine_id?: string
+  port: number
+  initial_path?: string
+  title?: string
+  ttl_seconds?: number
+}
+
+export interface OpenTicketResult {
+  url: string
+  expires_at: string
 }
 
 export interface ContainerFileEntry {
@@ -42,4 +207,21 @@ export interface ContainerFileListResponse {
   entries: ContainerFileEntry[]
   next_cursor: string
   truncated: boolean
+}
+
+export const HOLD_KIND_LABELS: Record<string, string> = {
+  run: '对话运行中',
+  bg_exec: '后台命令',
+  monitor_stream: '流式监控',
+  monitor_clock: '定时监控',
+  terminal: '终端会话',
+  preview_ws: '预览连接',
+  io: '文件/网络传输',
+}
+
+export const formatHoldReason = (hold: string): string => HOLD_KIND_LABELS[hold] ?? hold
+
+export const formatHoldReasons = (holds: readonly string[] | undefined): string => {
+  if (!holds?.length) return ''
+  return [...new Set(holds)].map(formatHoldReason).join('、')
 }

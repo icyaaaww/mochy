@@ -13,6 +13,7 @@ import (
 	"github.com/docker/docker/api/types/events"
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/network"
+	"github.com/docker/docker/api/types/system"
 	"github.com/docker/docker/client"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
@@ -94,11 +95,32 @@ func (c gated) ContainerCreate(ctx context.Context, cfg *container.Config, h *co
 	return c.api.ContainerCreate(ctx, cfg, h, n, pl, name)
 }
 
+func (c gated) Info(ctx context.Context) (system.Info, error) {
+	if err := c.check(); err != nil {
+		return system.Info{}, err
+	}
+	return c.api.Info(ctx)
+}
+
 func (c gated) ContainerStart(ctx context.Context, id string, o container.StartOptions) error {
 	if err := c.check(); err != nil {
 		return err
 	}
 	return c.api.ContainerStart(ctx, id, o)
+}
+
+func (c gated) ContainerStop(ctx context.Context, id string, o container.StopOptions) error {
+	if err := c.check(); err != nil {
+		return err
+	}
+	return c.api.ContainerStop(ctx, id, o)
+}
+
+func (c gated) ContainerUnpause(ctx context.Context, id string) error {
+	if err := c.check(); err != nil {
+		return err
+	}
+	return c.api.ContainerUnpause(ctx, id)
 }
 
 func (c gated) ContainerInspect(ctx context.Context, id string) (container.InspectResponse, error) {
@@ -183,6 +205,34 @@ func (c gated) ImagePull(ctx context.Context, ref string, o image.PullOptions) (
 		return nil, err
 	}
 	return c.api.ImagePull(ctx, ref, o)
+}
+
+func (c gated) NetworkCreate(ctx context.Context, name string, o network.CreateOptions) (network.CreateResponse, error) {
+	if err := c.check(); err != nil {
+		return network.CreateResponse{}, err
+	}
+	return c.api.NetworkCreate(ctx, name, o)
+}
+
+func (c gated) NetworkInspect(ctx context.Context, id string, o network.InspectOptions) (network.Inspect, error) {
+	if err := c.check(); err != nil {
+		return network.Inspect{}, err
+	}
+	return c.api.NetworkInspect(ctx, id, o)
+}
+
+func (c gated) NetworkRemove(ctx context.Context, id string) error {
+	if err := c.check(); err != nil {
+		return err
+	}
+	return c.api.NetworkRemove(ctx, id)
+}
+
+func (c gated) VolumeRemove(ctx context.Context, volumeID string, force bool) error {
+	if err := c.check(); err != nil {
+		return err
+	}
+	return c.api.VolumeRemove(ctx, volumeID, force)
 }
 
 func (c gated) ready(ctx context.Context) error {

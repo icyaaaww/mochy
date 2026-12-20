@@ -4,6 +4,7 @@ import { isApiClientError } from '@/shared/api/errors'
 import { CHAT_STREAM_INCOMPLETE_CODE, CHAT_STREAM_RESET_CODE } from '@/shared/api/sse/agUiAdapter'
 import { isPureImageModel, type ModelCapabilityLike } from '@/shared/models/imageCapabilities'
 import type { NativeAgentSelection } from '@/shared/types'
+import { isChatImageAttachment } from '@/features/chat/utils/chatImages'
 import type { ContextStart, TurnInputContentPart } from '@/features/chat/wire'
 
 export const isAbortLikeError = (error: unknown): boolean =>
@@ -78,21 +79,39 @@ export const createOptimisticUserMessage = (
   model,
 })
 
-// The images in the order the composer holds them: a quote by what it quotes, an
-// upload by its stored key, anything else by its bytes.
-const imagePart = (attachment: ImageAttachment): TurnInputContentPart =>
-  attachment.quotedRef
-    ? { type: 'image_quote', quotedRef: attachment.quotedRef, mimeType: attachment.mimeType }
-    : attachment.s3Key
-      ? { type: 's3_key', s3Key: attachment.s3Key, mimeType: attachment.mimeType }
-      : { type: 'binary', mimeType: attachment.mimeType, data: attachment.data }
+// The attachments in the order the composer holds them: a quote by what it quotes, a
+// non-image file as a file part, an uploaded image by its stored key, anything else by its bytes.
+const attachmentPart = (attachment: ImageAttachment): TurnInputContentPart => {
+  const meta = {
+    ...(attachment.name ? { name: attachment.name } : {}),
+    ...(attachment.size !== undefined && attachment.size > 0 ? { size: attachment.size } : {}),
+    ...(attachment.fileId ? { fileId: attachment.fileId } : {}),
+    ...(attachment.objectId ? { objectId: attachment.objectId } : {}),
+  }
+  if (attachment.quotedRef) {
+    return { type: 'image_quote', quotedRef: attachment.quotedRef, mimeType: attachment.mimeType }
+  }
+  if (!isChatImageAttachment(attachment)) {
+    return {
+      type: 'file',
+      mimeType: attachment.mimeType || 'application/octet-stream',
+      ...(attachment.s3Key ? { s3Key: attachment.s3Key } : {}),
+      ...(attachment.data ? { data: attachment.data } : {}),
+      ...meta,
+    }
+  }
+  if (attachment.s3Key) {
+    return { type: 's3_key', s3Key: attachment.s3Key, mimeType: attachment.mimeType, ...meta }
+  }
+  return { type: 'binary', mimeType: attachment.mimeType, data: attachment.data, ...meta }
+}
 
 export const buildRunInputContent = (
   text: string,
   attachments: ImageAttachment[]
 ): TurnInputContentPart[] => [
   ...(text.trim() ? [{ type: 'text' as const, text: text.trim() }] : []),
-  ...attachments.map(imagePart),
+  ...attachments.map(attachmentPart),
 ]
 
 export const runActivityKindForModel = (

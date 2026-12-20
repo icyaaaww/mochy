@@ -301,6 +301,7 @@ const {
   headerFade,
   autoExpandStreamingTools,
   sessionPanelLayout,
+  fileInspectorStyle,
   accentPreset,
   isDark,
 } = storeToRefs(preferenceStore)
@@ -345,6 +346,7 @@ interface ToggleItem {
 
 const classicLight = computed(() => preferenceStore.lightStyle === 'classic')
 const sessionPanelTiles = computed(() => sessionPanelLayout.value === 'tiles')
+const fileInspectorInset = computed(() => fileInspectorStyle.value === 'inset')
 const showTimestamp = computed(() => !hideTimestamp.value)
 
 const displayItems = computed<ToggleItem[]>(() => [
@@ -464,6 +466,16 @@ const displayItems = computed<ToggleItem[]>(() => [
     setter: (tiles: boolean) => preferenceStore.setSessionPanelLayout(tiles ? 'tiles' : 'drawer'),
   },
   {
+    key: 'fileInspectorStyle',
+    label: '文件预览样式',
+    value: fileInspectorInset,
+    options: [
+      { value: true, label: '单板内嵌' },
+      { value: false, label: '同底渐隐' },
+    ],
+    setter: (inset: boolean) => preferenceStore.setFileInspectorStyle(inset ? 'inset' : 'tapered'),
+  },
+  {
     key: 'toolCallCompact',
     label: '工具调用样式',
     value: toolCallCompact,
@@ -504,6 +516,7 @@ const displayGroups = computed(() =>
         'conversationRunningHalo',
         'conversationPeek',
         'sessionPanelLayout',
+        'fileInspectorStyle',
       ],
     },
     {

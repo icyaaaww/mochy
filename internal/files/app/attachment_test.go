@@ -107,7 +107,7 @@ func TestCheckAttachments(t *testing.T) {
 			{"other owner", []domain.ObjectID{a1, theirs}, domain.ErrNotFound},
 			{"unknown", []domain.ObjectID{"NOPE"}, domain.ErrNotFound},
 			{"pending", []domain.ObjectID{pending.ID}, domain.ErrObjectNotReady},
-			{"entry object", []domain.ObjectID{domain.ObjectID(entry.Token)}, domain.ErrObjectMisbound},
+			{"entry object", []domain.ObjectID{entry.ObjectID}, domain.ErrObjectMisbound},
 		}
 		for _, tt := range tests {
 			got, err := check.Do(f.ctx, user.Owner, tt.ids)

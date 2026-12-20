@@ -51,10 +51,25 @@ type Label string
 
 // Spec is the only place the owner enters the contract.
 type Spec struct {
-	Owner kernel.OwnerID
-	Label Label
-	Image string // docker
-	Root  string // machine working directory
+	Owner          kernel.OwnerID
+	Label          Label
+	Image          string // docker
+	Root           string // machine working directory
+	ContainerName  string // opaque container name persisted before creation
+	Profile        string // named resource profile ("default" | "heavy")
+	CapabilityTier string // capability tier ("standard" | "elevated")
+	Persistent     bool   // persistent world (non-destructive heal when VolumeName != "")
+	VolumeName     string // named volume mounted at HomeDir
+	HomeDir        string // probed $HOME inside container
+	MachineID      string // stable 32-hex /etc/machine-id
+	MacAddress     string // stable locally administered MAC address
+	NetworkMode    string // managed bridge, "none", or legacy network
+	StartupCmd     string // optional command run on start/wake
+	MemoryBytes    int64
+	NanoCPUs       int64
+	ShmSize        int64
+	PidsLimit      int64
+	Init           bool
 }
 
 // Ref is the only persisted environment reference. Handle is encoded by the

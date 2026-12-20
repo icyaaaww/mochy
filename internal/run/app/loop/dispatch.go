@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 	"maps"
 	"sync"
 
@@ -59,6 +60,7 @@ func (a *attempt) scheduleBatch(keys []domain.CallKey, declared map[string]bool)
 		}
 		a.batchKeys = append(a.batchKeys, k)
 		t, active := a.activeTraits[c.Name]
+		t = toolsdomain.CallTraits(c.Name, c.Args, t)
 		safe := !active || domain.TraitsOf(t).ConcurrentSafe
 		done := make(chan struct{})
 		var start *ExecStart

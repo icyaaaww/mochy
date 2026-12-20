@@ -64,8 +64,16 @@ func (d *deps) deleteFolder(w http.ResponseWriter, r *http.Request) {
 	if err == nil && dir.IsRoot() {
 		err = filesdomain.ErrInvalidPath
 	}
+	q := r.URL.Query()
+	force := q.Get("force") == "true" || q.Get("force") == "1"
+	impactToken := strings.TrimSpace(q.Get("impact_token"))
 	if err == nil {
-		err = d.space.DeleteTree(r.Context(), p.Owner, dir)
+		_, err = d.space.DeleteTreeWithImpact(r.Context(), p.Owner, dir, force, impactToken, nil)
+	}
+	var conflict *filesdomain.DeleteConflictError
+	if errors.As(err, &conflict) {
+		writeDeleteConflict(w, conflict)
+		return
 	}
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "failed to delete some objects: "+err.Error())

@@ -25,6 +25,7 @@ type serverSection struct {
 	// BaseURL is the backend's public address; the remote-execution checks
 	// read it. Unset is http://localhost:52538.
 	BaseURL        string        `yaml:"base_url"`
+	PreviewDomain  string        `yaml:"preview_domain"`
 	LogLevel       string        `yaml:"log_level"`
 	LogFormat      string        `yaml:"log_format"`
 	Log            logSection    `yaml:"log"`
@@ -60,17 +61,70 @@ type storageSection struct {
 	PresignExpiry       int    `yaml:"presign_expiry"`
 }
 
-// runnerSection is the old Docker sandbox block; task_timeout is seconds,
-// memory_limit bytes.
+// runnerSection is the Docker sandbox block (legacy runner.* keys plus
+// expanded resource, security, bridge, and lifecycle settings); task_timeout
+// is seconds, memory/shm limits are bytes.
 type runnerSection struct {
-	Enabled      bool   `yaml:"enabled"`
-	LabelPrefix  string `yaml:"label_prefix"`
-	DefaultImage string `yaml:"default_image"`
-	MemoryLimit  int64  `yaml:"memory_limit"`
-	NanoCPUs     int64  `yaml:"nano_cpus"`
-	TaskTimeout  int    `yaml:"task_timeout"`
-	NetworkMode  string `yaml:"network_mode"`
-	WorkDir      string `yaml:"work_dir"`
+	Enabled                bool     `yaml:"enabled"`
+	LabelPrefix            string   `yaml:"label_prefix"`
+	DefaultImage           string   `yaml:"default_image"`
+	MemoryLimit            int64    `yaml:"memory_limit"`
+	NanoCPUs               int64    `yaml:"nano_cpus"`
+	ShmSize                int64    `yaml:"shm_size"`
+	PidsLimit              int64    `yaml:"pids_limit"`
+	DisableInit            bool     `yaml:"disable_init"`
+	PullPolicy             string   `yaml:"pull_policy"`
+	MaxOutputBytes         int      `yaml:"max_output_bytes"`
+	TaskTimeout            int      `yaml:"task_timeout"`
+	NetworkMode            string   `yaml:"network_mode"`
+	WorkDir                string   `yaml:"work_dir"`
+	Runtime                string   `yaml:"runtime"`
+	AllowElevated          bool     `yaml:"allow_elevated"`
+	ElevatedCaps           []string `yaml:"elevated_caps"`
+	HeavyMemoryLimit       int64    `yaml:"heavy_memory_limit"`
+	HeavyNanoCPUs          int64    `yaml:"heavy_nano_cpus"`
+	HeavyShmSize           int64    `yaml:"heavy_shm_size"`
+	HeavyPidsLimit         int64    `yaml:"heavy_pids_limit"`
+	MaxMemoryLimit         int64    `yaml:"max_memory_limit"`
+	MaxNanoCPUs            int64    `yaml:"max_nano_cpus"`
+	MaxShmSize             int64    `yaml:"max_shm_size"`
+	MaxPidsLimit           int64    `yaml:"max_pids_limit"`
+	BridgeName             string   `yaml:"bridge_name"`
+	BridgeIface            string   `yaml:"bridge_iface"`
+	BridgeSubnet           string   `yaml:"bridge_subnet"`
+	DNS                    []string `yaml:"dns"`
+	BlockedCIDRs           []string `yaml:"blocked_cidrs"`
+	CanaryAddr             string   `yaml:"canary_addr"`
+	HelperDir              string   `yaml:"helper_dir"`
+	RequireFirewall        *bool    `yaml:"require_firewall"`
+	IdleSleepAfter         string   `yaml:"idle_sleep_after"`
+	IsolatedIdleSleepAfter string   `yaml:"isolated_idle_sleep_after"`
+	IsolatedReclaimAfter   string   `yaml:"isolated_reclaim_after"`
+}
+
+// e2bSection is the E2B cloud microVM sandbox block; timeout and task_timeout
+// are seconds.
+type e2bSection struct {
+	Enabled                bool     `yaml:"enabled"`
+	LabelPrefix            string   `yaml:"label_prefix"`
+	APIKey                 string   `yaml:"api_key"`
+	Domain                 string   `yaml:"domain"`
+	APIURL                 string   `yaml:"api_url"`
+	SandboxURL             string   `yaml:"sandbox_url"`
+	Template               string   `yaml:"template"`
+	HeavyTemplate          string   `yaml:"heavy_template"`
+	Resizable              bool     `yaml:"resizable"`
+	Timeout                int      `yaml:"timeout"`
+	PausedRetentionSeconds int64    `yaml:"paused_retention_seconds"`
+	NetworkDenyOut         []string `yaml:"network_deny_out"`
+	NetworkAllowOut        []string `yaml:"network_allow_out"`
+	DNS                    []string `yaml:"dns"`
+	AllowPublicTraffic     bool     `yaml:"allow_public_traffic"`
+	User                   string   `yaml:"user"`
+	HelperDir              string   `yaml:"helper_dir"`
+	TaskTimeout            int      `yaml:"task_timeout"`
+	MaxOutputBytes         int      `yaml:"max_output_bytes"`
+	LegacyAPI              bool     `yaml:"legacy_api"`
 }
 
 // webSection is the old web block, with the fetch_* keys new in this

@@ -21,6 +21,7 @@
   --surface-subtle: oklch(0.980 0.0013 286);
   --surface-tool: transparent;
   --surface-code: oklch(0.320 0.0060 286 / 0.045);
+  --inspector-sheet: oklch(1.000 0.0000 286 / 0.78);
   --selected-surface: var(--fill-2);
   --raised: oklch(0.996 0.0000 286 / 0.94);
   --raised-solid: oklch(1.000 0.0000 286);
@@ -120,6 +121,7 @@
   --surface-subtle: oklch(0.222 0.0036 286);
   --surface-tool: transparent;
   --surface-code: oklch(0.000 0.0000 0 / 0.26);
+  --inspector-sheet: oklch(0.258 0.0042 286 / 0.84);
   --selected-surface: var(--fill-2);
   --raised: oklch(0.294 0.0048 286 / 0.94);
   --raised-solid: oklch(0.294 0.0048 286);

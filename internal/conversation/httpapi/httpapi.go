@@ -30,6 +30,7 @@ import (
 // messages response inlines, filesapp.HistoryInlineBudget when zero.
 type Config struct {
 	Files          *filesapp.Keys
+	Space          *filesapp.Space
 	Imports        *app.Import
 	Registry       *wire.Registry
 	Branches       *actapp.BranchAccess
@@ -43,6 +44,7 @@ type handler struct {
 	setTitle       app.SetTitle
 	setPinned      app.SetPinned
 	files          *filesapp.Keys
+	space          *filesapp.Space
 	imports        *app.Import
 	registry       *wire.Registry
 	branches       *actapp.BranchAccess
@@ -75,6 +77,7 @@ func Register(mux *http.ServeMux, reads *app.Service, d app.Deps, cfg Config) {
 		setTitle:       app.NewSetTitle(d),
 		setPinned:      app.NewSetPinned(d),
 		files:          cfg.Files,
+		space:          cfg.Space,
 		imports:        cfg.Imports,
 		registry:       reg,
 		branches:       cfg.Branches,
@@ -86,9 +89,14 @@ func Register(mux *http.ServeMux, reads *app.Service, d app.Deps, cfg Config) {
 	mux.HandleFunc("GET /trees/{id}/messages", h.treeMessages)
 	mux.HandleFunc("GET /branches/{id}/history", h.history)
 	mux.HandleFunc("GET /branches/{id}/messages", h.branchMessages)
+	mux.HandleFunc("GET /branches/{id}/files", h.branchFiles)
 	mux.HandleFunc("POST /branches/{id}/attachments/resolve", h.resolveAttachments)
 	mux.HandleFunc("GET /branches/{id}/attachments/content", h.attachmentContent)
 	mux.HandleFunc("PATCH /branches/{id}", h.patchBranch)
+	if h.space != nil {
+		mux.HandleFunc("GET /cloud-space/entries/{id}/references", h.entryReferences)
+		mux.HandleFunc("POST /cloud-space/save-attachment", h.saveAttachment)
+	}
 	if h.imports != nil {
 		mux.HandleFunc("POST /conversation-imports", h.importConversations)
 	}
@@ -134,6 +142,8 @@ func status(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, domain.ErrForbidden):
 		return http.StatusForbidden
+	case errors.Is(err, filesdomain.ErrObjectDeleted):
+		return http.StatusGone
 	case errors.Is(err, domain.ErrTreeNotFound), errors.Is(err, domain.ErrBranchNotFound),
 		errors.Is(err, domain.ErrBranchDeleted), errors.Is(err, domain.ErrTreeDeleted),
 		errors.Is(err, app.ErrImageNotFound), errors.Is(err, filesdomain.ErrForbiddenKey):
@@ -145,6 +155,10 @@ func status(err error) int {
 }
 
 func (h *handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, filesdomain.ErrObjectDeleted) {
+		writeJSON(w, http.StatusGone, map[string]string{"error": "attachment_deleted", "message": "attachment was deleted"})
+		return
+	}
 	code := status(err)
 	msg := http.StatusText(code)
 	if code == http.StatusInternalServerError {

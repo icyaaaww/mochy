@@ -5,6 +5,7 @@ import (
 	"iter"
 
 	"github.com/mochyai/mochy/internal/conversation/domain"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/store"
@@ -32,16 +33,44 @@ type Viewer interface {
 // caller opened, View reads one snapshot, and the reads below are its
 // queries outside a Tx.
 type Service struct {
-	bind Binder
-	view Viewer
+	bind              Binder
+	view              Viewer
+	refs              *filesapp.RefService
+	disableCloudSpace bool
 }
 
 func NewService(bind Binder, view Viewer) *Service {
 	return &Service{bind: bind, view: view}
 }
 
+// WithFiles attaches files' RefService so appendTo binds uploads in-tx and
+// attachment resolution enforces centralized revocation before key access.
+func (s *Service) WithFiles(refs *filesapp.RefService, disableCloudSpace bool) *Service {
+	s.refs = refs
+	s.disableCloudSpace = disableCloudSpace
+	return s
+}
+
 // Bind returns conversation's Repos in tx, publishing to facts.
-func (s *Service) Bind(tx store.Tx, facts FactSink) Repos { return s.bind(tx, facts) }
+func (s *Service) Bind(tx store.Tx, facts FactSink) Repos {
+	r := s.bind(tx, facts)
+	if s.refs != nil {
+		return boundWithFiles{Repos: r, tx: tx, refs: s.refs, disableCloudSpace: s.disableCloudSpace}
+	}
+	return r
+}
+
+type boundWithFiles struct {
+	Repos
+	tx                store.Tx
+	refs              *filesapp.RefService
+	disableCloudSpace bool
+}
+
+func (b boundWithFiles) bindUploads(ctx context.Context, req filesapp.BindUploadsRequest) ([]filesapp.BoundUpload, error) {
+	req.DisableCloudSpace = b.disableCloudSpace
+	return b.refs.BindConversationUploadsInTx(ctx, b.tx, req)
+}
 
 // View runs fn on one read snapshot.
 func (s *Service) View(ctx context.Context, fn func(ctx context.Context, r Reads) error) error {
@@ -56,6 +85,26 @@ func (s *Service) ReadBind(sn store.Snapshot) Reads { return s.view.ReadBind(sn)
 // HistoryAt reads the visible path from the same snapshot as a caller's other facts.
 func (s *Service) HistoryAt(sn store.Snapshot) ReadHistory {
 	return NewReadHistory(s.view.ReadBind(sn).Branches())
+}
+
+// BranchTitle returns the branch's current title text, or "" when unset or
+// unavailable.
+func (s *Service) BranchTitle(ctx context.Context, b kernel.BranchID) string {
+	var title string
+	_ = s.View(ctx, func(ctx context.Context, r Reads) error { // best-effort read-only title lookup
+		m, ok := r.(interface{ Metas() MetaRepo })
+		if !ok {
+			return nil
+		}
+		meta, err := m.Metas().Get(ctx, b)
+		if err == nil {
+			if t := meta.Title(); t != nil {
+				title = t.Text
+			}
+		}
+		return nil
+	})
+	return title
 }
 
 // ReadMessages folds b from the root in one read snapshot.

@@ -1,11 +1,16 @@
 import type {
   CloudFile,
   CloudFileListResponse,
+  DeleteImpact,
   DownloadUrlResponse,
+  FileReference,
+  MoveFolderResponse,
+  SaveAttachmentRequest,
   UploadPlanFile,
   UploadPlanResponse,
 } from '../types'
 import { chatApiClient } from '@/shared/api/base'
+import { isApiClientError } from '@/shared/api/errors'
 import { UPLOAD_IDLE_MS } from '@/shared/api/fileUploadApi'
 import { requestWithPolicy } from '@/shared/api/request'
 
@@ -110,5 +115,136 @@ export const requestUploadPlan = async (
       return response.data
     },
     { retryCount: 1, timeoutMs: 30000 }
+  )
+}
+
+export const moveCloudEntry = async (id: string, destPath: string): Promise<CloudFile> => {
+  return requestWithPolicy(
+    async (signal) => {
+      const response = await chatApiClient.post<CloudFile>(
+        `/api/cloud-space/entries/${encodeURIComponent(id)}/move`,
+        { dest_path: destPath },
+        { signal }
+      )
+      return response.data
+    },
+    { retryCount: 0, timeoutMs: 15000 }
+  )
+}
+
+export const moveCloudFolder = async (
+  id: string,
+  destPath: string
+): Promise<MoveFolderResponse> => {
+  return requestWithPolicy(
+    async (signal) => {
+      const response = await chatApiClient.post<MoveFolderResponse>(
+        `/api/cloud-space/folders/${encodeURIComponent(id)}/move`,
+        { dest_path: destPath },
+        { signal }
+      )
+      return response.data
+    },
+    { retryCount: 0, timeoutMs: 30000 }
+  )
+}
+
+export const getCloudDeleteImpact = async (id: string, isDir: boolean): Promise<DeleteImpact> => {
+  const segment = isDir ? 'folders' : 'entries'
+  return requestWithPolicy(
+    async (signal) => {
+      const response = await chatApiClient.get<DeleteImpact>(
+        `/api/cloud-space/${segment}/${encodeURIComponent(id)}/delete-impact`,
+        { signal }
+      )
+      return response.data
+    },
+    { retryCount: 0, timeoutMs: 10000 }
+  )
+}
+
+export interface DeleteWithImpactOptions {
+  force?: boolean
+  impactToken?: string
+}
+
+export const deleteCloudWithImpact = async (
+  id: string,
+  isDir: boolean,
+  options: DeleteWithImpactOptions = {}
+): Promise<void> => {
+  const segment = isDir ? 'folders' : 'entries'
+  const params: Record<string, string> = {}
+  if (options.force) params.force = 'true'
+  if (options.impactToken) params.impact_token = options.impactToken
+  return requestWithPolicy(
+    async (signal) => {
+      await chatApiClient.delete(`/api/cloud-space/${segment}/${encodeURIComponent(id)}`, {
+        signal,
+        ...(Object.keys(params).length > 0 ? { params } : {}),
+      })
+    },
+    { retryCount: 0, timeoutMs: isDir ? 30000 : 15000 }
+  )
+}
+
+const isDeleteImpact = (value: unknown): value is DeleteImpact => {
+  if (!value || typeof value !== 'object') return false
+  const v = value as Record<string, unknown>
+  return (
+    typeof v.affected_files === 'number' &&
+    typeof v.session_count === 'number' &&
+    typeof v.total_refs === 'number' &&
+    typeof v.sibling_copies === 'number' &&
+    typeof v.impact_token === 'string'
+  )
+}
+
+/** Extracts fresh DeleteImpact from a 409 Conflict (confirmation required or drifted impact_token). */
+export const extractDeleteConflictImpact = (
+  error: unknown
+): { impact: DeleteImpact; drifted: boolean } | null => {
+  if (!isApiClientError(error) || error.status !== 409) return null
+  const body = error.cause
+  if (!body || typeof body !== 'object') return null
+  const record = body as Record<string, unknown>
+  const candidate = isDeleteImpact(record.impact)
+    ? record.impact
+    : isDeleteImpact(record)
+      ? record
+      : null
+  if (!candidate) return null
+  const drifted = record.error === 'delete_impact_changed' || error.code === 'delete_impact_changed'
+  return { impact: candidate, drifted }
+}
+
+export const fetchCloudEntryReferences = async (id: string): Promise<FileReference[]> => {
+  return requestWithPolicy(
+    async (signal) => {
+      const response = await chatApiClient.get<{ references?: FileReference[] } | FileReference[]>(
+        `/api/cloud-space/entries/${encodeURIComponent(id)}/references`,
+        { signal }
+      )
+      const data = response.data
+      if (Array.isArray(data)) return data
+      return Array.isArray(data?.references) ? data.references : []
+    },
+    { retryCount: 0, timeoutMs: 10000 }
+  )
+}
+
+export const saveAttachmentToCloudSpace = async (
+  request: SaveAttachmentRequest
+): Promise<CloudFile> => {
+  return requestWithPolicy(
+    async (signal) => {
+      const response = await chatApiClient.post<CloudFile>(
+        '/api/cloud-space/save-attachment',
+        request,
+        { signal }
+      )
+      return response.data
+    },
+    { retryCount: 0, timeoutMs: 30000 }
   )
 }

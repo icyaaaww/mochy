@@ -119,7 +119,7 @@ func resolveReferenceImages(ctx context.Context, d ImageDeps, sc toolrt.Scope, e
 	// boundary fits them in-place to the model's MaxInputImageBytes cap when
 	// inlining.
 	maxBytes := int64(filesdomain.MaxFitSourceBytes)
-	hasFS := domain.HasGroup(sc.Selection, GroupFS)
+	perms := fsPerms(sc, d.CloudSpace)
 	parts := make([]schema.MessageInputPart, 0, len(refs))
 	for _, rawRef := range refs {
 		ref := strings.TrimSpace(rawRef)
@@ -134,7 +134,15 @@ func resolveReferenceImages(ctx context.Context, d ImageDeps, sc toolrt.Scope, e
 		switch {
 		case parsed.Kind == resourceuri.KindAttachment:
 			blobKey, mime, err = resolveConversationRefImage(ctx, d, sc, ref, parsed.Attachment, maxBytes)
-		case !hasFS:
+		case parsed.Kind == resourceuri.KindSpace:
+			if d.CloudSpace == nil {
+				return nil, fmt.Errorf("reference image %q cannot be read: File Space is unavailable", ref)
+			}
+			if !perms.AllowSpaceFS {
+				return nil, fmt.Errorf("reference image %q requires file access (%s tool group), which is not enabled for this run; only attachment:/<node_id>/<n> references from conversation history are permitted", ref, GroupFS)
+			}
+			blobKey, mime, err = resolveFilesystemRefImage(ctx, d, sc, ref, parsed, maxBytes)
+		case !perms.AllowNativeFS:
 			return nil, fmt.Errorf("reference image %q requires file access (%s tool group), which is not enabled for this run; only attachment:/<node_id>/<n> references from conversation history are permitted", ref, GroupFS)
 		default:
 			blobKey, mime, err = resolveFilesystemRefImage(ctx, d, sc, ref, parsed, maxBytes)
@@ -161,10 +169,16 @@ func resolveConversationRefImage(ctx context.Context, d ImageDeps, sc toolrt.Sco
 		if ctx.Err() != nil {
 			return "", "", err
 		}
+		if isDeletedAttachmentErr(err) {
+			return "", "", fmt.Errorf("reference image %s was deleted by the user and is no longer available", ref)
+		}
 		return "", "", fmt.Errorf("reference image %s is not available on this conversation branch", ref)
 	}
 	meta, err := d.Images.Stat(ctx, sc.Owner, img.Key)
 	if err != nil {
+		if isDeletedAttachmentErr(err) {
+			return "", "", fmt.Errorf("reference image %s was deleted by the user and is no longer available", ref)
+		}
 		return "", "", fmt.Errorf("reference image %s: %w", ref, err)
 	}
 	if meta.Size > maxBytes {
@@ -177,7 +191,7 @@ func resolveFilesystemRefImage(ctx context.Context, d ImageDeps, sc toolrt.Scope
 	var raw []byte
 	if parsed.Kind == resourceuri.KindSpace {
 		if d.CloudSpace == nil {
-			return "", "", fmt.Errorf("reference image %q cannot be read: cloud space is not available", ref)
+			return "", "", fmt.Errorf("reference image %q cannot be read: File Space is unavailable", ref)
 		}
 		var err error
 		raw, err = readSpaceImage(ctx, d.CloudSpace, sc, ref, parsed, maxBytes)

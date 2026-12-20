@@ -393,7 +393,7 @@ func TestPlanItemKinds(t *testing.T) {
 // delta or an epoch told the switch, until a compaction folds those turns
 // into the summary. Without a switch there is no note.
 func TestRebakeRepeatsTheCloudSpaceSwitch(t *testing.T) {
-	const note = "prior space:/ references belonged to another cloud space"
+	const note = "Earlier File Space paths may be missing or point to different files"
 	read1, read2 := makeSnap(toolsdomain.ToolRead, "read", 1), makeSnap(toolsdomain.ToolRead, "read", 2)
 	space := func(id string) wire.EnvState {
 		return wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: id}}
@@ -423,7 +423,7 @@ func TestRebakeRepeatsTheCloudSpaceSwitch(t *testing.T) {
 			}
 			step(read1, space("A"))
 			es = push(es, wAsst("a1", "wrote space:/notes.md"), wUser("u2", "more"))
-			if res := step(read1, space(tc.to)); tc.to != "A" && !strings.Contains(strings.ToLower(wire.ContextText(res.Entry)), note) {
+			if res := step(read1, space(tc.to)); tc.to != "A" && !strings.Contains(wire.ContextText(res.Entry), note) {
 				t.Fatalf("the switch itself was not told: %+v", res)
 			}
 			es = push(es, wAsst("a2", "ok"), wUser("u3", "again"))

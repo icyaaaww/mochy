@@ -96,13 +96,135 @@ export const confirmPairByToken = async (
   return response.data
 }
 
-// "" means no machine is mounted to this conversation.
-export const fetchSessionMachine = async (threadId: string): Promise<string> => {
+const branchTrustByThread = new Map<string, 'personal' | 'isolated'>()
+const branchEnvByThread = new Map<string, BranchEnvironmentResponse>()
+
+export const lastBranchTrust = (threadId: string): 'personal' | 'isolated' | undefined =>
+  branchTrustByThread.get(threadId)
+
+export const lastBranchEnvironment = (threadId: string): BranchEnvironmentResponse | undefined =>
+  branchEnvByThread.get(threadId)
+
+export const fetchBranchEnvironment = async (
+  threadId: string
+): Promise<BranchEnvironmentResponse> => {
   const response = await chatApiClient.get<BranchEnvironmentResponse>(
     `/api/branches/${encodeURIComponent(threadId)}/environment`
   )
-  return response.data?.mounts?.[0]?.machine_id ?? ''
+  const data = response.data
+  if (data) {
+    branchEnvByThread.set(threadId, data)
+    const trust = data.trust
+    if (trust === 'isolated' || trust === 'personal') branchTrustByThread.set(threadId, trust)
+    else branchTrustByThread.delete(threadId)
+  } else {
+    branchEnvByThread.delete(threadId)
+    branchTrustByThread.delete(threadId)
+  }
+  return (
+    data ?? {
+      branch_id: threadId,
+      tree_id: '',
+      mounts: [],
+    }
+  )
 }
+
+// "" means no machine is mounted to this conversation.
+export const fetchSessionMachine = async (threadId: string): Promise<string> => {
+  const data = await fetchBranchEnvironment(threadId)
+  if (data.focus?.machine_id) return data.focus.machine_id
+  return data.mounts?.[0]?.machine_id ?? ''
+}
+
+// Mounts a machine or virtual workspace world onto a branch.
+export const mountBranchEnvironment = async (
+  threadId: string,
+  payload: { machine_id?: string; world_id?: string }
+): Promise<void> =>
+  requestWithPolicy(
+    async (signal) => {
+      await chatApiClient.post(
+        `/api/branches/${encodeURIComponent(threadId)}/environment/mounts`,
+        payload,
+        { signal }
+      )
+    },
+    { retryCount: 0, timeoutMs: 10000 }
+  )
+
+// Explicitly removes (kicks off) a single mounted machine from a branch.
+export const unmountBranchMachine = async (threadId: string, machineId: string): Promise<void> =>
+  requestWithPolicy(
+    async (signal) => {
+      await chatApiClient.delete(
+        `/api/branches/${encodeURIComponent(threadId)}/environment/mounts/${encodeURIComponent(machineId)}`,
+        { signal }
+      )
+    },
+    { retryCount: 0, timeoutMs: 10000 }
+  )
+
+// Explicitly removes a single mounted world from a branch.
+export const unmountBranchWorld = async (threadId: string, worldId: string): Promise<void> =>
+  requestWithPolicy(
+    async (signal) => {
+      await chatApiClient.delete(
+        `/api/branches/${encodeURIComponent(threadId)}/environment/world-mounts/${encodeURIComponent(worldId)}`,
+        { signal }
+      )
+    },
+    { retryCount: 0, timeoutMs: 10000 }
+  )
+
+// Switches the active focus among already-mounted environments on a branch.
+export const putBranchFocus = async (
+  threadId: string,
+  payload: { machine_id?: string; world_id?: string }
+): Promise<void> => {
+  const machineId = payload.machine_id?.trim()
+  const worldId = payload.world_id?.trim()
+  const body = machineId
+    ? { kind: 'machine', machine_id: machineId }
+    : worldId
+      ? { kind: 'sandbox', world_id: worldId }
+      : { kind: 'none' }
+  return requestWithPolicy(
+    async (signal) => {
+      await chatApiClient.put(
+        `/api/branches/${encodeURIComponent(threadId)}/environment/focus`,
+        body,
+        { signal }
+      )
+    },
+    { retryCount: 0, timeoutMs: 10000 }
+  )
+}
+
+// Toggles live environment lock on a branch (iOS orientation-lock semantics).
+export const putBranchEnvLock = async (
+  threadId: string,
+  locked: boolean
+): Promise<BranchEnvironmentResponse | undefined> =>
+  requestWithPolicy(
+    async (signal) => {
+      const response = await chatApiClient.put<BranchEnvironmentResponse | undefined>(
+        `/api/branches/${encodeURIComponent(threadId)}/environment/lock`,
+        { locked },
+        { signal }
+      )
+      const data = response?.data
+      if (data && typeof data === 'object' && 'branch_id' in data) {
+        branchEnvByThread.set(threadId, data)
+        if (data.trust === 'isolated' || data.trust === 'personal') {
+          branchTrustByThread.set(threadId, data.trust)
+        }
+        return data
+      }
+      return undefined
+    },
+    { retryCount: 0, timeoutMs: 10000 }
+  )
 
 // Mounts (machineId) or unmounts ("") right away, even during a running reply.
 // Native endpoints return 204 No Content; returns the applied machine id.

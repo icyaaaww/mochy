@@ -3,12 +3,14 @@
 package app_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
 	envapp "github.com/mochyai/mochy/internal/environment/app"
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/tools/app"
+	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
 // createdWorld is a call's world whose first operation made it.
@@ -53,9 +55,21 @@ func TestFileToolsNoteAutoCreatedEnvironment(t *testing.T) {
 		{app.ToolReadFile, args("file_path", "a.txt")},
 		{app.ToolEditFile, args("file_path", "a.txt", "old_string", "one", "new_string", "two")},
 		{app.ToolGrep, args("pattern", "two")},
+		{app.ToolTree, args("depth", 1)},
 	} {
 		if o := s.call(t, c.name, c.args); o.IsError || !strings.HasSuffix(text(o), note) {
 			t.Fatalf("%s = %q, want the note at the end", c.name, text(o))
+		}
+	}
+	if o := s.call(t, domain.ToolMove, args("source", "a.txt", "dest", "b.txt")); o.IsError {
+		t.Fatalf("Move = %q", text(o))
+	} else {
+		var mv app.MoveOutput
+		if err := json.Unmarshal([]byte(text(o)), &mv); err != nil {
+			t.Fatalf("Move JSON %q: %v", text(o), err)
+		}
+		if mv.CreatedEnvID != "c1" || mv.CreatedEnvInfo != "/root, image: img:1" {
+			t.Fatalf("Move created_env = %+v", mv)
 		}
 	}
 	if o := s.call(t, app.ToolReadFile, args("file_path", "missing.txt")); !o.IsError || strings.Contains(text(o), "auto-created") {

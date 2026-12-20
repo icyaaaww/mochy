@@ -160,7 +160,92 @@ func StripForeign(m *schema.Message, origin string) *schema.Message {
 // object key for a stored image or file. MessagePartCommon.URL always holds
 // a fetchable URL (never an internal key); model/app and client-facing
 // encoders clear this key before emitting or sending parts externally.
-const BlobKeyExtra = "mochy.blob_key"
+const (
+	BlobKeyExtra      = "mochy.blob_key"
+	FileIDExtra       = "mochy.file_id"
+	FileSizeExtra     = "mochy.file_size"
+	FileInternalExtra = "mochy.file_internal"
+)
+
+// InputFileID returns the logical file ID recorded on an input part.
+func InputFileID(p schema.MessageInputPart) string {
+	s, _ := p.Extra[FileIDExtra].(string)
+	return s
+}
+
+// SetInputFileID sets the logical file ID on an input part.
+func SetInputFileID(p *schema.MessageInputPart, id string) {
+	if id == "" {
+		return
+	}
+	p.Extra = setExtraKey(p.Extra, FileIDExtra, id)
+}
+
+// InputFileSize returns the stored byte size recorded on an input part.
+func InputFileSize(p schema.MessageInputPart) int64 {
+	n, _ := p.Extra[FileSizeExtra].(int64)
+	return n
+}
+
+// SetInputFileSize sets the stored byte size on an input part.
+func SetInputFileSize(p *schema.MessageInputPart, size int64) {
+	if size <= 0 {
+		return
+	}
+	p.Extra = setExtraKey(p.Extra, FileSizeExtra, size)
+}
+
+// InputFileInternal reports whether an input file part is an internal artifact
+// (such as a spilled tool result) hidden from user-facing session file lists.
+func InputFileInternal(p schema.MessageInputPart) bool {
+	v, _ := p.Extra[FileInternalExtra].(bool)
+	return v
+}
+
+// SetInputFileInternal marks an input file part as internal.
+func SetInputFileInternal(p *schema.MessageInputPart, internal bool) {
+	if !internal {
+		return
+	}
+	p.Extra = setExtraKey(p.Extra, FileInternalExtra, true)
+}
+
+// OutputFileID returns the logical file ID recorded on an output part.
+func OutputFileID(p schema.MessageOutputPart) string {
+	s, _ := p.Extra[FileIDExtra].(string)
+	return s
+}
+
+// SetOutputFileID sets the logical file ID on an output part.
+func SetOutputFileID(p *schema.MessageOutputPart, id string) {
+	if id == "" {
+		return
+	}
+	p.Extra = setExtraKey(p.Extra, FileIDExtra, id)
+}
+
+// OutputFileSize returns the stored byte size recorded on an output part.
+func OutputFileSize(p schema.MessageOutputPart) int64 {
+	n, _ := p.Extra[FileSizeExtra].(int64)
+	return n
+}
+
+// SetOutputFileSize sets the stored byte size on an output part.
+func SetOutputFileSize(p *schema.MessageOutputPart, size int64) {
+	if size <= 0 {
+		return
+	}
+	p.Extra = setExtraKey(p.Extra, FileSizeExtra, size)
+}
+
+func setExtraKey(extra map[string]any, k string, v any) map[string]any {
+	out := maps.Clone(extra)
+	if out == nil {
+		out = map[string]any{}
+	}
+	out[k] = v
+	return out
+}
 
 // InputBlobKey returns the stored blob key recorded on an input part.
 func InputBlobKey(p schema.MessageInputPart) (string, bool) {
@@ -203,6 +288,44 @@ func ToolImagePart(key, mime string) schema.ToolOutputPart {
 		Image: &schema.ToolOutputImage{MessagePartCommon: schema.MessagePartCommon{MIMEType: mime}},
 		Extra: map[string]any{BlobKeyExtra: key},
 	}
+}
+
+// ToolFilePart builds an internal tool output file part (such as a spilled
+// large tool result) referencing a stored blob key.
+func ToolFilePart(key, name, mime string, size int64) schema.ToolOutputPart {
+	extra := map[string]any{BlobKeyExtra: key, FileInternalExtra: true}
+	if name != "" {
+		extra[toolFileNameExtra] = name
+	}
+	if size > 0 {
+		extra[FileSizeExtra] = size
+	}
+	return schema.ToolOutputPart{
+		Type:  schema.ToolPartTypeFile,
+		File:  &schema.ToolOutputFile{MessagePartCommon: schema.MessagePartCommon{MIMEType: mime}},
+		Extra: extra,
+	}
+}
+
+const toolFileNameExtra = "mochy_file_name"
+
+// ToolFileMeta returns the stored wire.File metadata recorded on a ToolFilePart.
+func ToolFileMeta(p schema.ToolOutputPart) (wire.File, bool) {
+	key, ok := ToolBlobKey(p)
+	if !ok || p.File == nil {
+		return wire.File{}, false
+	}
+	f := wire.File{Key: key, Mime: p.File.MIMEType}
+	if s, ok := p.Extra[toolFileNameExtra].(string); ok {
+		f.Name = s
+	}
+	if n, ok := p.Extra[FileSizeExtra].(int64); ok {
+		f.Size = n
+	}
+	if v, ok := p.Extra[FileInternalExtra].(bool); ok {
+		f.Internal = v
+	}
+	return f, true
 }
 
 // ToolBlobKey returns the stored blob key recorded on a tool output part.

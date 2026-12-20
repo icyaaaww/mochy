@@ -18,6 +18,11 @@ export const keyboardInsetStyle = computed(() =>
   inset.value ? { '--keyboard-inset': `${inset.value}px` } : undefined
 )
 
+// Published visual viewport geometry for top-level <Teleport to="body"> sheets (e.g. mobile
+// FileInspectorSheet) that live outside #app and still need accurate virtual-keyboard sizing.
+export const viewportHeight = shallowRef<number | null>(null)
+export const viewportOffsetTop = shallowRef(0)
+
 /** Freeze the app layout until the returned release is called.
  * iOS anchors native menus (the file source menu) to the tap point and closes the
  * keyboard after they appear; following that resize would leave the menu floating.
@@ -102,6 +107,7 @@ export function initVisualViewportFix(): (() => void) | undefined {
 
   function paint() {
     style.height = `${height}px`
+    viewportHeight.value = height
   }
 
   function update(now: number) {
@@ -129,7 +135,9 @@ export function initVisualViewportFix(): (() => void) | undefined {
     if (vv && Math.abs(vv.scale - 1) > 0.01) return
 
     // Compensate viewport panning without issuing competing document scrolls.
-    style.top = `${vv?.offsetTop ?? 0}px`
+    const offsetTop = vv?.offsetTop ?? 0
+    style.top = `${offsetTop}px`
+    viewportOffsetTop.value = offsetTop
     const nextHeight = vv?.height ?? window.innerHeight
     const nextKeyboardOpen = window.innerHeight - nextHeight > 80
     inset.value = nextKeyboardOpen ? window.innerHeight - nextHeight : 0
@@ -173,6 +181,8 @@ export function initVisualViewportFix(): (() => void) | undefined {
     style.removeProperty('height')
     style.removeProperty('top')
     inset.value = 0
+    viewportHeight.value = null
+    viewportOffsetTop.value = 0
     if (rafId !== null) cancelAnimationFrame(rafId)
   }
 }

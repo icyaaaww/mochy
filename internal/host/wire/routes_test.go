@@ -45,8 +45,8 @@ func buildFullStack(t *testing.T) *stack {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	cat := catalogWith(map[hostdomain.SandboxProviderID]func(hostdomain.RawConfig) (execenv.Provisioner, error){
-		hostdomain.SandboxDocker: func(hostdomain.RawConfig) (execenv.Provisioner, error) {
+	cat := catalogWith(map[hostdomain.SandboxProviderID]func(hostdomain.DeploymentPlan) (execenv.Provisioner, error){
+		hostdomain.SandboxDocker: func(hostdomain.DeploymentPlan) (execenv.Provisioner, error) {
 			return sandbox{opened: new(execenv.Ref)}, nil
 		},
 	})
@@ -113,6 +113,7 @@ func TestNativeMuxRouting(t *testing.T) {
 		{"POST", "/api/trees/t1/monitors/m1/cancel", "rest"},
 		{"GET", "/api/branches/b1/history", "rest"},
 		{"GET", "/api/branches/b1/messages", "rest"},
+		{"GET", "/api/branches/b1/files", "rest"},
 		{"POST", "/api/branches/b1/attachments/resolve", "rest"},
 		{"GET", "/api/branches/b1/attachments/content", "rest"},
 		{"GET", "/api/trees/t1/map", "rest"},
@@ -147,15 +148,23 @@ func TestNativeMuxRouting(t *testing.T) {
 		{"PATCH", "/api/machines/m1", "rest"},
 		{"DELETE", "/api/machines/m1", "rest"},
 		{"POST", "/api/files/presign-upload", "rest"},
+		{"POST", "/api/files/commit", "rest"},
 		{"POST", "/api/files/upload", "rest"},
 		{"GET", "/api/files/download-url", "rest"},
 		{"GET", "/api/cloud-space/files", "rest"},
 		{"POST", "/api/cloud-space/files", "rest"},
 		{"DELETE", "/api/cloud-space/files/f1", "rest"},
+		{"DELETE", "/api/cloud-space/entries/f1", "rest"},
+		{"POST", "/api/cloud-space/entries/f1/move", "rest"},
+		{"GET", "/api/cloud-space/entries/f1/delete-impact", "rest"},
+		{"GET", "/api/cloud-space/entries/f1/references", "rest"},
+		{"POST", "/api/cloud-space/save-attachment", "rest"},
 		{"GET", "/api/cloud-space/files/f1/download-url", "rest"},
 		{"GET", "/api/cloud-space/files/f1/content", "rest"},
 		{"POST", "/api/cloud-space/upload-plan", "rest"},
 		{"POST", "/api/cloud-space/folders", "rest"},
+		{"POST", "/api/cloud-space/folders/d1/move", "rest"},
+		{"GET", "/api/cloud-space/folders/d1/delete-impact", "rest"},
 		{"DELETE", "/api/cloud-space/folders/d1", "rest"},
 		{"GET", "/api/host-ui", "rest"},
 		{"POST", "/api/host-ui/open", "rest"},
@@ -302,8 +311,14 @@ func TestDisabledOptionalSlicesReturnJSONNotFound(t *testing.T) {
 		{"GET", "/api/environments/e1", true},
 		{"GET", "/api/environments/e1/terminal", true},
 		{"POST", "/api/files/presign-upload", false},
+		{"POST", "/api/files/commit", false},
+		{"GET", "/api/branches/b1/files", false},
 		{"GET", "/api/cloud-space/files", true},
 		{"POST", "/api/cloud-space/upload-plan", true},
+		{"POST", "/api/cloud-space/entries/f1/move", true},
+		{"GET", "/api/cloud-space/entries/f1/delete-impact", true},
+		{"GET", "/api/cloud-space/entries/f1/references", true},
+		{"POST", "/api/cloud-space/save-attachment", true},
 		{"GET", "/api/branches/b1/history", false},
 		{"POST", "/api/conversation-imports", true},
 	} {

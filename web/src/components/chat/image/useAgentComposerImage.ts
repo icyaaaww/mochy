@@ -11,7 +11,11 @@ import type { ComposerLimits } from '@/features/chat/types'
 
 export function useAgentComposerImage<
   M extends { id: string; name: string } & ModelCapabilityLike,
->(options: { models: Readonly<Ref<M[]>>; activeModelId: () => string }) {
+>(options: {
+  models: Readonly<Ref<M[]>>
+  activeModelId: () => string
+  allowAnyFile?: () => boolean
+}) {
   const attachmentCount = ref(0)
 
   const activeModel = computed(() =>
@@ -24,9 +28,11 @@ export function useAgentComposerImage<
   )
   const showThinking = computed(() => !pureImage.value)
   const maxImages = computed(() => imageInputLimit(activeModel.value))
+  const allowAnyFile = computed(() => Boolean(options.allowAnyFile?.()) && !pureImage.value)
   const limits = computed<ComposerLimits>(() => ({
     requireText: pureImage.value,
     maxImages: maxImages.value,
+    allowAnyFile: allowAnyFile.value,
   }))
 
   const placeholder = computed(() => {
@@ -42,6 +48,7 @@ export function useAgentComposerImage<
     showImageParams,
     showThinking,
     maxImages,
+    allowAnyFile,
     limits,
     placeholder,
   }

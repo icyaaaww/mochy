@@ -17,8 +17,14 @@ export function useImageSources(
     const ref = reference(item)
     return ref ? host?.preview(conversationId(), ref) : undefined
   }
+  const deleted = (item: MessageImageItem): boolean => {
+    if (item.deleted) return true
+    const entry = state(item)
+    return !!(entry?.deleted || entry?.item?.deleted)
+  }
   const attempt = (item: MessageImageItem) => state(item)?.sources.get(item.src)
   const display = (item: MessageImageItem) => {
+    if (deleted(item)) return { ...item, src: '', deleted: true }
     const entry = state(item)
     if (!item.src && entry?.proxy) return { ...item, src: entry.proxy.url }
     const image = entry?.sources.get(item.src)?.replacement ?? (!item.src ? entry?.item : undefined)
@@ -35,9 +41,9 @@ export function useImageSources(
   const failureVersion = (item: MessageImageItem) =>
     `${revision(item)}:${attempt(item)?.retryAfter ?? Infinity}`
   const unavailable = (item: MessageImageItem) =>
-    !item.src || failed.get(key(item)) === failureVersion(item)
+    deleted(item) || !item.src || failed.get(key(item)) === failureVersion(item)
   const refreshing = (item: MessageImageItem) =>
-    !!(state(item)?.pending || state(item)?.loadingContent)
+    !deleted(item) && !!(state(item)?.pending || state(item)?.loadingContent)
   const proxyFor = (item: MessageImageItem) => {
     const ref = canonicalAttachmentRef(item.ref)
     const proxy = ref && host?.preview(conversationId(), ref)?.proxy
@@ -51,13 +57,14 @@ export function useImageSources(
   }
 
   function onError(item: MessageImageItem) {
+    if (deleted(item)) return
     const ref = reference(item)
     if (ref) void host?.renew(conversationId(), ref, item.src)
     failed.set(key(item), failureVersion(item))
   }
 
   async function retry(item: MessageImageItem) {
-    if (refreshing(item)) return
+    if (deleted(item) || refreshing(item)) return
     const proxy = proxyFor(item)
     const ref = proxy ? canonicalAttachmentRef(item.ref) : reference(item)
     if (ref && branch.value) return host?.renew(conversationId(), ref, item.src, true)
@@ -73,11 +80,22 @@ export function useImageSources(
   watch(
     items,
     (next) => {
-      for (const item of next) if (!item.src && !state(item)) onError(item)
+      for (const item of next) if (!item.src && !deleted(item) && !state(item)) onError(item)
       for (const id of failed.keys()) if (!next.some((item) => key(item) === id)) failed.delete(id)
     },
     { immediate: true }
   )
 
-  return { items, display, unavailable, refreshing, onLoad, onError, retry, revision, proxyFor }
+  return {
+    items,
+    display,
+    unavailable,
+    deleted,
+    refreshing,
+    onLoad,
+    onError,
+    retry,
+    revision,
+    proxyFor,
+  }
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	actdomain "github.com/mochyai/mochy/internal/activity/domain"
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
@@ -16,9 +17,11 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/runevent"
+	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 	workapp "github.com/mochyai/mochy/internal/work/app"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
@@ -274,9 +277,50 @@ func (c *Writes) background(ctx context.Context, t *roundTx, r ResultWrite) erro
 		if err != nil {
 			return err
 		}
+	} else if c.s.WorldHolds != nil {
+		if err := c.acquireBgExecHoldIn(t.tx, r.Exec, r.Deferred.Handle); err != nil {
+			return err
+		}
 	}
 	t.l.Add(actdomain.TaskChanged{Branch: t.w.Branch})
 	return nil
+}
+
+// acquireBgExecHoldIn atomically takes a durable bg_exec hold on the sandbox
+// world carrying a backgrounded exec_command inside the handoff Tx so the
+// world cannot hibernate while the background process runs.
+func (c *Writes) acquireBgExecHoldIn(tx store.Tx, exec kernel.ExecID, handle []byte) error {
+	h, err := toolsdomain.DecodeHandle(handle)
+	if err != nil || h.Local || h.Machine != "" {
+		return nil
+	}
+	holds := c.s.WorldHolds(tx)
+	worldID := h.WorldID
+	if worldID == "" && h.WorldKey != "" {
+		w, err := holds.ResolveWorldByKeyIn(h.WorldKey)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		worldID = w.ID
+	}
+	if worldID == "" {
+		return nil
+	}
+	_, err = holds.AcquireHoldIn(worldID, envdomain.Hold{
+		WorldID:       worldID,
+		HoldKey:       "bg_exec:" + string(exec),
+		Kind:          envdomain.HoldBgExec,
+		PreventsSleep: true,
+		Holder:        "",
+		AttemptID:     string(exec),
+	})
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, envdomain.ErrWorldReclaimed) {
+		return nil
+	}
+	return err
 }
 
 // ask asks the call's question in the round commit (inbox's AskIn) and

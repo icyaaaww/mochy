@@ -29,9 +29,12 @@ type Space struct {
 	grants  *PutGrants
 	attach  *UploadAttachment
 	tx      txRepos
+	blobs   Blobs
 	clock   Clock
+	cfg     Config
 	idMu    sync.RWMutex
 	spaceID map[kernel.OwnerID]string
+	seeded  map[kernel.OwnerID]bool
 }
 
 // NewSpace builds Space; grantKey signs the put grants of a server upload
@@ -44,7 +47,7 @@ func NewSpace(t Transactor, bind Binder, b Blobs, c Clock, cfg Config, grantKey 
 		del: NewDeleteEntry(t, bind, c, cfg), tree: NewDeleteTree(t, bind, c, cfg), folder: NewMakeFolder(t, bind, cfg),
 		url: NewEntryURL(t, bind, b, cfg), grants: NewPutGrants(grantKey, grantTTL, t, bind, b, c, cfg),
 		attach: NewUploadAttachment(t, bind, b, c, cfg),
-		tx:     txRepos{t, bind}, clock: c, spaceID: map[kernel.OwnerID]string{}}
+		tx:     txRepos{t, bind}, blobs: b, clock: c, cfg: cfg, spaceID: map[kernel.OwnerID]string{}, seeded: map[kernel.OwnerID]bool{}}
 }
 
 func userOf(owner kernel.OwnerID) domain.Actor { return domain.Actor{Owner: owner} }
@@ -57,6 +60,16 @@ func (s *Space) Walk(ctx context.Context, owner kernel.OwnerID, p domain.Path, f
 // Browse is one directory, or the files below it whose name holds q.
 func (s *Space) Browse(ctx context.Context, owner kernel.OwnerID, dir domain.Path, q string) (domain.Browsed, error) {
 	return s.browse.Do(ctx, userOf(owner), dir, q)
+}
+
+// UploadTrees resolves the owner's automatic folders on a visible page.
+func (s *Space) UploadTrees(ctx context.Context, owner kernel.OwnerID, dirs []domain.Path) (map[domain.Path]kernel.TreeID, error) {
+	var trees map[domain.Path]kernel.TreeID
+	err := s.tx.do(ctx, func(r Store) (err error) {
+		trees, err = r.UploadTrees(owner, dirs)
+		return err
+	})
+	return trees, err
 }
 
 // Read streams length bytes of p from offset (length < 0: to the end).
@@ -154,6 +167,51 @@ func (s *Space) Upload(ctx context.Context, r UploadRequest) (ObjectMeta, error)
 
 // GrantTTL is how long a put grant lives.
 func (s *Space) GrantTTL() time.Duration { return s.grants.TTL() }
+
+// defaultHomeFolders returns the one-time Unix-home pre-classified folders
+// seeded into a fresh owner's Cloud Space.
+func defaultHomeFolders() []domain.Path {
+	names := []string{"Documents", "Pictures", "Projects", "Downloads"}
+	out := make([]domain.Path, 0, len(names))
+	for _, name := range names {
+		if p, err := domain.ParsePath(name); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// EnsureDefaultFolders seeds Documents, Pictures, Projects, and Downloads once
+// for a fresh owner whose Cloud Space has not been initialized yet and holds
+// zero entries and zero folders. Once committed, the owner is cached in memory
+// so subsequent root listings incur zero extra SQL.
+func (s *Space) EnsureDefaultFolders(ctx context.Context, owner kernel.OwnerID) error {
+	s.idMu.RLock()
+	done := s.seeded[owner]
+	s.idMu.RUnlock()
+	if done {
+		return nil
+	}
+	engine := engineOf(s.tx.t)
+	candidate := domain.NewSpaceID()
+	now := s.clock.Now()
+	defaults := defaultHomeFolders()
+	return s.tx.t.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		st := s.tx.b.Bind(ctx, tx)
+		if err := st.LockOwnerNamespace(engine, owner); err != nil {
+			return err
+		}
+		if _, err := st.EnsureDefaultFolders(owner, candidate, defaults, now); err != nil {
+			return err
+		}
+		tx.OnCommit(func() {
+			s.idMu.Lock()
+			s.seeded[owner] = true
+			s.idMu.Unlock()
+		})
+		return nil
+	})
+}
 
 // SpaceID returns owner's persistent cloud space identifier, minting one on
 // first access. Because a space ID is immutable once committed, each Space

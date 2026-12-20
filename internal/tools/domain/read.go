@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"path"
 	"strings"
+
+	"github.com/mochyai/mochy/internal/resourceuri"
 )
 
 // ToolRead is the file-reading tool's name.
@@ -123,7 +125,11 @@ func ReadDirError(p string) error {
 // SpaceDirError is a Read of a directory of the space: ref as the model
 // wrote it, dir its space path ("" for the root).
 func SpaceDirError(ref, dir string) error {
-	return fmt.Errorf("%s is a directory, not a file. Use %s with path %q to list its files", ref, ToolCloudTree, dir)
+	pat := resourceuri.FormatSpace("") + "**"
+	if dir != "" {
+		pat = resourceuri.FormatSpace(dir) + "/**"
+	}
+	return fmt.Errorf("%s is a directory, not a file. Use %s with pattern %q to list its files", ref, ToolGlob, pat)
 }
 
 // DirError is an Edit or Write of a directory.

@@ -25,18 +25,18 @@ func current(t *testing.T, h *harness, p kernel.Principal) Current {
 // when there are several machines and none is chosen.
 func TestCurrentWithoutFocus(t *testing.T) {
 	h := newHarness(t)
-	if c := current(t, h, me); c != (Current{Kind: CurrentMachine, ID: string(laptop)}) {
+	if c := current(t, h, me); c.Kind != CurrentMachine || c.ID != string(laptop) {
 		t.Fatalf("Current = %+v; want the only machine", c)
 	}
 	if s := h.branches.snap(t, root); len(s.Mounts) != 0 || !s.Focus.None() {
 		t.Fatalf("branch changed by reading: %+v", s)
 	}
 	withHost(h)
-	if c := current(t, h, me); c != (Current{Kind: CurrentMachine, ID: string(host)}) {
+	if c := current(t, h, me); c.Kind != CurrentMachine || c.ID != string(host) {
 		t.Fatalf("Current = %+v; want the host", c)
 	}
 	h.defaults[owner] = ""
-	if c := current(t, h, me); c != (Current{}) {
+	if c := current(t, h, me); c.Kind != "" || c.ID != "" {
 		t.Fatalf("Current = %+v; want nowhere when no default is chosen among two machines", c)
 	}
 }
@@ -50,7 +50,7 @@ func TestCurrentFollowsTheFocus(t *testing.T) {
 	if err := h.apply.Do(ctx, h.settle(root, laptop)); err != nil {
 		t.Fatal(err)
 	}
-	if c := current(t, h, me); c != (Current{Kind: CurrentMachine, ID: string(laptop)}) {
+	if c := current(t, h, me); c.Kind != CurrentMachine || c.ID != string(laptop) {
 		t.Fatalf("Current = %+v; want the focused machine", c)
 	}
 	e, v, err := h.branches.Get(ctx, root)
@@ -64,7 +64,7 @@ func TestCurrentFollowsTheFocus(t *testing.T) {
 	}
 	withHost(h)
 	h.defaults[owner] = host
-	if c := current(t, h, me); c != (Current{Kind: CurrentMachine, ID: string(host)}) {
+	if c := current(t, h, me); c.Kind != CurrentMachine || c.ID != string(host) {
 		t.Fatalf("Current = %+v; want the default in place of a sandbox focus with no sandbox", c)
 	}
 }
@@ -73,14 +73,14 @@ func TestCurrentFollowsTheFocus(t *testing.T) {
 // branch's default world, made on first use, then the world it made.
 func TestCurrentInTheSandbox(t *testing.T) {
 	h := newSandboxHarness(t, false)
-	if c := current(t, h.harness, me); c != (Current{Kind: CurrentSandbox}) {
+	if c := current(t, h.harness, me); c.Kind != CurrentSandbox || c.ID != "" {
 		t.Fatalf("Current = %+v; want a sandbox world not made yet", c)
 	}
 	_, made := h.call(t, root)
 	if made == nil {
 		t.Fatal("the first operation made no sandbox world")
 	}
-	if c := current(t, h.harness, me); c != (Current{Kind: CurrentSandbox, ID: made.ID}) {
+	if c := current(t, h.harness, me); c.Kind != CurrentSandbox || c.ID != made.ID {
 		t.Fatalf("Current = %+v; want the world made, %s", c, made.ID)
 	}
 }

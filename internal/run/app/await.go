@@ -10,13 +10,16 @@ import (
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	actdomain "github.com/mochyai/mochy/internal/activity/domain"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/store"
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
 
@@ -54,7 +57,7 @@ func (a *Awaits) Run(ctx context.Context, p toolsapp.AwaitPayload, lease kernel.
 	}
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commitGrace)
 	defer cancel()
-	if err := a.stores.completeAwait(cctx, lease, p.Scope.Exec, c); err != nil {
+	if err := a.stores.completeAwait(cctx, lease, p.Scope.Exec, p.Deferred.Handle, c); err != nil {
 		return err
 	}
 	if c.Release != nil {
@@ -69,7 +72,7 @@ func (a *Awaits) Run(ctx context.Context, p toolsapp.AwaitPayload, lease kernel.
 // this process's own flush reruns once that flush settled. An execution
 // already ended (a redo after a crash before work.End) writes nothing. It
 // never ends the tools.await item nor releases its lease: work.End does.
-func (s Stores) completeAwait(ctx context.Context, lease kernel.LeaseRef, exec kernel.ExecID, c toolsapp.Completion) error {
+func (s Stores) completeAwait(ctx context.Context, lease kernel.LeaseRef, exec kernel.ExecID, handle []byte, c toolsapp.Completion) error {
 	return s.Loop().CutTx(ctx, lease, func(ctx context.Context, tx store.Tx, l *actapp.Listing) error {
 		es := s.Exec.Unit(tx)
 		// The tree's root first, as every stop takes it: a stop that killed
@@ -80,14 +83,20 @@ func (s Stores) completeAwait(ctx context.Context, lease kernel.LeaseRef, exec k
 			return err
 		}
 		e, err := s.Exec.LockIn(ctx, es, exec)
-		if err != nil || e.IsEnded() {
+		if err != nil {
 			return err
+		}
+		if err := s.releaseBgExecHoldIn(tx, exec, handle); err != nil {
+			return err
+		}
+		if e.IsEnded() {
+			return nil
 		}
 		o := awaitOutcome(e, c.Outcome)
 		if err := s.Exec.EndTree(ctx, es, exec, lease, o, execdomain.ResultRef{Inline: []byte(c.Text)}); err != nil {
 			return err
 		}
-		return s.deliverBackground(ctx, l, e, e.Placement().Branch, o, func() (string, error) { return toolsapp.OrNoOutput(c.Text), nil })
+		return s.deliverBackground(ctx, l, e, e.Placement().Branch, o, c.Files, func() (string, error) { return toolsapp.OrNoOutput(c.Text), nil })
 	})
 }
 
@@ -123,17 +132,57 @@ func (a *Awaits) GivenUpIn(ctx context.Context, tx store.Tx, item workdomain.Ite
 	if errors.Is(err, execapp.ErrNotFound) {
 		return nil
 	}
-	if err != nil || !e.IsEnded() || e.State() == execdomain.StateDelivered {
+	if err != nil {
 		return err
 	}
+	if s.WorldHolds != nil {
+		if st, serr := s.Exec.Unit(tx).Executions().Settlement(ctx, e.ID()); serr == nil && len(st.Handle) > 0 {
+			if herr := s.releaseBgExecHoldIn(tx, e.ID(), st.Handle); herr != nil {
+				return herr
+			}
+		}
+	}
+	if !e.IsEnded() || e.State() == execdomain.StateDelivered {
+		return nil
+	}
 	return s.inListing(ctx, tx, func(l *actapp.Listing) error {
-		return s.deliverBackground(ctx, l, e, e.Placement().Branch, e.Outcome(), func() (string, error) {
+		return s.deliverBackground(ctx, l, e, e.Placement().Branch, e.Outcome(), nil, func() (string, error) {
 			if t := string(e.Result().Inline); t != "" {
 				return toolsapp.OrNoOutput(t), nil
 			}
 			return toolsapp.OrNoOutput(e.Outcome().Reason), nil
 		})
 	})
+}
+
+func (s Stores) releaseBgExecHoldIn(tx store.Tx, exec kernel.ExecID, handle []byte) error {
+	if s.WorldHolds == nil || len(handle) == 0 {
+		return nil
+	}
+	h, err := toolsdomain.DecodeHandle(handle)
+	if err != nil || h.Local || h.Machine != "" {
+		return nil
+	}
+	holds := s.WorldHolds(tx)
+	worldID := h.WorldID
+	if worldID == "" && h.WorldKey != "" {
+		w, err := holds.ResolveWorldByKeyIn(h.WorldKey)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		worldID = w.ID
+	}
+	if worldID == "" {
+		return nil
+	}
+	_, err = holds.ReleaseHoldIn(worldID, "bg_exec:"+string(exec), string(exec))
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, envdomain.ErrWorldReclaimed) {
+		return nil
+	}
+	return err
 }
 
 // awaitOutcome is how a background call ended: a stop recorded before its
@@ -154,8 +203,8 @@ func awaitOutcome(e *execdomain.Execution, end execdomain.Outcome) execdomain.Ou
 // result goes through it, a call's and a delegated run's alike, in the Tx
 // that ends it or, after Abandon ended it, in work's terminal hook.
 func (s Stores) deliverBackground(ctx context.Context, l *actapp.Listing, e *execdomain.Execution,
-	branch kernel.BranchID, o execdomain.Outcome, text func() (string, error)) error {
-	if err := s.queueBackgroundReport(ctx, l, e, branch, o, toolsapp.CompletionNoticeKey(e.ID()), text); err != nil {
+	branch kernel.BranchID, o execdomain.Outcome, files []wire.File, text func() (string, error)) error {
+	if err := s.queueBackgroundReport(ctx, l, e, branch, o, toolsapp.CompletionNoticeKey(e.ID()), files, text); err != nil {
 		return err
 	}
 	return s.Exec.ClaimDeliveryIn(ctx, s.Exec.Unit(l.Tx()), e.ID(), execdomain.ToInbox)
@@ -164,7 +213,7 @@ func (s Stores) deliverBackground(ctx context.Context, l *actapp.Listing, e *exe
 // queueBackgroundReport also serves independent sub-agent runs, whose
 // execution delivery remains ToNone.
 func (s Stores) queueBackgroundReport(ctx context.Context, l *actapp.Listing, e *execdomain.Execution,
-	branch kernel.BranchID, o execdomain.Outcome, key inboxdomain.IdempotencyKey, text func() (string, error)) error {
+	branch kernel.BranchID, o execdomain.Outcome, key inboxdomain.IdempotencyKey, files []wire.File, text func() (string, error)) error {
 	l.Add(actdomain.TaskChanged{Branch: branch})
 	gone, err := convapp.BranchGoneIn(ctx, s.conv(l), branch)
 	if err != nil {
@@ -179,10 +228,14 @@ func (s Stores) queueBackgroundReport(ctx context.Context, l *actapp.Listing, e 
 		if ref := e.Result().Ref; ref != "" {
 			notice.OutputRef = &inboxdomain.OutputRef{Path: ref}
 		}
+		var atts []inboxdomain.Attachment
+		for _, f := range files {
+			atts = append(atts, inboxdomain.Attachment{Key: f.Key, FileID: f.FileID, Name: f.Name, Mime: f.Mime, Size: f.Size, Internal: f.Internal})
+		}
 		_, _, err = s.queueInput(ctx, l, inboxapp.NewItem{
 			Owner: e.Placement().Owner, Branch: branch, Kind: inboxdomain.TaskNotice,
 			Mode: inboxdomain.Queued, Key: key,
-			Content: inboxdomain.Content{Text: t, Notice: notice}})
+			Content: inboxdomain.Content{Text: t, Attachments: atts, Notice: notice}})
 		if err != nil {
 			return err
 		}

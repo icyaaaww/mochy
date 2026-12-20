@@ -1,44 +1,16 @@
 package data_test
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"sync"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/files/app"
-	filesdata "github.com/mochyai/mochy/internal/files/data"
 	"github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/store"
 )
-
-// openTx is a Transactor that runs a use case in the Tx already open, so a
-// hook inside one Tx can run a whole use case in it.
-type openTx struct{ tx store.Tx }
-
-func (o openTx) InTx(ctx context.Context, fn func(context.Context, store.Tx) error, _ ...store.TxOption) error {
-	return fn(ctx, o.tx)
-}
-
-// afterList is a Store that calls hook after every ListEntries, with the
-// page it returned. On PG (READ COMMITTED) a commit between a use case's
-// two statements is visible to the second, and a change made by the hook in
-// the same Tx is visible to the statements after it in the same way.
-type afterList struct {
-	app.Store
-	tx   store.Tx
-	hook func(tx store.Tx, dir domain.Path, cursor string, page []domain.EntryView) error
-}
-
-func (s afterList) ListEntries(owner kernel.OwnerID, dir domain.Path, cursor string, limit int) ([]domain.EntryView, []domain.Path, string, error) {
-	es, dirs, next, err := s.Store.ListEntries(owner, dir, cursor, limit)
-	if err == nil {
-		err = s.hook(s.tx, dir, cursor, es)
-	}
-	return es, dirs, next, err
-}
 
 // seedEntries writes one file at each path as a, in order, and returns the
 // token of each.
@@ -75,7 +47,8 @@ func wantReleased(t *testing.T, f *fx, owner kernel.OwnerID, tokens map[string]d
 	t.Helper()
 	var ids []domain.ObjectID
 	for _, tok := range tokens {
-		ids = append(ids, domain.ObjectID(tok))
+		objID, _, _ := domain.ParseEntryToken(tok)
+		ids = append(ids, objID)
 	}
 	objs, err := read(t, f.db, func(s app.Store) ([]domain.Object, error) { return s.Objects(owner, ids) })
 	must(t, "objects", err)
@@ -93,37 +66,29 @@ func wantReleased(t *testing.T, f *fx, owner kernel.OwnerID, tokens map[string]d
 	}
 }
 
-// DeleteTree removes a folder in batches, each read as a page and then
-// entry by entry. An entry another writer removed between those two reads
-// is already gone, which is what DeleteTree wants: the rest of its batch is
-// still removed, and a success leaves nothing below the folder. The hook
-// removes the middle entry of every page right after it is listed, so
-// each of the two batches meets one.
+// DeleteTree removes a folder in a single atomic transaction under the owner
+// namespace lock, leaving files named like the folder, sibling folders, and
+// other owners' entries untouched.
 func TestDeleteTreeSurvivesEntriesRemovedMeanwhile(t *testing.T) {
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		var files []string
-		for i := range 205 { // more than the 200 entries of one batch
+		for i := range 205 { // more than 200 entries removed atomically in one transaction
 			files = append(files, fmt.Sprintf("proj/f%03d.txt", i))
 		}
 		tokens := f.seedEntries(u1, files...)
 		f.seedEntries(u1, "proj", "proj2/keep.txt") // a file named like the folder, and a sibling folder
 		f.seedEntries(u2, "proj/theirs.txt")
 
-		pages := map[string]bool{}
-		hook := func(tx store.Tx, _ domain.Path, cursor string, page []domain.EntryView) error {
-			v := page[len(page)/2] // the file named like dir sorts first, so never this one
-			pages[cursor] = true
-			return app.NewDeleteEntry(openTx{tx}, bind, f.clock, f.cfg).Do(t.Context(), u1, v.Path, v.Token, nil)
-		}
-		hooked := app.Binder{Rows: func(tx store.Tx) app.Store { return afterList{filesdata.Bind(tx), tx, hook} }, Work: txWork{}}
+		// Remove one entry concurrently before DeleteTree starts.
+		midPath, err := domain.ParsePath(files[len(files)/2])
+		must(t, "mid path", err)
+		must(t, "pre-delete", app.NewDeleteEntry(f.db, f.bind, f.clock, f.cfg).Do(t.Context(), u1, midPath, tokens[files[len(files)/2]], nil))
+
 		dir, err := domain.ParsePath("proj")
 		must(t, "path", err)
-		must(t, "DeleteTree", app.NewDeleteTree(f.db, hooked, f.clock, f.cfg).Do(t.Context(), u1, dir))
+		must(t, "DeleteTree", app.NewDeleteTree(f.db, f.bind, f.clock, f.cfg).Do(t.Context(), u1, dir))
 
-		if len(pages) != 2 {
-			t.Fatalf("hook ran on %d pages, want both batches", len(pages))
-		}
 		if got := below(t, db, u1.Owner, "proj"); len(got) != 1 || got[0] != "proj" {
 			t.Fatalf("DeleteTree succeeded and left %d entries below proj, want only the file named proj: %v", len(got), got[:min(len(got), 5)])
 		}

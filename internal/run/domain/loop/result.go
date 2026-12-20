@@ -14,7 +14,7 @@ const (
 	// disabled or unavailable in the current turn.
 	TextToolDisabled = "This tool is currently disabled or unavailable and cannot be used."
 	// TextEnvSwitchPending is the error result for subsequent world-dependent
-	// calls in the same turn when an earlier use_environment call parks for
+	// calls in the same turn when an earlier Environment call parks for
 	// user approval.
 	TextEnvSwitchPending = "The environment switch is awaiting user approval; retry after it is approved."
 )

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { sha256Hex } from './sha256'
+import { sha256File, sha256Hex } from './sha256'
 
 describe('sha256Hex', () => {
   it('matches standard FIPS 180-4 test vectors', () => {
@@ -29,5 +29,19 @@ describe('sha256Hex', () => {
     expect(sha256Hex('🚀🎉\nline2')).toBe(
       '5000d92461f42d8a4c22338d889498fea18af6040ffb628f5fd6704e3e30f3b2'
     )
+  })
+})
+
+describe('sha256File', () => {
+  const abc = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+
+  it('hashes a blob', async () => {
+    expect(await sha256File(new Blob(['abc']))).toBe(abc)
+  })
+
+  it('reads a blob through FileReader where Blob.arrayBuffer is missing', async () => {
+    const blob = new Blob(['abc'])
+    Object.defineProperty(blob, 'arrayBuffer', { value: undefined })
+    expect(await sha256File(blob)).toBe(abc)
   })
 })

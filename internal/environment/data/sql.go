@@ -6,6 +6,7 @@ package data
 import (
 	"context"
 	"embed"
+	"errors"
 	"io/fs"
 
 	"github.com/mochyai/mochy/internal/environment/app"
@@ -30,11 +31,43 @@ func sub(dir string) fs.FS {
 	return f
 }
 
-// Bind returns the repositories bound to tx, a transaction another context
-// opened, such as run's admission Tx.
-func Bind(tx store.Tx) app.Repos {
+// Binder returns an app.Binder that binds repositories to a transaction with
+// db's SQL engine and hint bus so PG-specific row locks (FOR SHARE) and
+// cross-process branch invalidation hints activate on PostgreSQL and SQLite.
+func Binder(db store.DB) app.Binder {
+	engine := db.Engine()
+	hints := db.Hints()
+	return func(tx store.Tx) app.Repos {
+		return bind(tx, engine, hints)
+	}
+}
+
+// ReadBinder returns an app.ReadBinder that binds read-only repositories to a
+// shared store.Snapshot so callers can read branch/default state without
+// opening a nested transaction.
+func ReadBinder(db store.DB) app.ReadBinder {
+	engine := db.Engine()
+	errReadOnly := errors.New("environment: write on read snapshot")
+	noWrite := func(_ context.Context, _ func(query.Q) error) error { return errReadOnly }
+	noWriteTx := func(_ context.Context, _ func(store.Tx) error) error { return errReadOnly }
+	return func(sn store.Snapshot) app.Repos {
+		q := func(_ context.Context, fn func(query.Q) error) error { return fn(query.Of(sn)) }
+		return app.Repos{
+			Branches: branches{read: q, writeTx: noWriteTx, engine: engine},
+			Trees:    trees{read: q, write: noWrite},
+			Defaults: defaults{read: q, write: noWrite},
+		}
+	}
+}
+
+func bind(tx store.Tx, engine store.Engine, hints store.Hints) app.Repos {
 	q := func(_ context.Context, fn func(query.Q) error) error { return fn(query.Of(tx)) }
-	return app.Repos{Branches: branches{read: q, write: q}, Trees: trees{read: q, write: q}, Defaults: defaults{read: q, write: q}}
+	wt := func(_ context.Context, fn func(store.Tx) error) error { return fn(tx) }
+	return app.Repos{
+		Branches: branches{read: q, writeTx: wt, engine: engine, hints: hints},
+		Trees:    trees{read: q, write: q},
+		Defaults: defaults{read: q, write: q},
+	}
 }
 
 // New returns repositories that run each call in a transaction of its own:
@@ -50,13 +83,20 @@ func New(db store.DB) app.Repos {
 	write := func(ctx context.Context, fn func(query.Q) error) error {
 		return db.InTx(ctx, func(_ context.Context, tx store.Tx) error { return fn(query.Of(tx)) })
 	}
-	return app.Repos{Branches: branches{read: read, write: write}, Trees: trees{read: read, write: write},
-		Defaults: defaults{read: read, write: write}}
+	writeTx := func(ctx context.Context, fn func(store.Tx) error) error {
+		return db.InTx(ctx, func(_ context.Context, tx store.Tx) error { return fn(tx) })
+	}
+	return app.Repos{
+		Branches: branches{read: read, writeTx: writeTx, engine: db.Engine(), hints: db.Hints()},
+		Trees:    trees{read: read, write: write},
+		Defaults: defaults{read: read, write: write},
+	}
 }
 
 // InheritFocus is the admission write run composes into every admission
 // Tx: it creates child's row from parent's (focus and mounts copied), or a
 // fresh root row when parent is empty. An existing child row is kept.
 func InheritFocus(ctx context.Context, tx store.Tx, owner kernel.OwnerID, tree kernel.TreeID, parent, child kernel.BranchID) error {
-	return app.InheritFocus(ctx, Bind(tx).Branches, owner, tree, parent, child)
+	_, err := app.InheritFocus(ctx, bind(tx, store.EngineSQLite, nil).Branches, owner, tree, parent, child)
+	return err
 }

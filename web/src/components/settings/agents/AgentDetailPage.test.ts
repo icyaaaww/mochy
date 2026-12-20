@@ -69,7 +69,17 @@ beforeEach(() => {
     agents: structuredClone(store.agents),
     default_config: store.defaultConfig!,
   }))
-  fetchCapabilities.mockResolvedValue({ memory: true, cloudSpace: true, sandboxes: [] })
+  fetchCapabilities.mockResolvedValue({
+    memory: true,
+    cloudSpace: true,
+    machinesEnabled: true,
+    sandboxes: ['docker'],
+    sandboxTiers: ['standard'],
+    sandboxProfiles: ['default', 'heavy'],
+    previewMode: 'isolated_proxy',
+    isolationAvailable: true,
+    strongIsolation: false,
+  })
   vi.mocked(fetchRegistryTools).mockResolvedValue({ tools: ['web', 'runner', 's3'] })
   vi.mocked(fetchRegistrySkills).mockResolvedValue({ skills: store.registrySkills })
   vi.mocked(fetchMemorySections).mockResolvedValue([
@@ -143,6 +153,7 @@ describe('添加 Agent', () => {
       tools: ['web'],
       skills: ['review'],
       memory_sections: [],
+      envPolicy: 'default',
     })
     await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/chat/settings/agents'))
     expect(useAgentStore().agents.some((a) => a.id === 'a-new')).toBe(true)
@@ -528,5 +539,60 @@ describe('memory sections', () => {
       'a-mem',
       expect.objectContaining({ memory_sections: ['work-mochy', 'old-name'] })
     )
+  })
+})
+
+describe('默认锁定环境', () => {
+  const section = (w: VueWrapper) => w.get('[data-testid="agent-env-policy"]')
+  const lockSwitch = (w: VueWrapper) => section(w).get('[data-testid="agent-default-lock-switch"]')
+
+  it('allows toggling default environment lock when sandboxes are available and saves envPolicy', async () => {
+    const w = await open('/chat/settings/agents/new')
+    expect(section(w).attributes('data-veiled')).toBeUndefined()
+    expect(lockSwitch(w).attributes('role')).toBe('switch')
+    expect(lockSwitch(w).attributes('aria-checked')).toBe('false')
+
+    await field(w, '名称').setValue('外部代码审查')
+    await lockSwitch(w).trigger('click')
+    expect(lockSwitch(w).attributes('aria-checked')).toBe('true')
+
+    saveButton()?.click()
+    await flushPromises()
+    expect(createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ name: '外部代码审查', envPolicy: 'isolated' })
+    )
+  })
+
+  it('veils default environment lock in place when deployment has no sandboxes', async () => {
+    fetchCapabilities.mockResolvedValue({
+      memory: true,
+      cloudSpace: false,
+      machinesEnabled: false,
+      sandboxes: [],
+      sandboxTiers: [],
+      sandboxProfiles: [],
+      previewMode: 'disabled',
+      isolationAvailable: false,
+      strongIsolation: false,
+    })
+    const store = useAgentStore()
+    store.agents.push(agent({ id: 'a-iso', name: '隔离助手', envPolicy: 'isolated' }))
+    const w = await open('/chat/settings/agents/a-iso', 'a-iso')
+
+    expect(section(w).attributes('data-veiled')).toBe('deployment')
+    expect(section(w).text()).toContain('默认锁定环境需要沙箱部署')
+    expect(lockSwitch(w).attributes('aria-checked')).toBe('true')
+    expect(lockSwitch(w).attributes('aria-disabled')).toBe('true')
+    // Clicking while veiled must not drop the stored locked policy.
+    await lockSwitch(w).trigger('click')
+    expect(lockSwitch(w).attributes('aria-checked')).toBe('true')
+  })
+
+  it('veils default environment lock for chat-mode presets', async () => {
+    const store = useAgentStore()
+    store.agents.push(agent({ id: 'a-chat', name: '纯聊助手', mode: 'chat' }))
+    const w = await open('/chat/settings/agents/a-chat', 'a-chat')
+    expect(section(w).attributes('data-veiled')).toBe('chat')
+    expect(lockSwitch(w).attributes('aria-disabled')).toBe('true')
   })
 })

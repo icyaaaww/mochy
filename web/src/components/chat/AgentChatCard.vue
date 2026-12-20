@@ -17,6 +17,9 @@ import type { ConversationMapAction } from '@/features/chat/utils/conversationMa
 import { conversationDisplayMessages } from '@/features/chat/utils/conversationDisplayMessages'
 import { displaySources } from '@/features/chat/groupToolCallMessages'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
+import { useCapabilitiesStore } from '@/shared/stores/capabilitiesStore'
+import { useMachineStore } from '@/features/machines/stores/machineStore'
+import { isEphemeralConversationId } from '@/shared/utils/conversationId'
 import { summarizeUsage } from '@/features/chat/usage'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { useCardAgentLifecycle } from './agent/useCardAgentLifecycle'
@@ -40,6 +43,7 @@ import SessionPanel from './sessionPanel/SessionPanel.vue'
 import type { SaveTargetSnapshot, WorkMode } from '@/features/agent/sessionTypes'
 import { useSessionResources } from './sessionPanel/useSessionResources'
 import type { SessionResource } from './sessionPanel/sessionResources'
+import { useSessionFiles, type SessionFileRow } from './sessionPanel/sessionFiles'
 import { useAgentSession } from '@/features/agent/composables/useAgentSession'
 import { agentConflictMessage } from '@/features/agent/api/agentApi'
 import { useAgentStore } from '@/features/agent/stores/agentStore'
@@ -74,6 +78,7 @@ const props = withDefaults(
     draftKey?: string | null
     conversation?: Conversation
     fullBleed?: boolean
+    hostedInPlate?: boolean
     immersive?: boolean
     configurationActive?: boolean
     /** Whether the server is reachable, as the account feed last saw it. */
@@ -88,7 +93,13 @@ const emit = defineEmits<{
   back: []
   'open-settings': [section: SettingsSection, ...sub: string[]]
   send: [
-    payload: { text: string; attachments?: ImageAttachment[]; selection: NativeAgentSelection },
+    payload: {
+      text: string
+      attachments?: ImageAttachment[]
+      selection: NativeAgentSelection
+      envPolicy?: 'default' | 'isolated'
+      lockEnv?: boolean
+    },
   ]
   regenerate: [payload: { messageId: string; selection: NativeAgentSelection }]
   continue: [payload: ContinueOptions & { selection: NativeAgentSelection }]
@@ -275,7 +286,11 @@ const {
   settings,
   load,
 } = useAgentSession(models, () => firstUsableModel(modelWorld.value))
-const composerImage = useAgentComposerImage({ models, activeModelId: () => draft.value.model })
+const composerImage = useAgentComposerImage({
+  models,
+  activeModelId: () => draft.value.model,
+  allowAnyFile: () => mode.value === 'agent',
+})
 // One index of the branch's images serves the message views below and quoting.
 const branchAttachments = provideBranchAttachments(() => props.messages)
 // A tool shows a picture its turn already showed in an earlier tool as a one-line note.
@@ -376,10 +391,34 @@ const cacheRebuildNotice = computed<HeaderNotice | null>(() =>
     draftMode: mode.value,
   })
 )
+const capabilities = useCapabilitiesStore()
+const machines = useMachineStore()
+const draftEnvLocked = ref<boolean | null>(null)
+const isNewConversation = computed(() => {
+  const id = props.conversationId
+  return !id || isEphemeralConversationId(id)
+})
+const presetLocked = computed(() => activeSaved.value?.envPolicy === 'isolated')
+const effectiveEnvLocked = computed(() =>
+  isNewConversation.value
+    ? (draftEnvLocked.value ?? presetLocked.value)
+    : machines.isEnvLocked(props.conversationId)
+)
+const lockUnavailableNotice = computed<HeaderNotice | null>(() =>
+  presetLocked.value &&
+  isNewConversation.value &&
+  capabilities.loaded &&
+  capabilities.sandboxes.length === 0
+    ? { kind: 'warning', message: '默认锁定环境需要沙箱部署' }
+    : null
+)
+function handleToggleEnvLock(locked: boolean) {
+  if (isNewConversation.value) draftEnvLocked.value = locked
+}
 const headerNotice = computed<HeaderNotice | null>(() =>
   mapOpen.value && mapError.value
     ? { kind: 'error', message: mapError.value }
-    : cacheRebuildNotice.value
+    : (lockUnavailableNotice.value ?? cacheRebuildNotice.value)
 )
 function retryConfiguration() {
   if (loadError.value) load()
@@ -396,7 +435,10 @@ const contextWindow = computed(() => activeCatalogModel.value?.contextWindow)
 const compactionThreshold = computed(
   () => activeCatalogModel.value?.effectiveCompactionThreshold || undefined
 )
-onMounted(load)
+onMounted(() => {
+  void load()
+  void capabilities.load()
+})
 // Reopening a conversation hydrates its server branch selection (falling back to the last run's
 // model/agent for legacy branches), while draft-to-branch sends keep the active session.
 const { beginCommit } = useCardAgentLifecycle({
@@ -411,6 +453,7 @@ const { beginCommit } = useCardAgentLifecycle({
   bindBranch,
   onBeginCommit: beginSessionCommit,
   onReset: () => {
+    draftEnvLocked.value = null
     saveSnapshot.value = null
     saveDialog.value?.close()
   },
@@ -432,7 +475,19 @@ function send(payload: { text: string; attachments?: ImageAttachment[] }) {
     void compactContext(false)
     return
   }
-  if (canSend()) emit('send', run(payload))
+  if (canSend()) {
+    const lockFields = isNewConversation.value
+      ? effectiveEnvLocked.value
+        ? { envPolicy: 'isolated' as const, lockEnv: true }
+        : draftEnvLocked.value === false || presetLocked.value
+          ? { lockEnv: false }
+          : {}
+      : {}
+    emit('send', {
+      ...run(payload),
+      ...lockFields,
+    })
+  }
 }
 function regenerate(payload: { messageId: string }) {
   if (canSend()) emit('regenerate', run({ messageId: payload.messageId }))
@@ -555,6 +610,12 @@ const resources = useSessionResources({
   messages: toRef(props, 'messages'),
   open: panelOpen,
 })
+const sessionFiles = useSessionFiles({
+  conversationId: toRef(props, 'conversationId'),
+  conversation: toRef(props, 'conversation'),
+  messagesCount: computed(() => props.messages.length),
+  open: panelOpen,
+})
 // ChatCard knows what it would share (hidden turns are not).
 const canShare = computed(() => !!card.value?.canShare())
 function shareFromPanel() {
@@ -568,6 +629,10 @@ function saveFromPanel() {
 function openFromPanel(item: SessionResource) {
   panelOpen.value = false
   resources.open(item)
+}
+function openFileFromPanel(file: SessionFileRow) {
+  panelOpen.value = false
+  sessionFiles.openFile(file)
 }
 // The menu's settings entry and the panel's 管理 open the page of what is in use.
 const entry = computed(() =>
@@ -646,6 +711,7 @@ function manageFromPanel() {
           <SessionCapsule
             :conversation-id="conversationId"
             :running="resources.running.value.length"
+            :env-locked="effectiveEnvLocked"
             :open="panelOpen"
             @click.stop="panelOpen = !panelOpen"
           />
@@ -724,8 +790,14 @@ function manageFromPanel() {
             </div>
             <button
               class="p-1.5 rounded-md text-ink-2 hover:text-ink disabled:opacity-40"
-              aria-label="上传图片"
-              :title="composerImage.maxImages.value === 0 ? '当前模型不支持上传图片' : '上传图片'"
+              :aria-label="composerImage.allowAnyFile.value ? '上传文件或图片' : '上传图片'"
+              :title="
+                composerImage.maxImages.value === 0
+                  ? '当前模型不支持上传图片'
+                  : composerImage.allowAnyFile.value
+                    ? '上传文件或图片'
+                    : '上传图片'
+              "
               :disabled="isRunning || isStreaming || composerImage.maxImages.value === 0"
               @click="upload"
             >
@@ -744,6 +816,9 @@ function manageFromPanel() {
       :running="resources.running.value"
       :ended="resources.ended.value"
       :monitors="resources.monitors.value"
+      :files="sessionFiles.files.value"
+      :files-loading="sessionFiles.loading.value"
+      :files-error="sessionFiles.error.value"
       :can-share="canShare"
       :open="panelOpen"
       :conversation-id="conversationId"
@@ -751,6 +826,8 @@ function manageFromPanel() {
       :tools="tools"
       :skills="skills"
       :manage-label="entry.short"
+      :env-locked="effectiveEnvLocked"
+      :preset-locked="presetLocked"
       @close="panelOpen = false"
       @share="shareFromPanel"
       @save="saveFromPanel"
@@ -759,8 +836,11 @@ function manageFromPanel() {
       @stop="resources.stop"
       @cancel-monitor="resources.cancelMonitor"
       @open="openFromPanel"
+      @open-file="openFileFromPanel"
+      @retry-files="sessionFiles.refresh"
       @update-tools="setField('tools', $event)"
       @update-skills="setField('skills', $event)"
+      @toggle-lock="handleToggleEnvLock"
     />
   </div>
   <component

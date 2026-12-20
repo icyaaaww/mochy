@@ -2,12 +2,6 @@
 
 package app_test
 
-// Ported from the old internal/tools/cloud_stream_test.go,
-// cloud_outcome_test.go, cloud_batch_test.go, cloud_progress_test.go and
-// internal/infra/storage/s3_tools_test.go. Every transfer case runs on a
-// world that moves trees as one tar stream ("stream") and on one that
-// moves files one at a time ("batch"): the two decide alike.
-
 import (
 	"archive/tar"
 	"bytes"
@@ -17,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -55,14 +48,9 @@ func decodeOut[T any](t *testing.T, o toolrt.Outcome) T {
 	return v
 }
 
-func push(t *testing.T, cat *app.Catalog, f *memFS, args string) app.PushOutput {
+func copyOut(t *testing.T, cat *app.Catalog, f *memFS, args string) app.CopyOutput {
 	t.Helper()
-	return decodeOut[app.PushOutput](t, runCloud(t, cat, domain.ToolCloudPush, args, memWorld{f}, nil))
-}
-
-func pull(t *testing.T, cat *app.Catalog, f *memFS, args string) app.PullOutput {
-	t.Helper()
-	return decodeOut[app.PullOutput](t, runCloud(t, cat, domain.ToolCloudPull, args, memWorld{f}, nil))
+	return decodeOut[app.CopyOutput](t, runCloud(t, cat, domain.ToolCopy, args, memWorld{f}, nil))
 }
 
 func bigTree(n int) map[string]string {
@@ -73,23 +61,21 @@ func bigTree(n int) map[string]string {
 	return files
 }
 
-// A fresh push uploads every file; a second one finds them unchanged; a
-// file changed without changing size is uploaded again.
 func TestPushDirectoryIncremental(t *testing.T) {
 	for name, trees := range paths {
 		t.Run(name, func(t *testing.T) {
 			space := newMemSpace()
-			cat := cloudCatalog(t, space, 1<<20, false)
+			cat := cloudCatalog(t, space, 1<<20)
 			f := newMemFS(trees, map[string]string{"/root/proj/a.txt": "aaa", "/root/proj/src/main.go": "package main"})
-			if out := push(t, cat, f, `{"path":"/root/proj","dest":"proj"}`); out.New != 2 || out.CloudPath != "proj" ||
+			if out := copyOut(t, cat, f, `{"source":"/root/proj","dest":"space:/proj"}`); out.New != 2 || out.Dest != "space:/proj" ||
 				string(space.data["proj/src/main.go"]) != "package main" {
 				t.Fatalf("fresh push = %+v, %v", out, space.data)
 			}
-			if out := push(t, cat, f, `{"path":"/root/proj","dest":"proj"}`); out.Unchanged != 2 || out.New+out.Updated != 0 {
+			if out := copyOut(t, cat, f, `{"source":"/root/proj","dest":"space:/proj"}`); out.Unchanged != 2 || out.New+out.Updated != 0 {
 				t.Fatalf("second push = %+v", out)
 			}
 			f.files["/root/proj/a.txt"] = []byte("bbb")
-			if out := push(t, cat, f, `{"path":"/root/proj","dest":"proj"}`); out.Updated != 1 || out.Unchanged != 1 {
+			if out := copyOut(t, cat, f, `{"source":"/root/proj","dest":"space:/proj"}`); out.Updated != 1 || out.Unchanged != 1 {
 				t.Fatalf("same-size change = %+v", out)
 			}
 		})
@@ -102,7 +88,7 @@ func TestStreamPush_SkipsSymlinks(t *testing.T) {
 			space := newMemSpace()
 			f := newMemFS(trees, map[string]string{"/root/proj/a.txt": "aaa"})
 			f.links["/root/proj/link"] = "/etc/passwd"
-			out := push(t, cloudCatalog(t, space, 1<<20, false), f, `{"path":"/root/proj","dest":"proj"}`)
+			out := copyOut(t, cloudCatalog(t, space, 1<<20), f, `{"source":"/root/proj","dest":"space:/proj"}`)
 			if out.New != 1 || len(space.data) != 1 {
 				t.Fatalf("a symbolic link was uploaded: %+v %v", out, space.data)
 			}
@@ -123,7 +109,7 @@ func TestStreamPush_RejectsTraversalEntries(t *testing.T) {
 	f := newMemFS(true, map[string]string{"/root/proj/ok.txt": "ok"})
 	f.rawArchive = buf.Bytes()
 	space := newMemSpace()
-	out := push(t, cloudCatalog(t, space, 1<<20, false), f, `{"path":"/root/proj","dest":"proj"}`)
+	out := copyOut(t, cloudCatalog(t, space, 1<<20), f, `{"source":"/root/proj","dest":"space:/proj"}`)
 	if out.New != 1 || len(space.data) != 1 || space.data["proj/ok.txt"] == nil {
 		t.Fatalf("only ok.txt may upload: %+v %v", out, space.data)
 	}
@@ -133,7 +119,7 @@ func TestStreamPush_FileTooLarge(t *testing.T) {
 	for name, trees := range paths {
 		t.Run(name, func(t *testing.T) {
 			f := newMemFS(trees, map[string]string{"/root/proj/big.bin": strings.Repeat("x", 2048)})
-			o := runCloud(t, cloudCatalog(t, newMemSpace(), 1024, false), domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, memWorld{f}, nil)
+			o := runCloud(t, cloudCatalog(t, newMemSpace(), 1024), domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`, memWorld{f}, nil)
 			if !o.IsError || !strings.Contains(text(o), "file too large") {
 				t.Fatalf("want too large, got %q", text(o))
 			}
@@ -141,34 +127,34 @@ func TestStreamPush_FileTooLarge(t *testing.T) {
 	}
 }
 
-func TestStreamPush_DefaultDestStripsCloudPrefix(t *testing.T) {
+func TestStreamPush_SingleFileAndDirectoryDest(t *testing.T) {
 	for name, trees := range paths {
 		t.Run(name, func(t *testing.T) {
 			space := newMemSpace()
 			f := newMemFS(trees, map[string]string{"/cloud/reports/q1.csv": "a,b", "/root/one.txt": "1"})
-			cat := cloudCatalog(t, space, 1<<20, false)
-			if out := push(t, cat, f, `{"path":"/cloud/reports"}`); out.CloudPath != "reports" || string(space.data["reports/q1.csv"]) != "a,b" {
+			cat := cloudCatalog(t, space, 1<<20)
+			if out := copyOut(t, cat, f, `{"source":"/cloud/reports","dest":"space:/reports"}`); out.Dest != "space:/reports" || string(space.data["reports/q1.csv"]) != "a,b" {
 				t.Fatalf("out=%+v keys=%v", out, space.data)
 			}
-			if out := push(t, cat, f, `{"path":"/root/one.txt"}`); out.CloudPath != "one.txt" || string(space.data["one.txt"]) != "1" {
+			if out := copyOut(t, cat, f, `{"source":"/root/one.txt","dest":"space:/"}`); out.Dest != "space:/one.txt" || string(space.data["one.txt"]) != "1" {
 				t.Fatalf("single file out=%+v keys=%v", out, space.data)
 			}
-			if out := push(t, cat, f, `{"path":"/root/one.txt"}`); out.Unchanged != 1 || out.New+out.Updated != 0 {
+			if out := copyOut(t, cat, f, `{"source":"/root/one.txt","dest":"space:/one.txt"}`); out.Unchanged != 1 || out.New+out.Updated != 0 {
 				t.Fatalf("single file again = %+v, want unchanged", out)
 			}
 		})
 	}
 }
 
-// A path with ".." is refused before anything moves, for both tools.
 func TestCloudUnsafePath(t *testing.T) {
-	cat := cloudCatalog(t, newMemSpace(), 1<<20, false)
+	cat := cloudCatalog(t, newMemSpace(), 1<<20)
 	f := newMemFS(true, nil)
-	for _, c := range []struct{ tool, args string }{
-		{domain.ToolCloudPush, `{"path":"/root/../etc"}`}, {domain.ToolCloudPull, `{"path":"a/../b"}`},
+	for _, args := range []string{
+		`{"source":"space:/a/../b","dest":"/w"}`,
+		`{"source":"/root/a.txt","dest":"space:/a/../b"}`,
 	} {
-		if o := runCloud(t, cat, c.tool, c.args, memWorld{f}, nil); !o.IsError || !strings.Contains(text(o), "unsafe path") {
-			t.Fatalf("%s %s = %q", c.tool, c.args, text(o))
+		if o := runCloud(t, cat, domain.ToolCopy, args, memWorld{f}, nil); !o.IsError {
+			t.Fatalf("Copy %s succeeded, want error", args)
 		}
 	}
 }
@@ -178,7 +164,7 @@ func TestStreamPush_UploadErrorIsReported(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			space := newMemSpace()
 			space.putErr = errors.New("s3 down")
-			o := runCloud(t, cloudCatalog(t, space, 1<<20, false), domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`,
+			o := runCloud(t, cloudCatalog(t, space, 1<<20), domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`,
 				memWorld{newMemFS(trees, bigTree(100))}, nil)
 			if !o.IsError || !strings.Contains(text(o), "s3 down") {
 				t.Fatalf("want the upload error, got %q", text(o))
@@ -200,21 +186,18 @@ func TestStreamPush_HardLinksUploadedAsCopies(t *testing.T) {
 	f := newMemFS(true, map[string]string{"/root/proj/a.txt": "shared"})
 	f.rawArchive = buf.Bytes()
 	space := newMemSpace()
-	cat := cloudCatalog(t, space, 1<<20, false)
-	if out := push(t, cat, f, `{"path":"/root/proj","dest":"proj"}`); out.New != 2 || string(space.data["proj/sub/b.txt"]) != "shared" {
+	cat := cloudCatalog(t, space, 1<<20)
+	if out := copyOut(t, cat, f, `{"source":"/root/proj","dest":"space:/proj"}`); out.New != 2 || string(space.data["proj/sub/b.txt"]) != "shared" {
 		t.Fatalf("out=%+v keys=%v", out, space.data)
 	}
 	if _, ok := space.data["proj/dangling"]; ok {
 		t.Fatal("a link to a file outside the archive was uploaded")
 	}
-	if out := push(t, cat, f, `{"path":"/root/proj","dest":"proj"}`); out.Unchanged != 2 || out.New+out.Updated != 0 {
+	if out := copyOut(t, cat, f, `{"source":"/root/proj","dest":"space:/proj"}`); out.Unchanged != 2 || out.New+out.Updated != 0 {
 		t.Fatalf("re-push = %+v", out)
 	}
 }
 
-// A pull places files below dest by their path below the pulled prefix
-// (the default dest is /cloud), skips files already there, and takes only
-// the prefix's own folder: "docs" never reaches "docs2".
 func TestPullPlacesAndSkips(t *testing.T) {
 	for name, trees := range paths {
 		t.Run(name, func(t *testing.T) {
@@ -222,9 +205,9 @@ func TestPullPlacesAndSkips(t *testing.T) {
 			space.seed("docs/a.md", "a")
 			space.seed("docs/sub/b.md", "bb")
 			space.seed("docs2/c.md", "c")
-			cat := cloudCatalog(t, space, 1<<20, false)
+			cat := cloudCatalog(t, space, 1<<20)
 			f := newMemFS(trees, nil)
-			out := pull(t, cat, f, `{"path":"docs","dest":"/w"}`)
+			out := copyOut(t, cat, f, `{"source":"space:/docs","dest":"/w"}`)
 			if out.New != 2 || out.Dest != "/w" {
 				t.Fatalf("pull = %+v", out)
 			}
@@ -234,10 +217,10 @@ func TestPullPlacesAndSkips(t *testing.T) {
 			if _, ok := f.file("/w/c.md"); ok {
 				t.Fatal("a sibling folder sharing the prefix was pulled")
 			}
-			if out := pull(t, cat, f, `{"path":"docs","dest":"/w"}`); out.Unchanged != 2 || out.New+out.Updated != 0 {
+			if out := copyOut(t, cat, f, `{"source":"space:/docs","dest":"/w"}`); out.Unchanged != 2 || out.New+out.Updated != 0 {
 				t.Fatalf("second pull = %+v", out)
 			}
-			if out := pull(t, cat, f, `{"path":"docs/a.md"}`); out.New != 1 || out.Dest != domain.CloudDir {
+			if out := copyOut(t, cat, f, `{"source":"space:/docs/a.md","dest":"/cloud/"}`); out.New != 1 {
 				t.Fatalf("single file pull = %+v", out)
 			}
 			if got, _ := f.file("/cloud/a.md"); got != "a" {
@@ -247,7 +230,6 @@ func TestPullPlacesAndSkips(t *testing.T) {
 	}
 }
 
-// A file the pull cannot read is counted and logged; the others still land.
 func TestStreamPull_FetchErrorCountedNotFatal(t *testing.T) {
 	for name, trees := range paths {
 		t.Run(name, func(t *testing.T) {
@@ -257,15 +239,15 @@ func TestStreamPull_FetchErrorCountedNotFatal(t *testing.T) {
 			space.seed("bad.txt", "bad")
 			space.getErr["bad.txt"] = errUnavailable
 			f := newMemFS(trees, nil)
-			o := runCloud(t, cloudCatalog(t, space, 1<<20, false), domain.ToolCloudPull, `{}`, memWorld{f}, nil)
-			out := decodeOut[app.PullOutput](t, o)
+			o := runCloud(t, cloudCatalog(t, space, 1<<20), domain.ToolCopy, `{"source":"space:/","dest":"/cloud"}`, memWorld{f}, nil)
+			out := decodeOut[app.CopyOutput](t, o)
 			if out.New != 1 || out.Errors != 1 || !o.Failed {
 				t.Fatalf("out = %+v failed %v", out, o.Failed)
 			}
 			if _, ok := f.file("/cloud/ok.txt"); !ok {
 				t.Fatal("ok.txt missing")
 			}
-			if got := logs.String(); strings.Count(got, "tools: cloud_pull skipped a file") != 1 ||
+			if got := logs.String(); strings.Count(got, "tools: Copy skipped a file") != 1 ||
 				!strings.Contains(got, "path=bad.txt") || !strings.Contains(got, "err=503") {
 				t.Fatalf("log = %q, want the skipped file and why", got)
 			}
@@ -279,7 +261,7 @@ func TestStreamPull_OversizedObjectCountedAsError(t *testing.T) {
 			space := newMemSpace()
 			space.seed("big.bin", strings.Repeat("x", 4096))
 			space.seed("small.txt", "s")
-			out := pull(t, cloudCatalog(t, space, 1024, false), newMemFS(trees, nil), `{}`)
+			out := copyOut(t, cloudCatalog(t, space, 1024), newMemFS(trees, nil), `{"source":"space:/","dest":"/cloud"}`)
 			if out.New != 1 || out.Errors != 1 || space.gets.Load() != 1 {
 				t.Fatalf("out=%+v gets=%d", out, space.gets.Load())
 			}
@@ -287,7 +269,6 @@ func TestStreamPull_OversizedObjectCountedAsError(t *testing.T) {
 	}
 }
 
-// A failed write into the world fails the whole pull.
 func TestPullWriteFailureFails(t *testing.T) {
 	for name, trees := range paths {
 		t.Run(name, func(t *testing.T) {
@@ -295,7 +276,7 @@ func TestPullWriteFailureFails(t *testing.T) {
 			space.seed("a.txt", "a")
 			f := newMemFS(trees, nil)
 			f.extractErr, f.writeErr = errors.New("disk full"), errors.New("disk full")
-			o := runCloud(t, cloudCatalog(t, space, 1<<20, false), domain.ToolCloudPull, `{}`, memWorld{f}, nil)
+			o := runCloud(t, cloudCatalog(t, space, 1<<20), domain.ToolCopy, `{"source":"space:/","dest":"/cloud"}`, memWorld{f}, nil)
 			if !o.IsError || !strings.Contains(text(o), "disk full") {
 				t.Fatalf("want the write error, got %q", text(o))
 			}
@@ -303,19 +284,14 @@ func TestPullWriteFailureFails(t *testing.T) {
 	}
 }
 
-// Nothing to pull touches no world.
 func TestPullNothingSkipsWorld(t *testing.T) {
 	f := newMemFS(true, nil)
-	out := pull(t, cloudCatalog(t, newMemSpace(), 1<<20, false), f, `{}`)
-	if out.Dest != domain.CloudDir || f.walks.Load()+f.extracts.Load() != 0 {
+	out := copyOut(t, cloudCatalog(t, newMemSpace(), 1<<20), f, `{"source":"space:/","dest":"/cloud"}`)
+	if out.Dest != "/cloud" || f.walks.Load()+f.extracts.Load() != 0 {
 		t.Fatalf("out=%+v walks=%d extracts=%d", out, f.walks.Load(), f.extracts.Load())
 	}
 }
 
-// A pull that failed for some files keeps its counts and ends failed; a
-// stopped background pull ends cancelled; a foreground pull whose deadline
-// passes returns the deadline for the loop to settle as timed out (old
-// TestCloudPullBackgroundOutcome).
 func TestCloudPullBackgroundOutcome(t *testing.T) {
 	for name, trees := range paths {
 		for _, c := range []struct {
@@ -330,8 +306,8 @@ func TestCloudPullBackgroundOutcome(t *testing.T) {
 				for _, k := range []string{"a.txt", "b.txt"}[:c.failures] {
 					space.getErr[k] = errUnavailable
 				}
-				o := runCloud(t, cloudCatalog(t, space, 1<<20, false), domain.ToolCloudPull, `{}`, memWorld{newMemFS(trees, nil)}, nil)
-				out := decodeOut[app.PullOutput](t, o)
+				o := runCloud(t, cloudCatalog(t, space, 1<<20), domain.ToolCopy, `{"source":"space:/","dest":"/cloud"}`, memWorld{newMemFS(trees, nil)}, nil)
+				out := decodeOut[app.CopyOutput](t, o)
 				if out.Errors != c.failures || out.New != 2-c.failures {
 					t.Fatalf("lost the partial result: %+v", out)
 				}
@@ -346,8 +322,8 @@ func TestCloudPullBackgroundOutcome(t *testing.T) {
 				space := newMemSpace()
 				space.seed("a.txt", "aaa")
 				space.read = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
-				cat := cloudCatalog(t, space, 1<<20, false)
-				inv := cloudCall(domain.ToolCloudPull, `{"run_in_background":true}`, memWorld{newMemFS(trees, nil)}, nil, make(chan struct{}))
+				cat := cloudCatalog(t, space, 1<<20)
+				inv := cloudCall(domain.ToolCopy, `{"source":"space:/","dest":"/cloud","run_in_background":true}`, memWorld{newMemFS(trees, nil)}, nil, make(chan struct{}))
 				o, err := cat.Execute(t.Context(), inv)
 				if err != nil || o.Deferred == nil {
 					t.Fatalf("not started in the background: %+v, %v", o, err)
@@ -358,7 +334,6 @@ func TestCloudPullBackgroundOutcome(t *testing.T) {
 				if err != nil || app.CallOutcome(r).Status != execdomain.Cancelled {
 					t.Fatalf("stopped pull %+v, %v; want cancelled", r, err)
 				}
-				// A read cut short by the stop is no broken file.
 				synctest.Wait()
 				if got := logs.String(); strings.Contains(got, "skipped a file") {
 					t.Fatalf("a stopped read was logged as a skipped file: %s", got)
@@ -373,8 +348,8 @@ func TestCloudPullBackgroundOutcome(t *testing.T) {
 				space.read = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
 				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 				defer cancel()
-				_, err := cloudCatalog(t, space, 1<<20, false).Execute(ctx,
-					cloudCall(domain.ToolCloudPull, `{}`, memWorld{newMemFS(trees, nil)}, nil, nil))
+				_, err := cloudCatalog(t, space, 1<<20).Execute(ctx,
+					cloudCall(domain.ToolCopy, `{"source":"space:/","dest":"/cloud"}`, memWorld{newMemFS(trees, nil)}, nil, nil))
 				if !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("err = %v, want the deadline", err)
 				}
@@ -387,30 +362,28 @@ func TestCloudPullBackgroundOutcome(t *testing.T) {
 	}
 }
 
-// cloud_pull and cloud_push asked for the background start there at once
-// with the started receipt, and their result reaches the await; without
-// it they run in the foreground.
 func TestCloudTransfersStartInBackground(t *testing.T) {
 	space := newMemSpace()
 	space.seed("a.txt", "a")
-	cat := cloudCatalog(t, space, 1<<20, false)
+	cat := cloudCatalog(t, space, 1<<20)
 	f := newMemFS(true, map[string]string{"/root/x.txt": "x"})
-	for _, c := range []struct{ tool, args string }{
-		{domain.ToolCloudPull, `{"run_in_background":true}`}, {domain.ToolCloudPush, `{"path":"/root/x.txt","run_in_background":true}`},
+	for _, args := range []string{
+		`{"source":"space:/","dest":"/cloud","run_in_background":true}`,
+		`{"source":"/root/x.txt","dest":"space:/x.txt","run_in_background":true}`,
 	} {
-		inv := cloudCall(c.tool, c.args, memWorld{f}, nil, make(chan struct{}))
+		inv := cloudCall(domain.ToolCopy, args, memWorld{f}, nil, make(chan struct{}))
 		o, err := cat.Execute(t.Context(), inv)
 		if err != nil || o.Deferred == nil || text(o) != domain.Receipt(domain.Started, inv.Exec, domain.AutoBackgroundAfter) {
-			t.Fatalf("%s: %q, %v; want the started receipt", c.tool, text(o), err)
+			t.Fatalf("Copy %s: %q, %v; want the started receipt", args, text(o), err)
 		}
 		r, err := cat.AwaitCall(t.Context(), awaitScope(inv.Scope), *o.Deferred, &recorder{})
 		if err != nil || r.IsError || !strings.Contains(text(r), `"new":1`) {
-			t.Fatalf("%s background result %q, %v", c.tool, text(r), err)
+			t.Fatalf("Copy background result %q, %v", text(r), err)
 		}
 	}
-	o := runCloud(t, cat, domain.ToolCloudPull, `{"run_in_background":false}`, memWorld{f}, nil)
+	o := runCloud(t, cat, domain.ToolCopy, `{"source":"space:/","dest":"/cloud","run_in_background":false}`, memWorld{f}, nil)
 	if o.Deferred != nil || o.IsError {
-		t.Fatalf("foreground pull: %+v", o)
+		t.Fatalf("foreground copy: %+v", o)
 	}
 }
 
@@ -433,9 +406,6 @@ func TestSplitBatches(t *testing.T) {
 	}
 }
 
-// A world that moves files one at a time skips unchanged files hashed by Walk,
-// reads each remaining file once, uploads only those whose content differs,
-// and on a re-push reads and uploads nothing.
 func TestBatchPush_ReadsEachFileOnce(t *testing.T) {
 	files := map[string]string{"/root/proj/same.txt": "same"}
 	for i := range 50 {
@@ -443,44 +413,40 @@ func TestBatchPush_ReadsEachFileOnce(t *testing.T) {
 	}
 	space := newMemSpace()
 	space.seed("proj/same.txt", "same")
-	cat := cloudCatalog(t, space, 1<<20, false)
+	cat := cloudCatalog(t, space, 1<<20)
 	f := newMemFS(false, files)
-	if out := push(t, cat, f, `{"path":"/root/proj","dest":"proj"}`); out.New != 50 || out.Unchanged != 1 {
+	if out := copyOut(t, cat, f, `{"source":"/root/proj","dest":"space:/proj"}`); out.New != 50 || out.Unchanged != 1 {
 		t.Fatalf("push = %+v", out)
 	}
 	if n := f.reads.Load(); n != 50 {
 		t.Fatalf("%d reads for 50 changed/new files (1 unchanged skipped)", n)
 	}
 	space.puts.Store(0)
-	if out := push(t, cat, f, `{"path":"/root/proj","dest":"proj"}`); out.Unchanged != 51 || space.puts.Load() != 0 || f.reads.Load() != 50 {
+	if out := copyOut(t, cat, f, `{"source":"/root/proj","dest":"space:/proj"}`); out.Unchanged != 51 || space.puts.Load() != 0 || f.reads.Load() != 50 {
 		t.Fatalf("re-push = %+v, %d puts, %d reads", out, space.puts.Load(), f.reads.Load())
 	}
 }
 
-// A listing a world gives one directory at a time fails whole past its
-// budget: a diff against part of it would take the rest for missing, so
-// the push uploads nothing.
 func TestBatchListingOverBudgetFails(t *testing.T) {
 	files := make(map[string]string, 70000)
 	for i := range 70000 {
 		files[fmt.Sprintf("/root/many/d%d/file-with-a-long-name-%06d.txt", i%100, i)] = "x"
 	}
 	space := newMemSpace()
-	o := runCloud(t, cloudCatalog(t, space, 1<<20, false), domain.ToolCloudPush, `{"path":"/root/many","dest":"many"}`,
+	o := runCloud(t, cloudCatalog(t, space, 1<<20), domain.ToolCopy, `{"source":"/root/many","dest":"space:/many"}`,
 		memWorld{newMemFS(false, files)}, nil)
 	if !o.IsError || !strings.Contains(text(o), "too many files") || space.puts.Load() != 0 {
 		t.Fatalf("got %q, %d puts", text(o), space.puts.Load())
 	}
 }
 
-// Large transfers split into batches and arrive whole.
 func TestBatchPush_SplitsLargeTransfers(t *testing.T) {
 	files := map[string]string{}
 	for i := range 6 {
 		files[fmt.Sprintf("/root/big/f%d.bin", i)] = strings.Repeat(fmt.Sprint(i), 3<<20)
 	}
 	space := newMemSpace()
-	out := push(t, cloudCatalog(t, space, 8<<20, false), newMemFS(false, files), `{"path":"/root/big","dest":"big"}`)
+	out := copyOut(t, cloudCatalog(t, space, 8<<20), newMemFS(false, files), `{"source":"/root/big","dest":"space:/big"}`)
 	if out.New != 6 || len(space.data["big/f5.bin"]) != 3<<20 {
 		t.Fatalf("push = %+v", out)
 	}
@@ -488,8 +454,8 @@ func TestBatchPush_SplitsLargeTransfers(t *testing.T) {
 
 func TestBatchPush_SingleFile(t *testing.T) {
 	space := newMemSpace()
-	out := push(t, cloudCatalog(t, space, 1<<20, false), newMemFS(false, map[string]string{"/root/one.txt": "hello"}), `{"path":"/root/one.txt","dest":"docs/one.txt"}`)
-	if out.New != 1 || out.CloudPath != "docs/one.txt" || string(space.data["docs/one.txt"]) != "hello" {
+	out := copyOut(t, cloudCatalog(t, space, 1<<20), newMemFS(false, map[string]string{"/root/one.txt": "hello"}), `{"source":"/root/one.txt","dest":"space:/docs/one.txt"}`)
+	if out.New != 1 || out.Dest != "space:/docs/one.txt" || string(space.data["docs/one.txt"]) != "hello" {
 		t.Fatalf("push = %+v %v", out, space.data)
 	}
 }
@@ -500,7 +466,7 @@ func TestBatchPull_WritesEveryFile(t *testing.T) {
 		space.seed(fmt.Sprintf("d/f%d.txt", i), strings.Repeat("x", i))
 	}
 	f := newMemFS(false, nil)
-	if out := pull(t, cloudCatalog(t, space, 1<<20, false), f, `{"path":"d","dest":"/w"}`); out.New != 30 || f.writes.Load() != 30 {
+	if out := copyOut(t, cloudCatalog(t, space, 1<<20), f, `{"source":"space:/d","dest":"/w"}`); out.New != 30 || f.writes.Load() != 30 {
 		t.Fatalf("pull = %+v, %d writes", out, f.writes.Load())
 	}
 	if got, _ := f.file("/w/f29.txt"); len(got) != 29 {
@@ -508,15 +474,13 @@ func TestBatchPull_WritesEveryFile(t *testing.T) {
 	}
 }
 
-// The first progress report shows the whole transfer at 0, the last its
-// end; failed and unchanged files count as done, so the bar never stalls.
 func TestProgressReachesTotal(t *testing.T) {
 	for name, trees := range paths {
 		t.Run(name, func(t *testing.T) {
 			f := newMemFS(trees, map[string]string{"/root/proj/a.txt": "aaa", "/root/proj/src/b.txt": "bbbbb"})
 			log := &progressLog{}
-			cat := cloudCatalog(t, newMemSpace(), 1<<20, false)
-			decodeOut[app.PushOutput](t, runCloud(t, cat, domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, memWorld{f}, log))
+			cat := cloudCatalog(t, newMemSpace(), 1<<20)
+			decodeOut[app.CopyOutput](t, runCloud(t, cat, domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`, memWorld{f}, log))
 			if got := log.last(t); got != (toolProgress{Done: 2, Total: 2, Bytes: 8, TotalBytes: 8}) {
 				t.Fatalf("final push progress = %+v", got)
 			}
@@ -532,7 +496,7 @@ func TestProgressReachesTotal(t *testing.T) {
 			space.getErr["bad.txt"] = errUnavailable
 			log = &progressLog{}
 			pf := newMemFS(trees, map[string]string{"/cloud/same.txt": "same"})
-			out := decodeOut[app.PullOutput](t, runCloud(t, cloudCatalog(t, space, 1<<20, false), domain.ToolCloudPull, `{}`, memWorld{pf}, log))
+			out := decodeOut[app.CopyOutput](t, runCloud(t, cloudCatalog(t, space, 1<<20), domain.ToolCopy, `{"source":"space:/","dest":"/cloud"}`, memWorld{pf}, log))
 			if out.Unchanged != 1 || out.New != 1 || out.Errors != 1 {
 				t.Fatalf("pull = %+v", out)
 			}
@@ -544,29 +508,26 @@ func TestProgressReachesTotal(t *testing.T) {
 	}
 }
 
-// A push with everything unchanged still reaches its total; one file
-// reports 1/1; nothing to pull reports nothing; a failed upload still
-// reports its last state; a lost report fails nothing.
 func TestProgressEdges(t *testing.T) {
 	space := newMemSpace()
-	cat := cloudCatalog(t, space, 1<<20, false)
+	cat := cloudCatalog(t, space, 1<<20)
 	f := newMemFS(true, bigTree(40))
-	push(t, cat, f, `{"path":"/root/proj","dest":"proj"}`)
+	copyOut(t, cat, f, `{"source":"/root/proj","dest":"space:/proj"}`)
 	log := &progressLog{}
-	decodeOut[app.PushOutput](t, runCloud(t, cat, domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, memWorld{f}, log))
+	decodeOut[app.CopyOutput](t, runCloud(t, cat, domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`, memWorld{f}, log))
 	if got := log.last(t); got.Done != 40 || got.Total != 40 {
 		t.Fatalf("unchanged push = %+v", got)
 	}
 
 	log = &progressLog{}
 	one := newMemFS(true, map[string]string{"/root/one.txt": "hello"})
-	decodeOut[app.PushOutput](t, runCloud(t, cat, domain.ToolCloudPush, `{"path":"/root/one.txt"}`, memWorld{one}, log))
+	decodeOut[app.CopyOutput](t, runCloud(t, cat, domain.ToolCopy, `{"source":"/root/one.txt","dest":"space:/one.txt"}`, memWorld{one}, log))
 	if got := log.last(t); got != (toolProgress{Done: 1, Total: 1, Bytes: 5, TotalBytes: 5}) {
 		t.Fatalf("single file = %+v", got)
 	}
 
 	log = &progressLog{}
-	decodeOut[app.PullOutput](t, runCloud(t, cloudCatalog(t, newMemSpace(), 1<<20, false), domain.ToolCloudPull, `{}`, memWorld{newMemFS(true, nil)}, log))
+	decodeOut[app.CopyOutput](t, runCloud(t, cloudCatalog(t, newMemSpace(), 1<<20), domain.ToolCopy, `{"source":"space:/","dest":"/cloud"}`, memWorld{newMemFS(true, nil)}, log))
 	if len(log.got) != 0 {
 		t.Fatalf("an empty pull reported %+v", log.got)
 	}
@@ -574,23 +535,22 @@ func TestProgressEdges(t *testing.T) {
 	down := newMemSpace()
 	down.putErr = errors.New("s3 down")
 	log = &progressLog{}
-	o := runCloud(t, cloudCatalog(t, down, 1<<20, false), domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`,
+	o := runCloud(t, cloudCatalog(t, down, 1<<20), domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`,
 		memWorld{newMemFS(true, map[string]string{"/root/proj/a.txt": "a"})}, log)
 	if !o.IsError || log.last(t) != (toolProgress{Total: 1, TotalBytes: 1}) {
 		t.Fatalf("failed upload: %q, last %+v", text(o), log.last(t))
 	}
 
 	log = &progressLog{fail: errors.New("stream gone")}
-	if out := push(t, cloudCatalog(t, newMemSpace(), 1<<20, false), newMemFS(true, map[string]string{"/root/p/a": "a"}), `{"path":"/root/p","dest":"p"}`); out.New != 1 {
+	if out := copyOut(t, cloudCatalog(t, newMemSpace(), 1<<20), newMemFS(true, map[string]string{"/root/p/a": "a"}), `{"source":"/root/p","dest":"space:/p"}`); out.New != 1 {
 		t.Fatalf("push with a failing emitter = %+v", out)
 	}
 }
 
-// A large fast transfer is reported a few times, not once per file.
 func TestProgress_ThrottlesLargeTransfers(t *testing.T) {
 	log := &progressLog{}
-	decodeOut[app.PushOutput](t, runCloud(t, cloudCatalog(t, newMemSpace(), 1<<20, false), domain.ToolCloudPush,
-		`{"path":"/root/proj","dest":"proj"}`, memWorld{newMemFS(true, bigTree(2000))}, log))
+	decodeOut[app.CopyOutput](t, runCloud(t, cloudCatalog(t, newMemSpace(), 1<<20), domain.ToolCopy,
+		`{"source":"/root/proj","dest":"space:/proj"}`, memWorld{newMemFS(true, bigTree(2000))}, log))
 	if got := log.last(t); got.Done != 2000 || got.Total != 2000 {
 		t.Fatalf("final = %+v", got)
 	}
@@ -599,70 +559,30 @@ func TestProgress_ThrottlesLargeTransfers(t *testing.T) {
 	}
 }
 
-func TestCloudTree(t *testing.T) {
-	space := newMemSpace()
-	for i := range domain.MaxTreeLines + 50 {
-		space.seed(fmt.Sprintf("many/f%05d", i), "x")
-	}
-	space.seed("a/b.txt", "bb")
-	cat := cloudCatalog(t, space, 1<<20, false)
-	o := runCloud(t, cat, domain.ToolCloudTree, `{}`, nil, nil)
-	tree := text(o)
-	if !strings.Contains(tree, "more lines") || !strings.HasSuffix(tree, fmt.Sprintf("%d files, %s total", domain.MaxTreeLines+51, domain.HumanSize(int64(domain.MaxTreeLines+50+2)))) {
-		t.Fatalf("tree tail = %q", tree[max(0, len(tree)-200):])
-	}
-	if n := strings.Count(tree, "\n"); n > domain.MaxTreeLines+3 {
-		t.Fatalf("%d lines", n)
-	}
-	if got := text(runCloud(t, cat, domain.ToolCloudTree, `{"path":"a"}`, nil, nil)); got != "space:/\n└── a/\n    └── b.txt  (2 B)\n\n1 files, 2 B total" {
-		t.Fatalf("prefix tree = %q", got)
-	}
-	if got := text(runCloud(t, cat, domain.ToolCloudTree, ``, nil, nil)); !strings.HasPrefix(got, "space:/") {
-		t.Fatalf("blank arguments = %q", got)
-	}
-}
-
-func TestGetDownloadURL_UnsafeKey(t *testing.T) {
-	o := runCloud(t, cloudCatalog(t, newMemSpace(), 1<<20, false), domain.ToolGetDownloadURL, `{"s3_key":"../secret/file"}`, nil, nil)
-	if !o.IsError || !strings.Contains(text(o), "unsafe S3 key") {
-		t.Fatalf("got %q", text(o))
-	}
-}
-
-func TestDeleteObject_UnsafeKey(t *testing.T) {
-	o := runCloud(t, cloudCatalog(t, newMemSpace(), 1<<20, true), domain.ToolDeleteObject, `{"s3_key":"../secret/file"}`, nil, nil)
-	if !o.IsError || !strings.Contains(text(o), "unsafe S3 key") {
-		t.Fatalf("got %q", text(o))
-	}
-}
-
-// The object tools take a path of the space with or without the owner's
-// prefix; a download URL says how long it lives (an hour here, as the old
-// default); delete_object is registered only when turned on.
-func TestObjectTools(t *testing.T) {
+func TestFileInfoAndDownloadLinkTools(t *testing.T) {
 	space := newMemSpace()
 	space.seed("test.txt", "content")
 	cat, err := app.RegisterTools(t.Context(), app.Deps{Clock: wallClock{}},
-		app.CloudTools(app.CloudDeps{Space: space, Clock: fixedClock{}, MaxFileSize: 1 << 20}))
+		app.GeneralTools(app.GeneralDeps{CloudSpace: space, Clock: fixedClock{}, MaxFileSize: 1 << 20}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"test.txt", "u/" + string(owner) + "/test.txt"} {
-		got := text(runCloud(t, cat, domain.ToolGetDownloadURL, `{"s3_key":"`+key+`"}`, nil, nil))
-		if got != `{"url":"https://signed.url/test.txt","expires_in":3600}` {
-			t.Fatalf("download url for %s = %q", key, got)
+	for _, p := range []string{"space:/test.txt", "test.txt"} {
+		got := text(runCloud(t, cat, domain.ToolFileDownloadLink, `{"path":"`+p+`"}`, nil, nil))
+		if got != `{"path":"space:/test.txt","url":"https://signed.url/test.txt","expires_in":3600}` {
+			t.Fatalf("download link for %s = %q", p, got)
 		}
-		info := text(runCloud(t, cat, domain.ToolGetObjectInfo, `{"s3_key":"`+key+`"}`, nil, nil))
-		if want := `{"key":"u/` + string(owner) + `/test.txt","size":7,"content_type":"text/plain","mod_time":"2025-01-01T00:00:00Z"}`; info != want {
+		info := text(runCloud(t, cat, domain.ToolFileInfo, `{"path":"`+p+`"}`, nil, nil))
+		if want := `{"path":"space:/test.txt","size":7,"content_type":"text/plain","mod_time":"2025-01-01T00:00:00Z"}`; info != want {
 			t.Fatalf("info = %s, want %s", info, want)
 		}
 	}
-	if o := runCloud(t, cat, domain.ToolDeleteObject, `{"s3_key":"test.txt"}`, nil, nil); !o.IsError {
-		t.Fatalf("delete_object ran while off: %q", text(o))
+	// Unsafe path and directory refused cleanly.
+	if o := runCloud(t, cat, domain.ToolFileDownloadLink, `{"path":"space:/../secret/file"}`, nil, nil); !o.IsError {
+		t.Fatalf("unsafe path succeeded: %q", text(o))
 	}
-	del := cloudCatalog(t, space, 1<<20, true)
-	if got := text(runCloud(t, del, domain.ToolDeleteObject, `{"s3_key":"test.txt"}`, nil, nil)); got != `{"success":true}` || space.data["test.txt"] != nil {
-		t.Fatalf("delete = %q, %v", got, space.data)
+	if o := runCloud(t, cat, domain.ToolFileInfo, `{"path":"space:/dir/"}`, nil, nil); !o.IsError {
+		t.Fatalf("dir path succeeded: %q", text(o))
 	}
 }
 
@@ -673,8 +593,6 @@ func (w rootFSWorld) FS() execenv.FS                     { return w.fs }
 func (w rootFSWorld) Process() execenv.Process           { return nil }
 func (w rootFSWorld) Ref() execenv.Ref                   { return execenv.Ref{Provider: "root", Handle: "w"} }
 
-// batchPush passes FailOnUnreadable=true so an unreadable subdirectory fails
-// the push instead of silently omitting its files.
 func TestCloudPushFailsOnUnreadableSubdir(t *testing.T) {
 	if os.Geteuid() == 0 {
 		return
@@ -705,22 +623,19 @@ func TestCloudPushFailsOnUnreadableSubdir(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := rootFSWorld{fs: fsys}
-	cat := cloudCatalog(t, space, 1<<20, false)
-	o := runCloud(t, cat, domain.ToolCloudPush, `{"src":"src"}`, w, nil)
+	cat := cloudCatalog(t, space, 1<<20)
+	o := runCloud(t, cat, domain.ToolCopy, `{"source":"src","dest":"space:/src"}`, w, nil)
 	if !o.IsError {
-		t.Fatalf("cloud_push succeeded despite unreadable subdir: %q", text(o))
+		t.Fatalf("Copy succeeded despite unreadable subdir: %q", text(o))
 	}
 }
 
-// Incremental batchPush hashes local files in Walk up to MaxFileSize and skips
-// unchanged entries without reading them, reading only the modified file and
-// reporting progress through N/N.
 func TestBatchPush_IncrementalSkipsUnchangedReads(t *testing.T) {
 	const maxFile = 1 << 20
 	space := newMemSpace()
-	cat := cloudCatalog(t, space, maxFile, false)
+	cat := cloudCatalog(t, space, maxFile)
 	f := newMemFS(false, bigTree(200))
-	if out := push(t, cat, f, `{"path":"/root/proj","dest":"proj"}`); out.New != 200 {
+	if out := copyOut(t, cat, f, `{"source":"/root/proj","dest":"space:/proj"}`); out.New != 200 {
 		t.Fatalf("initial push = %+v", out)
 	}
 	f.mu.Lock()
@@ -730,7 +645,7 @@ func TestBatchPush_IncrementalSkipsUnchangedReads(t *testing.T) {
 	space.puts.Store(0)
 
 	log := &progressLog{}
-	out := decodeOut[app.PushOutput](t, runCloud(t, cat, domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, memWorld{f}, log))
+	out := decodeOut[app.CopyOutput](t, runCloud(t, cat, domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`, memWorld{f}, log))
 	if got := f.lastWalkSpec(t).HashUpTo; got != maxFile {
 		t.Fatalf("Walk HashUpTo = %d, want %d", got, maxFile)
 	}
@@ -746,20 +661,18 @@ func TestBatchPush_IncrementalSkipsUnchangedReads(t *testing.T) {
 	log.monotonic(t)
 }
 
-// When every file in a batchPush is unchanged, no files are read and progress
-// still advances monotonically from 0/N to N/N.
 func TestBatchPush_AllUnchangedZeroReadsAndProgress(t *testing.T) {
 	space := newMemSpace()
-	cat := cloudCatalog(t, space, 1<<20, false)
+	cat := cloudCatalog(t, space, 1<<20)
 	f := newMemFS(false, bigTree(200))
-	if out := push(t, cat, f, `{"path":"/root/proj","dest":"proj"}`); out.New != 200 {
+	if out := copyOut(t, cat, f, `{"source":"/root/proj","dest":"space:/proj"}`); out.New != 200 {
 		t.Fatalf("initial push = %+v", out)
 	}
 	f.reads.Store(0)
 	space.puts.Store(0)
 
 	log := &progressLog{}
-	out := decodeOut[app.PushOutput](t, runCloud(t, cat, domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, memWorld{f}, log))
+	out := decodeOut[app.CopyOutput](t, runCloud(t, cat, domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`, memWorld{f}, log))
 	if n := f.reads.Load(); n != 0 {
 		t.Fatalf("reads = %d, want 0", n)
 	}
@@ -775,13 +688,11 @@ func TestBatchPush_AllUnchangedZeroReadsAndProgress(t *testing.T) {
 	log.monotonic(t)
 }
 
-// Pushing into an empty cloud prefix passes HashUpTo == 0 so Walk does not
-// hash files that must all be uploaded anyway.
 func TestBatchPush_EmptyRemoteSkipsWalkHash(t *testing.T) {
 	space := newMemSpace()
-	cat := cloudCatalog(t, space, 1<<20, false)
+	cat := cloudCatalog(t, space, 1<<20)
 	f := newMemFS(false, bigTree(50))
-	out := push(t, cat, f, `{"path":"/root/proj","dest":"proj"}`)
+	out := copyOut(t, cat, f, `{"source":"/root/proj","dest":"space:/proj"}`)
 	if got := f.lastWalkSpec(t).HashUpTo; got != 0 {
 		t.Fatalf("Walk HashUpTo = %d, want 0 for empty remote", got)
 	}
@@ -790,9 +701,6 @@ func TestBatchPush_EmptyRemoteSkipsWalkHash(t *testing.T) {
 	}
 }
 
-// batchPush falls back to reading when Walk omits a file's SHA-256 (or for a
-// single-file push), propagates read errors without swallowing them, and still
-// enforces MaxFileSize and PathPolicy before skipping unchanged files.
 func TestBatchPush_UnhashedFallbackAndValidation(t *testing.T) {
 	t.Run("unhashed_walk_entries", func(t *testing.T) {
 		space := newMemSpace()
@@ -805,7 +713,7 @@ func TestBatchPush_UnhashedFallbackAndValidation(t *testing.T) {
 			"/root/proj/hashed.txt":  "keep",
 		})
 		f.omitHash = map[string]bool{"same.txt": true, "changed.txt": true}
-		out := push(t, cloudCatalog(t, space, 1<<20, false), f, `{"path":"/root/proj","dest":"proj"}`)
+		out := copyOut(t, cloudCatalog(t, space, 1<<20), f, `{"source":"/root/proj","dest":"space:/proj"}`)
 		if out.Updated != 1 || out.Unchanged != 2 || out.New != 0 {
 			t.Fatalf("push = %+v", out)
 		}
@@ -820,13 +728,13 @@ func TestBatchPush_UnhashedFallbackAndValidation(t *testing.T) {
 	t.Run("single_file_fallback", func(t *testing.T) {
 		space := newMemSpace()
 		space.seed("docs/one.txt", "same")
-		cat := cloudCatalog(t, space, 1<<20, false)
+		cat := cloudCatalog(t, space, 1<<20)
 		f := newMemFS(false, map[string]string{"/root/one.txt": "same"})
-		if out := push(t, cat, f, `{"path":"/root/one.txt","dest":"docs/one.txt"}`); out.Unchanged != 1 || f.reads.Load() != 1 || space.puts.Load() != 0 {
+		if out := copyOut(t, cat, f, `{"source":"/root/one.txt","dest":"space:/docs/one.txt"}`); out.Unchanged != 1 || f.reads.Load() != 1 || space.puts.Load() != 0 {
 			t.Fatalf("unchanged single file = %+v, reads=%d, puts=%d", out, f.reads.Load(), space.puts.Load())
 		}
 		f.files["/root/one.txt"] = []byte("diff")
-		if out := push(t, cat, f, `{"path":"/root/one.txt","dest":"docs/one.txt"}`); out.Updated != 1 || space.puts.Load() != 1 {
+		if out := copyOut(t, cat, f, `{"source":"/root/one.txt","dest":"space:/docs/one.txt"}`); out.Updated != 1 || space.puts.Load() != 1 {
 			t.Fatalf("updated single file = %+v, puts=%d", out, space.puts.Load())
 		}
 	})
@@ -837,7 +745,7 @@ func TestBatchPush_UnhashedFallbackAndValidation(t *testing.T) {
 		f := newMemFS(false, map[string]string{"/root/proj/bad.txt": "same"})
 		f.omitHash = map[string]bool{"bad.txt": true}
 		f.readErr = map[string]error{"/root/proj/bad.txt": errors.New("disk read error")}
-		o := runCloud(t, cloudCatalog(t, space, 1<<20, false), domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, memWorld{f}, nil)
+		o := runCloud(t, cloudCatalog(t, space, 1<<20), domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`, memWorld{f}, nil)
 		if !o.IsError || !strings.Contains(text(o), "disk read error") {
 			t.Fatalf("want read error, got %q", text(o))
 		}
@@ -848,7 +756,7 @@ func TestBatchPush_UnhashedFallbackAndValidation(t *testing.T) {
 		space := newMemSpace()
 		space.seed("proj/big.bin", big)
 		f := newMemFS(false, map[string]string{"/root/proj/big.bin": big})
-		o := runCloud(t, cloudCatalog(t, space, 1024, false), domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, memWorld{f}, nil)
+		o := runCloud(t, cloudCatalog(t, space, 1024), domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`, memWorld{f}, nil)
 		if !o.IsError || !strings.Contains(text(o), "file too large") || f.reads.Load() != 0 {
 			t.Fatalf("got %q, reads=%d; want file too large before reading", text(o), f.reads.Load())
 		}
@@ -869,9 +777,9 @@ func TestBatchPush_UnhashedFallbackAndValidation(t *testing.T) {
 		pol.DenyWrite = []toolrt.PathRule{
 			{Space: toolrt.PathSpaceCloud, Prefix: "proj/secret.txt"},
 		}
-		inv := cloudCall(domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, memWorld{f}, nil, nil)
+		inv := cloudCall(domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`, memWorld{f}, nil, nil)
 		inv.Scope.PathPolicy = pol
-		o, err := cloudCatalog(t, space, 1<<20, false).Execute(t.Context(), inv)
+		o, err := cloudCatalog(t, space, 1<<20).Execute(t.Context(), inv)
 		if err != nil {
 			t.Fatalf("execute error: %v", err)
 		}
@@ -881,9 +789,6 @@ func TestBatchPush_UnhashedFallbackAndValidation(t *testing.T) {
 	})
 }
 
-// Within a batch, batchPush reads multiple files concurrently; when one Read
-// fails, sibling reads have their context cancelled and all goroutines exit
-// before batchPush returns.
 func TestBatchPush_ConcurrentReadAndCancel(t *testing.T) {
 	t.Run("concurrent_reads_in_batch", func(t *testing.T) {
 		const n = 4
@@ -907,12 +812,12 @@ func TestBatchPush_ConcurrentReadAndCancel(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		o, err := cloudCatalog(t, newMemSpace(), 1<<20, false).Execute(ctx,
-			cloudCall(domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, memWorld{f}, nil, nil))
+		o, err := cloudCatalog(t, newMemSpace(), 1<<20).Execute(ctx,
+			cloudCall(domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`, memWorld{f}, nil, nil))
 		if err != nil {
 			t.Fatalf("execute error: %v", err)
 		}
-		out := decodeOut[app.PushOutput](t, o)
+		out := decodeOut[app.CopyOutput](t, o)
 		if out.New != n || f.reads.Load() != n {
 			t.Fatalf("push = %+v, reads=%d, want %d", out, f.reads.Load(), n)
 		}
@@ -949,8 +854,8 @@ func TestBatchPush_ConcurrentReadAndCancel(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		o, err := cloudCatalog(t, newMemSpace(), 1<<20, false).Execute(ctx,
-			cloudCall(domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, memWorld{f}, nil, nil))
+		o, err := cloudCatalog(t, newMemSpace(), 1<<20).Execute(ctx,
+			cloudCall(domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`, memWorld{f}, nil, nil))
 		if err != nil {
 			t.Fatalf("execute error: %v", err)
 		}
@@ -966,10 +871,6 @@ func TestBatchPush_ConcurrentReadAndCancel(t *testing.T) {
 	})
 }
 
-// When the world's FS implements execenv.BatchReader, batchPush batches small
-// files (<= 512 KiB, >= 2 in the batch) through ReadFiles while keeping large
-// files (> 512 KiB) and single small files on concurrent Read, re-checking
-// MaxFileSize after ReadFiles and propagating errors cleanly.
 func TestBatchPush_BatchReader(t *testing.T) {
 	t.Run("mixed_small_batched_large_concurrent", func(t *testing.T) {
 		files := map[string]string{
@@ -996,12 +897,12 @@ func TestBatchPush_BatchReader(t *testing.T) {
 		space := newMemSpace()
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		o, err := cloudCatalog(t, space, 2<<20, false).Execute(ctx,
-			cloudCall(domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, batchReaderWorld{br}, nil, nil))
+		o, err := cloudCatalog(t, space, 2<<20).Execute(ctx,
+			cloudCall(domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`, batchReaderWorld{br}, nil, nil))
 		if err != nil {
 			t.Fatalf("execute: %v", err)
 		}
-		out := decodeOut[app.PushOutput](t, o)
+		out := decodeOut[app.CopyOutput](t, o)
 		if out.New != 5 || br.batchReads.Load() != 1 || br.batchFiles.Load() != 3 || br.reads.Load() != 2 {
 			t.Fatalf("mixed push = %+v, batchReads=%d batchFiles=%d reads=%d",
 				out, br.batchReads.Load(), br.batchFiles.Load(), br.reads.Load())
@@ -1014,8 +915,8 @@ func TestBatchPush_BatchReader(t *testing.T) {
 	t.Run("single_small_file_skips_batch_reader", func(t *testing.T) {
 		br := newBatchReaderFS(map[string]string{"/root/proj/only.txt": "one"})
 		space := newMemSpace()
-		out := decodeOut[app.PushOutput](t, runCloud(t, cloudCatalog(t, space, 1<<20, false),
-			domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, batchReaderWorld{br}, nil))
+		out := decodeOut[app.CopyOutput](t, runCloud(t, cloudCatalog(t, space, 1<<20),
+			domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`, batchReaderWorld{br}, nil))
 		if out.New != 1 || br.batchReads.Load() != 0 || br.reads.Load() != 1 {
 			t.Fatalf("single small = %+v, batchReads=%d reads=%d", out, br.batchReads.Load(), br.reads.Load())
 		}
@@ -1031,8 +932,8 @@ func TestBatchPush_BatchReader(t *testing.T) {
 			return [][]byte{[]byte("small"), bytes.Repeat([]byte("G"), maxFile+1)}, nil
 		}
 		space := newMemSpace()
-		o := runCloud(t, cloudCatalog(t, space, maxFile, false),
-			domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, batchReaderWorld{br}, nil)
+		o := runCloud(t, cloudCatalog(t, space, maxFile),
+			domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`, batchReaderWorld{br}, nil)
 		if !o.IsError || !strings.Contains(text(o), "file too large") {
 			t.Fatalf("grown file got %q, want file too large", text(o))
 		}
@@ -1045,8 +946,8 @@ func TestBatchPush_BatchReader(t *testing.T) {
 		})
 		br.batchErr = execenv.ErrVersionConflict
 		space := newMemSpace()
-		o := runCloud(t, cloudCatalog(t, space, 1<<20, false),
-			domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, batchReaderWorld{br}, nil)
+		o := runCloud(t, cloudCatalog(t, space, 1<<20),
+			domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`, batchReaderWorld{br}, nil)
 		if !o.IsError || !errors.Is(o.Err, execenv.ErrVersionConflict) || space.puts.Load() != 0 {
 			t.Fatalf("conflict got %+v, puts=%d; want ErrVersionConflict", o, space.puts.Load())
 		}
@@ -1059,71 +960,43 @@ func TestBatchPush_BatchReader(t *testing.T) {
 		})
 		br.readErr = map[string]error{"/root/proj/b.txt": errors.New("permission denied")}
 		space := newMemSpace()
-		o := runCloud(t, cloudCatalog(t, space, 1<<20, false),
-			domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, batchReaderWorld{br}, nil)
+		o := runCloud(t, cloudCatalog(t, space, 1<<20),
+			domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`, batchReaderWorld{br}, nil)
 		if !o.IsError || !strings.Contains(text(o), "permission denied") || space.puts.Load() != 0 {
 			t.Fatalf("read err got %q, puts=%d; want permission denied", text(o), space.puts.Load())
 		}
 	})
 }
 
-// The cloud tools read a space reference (space:/<path>, the form
-// cloud_tree prints) as the path it names, the same as that path written
-// relatively; a malformed one is refused, and a name whose colon makes no
-// registered scheme stays a relative path. A push with no dest takes the
-// environment file's own name literally, whatever it looks like.
 func TestCloudToolsReadSpaceReferences(t *testing.T) {
 	for name, trees := range paths {
 		t.Run(name, func(t *testing.T) {
 			space := newMemSpace()
 			space.seed("docs/a.txt", "a")
-			space.seed("report:2026.pdf", "r")
-			cat := cloudCatalog(t, space, 1<<20, false)
-			tree := func(p string) string {
-				t.Helper()
-				return text(runCloud(t, cat, domain.ToolCloudTree, `{"path":`+strconv.Quote(p)+`}`, nil, nil))
-			}
-			if got, want := tree("space:/"), tree(""); got != want {
-				t.Fatalf("tree of space:/ = %q, want the root's %q", got, want)
-			}
-			for _, p := range []string{"space:/docs", "SPACE:/docs/", "Space:/docs"} {
-				if got, want := tree(p), tree("docs"); got != want || !strings.Contains(got, "a.txt") {
-					t.Fatalf("tree of %s = %q, want docs' %q", p, got, want)
-				}
-			}
-			f := newMemFS(trees, map[string]string{"/root/out/x.txt": "x", "/root/attachment:n.txt": "n"})
-			if out := pull(t, cat, f, `{"path":"space:/docs/a.txt","dest":"/w"}`); out.New != 1 {
+			cat := cloudCatalog(t, space, 1<<20)
+			f := newMemFS(trees, map[string]string{"/root/out/x.txt": "x"})
+			if out := copyOut(t, cat, f, `{"source":"space:/docs/a.txt","dest":"/w/"}`); out.New != 1 {
 				t.Fatalf("pull of a space reference = %+v", out)
 			}
 			if got, _ := f.file("/w/a.txt"); got != "a" {
 				t.Fatalf("pulled files = %v", f.files)
 			}
-			if out := push(t, cat, f, `{"path":"/root/out","dest":"space:/out"}`); out.CloudPath != "out" || string(space.data["out/x.txt"]) != "x" {
+			if out := copyOut(t, cat, f, `{"source":"/root/out","dest":"space:/out"}`); out.Dest != "space:/out" || string(space.data["out/x.txt"]) != "x" {
 				t.Fatalf("push to a space reference = %+v, %v", out, space.data)
 			}
-			if out := pull(t, cat, f, `{"path":"report:2026.pdf","dest":"/r"}`); out.New != 1 {
-				t.Fatalf("pull of a relative name with a colon = %+v", out)
-			}
-			if out := push(t, cat, f, `{"path":"/root/attachment:n.txt"}`); out.CloudPath != "attachment:n.txt" || string(space.data["attachment:n.txt"]) != "n" {
-				t.Fatalf("push with no dest of a file named like a reference = %+v, %v", out, space.data)
-			}
-			for _, c := range []struct{ tool, args string }{
-				{domain.ToolCloudTree, `{"path":"space://docs"}`},
-				{domain.ToolCloudTree, `{"path":"space:docs"}`},
-				{domain.ToolCloudPull, `{"path":"space:/docs/%zz","dest":"/w"}`},
-				{domain.ToolCloudPush, `{"path":"/root/out","dest":"space://out"}`},
+			for _, args := range []string{
+				`{"source":"space:/docs/%zz","dest":"/w"}`,
+				`{"source":"/root/out","dest":"space://out"}`,
 			} {
-				if o := runCloud(t, cat, c.tool, c.args, memWorld{f}, nil); !o.IsError || !strings.Contains(text(o), "malformed") {
-					t.Fatalf("%s %s = %q, want the malformed refusal", c.tool, c.args, text(o))
+				if o := runCloud(t, cat, domain.ToolCopy, args, memWorld{f}, nil); !o.IsError || !strings.Contains(text(o), "malformed") {
+					t.Fatalf("Copy %s = %q, want malformed refusal", args, text(o))
 				}
 			}
-			for _, c := range []struct{ tool, args, want string }{
-				{domain.ToolCloudPush, `{"path":"/root/out","dest":"spaec:/out"}`, "unknown resource URI scheme"},
-				{domain.ToolCloudTree, `{"path":"files://docs"}`, "space:/docs"},
-			} {
-				if o := runCloud(t, cat, c.tool, c.args, memWorld{f}, nil); !o.IsError || !strings.Contains(text(o), c.want) {
-					t.Fatalf("%s %s = %q, want a refusal naming %q", c.tool, c.args, text(o), c.want)
-				}
+			if o := runCloud(t, cat, domain.ToolCopy, `{"source":"/root/out","dest":"spaec:/out"}`, memWorld{f}, nil); !o.IsError || !strings.Contains(text(o), "unknown resource URI scheme") {
+				t.Fatalf("Copy unknown scheme = %q", text(o))
+			}
+			if o := runCloud(t, cat, domain.ToolCopy, `{"source":"files://docs","dest":"/w"}`, memWorld{f}, nil); !o.IsError || !strings.Contains(text(o), "space:/docs") {
+				t.Fatalf("Copy retired files:// = %q", text(o))
 			}
 			for k := range space.data {
 				if strings.HasPrefix(strings.ToLower(k), "space:") || strings.HasPrefix(k, "spaec:") {

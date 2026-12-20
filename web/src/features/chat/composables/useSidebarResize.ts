@@ -2,28 +2,9 @@ import { computed, onBeforeUnmount, onMounted, ref, type Ref } from 'vue'
 import { readAppStorage, writeAppStorage } from '@/shared/lib/storage/appStorage'
 import { HIDDEN_SIDEBAR_WIDTH, SHELL_CHROME } from '@/shared/theme/shell'
 
-// Sidebar width is a fixed px intent (manualWidth) governed by a three-stage response
-// to window resize, so that AT MOST ONE of {sidebar, chat} ever moves at a time:
-//
-//   1. Wide window, grow wider  → sidebar fixed, only the chat widens.
-//   2. Narrowing                → sidebar fixed, only the chat shrinks (absorbs the loss).
-//   3. Past the critical point  → chat frozen, only the sidebar shrinks.
-//
-// The critical point is derived from the LAST DRAG, not a magic constant: the chat freezes
-// at the width that makes sidebar:chat = MAX_RATIO:(1-MAX_RATIO) (i.e. 35:65) at that moment,
-//
-//   chatFreeze = manualWidth * (1 - MAX_RATIO) / MAX_RATIO
-//
-// so a wider manual sidebar freezes a wider chat. Equivalently the freeze begins exactly
-// when the (fixed) sidebar would otherwise grow past MAX_RATIO of the total — the same 35%
-// line that caps a deliberate drag, so resize and drag obey one rule. The width is then:
-//
-//   width = clamp(manualWidth, MIN_VISIBLE, pageWidth - chatFreeze)
-//
-// manualWidth is mutated ONLY by an explicit drag/keyboard nudge — never by a window
-// resize — so chatFreeze stays constant across a resize (clean stage-3 freeze) and the
-// user's intent survives a narrow squeeze, restored when the page widens again.
-
+// Only a deliberate drag or keyboard nudge changes manualWidth. The shell reserves
+// space for the current work first, then gives the list up to its requested width.
+const SPLIT_FREEZE = 860
 const MAX_RATIO = 0.35 // sidebar's max share of the total — caps a drag AND sets the freeze line
 const MIN_VISIBLE = 168 // px — narrow but still shows a few characters of conversation titles
 const DEFAULT_WIDTH = SHELL_CHROME + 296 // px — the shell chrome + the prototype's 296 list
@@ -71,7 +52,8 @@ const initialPageWidth = () =>
  */
 export function useSidebarResize(
   showChatSidebar: Ref<boolean>,
-  collapsedWidth: () => number = () => MIN_VISIBLE
+  collapsedWidth: () => number = () => MIN_VISIBLE,
+  split: () => boolean = () => false
 ) {
   const pageWidth = ref(initialPageWidth())
   const manualWidth = ref(loadWidth())
@@ -92,14 +74,27 @@ export function useSidebarResize(
     pageWidth.value = el.clientWidth
   }
 
-  // The derived expanded width — the single source of truth for layout.
-  // Fixed px (manualWidth) until the window narrows enough to freeze the chat at its
-  // drag-derived width, after which the sidebar alone yields. Floored at MIN_VISIBLE.
-  const sidebarWidth = computed(() => {
-    const chatFreeze = manualWidth.value * CHAT_FREEZE_RATIO
-    const chatFloorCap = Math.max(MIN_VISIBLE, pageWidth.value - chatFreeze)
-    return clamp(manualWidth.value, MIN_VISIBLE, chatFloorCap)
+  // A large monitor can leave a very wide saved list. Bound the freeze width
+  // by what the current work needs so a smaller screen can still show the list.
+  const available = computed(() => {
+    const freeze = split()
+      ? SPLIT_FREEZE
+      : Math.min(manualWidth.value, DEFAULT_WIDTH) * CHAT_FREEZE_RATIO
+    return pageWidth.value - freeze
   })
+  const autoHidden = computed(
+    () =>
+      pageWidth.value > 0 &&
+      available.value < Math.min(manualWidth.value, split() ? 200 : MIN_VISIBLE)
+  )
+  const sidebarWidth = computed(() =>
+    clamp(
+      manualWidth.value,
+      MIN_VISIBLE,
+      Math.max(MIN_VISIBLE, Math.min(pageWidth.value * MAX_RATIO, available.value))
+    )
+  )
+  const drawerWidth = computed(() => clamp(manualWidth.value, DEFAULT_WIDTH, pageWidth.value / 2))
 
   // --- Drag handling -------------------------------------------------------
   // The grip is position:absolute on the sidebar's right edge, so it MOVES as the
@@ -116,11 +111,12 @@ export function useSidebarResize(
   let dragMoved = false
   let dragFromHidden = false
 
-  // Upper bound for a deliberate drag/nudge: the sidebar's MAX_RATIO (35%) share of the
-  // current page. At a fixed pageWidth this already guarantees the chat keeps the other
-  // 65%, so no separate chat floor is needed here. Floored at MIN_VISIBLE for tiny windows.
-  // (Window resize does NOT use this — see sidebarWidth.)
-  const dragMaxWidth = computed(() => Math.max(MIN_VISIBLE, MAX_RATIO * pageWidth.value))
+  const dragMaxWidth = computed(() =>
+    Math.max(
+      MIN_VISIBLE,
+      Math.min(MAX_RATIO * pageWidth.value, split() ? pageWidth.value - SPLIT_FREEZE : Infinity)
+    )
+  )
 
   // Update the manual intent live during a drag (reactive only — drives layout).
   // Persistence is deferred to drag end to avoid a localStorage write per move event.
@@ -240,6 +236,8 @@ export function useSidebarResize(
 
   return {
     sidebarWidth,
+    autoHidden,
+    drawerWidth,
     isDragging,
     hidden,
     setContainer,

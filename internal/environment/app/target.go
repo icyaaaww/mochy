@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/mochyai/mochy/internal/environment/domain"
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 // ErrTargetGone is a stored CallTarget that can never run again for its
@@ -23,6 +25,11 @@ type CallTarget struct {
 	Ref      execenv.Ref
 	Machine  kernel.MachineID
 	WorldKey execenv.WorldKey
+	// WorldID pins sandbox targets by immutable environment_worlds.id when known.
+	WorldID string
+	// NoWake refuses waking a stopped sandbox world (returning domain.ErrWorldSleeping)
+	// so background/monitor cleanup paths use DeferRelease instead of waking containers.
+	NoWake bool
 }
 
 // ResolveCallTarget opens w, a call's world (CallWorld), exactly as the
@@ -38,7 +45,7 @@ func ResolveCallTarget(ctx context.Context, w execenv.World) (CallTarget, error)
 			if err != nil {
 				return CallTarget{}, err
 			}
-			return CallTarget{Ref: o.world.Ref(), Machine: o.machine, WorldKey: o.key}, nil
+			return CallTarget{Ref: o.world.Ref(), Machine: o.machine, WorldKey: o.key, WorldID: o.worldID}, nil
 		}
 	}
 	ref := w.Ref()
@@ -51,12 +58,9 @@ func ResolveCallTarget(ctx context.Context, w execenv.World) (CallTarget, error)
 // OpenTarget opens t again for branch b without writing the branch. A
 // machine must still be mounted on b and not revoked; it is reopened by its
 // key, and an offline one is an error matching execenv.ErrOffline. A sandbox
-// world must still exist (it is opened by its Ref first, so a removed one is
-// never made anew); one made by key is then ensured, which starts a stopped
-// world as exec_command's opening would, and a key that now names another
-// world means the stored one was replaced. A gone target is ErrTargetGone;
-// any other error, such as a sandbox daemon out of reach, is returned as it
-// is.
+// world must still exist and pass caller-branch boundary authorization (even
+// when Auth is false); when t.NoWake is true and the world is stopped,
+// domain.ErrWorldSleeping is returned without waking the container.
 func (u *ResolveWorld) OpenTarget(ctx context.Context, b kernel.BranchID, t CallTarget) (execenv.World, error) {
 	e, _, err := u.branches.Get(ctx, b)
 	if err != nil {
@@ -87,13 +91,42 @@ func (u *ResolveWorld) reopenMachine(ctx context.Context, e *domain.BranchEnv, m
 
 func (u *ResolveWorld) reopenSandbox(ctx context.Context, e *domain.BranchEnv, t CallTarget) (execenv.World, error) {
 	if u.sandbox == nil {
+		if e.IsIsolated() {
+			return nil, domain.ErrIsolationRequiresSandbox
+		}
 		return nil, ErrTargetGone
+	}
+	if u.lifecycle != nil {
+		return u.reopenSandboxLifecycle(ctx, e, t)
+	}
+	if e.IsIsolated() {
+		if inv, ok := u.sandbox.(execenv.Inventory); ok {
+			desc, err := inv.Describe(ctx, t.Ref)
+			if err != nil {
+				return nil, gone(err)
+			}
+			// Without a Lifecycle worlds table, verify the isolated key prefix matches.
+			if !strings.HasPrefix(string(desc.Key), IsolatedWorldKey(e.Boundary().ID)) {
+				return nil, domain.ErrIsolatedBoundaryRefused
+			}
+		}
+	}
+	if t.NoWake {
+		if inv, ok := u.sandbox.(execenv.Inventory); ok {
+			desc, err := inv.Describe(ctx, t.Ref)
+			if err != nil {
+				return nil, gone(err)
+			}
+			if desc.State != "" && desc.State != "running" {
+				return nil, domain.ErrWorldSleeping
+			}
+		}
 	}
 	w, err := u.sandbox.Open(ctx, t.Ref)
 	if err != nil {
 		return nil, gone(err)
 	}
-	if t.WorldKey == "" {
+	if t.WorldKey == "" || t.NoWake {
 		return w, nil
 	}
 	ref, err := u.sandbox.Ensure(ctx, t.WorldKey, sandboxSpec(e))
@@ -104,6 +137,58 @@ func (u *ResolveWorld) reopenSandbox(ctx context.Context, e *domain.BranchEnv, t
 		return nil, ErrTargetGone
 	}
 	return w, nil
+}
+
+func (u *ResolveWorld) reopenSandboxLifecycle(ctx context.Context, e *domain.BranchEnv, t CallTarget) (execenv.World, error) {
+	var (
+		row domain.World
+		err error
+	)
+	switch {
+	case t.WorldID != "":
+		row, err = u.lifecycle.worlds.Get(ctx, t.WorldID)
+	case t.WorldKey != "":
+		row, err = u.lifecycle.worlds.GetByKey(ctx, u.plan.Provider, string(t.WorldKey))
+	case t.Ref.Handle != "" && u.lifecycle.inv != nil:
+		var desc execenv.Description
+		desc, err = u.lifecycle.inv.Describe(ctx, t.Ref)
+		if err == nil {
+			row, err = u.lifecycle.AdoptDescription(ctx, desc)
+		}
+	default:
+		return nil, ErrTargetGone
+	}
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, execenv.ErrNotFound) {
+			return nil, ErrTargetGone
+		}
+		return nil, err
+	}
+	if row.Reclaimed() {
+		return nil, ErrTargetGone
+	}
+	scope := domain.SandboxScope{
+		Auth:          u.plan.Auth,
+		Owner:         e.Owner(),
+		Boundary:      e.Boundary(),
+		MountedWorlds: e.MountedWorlds(),
+	}
+	if err := domain.CheckSandboxWorld(scope, row, ""); err != nil {
+		return nil, err
+	}
+	opened, err := u.lifecycle.AcquireAndOpen(ctx, AcquireReq{
+		Owner:    e.Owner(),
+		WorldID:  row.ID,
+		Boundary: e.Boundary(),
+		NoWake:   t.NoWake,
+	})
+	if err != nil {
+		if errors.Is(err, domain.ErrWorldReclaimed) || errors.Is(err, execenv.ErrNotFound) {
+			return nil, ErrTargetGone
+		}
+		return nil, err
+	}
+	return opened.World, nil
 }
 
 // gone is err with a world that no longer exists read as ErrTargetGone.

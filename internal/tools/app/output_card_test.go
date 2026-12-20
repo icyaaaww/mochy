@@ -13,7 +13,8 @@ import (
 
 	einotool "github.com/cloudwego/eino/components/tool"
 
-	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/app"
@@ -41,26 +42,6 @@ func (l long) InvokableRun(context.Context, string, ...einotool.Option) (string,
 	return b.String()[:l.n], nil
 }
 
-// namedWorld is a call's world that knows its environment's id, as
-// environment's CallWorld does.
-type namedWorld struct {
-	execenv.World
-	id string
-}
-
-func (w namedWorld) EnvironmentID() string { return w.id }
-
-// unwritableWorld cannot write a file.
-type unwritableWorld struct{ namedWorld }
-
-func (w unwritableWorld) FS() execenv.FS { return unwritableFS{w.namedWorld.FS()} }
-
-type unwritableFS struct{ execenv.FS }
-
-func (unwritableFS) Write(context.Context, execenv.Target, []byte, execenv.Guard) (execenv.Version, error) {
-	return "", errors.New("disk full")
-}
-
 // card is the tool_output display of o, failing when there is none.
 func card(t *testing.T, o toolrt.Outcome) (domain.Output, map[string]json.RawMessage) {
 	t.Helper()
@@ -75,20 +56,29 @@ func card(t *testing.T, o toolrt.Outcome) (domain.Output, map[string]json.RawMes
 	return c, d
 }
 
-// A long result's card (old _display.tool_output) says where it was saved,
-// in which environment, how much, and previews it without the model's
-// lead line; a result that could not be saved says why, with no path.
+// A long result's card (old _display.tool_output) says where it was saved
+// (as a pending attachment:/ reference without waking any machine), how much,
+// and previews it without the model's lead line; a result that could not be
+// saved says why, with no path.
 func TestLongResultCard(t *testing.T) {
 	const n = 40_000
-	e := newEnv(t, append(generalTools(app.GeneralDeps{}), long{n}))
+	blobs := newFakeImageBlobs()
+	e := newEnvWith(t, app.Deps{Clock: wallClock{}, Images: blobs}, append(generalTools(app.GeneralDeps{}), long{n}))
 
 	inv := e.inv("Long", "{}")
-	inv.World = namedWorld{e.world, "abc123def456"}
+	inv.World = nil // saving a long result needs no machine
 	o := e.exec(t, inv)
 	c, _ := card(t, o)
-	if o.Spill == nil || c.Path != o.Spill.Path || c.Path != domain.SpillPath(inv.Exec) || c.EnvironmentID != "abc123def456" ||
+	wantPath := wire.PendingAttachmentRef(0)
+	if o.Spill == nil || c.Path != o.Spill.Path || c.Path != wantPath ||
 		c.OriginalBytes != n || c.SavedBytes != n || !c.Complete || c.Error != "" {
 		t.Fatalf("saved card %+v, spill %+v", c, o.Spill)
+	}
+	if len(o.Result.Parts) != 2 || o.Result.Parts[1].Type != schema.ToolPartTypeFile {
+		t.Fatalf("expected ToolFilePart on spilled outcome, got %+v", o.Result.Parts)
+	}
+	if key, ok := msg.ToolBlobKey(o.Result.Parts[1]); !ok || len(blobs.stored[key]) != n {
+		t.Fatalf("stored blob key=%q ok=%v len=%d", key, ok, len(blobs.stored[key]))
 	}
 	if !strings.HasPrefix(c.Preview, "line x") || len(c.Preview) > domain.PreviewBytes+100 || strings.Contains(c.Preview, "[Partial preview") {
 		t.Fatalf("preview %q", c.Preview)
@@ -97,18 +87,19 @@ func TestLongResultCard(t *testing.T) {
 		t.Fatal("the card's preview is not the model's")
 	}
 
-	inv = e.inv("Long", "{}")
-	inv.World = unwritableWorld{namedWorld{e.world, "abc123def456"}}
-	c, _ = card(t, e.exec(t, inv))
-	if c.Path != "" || c.Error != domain.UnsavedFailed || c.Complete || c.SavedBytes != 0 || c.OriginalBytes != n || c.EnvironmentID != "abc123def456" {
+	failBlobs := newFakeImageBlobs()
+	failBlobs.putFails = 1
+	failBlobs.putErr = errors.New("storage full")
+	eFail := newEnvWith(t, app.Deps{Clock: wallClock{}, Images: failBlobs}, append(generalTools(app.GeneralDeps{}), long{n}))
+	c, _ = card(t, eFail.exec(t, eFail.inv("Long", "{}")))
+	if c.Path != "" || c.Error != domain.UnsavedFailed || c.Complete || c.SavedBytes != 0 || c.OriginalBytes != n {
 		t.Fatalf("failed write card %+v", c)
 	}
 
-	inv = e.inv("Long", "{}")
-	inv.World = nil
-	c, _ = card(t, e.exec(t, inv))
-	if c.Path != "" || c.Error != domain.UnsavedNoWorld || c.EnvironmentID != "" || c.Preview == "" {
-		t.Fatalf("no world card %+v", c)
+	eNoStore := newEnvWith(t, app.Deps{Clock: wallClock{}}, append(generalTools(app.GeneralDeps{}), long{n}))
+	c, _ = card(t, eNoStore.exec(t, eNoStore.inv("Long", "{}")))
+	if c.Path != "" || c.Error != domain.UnsavedNoStore || c.Preview == "" {
+		t.Fatalf("no store card %+v", c)
 	}
 
 	small := long{100}

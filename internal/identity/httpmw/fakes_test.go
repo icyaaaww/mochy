@@ -88,6 +88,9 @@ func (liveSessions) Create(context.Context, [32]byte, domain.Session) error { re
 func (liveSessions) Get(context.Context, [32]byte) (domain.Session, error) {
 	return domain.Session{}, app.ErrNotFound
 }
+func (liveSessions) GetByIDPrefix(context.Context, [16]byte) (domain.Session, error) {
+	return domain.Session{}, app.ErrNotFound
+}
 func (liveSessions) Renew(context.Context, [32]byte, time.Time) error { return nil }
 func (liveSessions) Delete(context.Context, [32]byte) error           { return nil }
 func (liveSessions) Live(_ context.Context, ids []string, _ time.Time) (map[string]bool, error) {

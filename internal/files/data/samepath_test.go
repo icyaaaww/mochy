@@ -162,11 +162,12 @@ func TestSamePathConcurrentWrites(t *testing.T) {
 			t.Fatalf("%d object rows for %d created objects", len(objs), len(ids))
 		}
 		bound := 0
+		finalObj, _, _ := domain.ParseEntryToken(final)
 		for _, o := range objs {
 			switch o.State() {
 			case domain.Bound:
 				bound++
-				if domain.EntryToken(o.ID()) != final {
+				if o.ID() != finalObj {
 					t.Errorf("object %s is Bound but the entry is at %q", o.ID(), final)
 				}
 			case domain.Released:
@@ -207,8 +208,8 @@ func TestSamePathConcurrentWrites(t *testing.T) {
 		if rows != len(entries) || len(blobs) != len(entries) {
 			t.Fatalf("after reclaim %d object rows and %d blobs %v for %d entries", rows, len(blobs), blobs, len(entries))
 		}
-		if final != "" && (len(blobs) != 1 || blobs[0] != domain.ObjectKey(actor.Owner, domain.ObjectID(final))) {
-			t.Fatalf("the surviving blob %v is not the entry's object %s", blobs, domain.ObjectKey(actor.Owner, domain.ObjectID(final)))
+		if final != "" && (len(blobs) != 1 || blobs[0] != domain.ObjectKey(actor.Owner, finalObj)) {
+			t.Fatalf("the surviving blob %v is not the entry's object %s", blobs, domain.ObjectKey(actor.Owner, finalObj))
 		}
 	})
 }

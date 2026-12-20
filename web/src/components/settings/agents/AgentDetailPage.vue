@@ -258,6 +258,47 @@
       </p>
     </section>
 
+    <!-- Veiled in place, never removed: a Chat preset or a deployment without sandboxes.
+         The stored choice stays intact and is saved with the rest. -->
+    <section
+      class="ms-group"
+      aria-labelledby="agent-env-policy"
+      data-testid="agent-env-policy"
+      :data-veiled="envPolicyVeil || undefined"
+    >
+      <div class="ms-group-head">
+        <h3 id="agent-env-policy" class="ms-group-title">执行环境</h3>
+      </div>
+      <div class="ms-rows">
+        <div
+          class="ms-row justify-between gap-4"
+          :class="envPolicyLocked && 'ms-row-dim'"
+          :data-unavailable="envPolicyLocked || undefined"
+        >
+          <div class="min-w-0">
+            <span class="text-sm text-ink">默认锁定环境</span>
+            <p class="mt-1 max-w-md text-xs text-ink-2">
+              新会话开局使用独立沙箱并开启环境锁定：不可申请或切换至未挂载的电脑或常驻虚拟环境（可新建临时沙箱），文件空间仅可读不可写。
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            class="ui-switch shrink-0"
+            data-testid="agent-default-lock-switch"
+            :aria-checked="draft.envPolicy === 'isolated'"
+            :aria-disabled="envPolicyLocked || undefined"
+            aria-label="默认锁定环境"
+            :aria-describedby="envPolicyNote ? 'agent-env-policy-note' : undefined"
+            @click="toggleDefaultLock"
+          />
+        </div>
+      </div>
+      <p v-if="envPolicyNote" id="agent-env-policy-note" class="ms-group-note">
+        {{ envPolicyNote }}
+      </p>
+    </section>
+
     <section v-if="agent" class="ms-group">
       <p v-if="removeError" role="alert" class="ms-error mx-2 mb-2">{{ removeError }}</p>
       <button type="button" class="ms-btn ms-btn-lg ms-btn-danger" @click="remove">
@@ -497,6 +538,25 @@ const memoryNote = computed(() => {
   return hasFileTools.value ? `${loads}其余分区可按需读取。` : loads
 })
 const hidden = { visibility: 'hidden' } as const
+
+// --- Execution environment default lock ---
+const envPolicyVeil = computed(() => {
+  if (baseMode.value === 'chat') return 'chat'
+  if (capabilities.loaded && capabilities.sandboxes.length === 0) return 'deployment'
+  return ''
+})
+const envPolicyLocked = computed(() => !!envPolicyVeil.value || !capabilities.loaded)
+const envPolicyNote = computed(() => {
+  if (envPolicyVeil.value === 'chat') return 'Chat 模式不调用工具，不使用执行环境。'
+  if (envPolicyVeil.value === 'deployment')
+    return '默认锁定环境需要沙箱部署，当前部署未启用沙箱；已保存的设置照常保留。'
+  if (!capabilities.loaded) return '正在读取部署能力，已保存的设置照常保留。'
+  return ''
+})
+const toggleDefaultLock = () => {
+  if (envPolicyLocked.value) return
+  draft.value.envPolicy = draft.value.envPolicy === 'isolated' ? 'default' : 'isolated'
+}
 
 // --- Saving ---
 const nameIssue = computed(() => nameProblem(draft.value.name, agents.value, props.id))

@@ -53,16 +53,28 @@ type Content struct {
 	Parts []Part
 }
 
-// Part is a text, a stored image (Key) or a binary image (Data).
+// Part is a text, a stored image (Key), a binary image (Data), or a stored file.
 type Part struct {
 	Text, Key, Data, MIME string
-	Image, Binary         bool
+	Name, FileID          string
+	Size                  int64
+	Image, File, Binary   bool
 }
 
 // HasImage reports whether c has an image part.
 func (c *Content) HasImage() bool {
 	for _, p := range c.Parts {
 		if p.Image {
+			return true
+		}
+	}
+	return false
+}
+
+// HasFile reports whether c has a non-image file attachment part.
+func (c *Content) HasFile() bool {
+	for _, p := range c.Parts {
+		if p.File {
 			return true
 		}
 	}
@@ -103,14 +115,18 @@ func ParseRole(role string) msg.RoleType {
 	return "user"
 }
 
-// contentPart is one AG-UI part: text, binary {mimeType, data} or s3_key
-// {s3Key, mimeType} (fe useChat.ts:1545-1550).
+// contentPart is one AG-UI part: text, binary {mimeType, data}, s3_key
+// {s3Key, mimeType}, or file {s3Key/key, name, mimeType, size, fileId}.
 type contentPart struct {
 	Type     string `json:"type"`
 	Text     string `json:"text"`
 	MimeType string `json:"mimeType"`
 	Data     string `json:"data"`
 	S3Key    string `json:"s3Key"`
+	Key      string `json:"key"`
+	Name     string `json:"name"`
+	Size     int64  `json:"size"`
+	FileID   string `json:"fileId"`
 }
 
 func parseContent(raw json.RawMessage, owner kernel.OwnerID) (string, []Part, error) {
@@ -136,8 +152,22 @@ func parseContent(raw json.RawMessage, owner kernel.OwnerID) (string, []Part, er
 			part = Part{Image: true, Binary: true, Data: p.Data, MIME: p.MimeType}
 			err = lim.binary(part)
 		case "s3_key":
-			part = Part{Image: true, Key: strings.TrimSpace(p.S3Key), MIME: strings.ToLower(strings.TrimSpace(p.MimeType))}
+			part = Part{Image: true, Key: strings.TrimSpace(p.S3Key), MIME: strings.ToLower(strings.TrimSpace(p.MimeType)), FileID: strings.TrimSpace(p.FileID), Size: p.Size}
 			err = lim.key(&part, owner)
+		case "file":
+			key := strings.TrimSpace(p.S3Key)
+			if key == "" {
+				key = strings.TrimSpace(p.Key)
+			}
+			part = Part{
+				File:   true,
+				Key:    key,
+				Name:   strings.TrimSpace(p.Name),
+				MIME:   strings.ToLower(strings.TrimSpace(p.MimeType)),
+				Size:   p.Size,
+				FileID: strings.TrimSpace(p.FileID),
+			}
+			err = checkFileKey(&part, owner)
 		default:
 			err = BadInput(CodeUnsupportedPart, "unsupported content part type: %s", p.Type)
 		}

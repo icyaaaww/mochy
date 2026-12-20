@@ -28,6 +28,7 @@ type (
 		FS        bool   `json:"fs,omitempty"`
 		Process   bool   `json:"process,omitempty"`
 		HTTPRelay bool   `json:"httprelay,omitempty"`
+		Preview   bool   `json:"preview,omitempty"`
 		OS        string `json:"os,omitempty"`
 		Arch      string `json:"arch,omitempty"`
 	}

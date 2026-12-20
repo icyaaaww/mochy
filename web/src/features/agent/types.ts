@@ -2,6 +2,8 @@ import type { ThinkingLevel } from './thinking'
 
 export type WorkMode = 'agent' | 'chat'
 
+export type AgentEnvPolicy = 'default' | 'isolated'
+
 export interface Agent {
   id: string
   version: number
@@ -16,6 +18,8 @@ export interface Agent {
   skills?: string[]
   // Memory sections whose summaries a new conversation loads at its start.
   memory_sections?: string[]
+  // Execution environment trust boundary: default (primary persistent) or isolated.
+  envPolicy?: AgentEnvPolicy
   created_at: string
   updated_at: string
 }
@@ -32,6 +36,7 @@ export interface CreateAgentRequest {
   skills?: string[]
   // Left out, the server keeps the stored ones; [] clears them.
   memory_sections?: string[]
+  envPolicy?: AgentEnvPolicy
 }
 
 export interface UpdateAgentRequest {
@@ -47,6 +52,7 @@ export interface UpdateAgentRequest {
   skills?: string[]
   // Left out, the server keeps the stored ones; [] clears them.
   memory_sections?: string[]
+  envPolicy?: AgentEnvPolicy
 }
 
 export interface PatchAgentOverridesRequest {

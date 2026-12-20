@@ -1,6 +1,7 @@
 package domain_test
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -20,8 +21,9 @@ func stream(r func(*domain.Request)) domain.Request {
 }
 
 // A command without interval_ms, at or cron is a stream: no tick, no expiry
-// unless given one, recurring unless told otherwise, on its own work
-// kind. With neither and no command the request is refused as before.
+// unless given one, always runs until exit (rejects recurring false), on
+// its own work kind. With neither and no command the request is refused as
+// before.
 func TestAdmitStream(t *testing.T) {
 	m, err := domain.Admit(stream(nil), origin, t0)
 	if err != nil {
@@ -35,9 +37,12 @@ func TestAdmitStream(t *testing.T) {
 	case !m.Recurring || !m.HasCommand() || m.StreamOffset != 0:
 		t.Fatalf("stream %+v", m)
 	}
-	once, err := domain.Admit(stream(func(r *domain.Request) { r.Recurring = boolean(false); r.ExpiresInMS = msOf(time.Hour) }), origin, t0)
-	if err != nil || once.Recurring || !once.ExpiresAt.Equal(t0.Add(time.Hour)) {
-		t.Fatalf("a stream told to stop after its first lines: %+v, %v", once, err)
+	exp, err := domain.Admit(stream(func(r *domain.Request) { r.Recurring = boolean(true); r.ExpiresInMS = msOf(time.Hour) }), origin, t0)
+	if err != nil || !exp.Recurring || !exp.ExpiresAt.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("a stream with an expiry: %+v, %v", exp, err)
+	}
+	if _, err := domain.Admit(stream(func(r *domain.Request) { r.Recurring = boolean(false) }), origin, t0); !errors.Is(err, domain.ErrRejected) {
+		t.Fatalf("a stream with recurring=false was not rejected: %v", err)
 	}
 	if _, err := domain.Admit(stream(func(r *domain.Request) { r.ExpiresInMS = msOf(31 * 24 * time.Hour) }), origin, t0); err == nil {
 		t.Fatal("a stream expiring past 30 days was admitted")
@@ -85,7 +90,7 @@ func TestStreamKeys(t *testing.T) {
 	if got := string(domain.StreamKey(id)); got != "monitor:"+string(id)+":stream" {
 		t.Fatalf("start key %s", got)
 	}
-	m := streamMonitor(t, true)
+	m := streamMonitor(t)
 	m.StreamOffset = 4096
 	if got := m.StreamNoticeKey(); got != "monitor:"+string(m.ID)+":o4096" {
 		t.Fatalf("a delivery's notice key %s", got)
@@ -367,21 +372,21 @@ func TestPace(t *testing.T) {
 	}
 }
 
-func streamMonitor(t *testing.T, recurring bool) domain.Monitor {
+func streamMonitor(t *testing.T) domain.Monitor {
 	t.Helper()
-	m, err := domain.Admit(stream(func(r *domain.Request) { r.Recurring = boolean(recurring) }), origin, t0)
+	m, err := domain.Admit(stream(nil), origin, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return m
 }
 
-// A delivery moves the cursor and counts a fire when it carries lines; a
-// stream told to stop after its first lines ends done with them. An exit
-// that carries only skipped or lost output carries the task too, but
+// A delivery moves the cursor and counts a fire when it carries lines,
+// staying active across consecutive batches until the command exits. An
+// exit that carries only skipped or lost output carries the task too, but
 // counts no fire.
 func TestDeliver(t *testing.T) {
-	m := streamMonitor(t, true)
+	m := streamMonitor(t)
 	p := domain.NewPending(0)
 	p.Add([]byte("ERROR one\n"), 0)
 	s := m.Deliver(p.Batch(200, false), nil, t0)
@@ -393,9 +398,11 @@ func TestDeliver(t *testing.T) {
 		n.Stream == nil || n.Stream.Lines != 1 || n.Exit != nil {
 		t.Fatalf("notice %+v", n)
 	}
-	once := streamMonitor(t, false)
-	if s := once.Deliver(p.Batch(200, false), nil, t0); s.Row.EndReason != domain.EndDone {
-		t.Fatalf("a stream that is not recurring ends %q after its first lines", s.Row.EndReason)
+	p2 := domain.NewPending(10)
+	p2.Add([]byte("ERROR two\n"), 10)
+	s2 := s.Row.Deliver(p2.Batch(200, false), nil, t0.Add(time.Second))
+	if s2.Row.StreamOffset != 20 || s2.Row.Fires != 2 || !s2.Row.Active() {
+		t.Fatalf("second batch row %+v", s2.Row)
 	}
 	lost := domain.NewPending(0)
 	lost.Add([]byte("gone"), 500)
@@ -410,7 +417,7 @@ func TestDeliver(t *testing.T) {
 // that its process was lost; it carries the task only with lines.
 func TestDeliverExit(t *testing.T) {
 	code := func(c int) domain.StreamExit { return domain.StreamExit{Code: &c} }
-	m := streamMonitor(t, true)
+	m := streamMonitor(t)
 	fired := m
 	fired.Fires = 3
 	tail := domain.NewPending(0)
@@ -454,7 +461,7 @@ func TestDeliverExit(t *testing.T) {
 // A stream ends without reading for a delete, the expiry or a gone world;
 // only the gone world tells the model.
 func TestEndStream(t *testing.T) {
-	m := streamMonitor(t, true)
+	m := streamMonitor(t)
 	m.StreamOffset = 77
 	for reason, notice := range map[domain.EndReason]bool{domain.EndBranchDeleted: false, domain.EndExpired: false,
 		domain.EndEnvironmentGone: true} {
@@ -482,7 +489,7 @@ func TestCutLongLineSetsStreamCutAndKeepsOffsets(t *testing.T) {
 	if !lb.Stream.Cut || lb.Stream.From != 200 || lb.Stream.To != 200+int64(len(raw)) {
 		t.Fatalf("long line batch = %+v, want Cut=true From=200 To=%d", lb.Stream, 200+len(raw))
 	}
-	m := streamMonitor(t, true)
+	m := streamMonitor(t)
 	step := m.Deliver(lb, nil, t0)
 	it, _, err := inboxdomain.NewItem("i1", "b1", "o1", inboxdomain.TaskNotice, inboxdomain.Queued,
 		inboxdomain.MonitorContent(*step.Notice), "k-cut", t0)

@@ -1,7 +1,11 @@
 package domain
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
+	"io"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -113,4 +117,254 @@ func plural(n int, word string) string {
 		return word
 	}
 	return word + "s"
+}
+
+// maxAttachmentGrepBytes bounds single-line streaming Grep over a text
+// attachment, matching MaxSize(UseAttachment) (100 MiB).
+// maxAttachmentOutputBytes bounds collected content output bytes, matching
+// machine-side maxSearchOutput (2 MiB).
+const (
+	maxAttachmentGrepBytes   = 100 << 20
+	maxAttachmentOutputBytes = 2 << 20
+)
+
+// GrepAttachmentReader runs a pure-Go regex search matching rg's flags and
+// output modes against a single text attachment without starting any machine.
+// Single-line searches stream line-by-line in O(context) memory up to 100 MiB;
+// multiline searches buffer up to PersistLimit (16 MiB).
+func GrepAttachmentReader(a GrepArgs, display string, r io.Reader) (string, error) {
+	flags := "(?m"
+	if isSet(a.CaseInsensitive) {
+		flags += "i"
+	}
+	if isSet(a.Multiline) {
+		flags += "s"
+	}
+	flags += ")"
+	re, err := regexp.Compile(flags + a.Pattern)
+	if err != nil {
+		return "", fmt.Errorf("search failed: %w", err)
+	}
+	if isSet(a.Multiline) {
+		data, err := io.ReadAll(io.LimitReader(r, PersistLimit+1))
+		if err != nil {
+			return "", fmt.Errorf("search failed: %w", err)
+		}
+		cut := len(data) > PersistLimit
+		if cut {
+			data = data[:PersistLimit]
+		}
+		return grepAttachmentMultiline(a, re, display, string(data), cut), nil
+	}
+	return grepAttachmentStream(a, re, display, r)
+}
+
+func grepAttachmentStream(a GrepArgs, re *regexp.Regexp, display string, r io.Reader) (string, error) {
+	type numberedLine struct {
+		num  int
+		text string
+	}
+	mode := a.mode()
+	before, after := grepContext(a)
+	showLineNum := a.LineNumbers == nil || *a.LineNumbers
+	var prev []numberedLine
+	if mode == GrepContent && before > 0 {
+		prev = make([]numberedLine, 0, before)
+	}
+
+	br := bufio.NewReader(io.LimitReader(r, maxAttachmentGrepBytes+1))
+	var (
+		totalBytes  int64
+		lineNo      int
+		matchCount  int
+		afterRem    int
+		lastPrinted int
+		cut         bool
+		contentBuf  strings.Builder
+	)
+	emitLine := func(num int, sep, text string) {
+		if lastPrinted > 0 && num > lastPrinted+1 {
+			contentBuf.WriteString("--\n")
+		}
+		if showLineNum {
+			fmt.Fprintf(&contentBuf, "%d%s%s\n", num, sep, text)
+		} else {
+			contentBuf.WriteString(text)
+			contentBuf.WriteByte('\n')
+		}
+		lastPrinted = num
+	}
+
+	for {
+		rawLine, err := br.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", fmt.Errorf("search failed: %w", err)
+		}
+		if len(rawLine) == 0 && errors.Is(err, io.EOF) {
+			break
+		}
+		totalBytes += int64(len(rawLine))
+		if totalBytes > maxAttachmentGrepBytes {
+			cut = true
+			break
+		}
+		line := strings.TrimSuffix(rawLine, "\n")
+		line = strings.TrimSuffix(line, "\r")
+		lineNo++
+
+		if re.MatchString(line) {
+			matchCount++
+			if mode == GrepFiles {
+				break
+			}
+			if mode == GrepContent {
+				for _, p := range prev {
+					if p.num > lastPrinted {
+						emitLine(p.num, "-", p.text)
+					}
+				}
+				prev = prev[:0]
+				emitLine(lineNo, ":", line)
+				afterRem = after
+				if contentBuf.Len() >= maxAttachmentOutputBytes {
+					cut = true
+					break
+				}
+			}
+		} else if mode == GrepContent {
+			if afterRem > 0 {
+				emitLine(lineNo, "-", line)
+				afterRem--
+				if contentBuf.Len() >= maxAttachmentOutputBytes {
+					cut = true
+					break
+				}
+			} else if before > 0 {
+				if len(prev) == before {
+					copy(prev, prev[1:])
+					prev[len(prev)-1] = numberedLine{num: lineNo, text: line}
+				} else {
+					prev = append(prev, numberedLine{num: lineNo, text: line})
+				}
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+	}
+
+	var out string
+	switch mode {
+	case GrepFiles:
+		if matchCount > 0 {
+			out = display
+		}
+	case GrepCount:
+		if matchCount > 0 {
+			out = fmt.Sprintf("%s:%d", display, matchCount)
+		}
+	default:
+		out = contentBuf.String()
+	}
+	return GrepText(a, out, cut), nil
+}
+
+func grepAttachmentMultiline(a GrepArgs, re *regexp.Regexp, display, text string, cut bool) string {
+	norm := strings.ReplaceAll(text, "\r\n", "\n")
+	switch a.mode() {
+	case GrepFiles:
+		var out string
+		if re.MatchString(norm) {
+			out = display
+		}
+		return GrepText(a, out, cut)
+	case GrepCount:
+		var out string
+		if n := len(re.FindAllStringIndex(norm, -1)); n > 0 {
+			out = fmt.Sprintf("%s:%d", display, n)
+		}
+		return GrepText(a, out, cut)
+	}
+
+	lines := strings.Split(norm, "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+
+	matched := make([]bool, len(lines))
+	starts := make([]int, len(lines))
+	off := 0
+	for i, l := range lines {
+		starts[i] = off
+		off += len(l) + 1
+	}
+	lineIdx := 0
+	for _, sp := range re.FindAllStringIndex(norm, -1) {
+		s, e := sp[0], sp[1]
+		if e > s {
+			e--
+		}
+		for lineIdx < len(lines) && starts[lineIdx]+len(lines[lineIdx]) < s {
+			lineIdx++
+		}
+		for j := lineIdx; j < len(lines) && starts[j] <= e; j++ {
+			matched[j] = true
+		}
+	}
+	return GrepText(a, formatGrepContent(a, lines, matched), cut)
+}
+
+func grepContext(a GrepArgs) (before, after int) {
+	before, after = max(intOf(a.Before), 0), max(intOf(a.After), 0)
+	if c := intOf(a.Context); c > 0 {
+		return c, c
+	}
+	if c := intOf(a.ContextC); c > 0 {
+		return c, c
+	}
+	return before, after
+}
+
+func formatGrepContent(a GrepArgs, lines []string, matched []bool) string {
+	before, after := grepContext(a)
+	showLineNum := a.LineNumbers == nil || *a.LineNumbers
+
+	included := make([]bool, len(lines))
+	any := false
+	for i, m := range matched {
+		if !m {
+			continue
+		}
+		any = true
+		lo := max(i-before, 0)
+		hi := min(i+after, len(lines)-1)
+		for j := lo; j <= hi; j++ {
+			included[j] = true
+		}
+	}
+	if !any {
+		return ""
+	}
+	var b strings.Builder
+	prevIncluded := -2
+	for i, inc := range included {
+		if !inc {
+			continue
+		}
+		if prevIncluded >= 0 && i > prevIncluded+1 {
+			b.WriteString("--\n")
+		}
+		sep := "-"
+		if matched[i] {
+			sep = ":"
+		}
+		if showLineNum {
+			fmt.Fprintf(&b, "%d%s%s\n", i+1, sep, lines[i])
+		} else {
+			b.WriteString(lines[i])
+			b.WriteByte('\n')
+		}
+		prevIncluded = i
+	}
+	return b.String()
 }

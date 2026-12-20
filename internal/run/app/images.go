@@ -99,7 +99,34 @@ func imagesOf(m *msg.Message) ([]domain.ImageInput, error) {
 
 type imageCheck struct {
 	count           int
+	fileCount       int
 	oversizedPixels error
+}
+
+// filesOf extracts stored file attachment keys from m. A file part without a
+// stored blob key is ErrUnsupportedContent.
+func filesOf(m *msg.Message) ([]string, error) {
+	if m == nil {
+		return nil, nil
+	}
+	var out []string
+	for _, p := range m.UserInputMultiContent {
+		if p.Type != "file_url" && p.File == nil {
+			continue
+		}
+		if p.File == nil {
+			return nil, fmt.Errorf("%w: file part without file", ErrUnsupportedContent)
+		}
+		key, hasKey := msg.InputBlobKey(p)
+		if !hasKey || strings.TrimSpace(key) == "" {
+			return nil, fmt.Errorf("%w: file part without stored key", ErrUnsupportedContent)
+		}
+		if p.File.URL != nil || p.File.Base64Data != nil {
+			return nil, fmt.Errorf("%w: file part must reference a stored key", ErrUnsupportedContent)
+		}
+		out = append(out, strings.TrimSpace(key))
+	}
+	return out, nil
 }
 
 // canPullAttachments reports whether a run configured with cfg can pull
@@ -109,30 +136,50 @@ func (a *Admission) canPullAttachments(cfg agentdomain.RunConfig) bool {
 	return !caps.IsPureImage() && caps.ToolsSupported() && toolsdomain.AgentPullsAttachments(agentapp.SelectionOf(cfg), a.cloudSpaceEnabled)
 }
 
-// checkImages applies the admission image limits to m, checks each stored key's
-// access, and probes newly submitted (non-quoted) images for format validity
-// and pixel bounds (deduplicated per key within the request). Stored images
-// that exceed MaxDecodePixels are returned via imageCheck.oversizedPixels so
-// callers can exempt agents that have cloud_pull without altering error order.
+// checkImages applies the admission image and file limits to m, checks each
+// stored key's access, and probes newly submitted (non-quoted) images for
+// format validity and pixel bounds (deduplicated per key within the request).
 func (a *Admission) checkImages(ctx context.Context, owner kernel.OwnerID, m *msg.Message) (imageCheck, error) {
 	images, err := imagesOf(m)
-	if err != nil || len(images) == 0 {
+	if err != nil {
 		return imageCheck{}, err
 	}
-	keys, err := domain.CheckImages(images)
+	fileKeys, err := filesOf(m)
 	if err != nil {
-		return imageCheck{count: len(images)}, err
+		return imageCheck{}, err
+	}
+	if len(images) == 0 && len(fileKeys) == 0 {
+		return imageCheck{}, nil
+	}
+	out := imageCheck{count: len(images), fileCount: len(fileKeys)}
+	var keys []string
+	if len(images) > 0 {
+		keys, err = domain.CheckImages(images)
+		if err != nil {
+			return out, err
+		}
+	}
+	for _, fk := range fileKeys {
+		if !filesdomain.SafeKey(fk) || !filesdomain.OwnsKey(owner, fk) {
+			return out, domain.ErrImageKeyForbidden
+		}
+		ok, err := a.keys.Allowed(ctx, owner, fk)
+		if err != nil {
+			return out, err
+		}
+		if !ok {
+			return out, domain.ErrImageKeyForbidden
+		}
 	}
 	for _, k := range keys {
 		ok, err := a.keys.Allowed(ctx, owner, k)
 		if err != nil {
-			return imageCheck{count: len(images)}, err
+			return out, err
 		}
 		if !ok {
-			return imageCheck{count: len(images)}, domain.ErrImageKeyForbidden
+			return out, domain.ErrImageKeyForbidden
 		}
 	}
-	out := imageCheck{count: len(images)}
 	probed := make(map[string]bool, len(keys))
 	for _, img := range images {
 		if img.Quoted {

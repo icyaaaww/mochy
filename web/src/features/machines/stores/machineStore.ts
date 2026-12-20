@@ -11,15 +11,28 @@ import {
   fetchPairPreviewByToken,
   fetchSessionMachine,
   isValidPairCode,
+  lastBranchEnvironment,
+  lastBranchTrust,
+  mountBranchEnvironment,
+  putBranchEnvLock,
+  putBranchFocus,
   putDefaultMachine,
   putSessionMachine,
   normalizePairCode,
   renameMachine,
   revokeMachine,
+  unmountBranchMachine,
+  unmountBranchWorld,
 } from '../api/machineApi'
-import type { PairPreview, UserMachine } from '../types'
+import type {
+  BranchEnvironmentResponse,
+  BranchWorldMount,
+  PairPreview,
+  UserMachine,
+} from '../types'
 import { isEphemeralConversationId } from '@/shared/utils/conversationId'
 import { onAccountReset } from '@/shared/lib/accountReset'
+import { useCapabilitiesStore } from '@/shared/stores/capabilitiesStore'
 
 // Per-conversation mount. `synced` is what the backend last knew; `selected` is
 // what the chip shows. A persisted conversation writes a change through PUT at
@@ -31,6 +44,31 @@ interface MountState {
   selected: string
   synced: string
 }
+
+export interface BranchEnvState {
+  envLocked: boolean
+  focusMachineId: string
+  focusWorldId: string
+  focusName: string
+  mountedMachineIds: string[]
+  mountedWorlds: BranchWorldMount[]
+}
+
+const normalizeMountedWorlds = (
+  raw: Array<string | BranchWorldMount> | undefined
+): BranchWorldMount[] =>
+  (raw ?? [])
+    .map((entry) => (typeof entry === 'string' ? { world_id: entry } : entry))
+    .filter((entry) => Boolean(entry.world_id))
+
+const emptyBranchEnv = (): BranchEnvState => ({
+  envLocked: false,
+  focusMachineId: '',
+  focusWorldId: '',
+  focusName: '',
+  mountedMachineIds: [],
+  mountedWorlds: [],
+})
 
 const pairErrorMessage = (error: unknown, viaLink = false): string => {
   const e = normalizeApiError(error)
@@ -53,6 +91,9 @@ const payloadErrorCode = (error: unknown): string => {
 
 const mountErrorMessage = (error: unknown): string => {
   const normalized = normalizeApiError(error)
+  if (normalized.status === 403 && payloadErrorCode(error) === 'isolated_boundary_refused') {
+    return '隔离环境不支持挂载个人电脑'
+  }
   if (normalized.status === 403 || normalized.status === 404) {
     return '无权在本会话使用该设备'
   }
@@ -83,7 +124,9 @@ export const useMachineStore = defineStore('machines', () => {
   const pairViaLink = computed(() => !!pairToken.value)
 
   const mounts = ref<Record<string, MountState>>({})
+  const branchEnvs = ref<Record<string, BranchEnvState>>({})
   const mountErrors = ref<Record<string, string>>({})
+  const branchTrust = ref<Record<string, 'personal' | 'isolated'>>({})
   // The owner's default machine, which a new conversation shows and mounts,
   // and this server's own host, which the device list leaves out.
   const defaultMount = ref<MountState>({ selected: '', synced: '' })
@@ -108,9 +151,23 @@ export const useMachineStore = defineStore('machines', () => {
 
   const onlineMachines = computed(() => machines.value.filter((m) => m.online))
 
+  // Once the deployment has answered that it has no devices, /api/machines* does
+  // not exist there: skip the calls and show an empty list. Until it has answered,
+  // ask as before.
+  const machinesOff = () => {
+    const capabilities = useCapabilitiesStore()
+    return capabilities.loaded && !capabilities.machinesEnabled
+  }
+
   let accountVersion = 0
   const load = async () => {
     const version = accountVersion
+    if (machinesOff()) {
+      machines.value = []
+      error.value = ''
+      loaded.value = true
+      return
+    }
     loading.value = true
     try {
       const data = await fetchMachines()
@@ -130,6 +187,12 @@ export const useMachineStore = defineStore('machines', () => {
   let hostVersion = 0
   const loadHost = async () => {
     const version = ++hostVersion
+    if (machinesOff()) {
+      pairing.value = false
+      host.value = null
+      hostError.value = ''
+      return
+    }
     try {
       const here = await fetchHostMachine()
       if (version !== hostVersion) return
@@ -245,6 +308,44 @@ export const useMachineStore = defineStore('machines', () => {
     else delete mountErrors.value[id]
   }
 
+  const isIsolatedBranch = (conversationId: string | null | undefined): boolean =>
+    Boolean(conversationId && branchTrust.value[conversationId] === 'isolated')
+
+  const branchEnvOf = (conversationId: string | null | undefined): BranchEnvState =>
+    (conversationId && branchEnvs.value[conversationId]) || emptyBranchEnv()
+
+  const isEnvLocked = (conversationId: string | null | undefined): boolean => {
+    if (!conversationId) return false
+    const env = branchEnvs.value[conversationId]
+    if (env) return env.envLocked
+    return branchTrust.value[conversationId] === 'isolated'
+  }
+
+  const mountedMachineIdsOf = (conversationId: string | null | undefined): string[] => {
+    if (!conversationId) return []
+    const env = branchEnvs.value[conversationId]
+    if (env) return env.mountedMachineIds
+    const single = mounts.value[conversationId]?.selected
+    return single ? [single] : []
+  }
+
+  const mountedWorldsOf = (conversationId: string | null | undefined): BranchWorldMount[] =>
+    (conversationId && branchEnvs.value[conversationId]?.mountedWorlds) || []
+
+  const markIsolated = (conversationId: string) => {
+    bump(conversationId)
+    branchTrust.value[conversationId] = 'isolated'
+    mounts.value[conversationId] = { selected: '', synced: '' }
+    const prev = branchEnvs.value[conversationId] ?? emptyBranchEnv()
+    branchEnvs.value[conversationId] = {
+      ...prev,
+      envLocked: true,
+      focusMachineId: '',
+      mountedMachineIds: [],
+    }
+    setMountError(conversationId, '')
+  }
+
   // Read the server-side mount for a persisted conversation. Any change made
   // while the read was in flight is newer, so the response is then dropped.
   const loadMount = async (threadId: string) => {
@@ -252,7 +353,32 @@ export const useMachineStore = defineStore('machines', () => {
     try {
       const machineId = await fetchSessionMachine(threadId)
       if (!isLatest(threadId, version)) return
-      mounts.value[threadId] = { selected: machineId, synced: machineId }
+      const full = lastBranchEnvironment(threadId)
+      if (typeof machineId !== 'string' && !full) return
+      const safeMachineId = typeof machineId === 'string' ? machineId : ''
+      const trust = full?.trust ?? lastBranchTrust(threadId)
+      if (trust) branchTrust.value[threadId] = trust
+      const locked = full ? Boolean(full.env_locked ?? trust === 'isolated') : trust === 'isolated'
+      const mountedMachineIds = full
+        ? (full.mounts ?? []).map((m) => m.machine_id).filter(Boolean)
+        : safeMachineId
+          ? [safeMachineId]
+          : []
+      const focusMachineId = full ? (full.focus?.machine_id ?? '') : locked ? '' : safeMachineId
+      const focusWorldId = full?.focus?.world_id ?? ''
+      const focusName = full?.focus?.name ?? ''
+      const mountedWorlds = normalizeMountedWorlds(full?.mounted_worlds)
+      branchEnvs.value[threadId] = {
+        envLocked: locked,
+        focusMachineId,
+        focusWorldId,
+        focusName,
+        mountedMachineIds,
+        mountedWorlds,
+      }
+      // Preserve authoritative empty/sandbox focus instead of substituting the first mounted computer.
+      const effectiveMachine = full ? focusMachineId : focusMachineId || mountedMachineIds[0] || ''
+      mounts.value[threadId] = { selected: effectiveMachine, synced: effectiveMachine }
       setMountError(threadId, '')
     } catch (e) {
       if (!isLatest(threadId, version)) return
@@ -264,6 +390,7 @@ export const useMachineStore = defineStore('machines', () => {
   // A new conversation (isNew) carries the owner's default, so it starts
   // with that machine mounted.
   const pendingMount = (conversationId: string, isNew = false): string | undefined => {
+    if (!isNew && isIsolatedBranch(conversationId)) return undefined
     if (isNew) return defaultMount.value.selected || undefined
     const state = mounts.value[conversationId]
     if (!state || state.selected === state.synced) return undefined
@@ -273,20 +400,235 @@ export const useMachineStore = defineStore('machines', () => {
   // A choice from a mount control: mount ("" = unmount) a persisted conversation now and
   // show what the server returned. On failure the chip falls back to the last known mount.
   const commitMount = async (conversationId: string, machineId: string): Promise<boolean> => {
+    if (isIsolatedBranch(conversationId) && !branchEnvs.value[conversationId]) return false
     const version = bump(conversationId)
     const synced = mounts.value[conversationId]?.synced ?? ''
     mounts.value[conversationId] = { selected: machineId, synced }
     setMountError(conversationId, '')
     try {
       const current = await putSessionMachine(conversationId, machineId)
-      if (isLatest(conversationId, version))
+      if (isLatest(conversationId, version)) {
         mounts.value[conversationId] = { selected: current, synced: current }
+        const prev = branchEnvs.value[conversationId] ?? emptyBranchEnv()
+        const nextIds = current ? Array.from(new Set([...prev.mountedMachineIds, current])) : []
+        branchEnvs.value[conversationId] = {
+          ...prev,
+          focusMachineId: current,
+          focusWorldId: current ? '' : prev.focusWorldId,
+          mountedMachineIds: nextIds,
+        }
+      }
       return true
     } catch (e) {
       if (isLatest(conversationId, version)) {
+        if (payloadErrorCode(e) === 'isolated_boundary_refused') {
+          branchTrust.value[conversationId] = 'isolated'
+          mounts.value[conversationId] = { selected: '', synced: '' }
+        } else {
+          const last = mounts.value[conversationId]?.synced ?? ''
+          mounts.value[conversationId] = { selected: last, synced: last }
+        }
+        setMountError(conversationId, mountErrorMessage(e))
+      }
+      return false
+    }
+  }
+
+  const mountMachine = async (conversationId: string, machineId: string): Promise<boolean> => {
+    const version = bump(conversationId)
+    const prev = branchEnvs.value[conversationId] ?? emptyBranchEnv()
+    const nextIds = Array.from(new Set([...prev.mountedMachineIds, machineId]))
+    branchEnvs.value[conversationId] = {
+      ...prev,
+      focusMachineId: machineId,
+      focusWorldId: '',
+      mountedMachineIds: nextIds,
+    }
+    mounts.value[conversationId] = {
+      selected: machineId,
+      synced: mounts.value[conversationId]?.synced ?? '',
+    }
+    setMountError(conversationId, '')
+    let mountSucceeded = false
+    try {
+      await mountBranchEnvironment(conversationId, { machine_id: machineId })
+      mountSucceeded = true
+      await putBranchFocus(conversationId, { machine_id: machineId })
+      if (isLatest(conversationId, version)) {
+        mounts.value[conversationId] = { selected: machineId, synced: machineId }
+      }
+      return true
+    } catch (e) {
+      if (isLatest(conversationId, version)) {
+        if (mountSucceeded) {
+          // The computer is already authorized on the server; keep it visible and reload the
+          // authoritative branch snapshot while surfacing the separate focus error.
+          const focusErr = actionErrorMessage(e, '设备已挂载，但切换焦点失败')
+          branchEnvs.value[conversationId] = {
+            ...prev,
+            mountedMachineIds: nextIds,
+          }
+          const last = mounts.value[conversationId]?.synced ?? ''
+          mounts.value[conversationId] = { selected: last, synced: last }
+          await loadMount(conversationId)
+          setMountError(conversationId, focusErr)
+        } else {
+          branchEnvs.value[conversationId] = prev
+          const last = mounts.value[conversationId]?.synced ?? ''
+          mounts.value[conversationId] = { selected: last, synced: last }
+          setMountError(conversationId, mountErrorMessage(e))
+        }
+      }
+      return false
+    }
+  }
+
+  const unmountMachine = async (conversationId: string, machineId: string): Promise<boolean> => {
+    const version = bump(conversationId)
+    const prev = branchEnvs.value[conversationId] ?? emptyBranchEnv()
+    const nextIds = prev.mountedMachineIds.filter((id) => id !== machineId)
+    const wasFocused = prev.focusMachineId === machineId
+    const nextFocusMachine = wasFocused ? (nextIds[0] ?? '') : prev.focusMachineId
+    branchEnvs.value[conversationId] = {
+      ...prev,
+      focusMachineId: nextFocusMachine,
+      mountedMachineIds: nextIds,
+    }
+    mounts.value[conversationId] = {
+      selected: nextFocusMachine,
+      synced: mounts.value[conversationId]?.synced ?? '',
+    }
+    setMountError(conversationId, '')
+    try {
+      await unmountBranchMachine(conversationId, machineId)
+      if (isLatest(conversationId, version)) {
+        mounts.value[conversationId] = { selected: nextFocusMachine, synced: nextFocusMachine }
+        if (wasFocused) {
+          await loadMount(conversationId)
+        }
+      }
+      return true
+    } catch (e) {
+      if (isLatest(conversationId, version)) {
+        branchEnvs.value[conversationId] = prev
         const last = mounts.value[conversationId]?.synced ?? ''
         mounts.value[conversationId] = { selected: last, synced: last }
-        setMountError(conversationId, mountErrorMessage(e))
+        setMountError(conversationId, actionErrorMessage(e, '移除设备失败'))
+      }
+      return false
+    }
+  }
+
+  const mountWorld = async (conversationId: string, worldId: string): Promise<boolean> => {
+    const version = bump(conversationId)
+    const prev = branchEnvs.value[conversationId] ?? emptyBranchEnv()
+    setMountError(conversationId, '')
+    try {
+      await mountBranchEnvironment(conversationId, { world_id: worldId })
+      if (isLatest(conversationId, version)) {
+        await loadMount(conversationId)
+      }
+      return true
+    } catch (e) {
+      if (isLatest(conversationId, version)) {
+        branchEnvs.value[conversationId] = prev
+        setMountError(conversationId, actionErrorMessage(e, '挂载环境失败'))
+      }
+      return false
+    }
+  }
+
+  const unmountWorld = async (conversationId: string, worldId: string): Promise<boolean> => {
+    const version = bump(conversationId)
+    const prev = branchEnvs.value[conversationId] ?? emptyBranchEnv()
+    branchEnvs.value[conversationId] = {
+      ...prev,
+      mountedWorlds: prev.mountedWorlds.filter((w) => w.world_id !== worldId),
+      focusWorldId: prev.focusWorldId === worldId ? '' : prev.focusWorldId,
+    }
+    setMountError(conversationId, '')
+    try {
+      await unmountBranchWorld(conversationId, worldId)
+      if (isLatest(conversationId, version)) {
+        await loadMount(conversationId)
+      }
+      return true
+    } catch (e) {
+      if (isLatest(conversationId, version)) {
+        branchEnvs.value[conversationId] = prev
+        setMountError(conversationId, actionErrorMessage(e, '移除环境失败'))
+      }
+      return false
+    }
+  }
+
+  const switchFocus = async (
+    conversationId: string,
+    target: { machine_id?: string; world_id?: string }
+  ): Promise<boolean> => {
+    const version = bump(conversationId)
+    const prev = branchEnvs.value[conversationId] ?? emptyBranchEnv()
+    const nextMachine = target.machine_id ?? ''
+    const nextWorld = target.world_id ?? ''
+    branchEnvs.value[conversationId] = {
+      ...prev,
+      focusMachineId: nextMachine,
+      focusWorldId: nextWorld,
+    }
+    mounts.value[conversationId] = {
+      selected: nextMachine,
+      synced: mounts.value[conversationId]?.synced ?? '',
+    }
+    setMountError(conversationId, '')
+    try {
+      await putBranchFocus(conversationId, target)
+      if (isLatest(conversationId, version)) {
+        mounts.value[conversationId] = { selected: nextMachine, synced: nextMachine }
+      }
+      return true
+    } catch (e) {
+      if (isLatest(conversationId, version)) {
+        branchEnvs.value[conversationId] = prev
+        const last = mounts.value[conversationId]?.synced ?? ''
+        mounts.value[conversationId] = { selected: last, synced: last }
+        setMountError(conversationId, actionErrorMessage(e, '切换焦点环境失败'))
+      }
+      return false
+    }
+  }
+
+  const applyBranchEnvSnapshot = (conversationId: string, full: BranchEnvironmentResponse) => {
+    if (full.trust) branchTrust.value[conversationId] = full.trust
+    const mountedMachineIds = (full.mounts ?? []).map((m) => m.machine_id).filter(Boolean)
+    const focusMachineId = full.focus?.machine_id ?? ''
+    branchEnvs.value[conversationId] = {
+      envLocked: Boolean(full.env_locked ?? full.trust === 'isolated'),
+      focusMachineId,
+      focusWorldId: full.focus?.world_id ?? '',
+      focusName: full.focus?.name ?? '',
+      mountedMachineIds,
+      mountedWorlds: normalizeMountedWorlds(full.mounted_worlds),
+    }
+    mounts.value[conversationId] = { selected: focusMachineId, synced: focusMachineId }
+  }
+
+  const setEnvLocked = async (conversationId: string, locked: boolean): Promise<boolean> => {
+    const version = bump(conversationId)
+    const prev = branchEnvs.value[conversationId] ?? emptyBranchEnv()
+    branchEnvs.value[conversationId] = { ...prev, envLocked: locked }
+    branchTrust.value[conversationId] = locked ? 'isolated' : 'personal'
+    setMountError(conversationId, '')
+    try {
+      const updated = await putBranchEnvLock(conversationId, locked)
+      if (updated && isLatest(conversationId, version)) {
+        applyBranchEnvSnapshot(conversationId, updated)
+      }
+      return true
+    } catch (e) {
+      if (isLatest(conversationId, version)) {
+        branchEnvs.value[conversationId] = prev
+        branchTrust.value[conversationId] = prev.envLocked ? 'isolated' : 'personal'
+        setMountError(conversationId, actionErrorMessage(e, '切换环境锁定失败'))
       }
       return false
     }
@@ -317,7 +659,26 @@ export const useMachineStore = defineStore('machines', () => {
       selected: pending ? current.selected : machineId,
       synced: machineId,
     }
+    const existing = branchEnvs.value[conversationId]
+    if (existing) {
+      const nextIds = machineId
+        ? Array.from(new Set([...existing.mountedMachineIds, machineId]))
+        : existing.mountedMachineIds
+      branchEnvs.value[conversationId] = {
+        ...existing,
+        mountedMachineIds: nextIds,
+        ...(pending
+          ? {}
+          : {
+              focusMachineId: machineId,
+              focusWorldId: machineId ? '' : existing.focusWorldId,
+            }),
+      }
+    }
     setMountError(conversationId, '')
+    if (!pending && !isEphemeralConversationId(conversationId) && existing) {
+      void loadMount(conversationId)
+    }
   }
 
   // --- the owner's default machine ---
@@ -399,7 +760,9 @@ export const useMachineStore = defineStore('machines', () => {
     error.value = ''
     resetPair()
     mounts.value = {}
+    branchEnvs.value = {}
     mountErrors.value = {}
+    branchTrust.value = {}
     defaultVersion++
     defaultLoaded = false
     defaultLoadPromise = null
@@ -423,7 +786,9 @@ export const useMachineStore = defineStore('machines', () => {
     pairError,
     pairBusy,
     mounts,
+    branchEnvs,
     mountErrors,
+    branchTrust,
     defaultMachineId,
     defaultError,
     hostId,
@@ -437,11 +802,23 @@ export const useMachineStore = defineStore('machines', () => {
     previewPairLink,
     confirmPair,
     mountOf,
+    branchEnvOf,
+    isEnvLocked,
+    mountedMachineIdsOf,
+    mountedWorldsOf,
+    isIsolatedBranch,
+    markIsolated,
     showMount,
     mountError,
     loadMount,
     pendingMount,
     commitMount,
+    mountMachine,
+    unmountMachine,
+    mountWorld,
+    unmountWorld,
+    switchFocus,
+    setEnvLocked,
     markMountSynced,
     applyServerMount,
     loadDefault,
@@ -459,4 +836,5 @@ export const createMachineMountHooks = () => ({
   markSynced: (id: string, machineId: string) => useMachineStore().markMountSynced(id, machineId),
   applyServerMount: (id: string, machineId: string) =>
     useMachineStore().applyServerMount(id, machineId),
+  markIsolated: (id: string) => useMachineStore().markIsolated(id),
 })

@@ -39,6 +39,7 @@ const (
 type Provider struct {
 	token  kernel.Secret
 	digest [sha256.Size]byte
+	bootID string
 	ext    identity.External
 	ticketState
 }
@@ -70,8 +71,17 @@ func newProvider(tok string) *Provider {
 	if u, err := user.Current(); err == nil {
 		ext.Profile.DisplayName = u.Username
 	}
-	return &Provider{token: kernel.NewSecret(tok), digest: sha256.Sum256([]byte(tok)), ext: ext}
+	return &Provider{
+		token:  kernel.NewSecret(tok),
+		digest: sha256.Sum256([]byte(tok)),
+		bootID: rand.Text(),
+		ext:    ext,
+	}
 }
+
+// BootID returns a per-process crypto-random identifier generated on startup
+// independently of WithToken so local preview cookies invalidate across restarts.
+func (p *Provider) BootID() string { return p.bootID }
 
 // LaunchToken is the token host hands to the desktop shell (through
 // BootInput) for the webview to send as a bearer.

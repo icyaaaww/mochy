@@ -13,6 +13,7 @@ func TestSettingsPrecedence(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.yaml")
 	content := `server:
   base_url: https://file.example.com
+  preview_domain: preview-file.example.net
   shutdown_budget: 27s
   log_level: warn
   log_format: json
@@ -21,6 +22,10 @@ func TestSettingsPrecedence(t *testing.T) {
     max_size: 17
     max_backups: 18
     max_age: 19
+runner:
+  idle_sleep_after: 33m
+  isolated_idle_sleep_after: 12m
+  isolated_reclaim_after: 96h
 database:
   dsn: sqlite:/file
 storage:
@@ -58,9 +63,12 @@ eino:
 		"experience-retention-days": {"7", "8"}, "listen": {"127.0.0.1:1234", "127.0.0.1:1235"},
 		"frontend-dir": {"/front-a", "/front-b"}, "skills-dirs": {"/skills-a", "/skills-b"},
 		"pprof-addr": {"127.0.0.1:3333", "127.0.0.1:3334"}, "site-url": {"https://a.example.com", "https://b.example.com"},
-		"base-url": {"https://a.example.com", "https://b.example.com"}, "model-catalog-url": {"https://a.example.com/models.json", "https://b.example.com/models.json"},
-		"title-summary":   {"off", "on"},
-		"search-backend":  {"brave", "firecrawl"},
+		"base-url":           {"https://a.example.com", "https://b.example.com"},
+		"model-catalog-url":  {"https://a.example.com/models.json", "https://b.example.com/models.json"},
+		"title-summary":      {"off", "on"},
+		"preview-domain":     {"preview-a.example.net", "preview-b.example.net"},
+		"sandbox-idle-sleep": {"25m", "35m"}, "sandbox-isolated-sleep": {"10m", "20m"},
+		"sandbox-reclaim-after": {"48h", "72h"}, "search-backend": {"brave", "firecrawl"},
 		"search-base-url": {"https://a.example.com", "https://b.example.com"}, "webfetch-allow-private": {"true", "false"},
 		"fetch-backend": {"jina", "exa"}, "fetch-base-url": {"https://a.example.com", "https://b.example.com"},
 		"lease-ttl": {"35s", "40s"}, "drain-grace": {"31s", "32s"}, "drain-probe-delay": {"2s", "3s"},

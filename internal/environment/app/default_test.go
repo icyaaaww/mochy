@@ -37,7 +37,7 @@ func operate(t *testing.T, h *harness, b kernel.BranchID) error {
 // focusedOn reports whether b has machine m mounted alone and focused.
 func focusedOn(t *testing.T, h *harness, b kernel.BranchID, m kernel.MachineID) bool {
 	s := h.branches.snap(t, b)
-	return s.Focus.Machine == m && len(s.Mounts) == 1 && s.Mounts[0].Machine == m
+	return s.Focus.Machine == m && domain.RestoreBranchEnv(s).Mounted(m)
 }
 
 // On the desktop, a branch with no focus works on this host, mounted and
@@ -169,7 +169,7 @@ var mountPaths = map[string]func(t *testing.T, h *harness, b kernel.BranchID, m 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := ApplySendMount(ctx, h.branches, b, s, t0); err != nil {
+		if _, err := ApplySendMount(ctx, h.branches, b, s, t0); err != nil {
 			t.Fatal(err)
 		}
 	},
@@ -195,7 +195,7 @@ func TestNoFocusWorksOnTheMountedMachine(t *testing.T) {
 		for _, def := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, default %v", name, def), func(t *testing.T) {
 				h := withOther(t, path, def)
-				if c := current(t, h, me); c != (Current{Kind: CurrentMachine, ID: string(other)}) {
+				if c := current(t, h, me); c.Kind != CurrentMachine || c.ID != string(other) {
 					t.Fatalf("Current = %+v; want the mounted m2", c)
 				}
 				if err := operate(t, h, root); err != nil {
@@ -263,7 +263,7 @@ func TestRevokedMountFallsBackToTheDefault(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := withOther(t, path, true)
 			h.machines[other] = domain.MachineInfo{Machine: other, Owner: owner, Revoked: true}
-			if c := current(t, h, me); c != (Current{Kind: CurrentMachine, ID: string(laptop)}) {
+			if c := current(t, h, me); c.Kind != CurrentMachine || c.ID != string(laptop) {
 				t.Fatalf("Current = %+v; want the default m1", c)
 			}
 			if err := operate(t, h, root); err != nil || !focusedOn(t, h, root, laptop) {

@@ -33,30 +33,28 @@ type execArgs struct {
 	Description     string `json:"description,omitempty"`
 }
 
-// execCommandDescription is the old description word for word (910e189
-// exec_command.go:50-86).
 const execCommandDescription = `Runs a shell command and returns its output, or a session ID if it is still running when the yield time ends.
 
-Each call starts a fresh shell (the environment's default shell, or the one shell names) in the working directory; shell state such as cd or exported variables does not carry over. An environment is auto-created on first call.
+Each call starts a fresh shell (the environment's default shell, or the one shell names) in the working directory; shell state such as cd or exported variables does not carry over. Starts or wakes the target environment if needed.
 
 Write cmd in that shell's language; the environment info names the platform and default shell. On Windows the default is PowerShell, or cmd.exe where PowerShell is missing, and paths look like C:/Users/me.
 
-If the active environment has kind=user_machine, commands run directly on the user's real computer, not in a sandbox. It cannot be reset: ask the user before installing software, deleting files, or changing system or global configuration.
+If the active environment has type=user_machine, commands run directly on the user's real computer, not in a sandbox. It cannot be reset: ask the user before installing software, deleting files, or changing system or global configuration.
 
 A command still running after yield_time_ms keeps running in the background under the returned session ID, and you are notified when it exits. A session ID means running, not success. Use write_stdin with that session_id to read new output or send input, and TaskStop to stop it. Commands that read from stdin need tty=true; without it stdin is closed.
 
-Output over the token budget keeps only its head and tail; the full output is saved to a file the result names, which Read and Grep can inspect.
+Unless there is a specific reason, such as an explicit user request, do not rely on detached jobs (tmux, screen, nohup ... &). Their status changes will not wake you to continue the task because the jobs are untracked. In cloud environments, idle sleep or reclamation can also terminate them. If output lines should wake you while the command runs, start it with a streaming Monitor. Configure startup services only when explicitly requested.
 
 IMPORTANT: Avoid using this tool to run ` + "`find`" + `, ` + "`grep`" + `, ` + "`cat`" + `, ` + "`head`" + `, ` + "`tail`" + `, ` + "`sed`" + `, ` + "`awk`" + `, or ` + "`echo`" + ` commands, unless explicitly instructed or after you have verified that a dedicated tool cannot accomplish your task. Instead, use the appropriate dedicated tool as this will provide a much better experience for the user:
 
- - File search: Use Glob (NOT find or ls)
- - Content search: Use Grep (NOT grep or rg)
+ - Directory layout & file search: Use Tree or Glob (NOT ls or find)
+ - Content search: Prefer Grep over shell grep or rg
  - Read files: Use Read (NOT cat/head/tail)
  - Edit files: Use Edit (NOT sed/awk)
  - Write files: Use Write (NOT echo >/cat <<EOF)
 
 # Instructions
- - If your command will create new directories or files, first run ` + "`ls`" + ` to verify the parent directory exists and is the correct location.
+ - Before creating new directories or files, verify the parent directory exists and is the intended location (e.g. with Tree).
  - Always quote file paths that contain spaces with double quotes in your command (e.g., cd "path with spaces/file.txt")
  - Prefer workdir or absolute paths over ` + "`cd`" + `.
  - When issuing multiple commands:
@@ -76,7 +74,7 @@ IMPORTANT: Avoid using this tool to run ` + "`find`" + `, ` + "`grep`" + `, ` + 
 
 // The old parameter descriptions (910e189 exec_command.go:41-47).
 const (
-	descMaxOutputTokens = "Output token budget. Defaults to 10000 tokens; longer output keeps its head and tail, and the full output is saved to a file the result names."
+	descMaxOutputTokens = "Output token budget (default 10000)."
 )
 
 // execCommand runs cmd in the World as a process its StartKey, derived
@@ -198,7 +196,7 @@ func (x execCommand) running(ctx context.Context, sc toolrt.Scope, tl *domain.Ta
 	out, end := tl.Unread(0, false)
 	p := domain.Poll{Output: out, Wall: wall}
 	text := domain.FormatPoll(string(sc.Exec), p, maxTokens, saveOutput(ctx, sc.World, string(sc.Exec), 0, out, maxTokens))
-	return toolrt.Outcome{Result: textResult(text), Running: true,
+	return toolrt.Outcome{Result: textResult("You will be notified when this command exits.\n" + text), Running: true,
 		Read: &tool.ProcessRead{Session: sc.Exec, Offset: end}}
 }
 

@@ -47,6 +47,20 @@ type follower struct {
 // goroutine of their own, so the polls of the last notice, the bucket's
 // waits and the row's recheck do not cut a long poll short.
 func (s *Service) follow(ctx context.Context, in workapp.AttemptInput, m domain.Monitor, w execenv.World) workdomain.Outcome {
+	// Incarnation check BEFORE Start: if a sandbox stream monitor's container
+	// was recreated (handle changed, /tmp cleared), end the stale stream cleanly
+	// as EndExited (lost) instead of spawning a fresh process and skipping its
+	// initial output via stale StreamOffset.
+	if m.Machine == "" && m.ContainerHandle != "" {
+		if curHandle := w.Ref().Handle; curHandle != "" && curHandle != m.ContainerHandle {
+			step := m.Deliver(domain.NewPending(m.StreamOffset).Batch(1, true), &domain.StreamExit{}, s.now())
+			_, out, err := s.commitStream(ctx, in.Lease, m, step, true)
+			if err != nil {
+				return workapp.Fail(err, nil)
+			}
+			return *out
+		}
+	}
 	key, p := domain.StreamKey(m.ID), w.Process()
 	switch _, err := s.start(ctx, p, key, execenv.Cmd{Script: m.Command, Keep: domain.StreamKeep}); {
 	case err == nil:

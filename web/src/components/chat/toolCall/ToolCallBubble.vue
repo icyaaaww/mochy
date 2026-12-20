@@ -14,11 +14,13 @@ import { storeToRefs } from 'pinia'
 import ToolCallHeader from './ToolCallHeader.vue'
 import AgentSymbol from '../AgentSymbol.vue'
 import {
+  ArrowRight,
   ArrowUpRight,
   BookOpenText,
   LayoutList,
   CloudDownload,
   CloudUpload,
+  Copy,
   Eye,
   FilePlus2,
   FileText,
@@ -64,8 +66,10 @@ import ToolCallListView from './ToolCallListView.vue'
 import ToolCallWebFetchView from './ToolCallWebFetchView.vue'
 import ToolCallWebSearchView from './ToolCallWebSearchView.vue'
 import ToolCallCloudSyncView from './ToolCallCloudSyncView.vue'
+import ToolCallFileMoveView from './fileTransfer/ToolCallFileMoveView.vue'
 import ToolCallEnvironmentView from './ToolCallEnvironmentView.vue'
 import ToolCallEnvironmentListView from './ToolCallEnvironmentListView.vue'
+import ToolCallPreviewView from './environmentTools/ToolCallPreviewView.vue'
 import ToolCallSkillView from './ToolCallSkillView.vue'
 import ToolCallCloudObjectView from './ToolCallCloudObjectView.vue'
 import ToolCallAskUserView from './ToolCallAskUserView.vue'
@@ -220,6 +224,12 @@ const webSearchView = computed(() =>
 const cloudSyncView = computed(() =>
   friendlyView.value?.kind === 'cloud-sync' ? friendlyView.value : null
 )
+const fileMoveView = computed(() =>
+  friendlyView.value?.kind === 'file-move' ? friendlyView.value : null
+)
+const fileDeleteView = computed(() =>
+  friendlyView.value?.kind === 'file-delete' ? friendlyView.value : null
+)
 const environmentView = computed(() =>
   friendlyView.value?.kind === 'environment' ? friendlyView.value : null
 )
@@ -235,6 +245,9 @@ const environmentLabel = computed(() => {
 })
 const environmentListView = computed(() =>
   friendlyView.value?.kind === 'environment-list' ? friendlyView.value : null
+)
+const previewView = computed(() =>
+  friendlyView.value?.kind === 'preview' ? friendlyView.value : null
 )
 const skillView = computed(() => (friendlyView.value?.kind === 'skill' ? friendlyView.value : null))
 const cloudObjectView = computed(() =>
@@ -335,6 +348,7 @@ const hasBodyDetails = computed(
       webFetchView.value ||
       webSearchHasDetails.value ||
       cloudSyncView.value ||
+      fileMoveView.value ||
       environmentView.value?.info ||
       environmentListView.value?.hasResult ||
       skillView.value?.hasBundle ||
@@ -373,6 +387,8 @@ const isSingleLine = computed(
   () =>
     (!hasDetails.value || !detailsVisible.value) &&
     !failureText.value &&
+    !previewView.value?.previewId &&
+    !previewView.value?.previews?.length &&
     !(imageGenView.value && (toolImageItems.value.length > 0 || displayStatus.value === 'running'))
 )
 const detailsInFlow = computed(() => autoDetailsManaged.value || !!imageGenView.value)
@@ -410,10 +426,19 @@ const headerInlineQuery = computed(
     globView.value?.pattern ||
     listView.value?.path ||
     webFetchView.value?.url ||
-    cloudSyncView.value?.source ||
+    (cloudSyncView.value?.direction === 'copy'
+      ? [cloudSyncView.value.source, cloudSyncView.value.target].filter(Boolean).join(' → ')
+      : cloudSyncView.value?.source) ||
+    (fileMoveView.value
+      ? [fileMoveView.value.source, fileMoveView.value.target].filter(Boolean).join(' → ')
+      : '') ||
+    fileDeleteView.value?.displayPath ||
     environmentLabel.value ||
     environmentListView.value?.environmentId ||
     (environmentListView.value?.allSessions ? '全部会话' : '') ||
+    (previewView.value
+      ? previewView.value.title || (previewView.value.port ? `:${previewView.value.port}` : '')
+      : '') ||
     skillView.value?.name ||
     cloudObjectView.value?.path ||
     taskStopLabel.value ||
@@ -423,6 +448,19 @@ const headerInlineQuery = computed(
     imageGenView.value?.prompt ||
     ''
 )
+const headerScopeBadge = computed(
+  () =>
+    cloudSyncView.value?.scopeBadge ||
+    fileMoveView.value?.scopeBadge ||
+    fileDeleteView.value?.scopeBadge ||
+    cloudObjectView.value?.scopeBadge ||
+    ''
+)
+const headerDeleteCount = computed(() => {
+  const del = fileDeleteView.value
+  if (!del || !del.hasResult || (!del.isDir && del.deletedCount <= 1)) return ''
+  return del.deletedCount > 0 ? `${del.deletedCount} 个文件` : ''
+})
 const headerProgress = computed(() => {
   if (displayStatus.value !== 'running') return null
   return cloudSyncPercent(cloudSyncView.value?.progress)
@@ -527,14 +565,21 @@ const openAgentChild = () => {
             v-else-if="friendlyView.kind === 'web-fetch'"
             class="h-3 w-3 shrink-0 text-primary"
           />
+          <Copy
+            v-else-if="cloudSyncView?.direction === 'copy'"
+            class="h-3 w-3 shrink-0 text-primary"
+          />
           <CloudDownload
             v-else-if="cloudSyncView?.direction === 'pull'"
             class="h-3 w-3 shrink-0 text-primary"
           />
           <CloudUpload v-else-if="cloudSyncView" class="h-3 w-3 shrink-0 text-primary" />
+          <ArrowRight v-else-if="fileMoveView" class="h-3 w-3 shrink-0 text-primary" />
+          <Trash2 v-else-if="fileDeleteView" class="h-3 w-3 shrink-0 text-primary" />
           <Laptop v-else-if="environmentView?.isMachine" class="h-3 w-3 shrink-0 text-primary" />
           <Server v-else-if="environmentView" class="h-3 w-3 shrink-0 text-primary" />
           <Layers v-else-if="environmentListView" class="h-3 w-3 shrink-0 text-primary" />
+          <Globe v-else-if="previewView" class="h-3 w-3 shrink-0 text-primary" />
           <Zap v-else-if="skillView" class="h-3 w-3 shrink-0 text-primary" />
           <Link
             v-else-if="cloudObjectView?.action === 'link'"
@@ -572,6 +617,16 @@ const openAgentChild = () => {
             class="min-w-0 flex-1 truncate text-xs leading-tight text-ink-2"
           >
             <ToolStreamText :text="headerInlineQuery" :streaming="argsStreaming" />
+          </span>
+          <span
+            v-if="headerScopeBadge"
+            data-testid="tool-scope-badge"
+            class="shrink-0 rounded-sm bg-fill-1 px-1.5 py-0.5 text-meta font-medium leading-none text-ink-3"
+          >
+            {{ headerScopeBadge }}
+          </span>
+          <span v-if="headerDeleteCount" class="shrink-0 text-meta tabular-nums text-ink-3">
+            {{ headerDeleteCount }}
           </span>
           <span v-if="listingView?.outcome" class="shrink-0 text-meta tabular-nums text-ink-3">
             {{ listingView.outcome }}
@@ -643,6 +698,7 @@ const openAgentChild = () => {
             {{ toolOutputBadge.label }}
           </span>
         </ToolCallHeader>
+        <ToolCallPreviewView v-if="previewView?.hasResult" :preview="previewView" />
         <ToolCallImages
           v-if="readView && toolImageItems.length"
           :images="shownToolImageItems.map((item) => item.src)"
@@ -744,6 +800,12 @@ const openAgentChild = () => {
             <ToolCallCloudSyncView
               v-else-if="cloudSyncView"
               :sync="cloudSyncView"
+              :is-running="displayStatus === 'running'"
+              :args-streaming="argsStreaming"
+            />
+            <ToolCallFileMoveView
+              v-else-if="fileMoveView"
+              :move="fileMoveView"
               :is-running="displayStatus === 'running'"
               :args-streaming="argsStreaming"
             />

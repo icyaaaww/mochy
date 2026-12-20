@@ -32,6 +32,15 @@ func (a txRepos) do(ctx context.Context, fn func(s Store) error) error {
 	return a.t.InTx(ctx, func(ctx context.Context, tx store.Tx) error { return fn(a.b.Bind(ctx, tx)) })
 }
 
+// engineOf returns the underlying store engine of t, defaulting to SQLite for
+// in-memory test transactors.
+func engineOf(t Transactor) store.Engine {
+	if e, ok := t.(interface{ Engine() store.Engine }); ok {
+		return e.Engine()
+	}
+	return store.EngineSQLite
+}
+
 // Version is the CAS version of an object row. A new row is written with
 // Expected 0 and starts at 1; each write adds 1.
 type Version int64
@@ -71,6 +80,46 @@ type Store interface {
 	// EnsureSpaceID returns owner's cloud space ID, creating it with
 	// candidate at now when owner does not have one yet.
 	EnsureSpaceID(owner kernel.OwnerID, candidate string, now time.Time) (string, error)
+	// EnsureDefaultFolders seeds defaults once per owner when the owner's space
+	// has not been initialized yet and holds no entries or folders.
+	EnsureDefaultFolders(owner kernel.OwnerID, candidateSpaceID string, defaults []domain.Path, now time.Time) (bool, error)
+	// MarkDefaultFoldersSeeded marks owner's space as initialized so future
+	// root listings do not re-seed default folders.
+	MarkDefaultFoldersSeeded(owner kernel.OwnerID, candidateSpaceID string, now time.Time) error
+	// LockOwnerNamespace acquires owner's transaction-scoped namespace lock on
+	// PG (no-op on SQLite). Must run AFTER any conversation or environment lock.
+	LockOwnerNamespace(engine store.Engine, owner kernel.OwnerID) error
+
+	EntryByFileID(owner kernel.OwnerID, id domain.FileID) (domain.SpaceEntry, error)
+	EntriesByFileIDs(owner kernel.OwnerID, ids []domain.FileID) (map[domain.FileID]domain.EntryView, error)
+	FirstFileIDByObject(owner kernel.OwnerID, objID domain.ObjectID) (domain.FileID, error)
+	EntriesBelow(owner kernel.OwnerID, dir domain.Path) ([]domain.EntryView, error)
+	CountEntriesByObject(owner kernel.OwnerID, objID domain.ObjectID) (int, error)
+	CountEntriesByObjects(owner kernel.OwnerID, objIDs []domain.ObjectID) (map[domain.ObjectID]int, error)
+	MoveEntryRow(owner kernel.OwnerID, src, dst domain.Path, expected domain.EntryToken, expectedFileID domain.FileID, newVersion int64, now time.Time) error
+	MoveFolders(owner kernel.OwnerID, srcDir, dstDir domain.Path) error
+	UpdateObjectTarget(owner kernel.OwnerID, id domain.ObjectID, target domain.Path) error
+
+	InsertReferences(refs []domain.FileReference) error
+	ListReferencesByFiles(owner kernel.OwnerID, fileIDs []domain.FileID) ([]domain.FileReference, error)
+	ReferencesByRefIDs(owner kernel.OwnerID, refIDs []string) ([]domain.FileReference, error)
+	RevokedFileIDs(owner kernel.OwnerID, fileIDs []domain.FileID) (map[domain.FileID]bool, error)
+	ListReferencesByBranch(owner kernel.OwnerID, branch kernel.BranchID) ([]domain.FileReference, error)
+	CountActiveRefsByObject(owner kernel.OwnerID, objID domain.ObjectID) (int, error)
+	HasRevokedRefForObject(owner kernel.OwnerID, objID domain.ObjectID) (bool, error)
+	CheckRefState(owner kernel.OwnerID, refID string, fileID domain.FileID) (found bool, revoked bool, err error)
+	RevokeReferencesByFiles(owner kernel.OwnerID, fileIDs []domain.FileID, now time.Time) error
+	DeleteNodeRefs(owner kernel.OwnerID, branch kernel.BranchID, node kernel.NodeID) ([]domain.ObjectID, error)
+	DeleteBranchRefs(owner kernel.OwnerID, branches []kernel.BranchID) ([]domain.ObjectID, error)
+
+	SessionFolder(owner kernel.OwnerID, treeID kernel.TreeID) (domain.SessionFolder, bool, error)
+	UploadTrees(owner kernel.OwnerID, dirs []domain.Path) (map[domain.Path]kernel.TreeID, error)
+	UpsertSessionFolder(f domain.SessionFolder) error
+	MoveSessionFolders(owner kernel.OwnerID, srcDir, dstDir domain.Path) error
+
+	BackfillState(name string) (cursor string, completed bool, err error)
+	SaveBackfillState(name, cursor string, completedAt *time.Time) error
+
 	Apply(ch Changes) error
 }
 
@@ -95,11 +144,12 @@ type ObjectWrite struct {
 // EntryWrite upserts Entry, or deletes the entry at (Owner, Path) when
 // Delete is set, on condition that the entry is at Expected ("" = absent).
 type EntryWrite struct {
-	Owner    kernel.OwnerID
-	Entry    domain.EntryView
-	Path     domain.Path
-	Expected domain.EntryToken
-	Delete   bool
+	Owner          kernel.OwnerID
+	Entry          domain.EntryView
+	Path           domain.Path
+	Expected       domain.EntryToken
+	ExpectedFileID domain.FileID
+	Delete         bool
 }
 
 // ObjectRef deletes an object row at Expected.
@@ -115,6 +165,7 @@ type Stage string
 const (
 	StagePending  Stage = "pending"
 	StageReleased Stage = "released"
+	StageDraft    Stage = "draft"
 )
 
 // ReclaimAt schedules the reclaim job of (ID, Stage) at At.

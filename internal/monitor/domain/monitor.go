@@ -146,6 +146,11 @@ type Monitor struct {
 	World    execenv.Ref
 	Machine  kernel.MachineID
 	WorldKey execenv.WorldKey
+	// WorldID pins a sandbox monitor to environment_worlds.id.
+	WorldID string
+	// ContainerHandle records the container handle incarnation observed when a
+	// stream monitor started so resume detects recreated containers before Start.
+	ContainerHandle string
 
 	EndReason EndReason
 	EndedAt   time.Time

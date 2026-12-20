@@ -17,13 +17,15 @@ const (
 )
 
 // Purged is what one PurgeDeletedIn did. Dropped are the branches whose
-// rows went; their rows in other contexts are the caller's to drop in the
-// same Tx.
+// rows went; Nodes are the exact conversation nodes deleted by Cut so callers
+// can clean up file references accurately even on partial trims and budget cuts.
 type Purged struct {
-	Dropped []kernel.BranchID
-	Entries int
-	Trees   int
-	Times   int
+	Dropped       []kernel.BranchID
+	DroppedOwners map[kernel.BranchID]kernel.OwnerID
+	Nodes         []PurgedNode
+	Entries       int
+	Trees         int
+	Times         int
 }
 
 // Progress reports whether the round changed anything; a round that did
@@ -54,7 +56,7 @@ func PurgeDeletedIn(ctx context.Context, r Repos, now time.Time) (Purged, error)
 			return out, err
 		}
 		plan := domain.PlanPurge(m, d.Deleted, now)
-		done, err := purgeTree(ctx, r, plan, &budget, &out)
+		done, err := purgeTree(ctx, r, d.Owner, plan, &budget, &out)
 		if err != nil || !done {
 			return out, err
 		}
@@ -74,22 +76,29 @@ func PurgeDeletedIn(ctx context.Context, r Repos, now time.Time) (Purged, error)
 
 // purgeTree runs plan's steps within budget, dropping each branch whose
 // log it emptied; done is false when the budget ran out first.
-func purgeTree(ctx context.Context, r Repos, plan domain.PurgePlan, budget *int, out *Purged) (bool, error) {
+func purgeTree(ctx context.Context, r Repos, owner kernel.OwnerID, plan domain.PurgePlan, budget *int, out *Purged) (bool, error) {
 	var drop []kernel.BranchID
 	done := true
 	for _, s := range plan.Steps {
-		cut, head, err := r.Purges().Cut(ctx, s.Branch, s.Keep, *budget)
+		cut, head, nodes, err := r.Purges().Cut(ctx, s.Branch, s.Keep, *budget)
 		if err != nil {
 			return false, err
 		}
 		*budget -= cut
 		out.Entries += cut
+		if len(nodes) > 0 {
+			out.Nodes = append(out.Nodes, nodes...)
+		}
 		if head > s.Keep {
 			done = false
 			break
 		}
 		if s.Drop {
 			drop = append(drop, s.Branch)
+			if out.DroppedOwners == nil {
+				out.DroppedOwners = map[kernel.BranchID]kernel.OwnerID{}
+			}
+			out.DroppedOwners[s.Branch] = owner
 		}
 	}
 	if err := r.Purges().Drop(ctx, plan.Tree, drop); err != nil {

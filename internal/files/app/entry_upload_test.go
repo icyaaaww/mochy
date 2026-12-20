@@ -12,7 +12,7 @@ func TestCommitEntryUploadReplaces(t *testing.T) {
 	runStore(t, func(t *testing.T, f *fx) {
 		first := f.uploadEntry("docs/a.txt", "v1")
 		c1, err := f.commit(user, first, "")
-		if err != nil || c1.Entry == nil || c1.Entry.Token != domain.EntryToken(first) {
+		if err != nil || c1.Entry == nil || c1.Entry.ObjectID != first || c1.Entry.Token != domain.FormatEntryToken(first, 1) {
 			t.Fatalf("first commit = %+v, %v", c1, err)
 		}
 		if obj, _, _ := f.object(user.Owner, first); obj.State() != domain.Bound {
@@ -25,7 +25,7 @@ func TestCommitEntryUploadReplaces(t *testing.T) {
 		}
 		f.clock.advance(time10s)
 		c2, err := f.commit(user, second, c1.Entry.Token)
-		if err != nil || c2.Entry.Token != domain.EntryToken(second) {
+		if err != nil || c2.Entry.ObjectID != second || c2.Entry.Token != domain.FormatEntryToken(second, 2) {
 			t.Fatalf("replace = %+v, %v", c2, err)
 		}
 		if obj, _, _ := f.object(user.Owner, first); obj.State() != domain.Released {

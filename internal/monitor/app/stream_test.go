@@ -198,7 +198,7 @@ func TestStreamClosesInTwoClaims(t *testing.T) {
 		if f.world.alive(key) || !f.world.has(key) || slices.Contains(f.world.calls(), "release "+string(key)) {
 			t.Fatalf("the first close: %v", f.world.calls())
 		}
-		if r, err := f.svc.Output(f.ctx(), owner, m.ID, 0, 100); err != nil || r.To != 0 {
+		if r, err := f.svc.Output(f.ctx(), owner, branch, m.ID, 0, 100); err != nil || r.To != 0 {
 			t.Fatalf("the output of a stopped stream: %+v, %v", r, err)
 		}
 		f.to(release.Add(time.Millisecond))
@@ -212,7 +212,7 @@ func TestStreamClosesInTwoClaims(t *testing.T) {
 		if i := slices.Index(calls, "release "+string(key)); i < 0 || !slices.Contains(calls[i:], "kill "+string(key)) {
 			t.Fatalf("the second close did not release then fence the key: %v", calls)
 		}
-		if _, err := f.svc.Output(f.ctx(), owner, m.ID, 0, 100); !errors.Is(err, app.ErrReleased) {
+		if _, err := f.svc.Output(f.ctx(), owner, branch, m.ID, 0, 100); !errors.Is(err, app.ErrReleased) {
 			t.Fatalf("the output a day after the end: %v", err)
 		}
 		if err := f.world.Start(f.ctx(), key, execenv.Cmd{Script: "follow"}); err != nil || f.world.started(key) != 1 {
@@ -526,7 +526,7 @@ func TestStreamReportsWhatItSkipped(t *testing.T) {
 			got.Stream.Held == nil || *got.Stream.Held != held {
 			t.Fatalf("%d lines from %q, lost %+v, held %+v", len(lines), lines[0], got.Stream.Lost, got.Stream.Held)
 		}
-		r, err := f.svc.Output(f.ctx(), owner, m.ID, 0, 18)
+		r, err := f.svc.Output(f.ctx(), owner, branch, m.ID, 0, 18)
 		if err != nil || r.Rotated != 900 || r.From != 900 || r.To != 918 || r.Text != "line 100\nline 101\n" {
 			t.Fatalf("a read from the rotated start: %+v, %v", r, err)
 		}
@@ -548,7 +548,7 @@ func TestStreamOutput(t *testing.T) {
 		key := domain.StreamKey(m.ID)
 		read := func(from int64, max int) app.OutputRead {
 			t.Helper()
-			r, err := f.svc.Output(f.ctx(), owner, m.ID, from, max)
+			r, err := f.svc.Output(f.ctx(), owner, branch, m.ID, from, max)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -566,7 +566,7 @@ func TestStreamOutput(t *testing.T) {
 		if r := read(0, 2); r.Text != "h" || r.To != 1 {
 			t.Fatalf("a read cut inside a character: %+v", r)
 		}
-		if _, err := f.svc.Output(f.ctx(), owner, m.ID, 1, 1); !errors.Is(err, app.ErrReadTooSmall) {
+		if _, err := f.svc.Output(f.ctx(), owner, branch, m.ID, 1, 1); !errors.Is(err, app.ErrReadTooSmall) {
 			t.Fatalf("a bound short of one character: %v", err)
 		}
 		f.world.seg = 2
@@ -581,26 +581,26 @@ func TestStreamOutput(t *testing.T) {
 		if r := <-done; r.Text != "" || r.From != 13 || r.To != 13 {
 			t.Fatalf("at the end: %+v", r)
 		}
-		if _, err := f.svc.Output(f.ctx(), "o2", m.ID, 0, 100); !errors.Is(err, store.ErrNotFound) {
+		if _, err := f.svc.Output(f.ctx(), "o2", branch, m.ID, 0, 100); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("another owner read it: %v", err)
 		}
 		clock := f.create(f.in("c2", every(everyTenMin, "")))
-		if _, err := f.svc.Output(f.ctx(), owner, clock.ID, 0, 100); !errors.Is(err, app.ErrNotStream) {
+		if _, err := f.svc.Output(f.ctx(), owner, branch, clock.ID, 0, 100); !errors.Is(err, app.ErrNotStream) {
 			t.Fatalf("a clock monitor's output: %v", err)
 		}
 		fenced := f.create(f.in("c3", streamOf("follow")))
 		if err := f.world.Kill(f.ctx(), domain.StreamKey(fenced.ID), 0); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.svc.Output(f.ctx(), owner, fenced.ID, 0, 100); !errors.Is(err, app.ErrReleased) {
+		if _, err := f.svc.Output(f.ctx(), owner, branch, fenced.ID, 0, 100); !errors.Is(err, app.ErrReleased) {
 			t.Fatalf("a fenced record: %v", err)
 		}
 		f.targets.fail(errOffline)
-		if _, err := f.svc.Output(f.ctx(), owner, m.ID, 0, 100); !errors.Is(err, execenv.ErrOffline) {
+		if _, err := f.svc.Output(f.ctx(), owner, branch, m.ID, 0, 100); !errors.Is(err, execenv.ErrOffline) {
 			t.Fatalf("offline: %v", err)
 		}
 		f.targets.fail(envapp.ErrTargetGone)
-		if _, err := f.svc.Output(f.ctx(), owner, m.ID, 0, 100); !errors.Is(err, envapp.ErrTargetGone) {
+		if _, err := f.svc.Output(f.ctx(), owner, branch, m.ID, 0, 100); !errors.Is(err, envapp.ErrTargetGone) {
 			t.Fatalf("a world that is gone: %v", err)
 		}
 	})
@@ -632,7 +632,7 @@ func TestStreamDeadItemReleasesItsProcess(t *testing.T) {
 		if i := slices.Index(calls, "release "+string(key)); i < 0 || !slices.Contains(calls[i:], "kill "+string(key)) {
 			t.Fatalf("calls %v", calls)
 		}
-		if _, err := f.svc.Output(f.ctx(), owner, m.ID, 0, 100); !errors.Is(err, app.ErrReleased) {
+		if _, err := f.svc.Output(f.ctx(), owner, branch, m.ID, 0, 100); !errors.Is(err, app.ErrReleased) {
 			t.Fatalf("the output of a dead stream: %v", err)
 		}
 	})

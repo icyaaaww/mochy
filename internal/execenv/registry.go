@@ -3,6 +3,8 @@ package execenv
 import (
 	"context"
 	"fmt"
+	"net"
+	"time"
 )
 
 // Registry opens a world with the provider its Ref names: the providers a
@@ -34,4 +36,24 @@ func (r Registry) DeferRelease(ctx context.Context, ref Ref, key StartKey) error
 		return fmt.Errorf("%w: provider %q keeps no release", ErrUnsupported, ref.Provider)
 	}
 	return d.DeferRelease(ctx, ref, key)
+}
+
+// Stop suspends ref through its provider when that provider implements
+// Suspender; otherwise ErrUnsupported.
+func (r Registry) Stop(ctx context.Context, ref Ref, grace time.Duration) error {
+	s, ok := r[ref.Provider].(Suspender)
+	if !ok {
+		return fmt.Errorf("%w: provider %q does not support stop", ErrUnsupported, ref.Provider)
+	}
+	return s.Stop(ctx, ref, grace)
+}
+
+// DialLoopback opens a loopback TCP connection inside ref through its provider
+// when that provider implements Dialer; otherwise ErrUnsupported.
+func (r Registry) DialLoopback(ctx context.Context, ref Ref, port uint16) (net.Conn, error) {
+	d, ok := r[ref.Provider].(Dialer)
+	if !ok {
+		return nil, fmt.Errorf("%w: provider %q does not support loopback dial", ErrUnsupported, ref.Provider)
+	}
+	return d.DialLoopback(ctx, ref, port)
 }

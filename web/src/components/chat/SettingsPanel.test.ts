@@ -32,7 +32,7 @@ it('refreshes grouped display toggles on entry and re-entry without runtime erro
   try {
     await flushPromises()
     // Theme plus the two-mode choices stay segmented; yes/no items are switches.
-    expect(wrapper.findAll('.settings-toggle')).toHaveLength(11)
+    expect(wrapper.findAll('.settings-toggle')).toHaveLength(12)
     expect(wrapper.findAll('[role="switch"]')).toHaveLength(5)
     expect(errorHandler).not.toHaveBeenCalled()
     await wrapper.setProps({ section: 'features' })
@@ -56,6 +56,14 @@ it('refreshes grouped display toggles on entry and re-entry without runtime erro
     expect(options.map((o) => o.attributes('tabindex'))).toEqual(['-1', '0', '-1'])
     await options[1]?.trigger('keydown', { key: 'ArrowRight' })
     expect(options[2]?.attributes('aria-checked')).toBe('true')
+    const preview = wrapper.get('[role="radiogroup"][aria-label="文件预览样式"]')
+    const inspector = preview.findAll('[role="radio"]')
+    expect(inspector.map((choice) => choice.text())).toEqual(['单板内嵌', '同底渐隐'])
+    expect(inspector[0]?.attributes('aria-checked')).toBe('true')
+    await inspector[1]?.trigger('click')
+    expect(inspector[1]?.attributes('aria-checked')).toBe('true')
+    await inspector[0]?.trigger('click')
+    expect(inspector[0]?.attributes('aria-checked')).toBe('true')
   } finally {
     wrapper.unmount()
     document.documentElement.classList.remove('dark')

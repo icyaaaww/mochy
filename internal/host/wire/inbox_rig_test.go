@@ -50,7 +50,7 @@ func newKeyRig(t *testing.T, db store.DB) *keyRig {
 	}
 	tx := runapp.Stores{Tx: db, Leases: db.Leases(), Process: db.Process(), Hints: db.Hints(), Clock: s.Clock, Conversation: s.Conv,
 		Runs: s.Runs, BindRuns: func(t store.Tx) runapp.RunRepos { return s.Runs.Bind(t) }, Exec: s.Exec, Inbox: s.InboxSvc,
-		Work: s.Queue, Env: environmentdata.Bind, Activity: s.Activity.Bind}
+		Work: s.Queue, Env: environmentdata.Binder(db), Activity: s.Activity.Bind}
 	config := &fixedConfig{}
 	return &keyRig{s: s, config: config,
 		admit: runapp.NewAdmission(s.Runs, s.Conv, config, tx, s.Files.Keys, s.Model.Models),

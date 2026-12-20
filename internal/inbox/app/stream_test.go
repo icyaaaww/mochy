@@ -3,10 +3,12 @@ package app
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/mochyai/mochy/internal/inbox/domain"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/resourceuri"
 )
 
@@ -63,5 +65,30 @@ func TestQueuedTurnShowsItsQuotes(t *testing.T) {
 	if len(v.Message.Images) != 2 || v.Message.Images[0].QuotedRef != "" ||
 		v.Message.Images[1].QuotedRef != "attachment:/n1/1" || v.Message.Images[1].Key != "u/o1/b.jpg" {
 		t.Fatalf("view images %+v, want the second quoting attachment:/n1/1", v.Message.Images)
+	}
+}
+
+func TestTaskNoticeDisplayResolvesPendingAttachment(t *testing.T) {
+	pending := wire.PendingAttachmentRef(0)
+	it, err := domain.RestoreItem(domain.ItemSnapshot{
+		ID: "it_9", Owner: "o1", Branch: "b1", Kind: domain.TaskNotice, Mode: domain.Queued,
+		Content: domain.Content{
+			Text:        "Saved to " + pending,
+			Attachments: []domain.Attachment{{Key: "u/o1/spill", Name: "e.txt", Mime: "text/plain", Size: 40000, Internal: true}},
+			Notice:      domain.Notice{Source: "task", TaskID: "e_bg", Status: "completed"},
+		},
+		Key: "task-9", Seq: 9, State: domain.StatePending, QueuedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "attachment:/in-it_9/0"
+	disp := string(NoticeDisplay(it))
+	if !strings.Contains(disp, want) || strings.Contains(disp, pending) {
+		t.Fatalf("NoticeDisplay = %s, want %q resolved", disp, want)
+	}
+	entry := string(StreamEntry(it).Message)
+	if !strings.Contains(entry, want) || strings.Contains(entry, pending) {
+		t.Fatalf("StreamEntry.Message = %s, want %q resolved", entry, want)
 	}
 }

@@ -96,6 +96,64 @@ type CloudSpaceState struct {
 	ReadCloudOff bool   `json:"read_cloud_off,omitempty"`
 }
 
+// MountedEnv identifies one environment mounted onto a branch (a user machine
+// or a sandbox world).
+type MountedEnv struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+}
+
+// ExecEnvState tracks the branch's actual execution target,
+// authorized mounted set, and live lock state for turn-start/delta context
+// injection.
+type ExecEnvState struct {
+	OS         string       `json:"os,omitempty"`
+	Arch       string       `json:"arch,omitempty"`
+	Shell      string       `json:"shell,omitempty"`
+	WorkDir    string       `json:"work_dir,omitempty"`
+	Image      string       `json:"image,omitempty"`
+	FocusKind  string       `json:"focus_kind,omitempty"`
+	FocusID    string       `json:"focus_id,omitempty"`
+	FocusName  string       `json:"focus_name,omitempty"`
+	Predicted  bool         `json:"predicted,omitempty"`
+	CreateKind string       `json:"create_kind,omitempty"`
+	EnvLocked  bool         `json:"env_locked,omitempty"`
+	NoSandbox  bool         `json:"no_sandbox,omitempty"`
+	Mounted    []MountedEnv `json:"mounted,omitempty"`
+}
+
+// Equal reports whether a and b describe identical execution environment state
+// (assuming canonicalized Mounted ordering).
+func (a *ExecEnvState) Equal(b *ExecEnvState) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.FocusKind == b.FocusKind &&
+		a.FocusID == b.FocusID &&
+		a.FocusName == b.FocusName &&
+		a.Predicted == b.Predicted &&
+		a.OS == b.OS && a.Arch == b.Arch &&
+		a.Shell == b.Shell && a.WorkDir == b.WorkDir && a.Image == b.Image &&
+		a.CreateKind == b.CreateKind &&
+		a.EnvLocked == b.EnvLocked &&
+		a.NoSandbox == b.NoSandbox &&
+		slices.Equal(a.Mounted, b.Mounted)
+}
+
+// Clone returns a deep copy of e, or nil when e is nil.
+func (e *ExecEnvState) Clone() *ExecEnvState {
+	if e == nil {
+		return nil
+	}
+	cp := *e
+	cp.Mounted = slices.Clone(e.Mounted)
+	return &cp
+}
+
 // EnvState is the structured environment snapshot folded across an Epoch and
 // its Deltas so Reconciler diffs live state deterministically without parsing
 // model-visible prose. MemoryEnabled records whether long-term memory was on
@@ -109,6 +167,7 @@ type EnvState struct {
 	SavedAgents    []PresetSummary     `json:"saved_agents,omitempty"`
 	ImageModels    []ImageModelSummary `json:"image_models,omitempty"`
 	CloudSpace     CloudSpaceState     `json:"cloud_space"`
+	ExecEnv        *ExecEnvState       `json:"exec_env,omitempty"`
 	WebMonth       string              `json:"web_month,omitempty"`
 	MemoryEnabled  bool                `json:"memory_enabled,omitempty"`
 	MemorySections []string            `json:"memory_sections,omitempty"`
@@ -161,6 +220,7 @@ type ContextDelta struct {
 	ImageModelsUpdated   []ImageModelSummary `json:"image_models_updated,omitempty"`
 	ImageModelsRemoved   []string            `json:"image_models_removed,omitempty"`
 	CloudSpace           *CloudSpaceState    `json:"cloud_space,omitempty"`
+	ExecEnv              *ExecEnvState       `json:"exec_env,omitempty"`
 	WebMonth             string              `json:"web_month,omitempty"`
 	AddNotes             []string            `json:"add_notes,omitempty"`
 }

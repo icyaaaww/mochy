@@ -85,3 +85,82 @@ export const admitChatImages = <T extends { mimeType: string; name?: string }>(
   })
   return [kept, refusal]
 }
+
+const FILE_MIME_BY_EXT = new Map<string, string>([
+  ['pdf', 'application/pdf'],
+  ['txt', 'text/plain'],
+  ['md', 'text/markdown'],
+  ['markdown', 'text/markdown'],
+  ['csv', 'text/csv'],
+  ['tsv', 'text/tab-separated-values'],
+  ['json', 'application/json'],
+  ['yaml', 'application/yaml'],
+  ['yml', 'application/yaml'],
+  ['xml', 'application/xml'],
+  ['html', 'text/html'],
+  ['css', 'text/css'],
+  ['js', 'text/javascript'],
+  ['mjs', 'text/javascript'],
+  ['ts', 'text/typescript'],
+  ['tsx', 'text/tsx'],
+  ['jsx', 'text/jsx'],
+  ['py', 'text/x-python'],
+  ['go', 'text/x-go'],
+  ['rs', 'text/x-rust'],
+  ['java', 'text/x-java'],
+  ['sh', 'text/x-shellscript'],
+  ['sql', 'application/sql'],
+  ['log', 'text/plain'],
+  ['zip', 'application/zip'],
+  ['tar', 'application/x-tar'],
+  ['gz', 'application/gzip'],
+  ['xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+  ['xls', 'application/vnd.ms-excel'],
+  ['docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+  ['doc', 'application/msword'],
+  ['pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+  ['mp3', 'audio/mpeg'],
+  ['wav', 'audio/wav'],
+  ['m4a', 'audio/mp4'],
+  ['ogg', 'audio/ogg'],
+  ['mp4', 'video/mp4'],
+])
+
+/** Whether an attachment is a chat image (rather than a generic file card). */
+export const isChatImageAttachment = (attachment: {
+  kind?: 'image' | 'file'
+  mimeType?: string
+}): boolean => {
+  if (attachment.kind === 'file') return false
+  if (attachment.kind === 'image') return true
+  return !!chatImageMime(attachment.mimeType)
+}
+
+/** Infer a MIME type for an arbitrary uploaded file when the browser leaves file.type empty. */
+export const inferAttachmentMime = (file: { type: string; name: string }): string => {
+  const imageType = chatImageType(file)
+  if (imageType) return imageType
+  const declared = file.type.split(';')[0]?.trim().toLowerCase()
+  if (declared) return declared
+  return FILE_MIME_BY_EXT.get(fileExtension(file.name)) ?? 'application/octet-stream'
+}
+
+/**
+ * Normalizes a composer file. In image-only mode (pure-image / chat-only), behaves identically
+ * to chatImageFile; in arbitrary-file mode (Agent), admits any file format with an inferred MIME.
+ */
+export const normalizeComposerFile = (file: File, allowAnyFile: boolean): File | undefined => {
+  if (!allowAnyFile) return chatImageFile(file)
+  const image = chatImageFile(file)
+  if (image) return image
+  const mime = inferAttachmentMime(file)
+  return file.type === mime
+    ? file
+    : new File([file], file.name, { type: mime, lastModified: file.lastModified })
+}
+
+/** Filters restored/edited attachments according to whether arbitrary files are permitted. */
+export const admitChatAttachments = <T extends { mimeType: string; name?: string }>(
+  items: T[],
+  allowAnyFile = false
+): [T[], string] => (allowAnyFile ? [items, ''] : admitChatImages(items))

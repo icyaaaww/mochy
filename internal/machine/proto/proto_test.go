@@ -76,19 +76,19 @@ func TestFramesAreFixed(t *testing.T) {
 		m    Message
 		want string
 	}{
-		{"challenge", Message{Type: TypeChallenge, Challenge: &Challenge{Nonce: []byte{1, 2}, Min: Version{1, 0}, Max: Version{1, 4}}},
-			`{"v":{"major":1,"minor":4},"t":"challenge","challenge":{"nonce":"AQI=","min":{"major":1,"minor":0},"max":{"major":1,"minor":4}}}`},
+		{"challenge", Message{Type: TypeChallenge, Challenge: &Challenge{Nonce: []byte{1, 2}, Min: Version{1, 0}, Max: Current}},
+			`{"v":{"major":1,"minor":6},"t":"challenge","challenge":{"nonce":"AQI=","min":{"major":1,"minor":0},"max":{"major":1,"minor":6}}}`},
 		{"hello", Message{Type: TypeHello, Hello: &Hello{MachineID: "m1", Version: Version{1, 0},
 			Capabilities: Capabilities{Exec: true, FS: true, OS: "darwin", Arch: "arm64"}, Meta: Meta{Arch: "arm64"}, Sig: []byte{9}, Open: []string{"c1"}}},
-			`{"v":{"major":1,"minor":4},"t":"hello","hello":{"machine_id":"m1","version":{"major":1,"minor":0},` +
+			`{"v":{"major":1,"minor":6},"t":"hello","hello":{"machine_id":"m1","version":{"major":1,"minor":0},` +
 				`"caps":{"exec":true,"fs":true,"os":"darwin","arch":"arm64"},"meta":{"arch":"arm64"},"sig":"CQ==","open":["c1"]}}`},
 		{"welcome", Message{Type: TypeWelcome, Welcome: &Welcome{Version: Version{1, 0}, Epoch: 3, MaxMessageBytes: MinMessageBytes}},
-			`{"v":{"major":1,"minor":4},"t":"welcome","welcome":{"version":{"major":1,"minor":0},"epoch":3,"max_message_bytes":` +
+			`{"v":{"major":1,"minor":6},"t":"welcome","welcome":{"version":{"major":1,"minor":0},"epoch":3,"max_message_bytes":` +
 				strconv.Itoa(MinMessageBytes) + `}}`},
 		{"call", Message{Type: TypeCall, Call: &Call{ID: "c1", Kind: "exec.run", Payload: []byte(`{}`), Epoch: 3, TimeoutMS: 1000}},
-			`{"v":{"major":1,"minor":4},"t":"call","call":{"id":"c1","kind":"exec.run","payload":"e30=","epoch":3,"timeout_ms":1000}}`},
+			`{"v":{"major":1,"minor":6},"t":"call","call":{"id":"c1","kind":"exec.run","payload":"e30=","epoch":3,"timeout_ms":1000}}`},
 		{"close", Message{Type: TypeClose, Close: &Close{Code: CloseReconnect}},
-			`{"v":{"major":1,"minor":4},"t":"close","close":{"code":"` + string(CloseReconnect) + `"}}`},
+			`{"v":{"major":1,"minor":6},"t":"close","close":{"code":"` + string(CloseReconnect) + `"}}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			b, err := Marshal(tt.m)

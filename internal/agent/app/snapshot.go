@@ -41,6 +41,9 @@ type snapshotWire struct {
 	// without bumping snapshotVersion; older servers ignore this field.
 	Selection *RunSelection `json:"selection,omitempty"`
 	Hidden    bool          `json:"hidden,omitempty"`
+	// EnvPolicy freezes the preset's environment boundary policy ("", "isolated").
+	EnvPolicy      string `json:"env_policy,omitempty"`
+	DefaultLockEnv bool   `json:"default_lock_env,omitempty"`
 	// LegacySkills are the frozen skill pins that preceded SkillNames:
 	// decoded from older snapshots, and written at admission so an older
 	// server that reads only these still offers the selected skills. The
@@ -138,7 +141,7 @@ func EncodeRunConfigWithSelection(c domain.RunConfig, catalog []domain.Skill, se
 		Instructions: c.Instructions, Model: string(c.Model), ModelFacts: factsWireOf(c.ModelFacts),
 		ImageModel: string(c.ImageModel), ImageParams: imgParams, Thinking: c.Thinking,
 		Mode: string(c.Mode), ToolGroups: c.ToolGroups, MemorySections: c.MemorySections, Hidden: c.Hidden,
-		Selection: sel,
+		EnvPolicy: c.EnvPolicy, DefaultLockEnv: c.DefaultLockEnv, Selection: sel,
 	}
 	for _, n := range c.SkillNames {
 		w.SkillNames = append(w.SkillNames, string(n))
@@ -179,6 +182,28 @@ func upcastSnapshot(snapshot []byte) ([]byte, error) {
 	}
 }
 
+// WithEnvPolicy returns snapshot with EnvPolicy frozen to policy, preserving
+// all other wire fields (including legacy skill pins). When snapshot already
+// carries policy, it is returned unchanged.
+func WithEnvPolicy(snapshot []byte, policy string) ([]byte, error) {
+	if policy != domain.EnvPolicyDefault && policy != domain.EnvPolicyIsolated {
+		return nil, fmt.Errorf("%w: env_policy %q", domain.ErrInvalidSpec, policy)
+	}
+	upcast, err := upcastSnapshot(snapshot)
+	if err != nil {
+		return nil, err
+	}
+	var w snapshotWire
+	if err := json.Unmarshal(upcast, &w); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidSnapshot, err)
+	}
+	if w.EnvPolicy == policy {
+		return snapshot, nil
+	}
+	w.EnvPolicy = policy
+	return json.Marshal(w)
+}
+
 func decodeSnapshot(snapshot []byte) (domain.RunConfig, *RunSelection, error) {
 	var err error
 	if snapshot, err = upcastSnapshot(snapshot); err != nil {
@@ -199,6 +224,7 @@ func decodeSnapshot(snapshot []byte) (domain.RunConfig, *RunSelection, error) {
 		Instructions: w.Instructions, Model: domain.CatalogModelID(w.Model), ModelFacts: w.ModelFacts.facts(),
 		ImageModel: domain.CatalogModelID(w.ImageModel), ImageParams: imgParams, Thinking: w.Thinking,
 		Mode: domain.Mode(w.Mode), ToolGroups: w.ToolGroups, MemorySections: w.MemorySections, Hidden: w.Hidden,
+		EnvPolicy: w.EnvPolicy, DefaultLockEnv: w.DefaultLockEnv,
 	}
 	switch {
 	case len(w.SkillNames) > 0:

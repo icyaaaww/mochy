@@ -55,8 +55,8 @@ func TestApplyMountApproval(t *testing.T) {
 	}
 }
 
-// An approval for another machine replaces the mounted one and moves the
-// focus to it: a conversation mounts one machine at a time.
+// An approval for another machine appends it (0..N mounts) and moves the
+// focus to it.
 func TestApplyReplacesMountAndFocus(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
@@ -67,8 +67,8 @@ func TestApplyReplacesMountAndFocus(t *testing.T) {
 	if err := h.apply.Do(ctx, h.settle(root, "m2")); err != nil {
 		t.Fatal(err)
 	}
-	if s := h.branches.snap(t, root); s.Focus.Machine != "m2" || len(s.Mounts) != 1 || s.Mounts[0].Machine != "m2" {
-		t.Fatalf("branch = %+v, want m2 alone, focused", s)
+	if s := h.branches.snap(t, root); s.Focus.Machine != "m2" || len(s.Mounts) != 2 || s.Mounts[0].Machine != laptop || s.Mounts[1].Machine != "m2" {
+		t.Fatalf("branch = %+v, want m1+m2 mounted and m2 focused", s)
 	}
 }
 

@@ -30,13 +30,22 @@ type Reasoning struct{ Text, Signature string }
 // stored as {node, idx}, never as an attachment:/ string.
 type Image struct {
 	Key       string
+	FileID    string
+	Size      int64
 	Mime      string
 	Data      string
 	SourceRef resourceuri.AttachmentRef
 	QuotedRef resourceuri.AttachmentRef
 }
 
-type File struct{ Key, Name, Mime string }
+type File struct {
+	Key      string
+	FileID   string
+	Name     string
+	Mime     string
+	Size     int64
+	Internal bool
+}
 
 // ToolCall is a call the model made. Args is the raw JSON argument text.
 // Index is the place the provider's stream gave the call, nil when it gave
@@ -81,8 +90,11 @@ type PartJSON struct {
 	Text      string                    `json:"text,omitempty"`
 	Signature string                    `json:"sig,omitempty"`
 	Key       string                    `json:"key,omitempty"`
+	FileID    string                    `json:"file_id,omitempty"`
 	Name      string                    `json:"name,omitempty"`
 	Mime      string                    `json:"mime,omitempty"`
+	Size      int64                     `json:"size,omitempty"`
+	Internal  bool                      `json:"internal,omitempty"`
 	Data      string                    `json:"data,omitempty"`
 	Source    resourceuri.AttachmentRef `json:"source,omitzero"`
 	Quoted    resourceuri.AttachmentRef `json:"quoted,omitzero"`
@@ -102,9 +114,9 @@ func EncodePart(p Part) (PartJSON, error) {
 	case Reasoning:
 		return PartJSON{T: "reasoning", Text: v.Text, Signature: v.Signature}, nil
 	case Image:
-		return PartJSON{T: "image", Key: v.Key, Mime: v.Mime, Data: v.Data, Source: v.SourceRef, Quoted: v.QuotedRef}, nil
+		return PartJSON{T: "image", Key: v.Key, FileID: v.FileID, Size: v.Size, Mime: v.Mime, Data: v.Data, Source: v.SourceRef, Quoted: v.QuotedRef}, nil
 	case File:
-		return PartJSON{T: "file", Key: v.Key, Name: v.Name, Mime: v.Mime}, nil
+		return PartJSON{T: "file", Key: v.Key, FileID: v.FileID, Name: v.Name, Mime: v.Mime, Size: v.Size, Internal: v.Internal}, nil
 	case ToolCall:
 		return PartJSON{T: "tool_call", CallID: v.CallID, Name: v.Name, Args: v.Args, Index: v.Index}, nil
 	case ToolResult:
@@ -121,9 +133,9 @@ func decodePart(j PartJSON) (Part, error) {
 	case "reasoning":
 		return Reasoning{Text: j.Text, Signature: j.Signature}, nil
 	case "image":
-		return Image{Key: j.Key, Mime: j.Mime, Data: j.Data, SourceRef: j.Source, QuotedRef: j.Quoted}, nil
+		return Image{Key: j.Key, FileID: j.FileID, Size: j.Size, Mime: j.Mime, Data: j.Data, SourceRef: j.Source, QuotedRef: j.Quoted}, nil
 	case "file":
-		return File{Key: j.Key, Name: j.Name, Mime: j.Mime}, nil
+		return File{Key: j.Key, FileID: j.FileID, Name: j.Name, Mime: j.Mime, Size: j.Size, Internal: j.Internal}, nil
 	case "tool_call":
 		return ToolCall{CallID: j.CallID, Name: j.Name, Args: j.Args, Index: j.Index}, nil
 	case "tool_result":

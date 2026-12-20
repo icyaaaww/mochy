@@ -12,7 +12,13 @@ import { useSidebarCapabilities, type SidebarView } from './useSidebarCapabiliti
 const server: DeploymentCapabilities = {
   form: 'single',
   identity: 'oidc',
+  machinesEnabled: true,
   sandboxes: ['docker'],
+  sandboxTiers: ['standard'],
+  sandboxProfiles: ['default', 'heavy'],
+  previewMode: 'isolated_proxy',
+  isolationAvailable: true,
+  strongIsolation: false,
   webSearch: true,
   blobPublicUrl: true,
   cloudSpace: true,

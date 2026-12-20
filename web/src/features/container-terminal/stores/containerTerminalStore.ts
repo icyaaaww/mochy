@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import type { ContainerDetail } from '@/features/container-inspector'
-import type { ContainerTerminalTab, TerminalStatus } from '../types'
+import type { ContainerTerminalTab, TerminalScope, TerminalStatus } from '../types'
 import { preflightTerminal } from '../api/terminalApi'
 
 export const useContainerTerminalStore = defineStore('containerTerminal', () => {
@@ -12,23 +12,33 @@ export const useContainerTerminalStore = defineStore('containerTerminal', () => 
   const openError = ref('')
   const pendingOpens = new Map<string, Promise<void>>()
 
+  const chatTabs = computed(() => tabs.value.filter((tab) => tab.scope !== 'env'))
   const activeTab = computed(
-    () => tabs.value.find((tab) => tab.containerId === activeContainerId.value) ?? null
+    () => chatTabs.value.find((tab) => tab.containerId === activeContainerId.value) ?? null
   )
-  const hasTabs = computed(() => tabs.value.length > 0)
+  const hasTabs = computed(() => chatTabs.value.length > 0)
 
-  const open = async (container: Pick<ContainerDetail, 'id' | 'state'>) => {
+  const open = async (
+    container: Pick<ContainerDetail, 'id' | 'state'>,
+    options: { scope?: TerminalScope } = {}
+  ) => {
+    const scope: TerminalScope = options.scope ?? 'chat'
     openError.value = ''
     const existing = tabs.value.find((tab) => tab.containerId === container.id)
     if (existing) {
-      activeContainerId.value = existing.containerId
-      activationToken.value++
+      if (scope === 'chat') {
+        existing.scope = 'chat'
+        activeContainerId.value = existing.containerId
+        activationToken.value++
+      }
       return
     }
     const pending = pendingOpens.get(container.id)
     if (pending) {
       await pending
-      if (tabs.value.some((tab) => tab.containerId === container.id)) {
+      const opened = tabs.value.find((tab) => tab.containerId === container.id)
+      if (opened && scope === 'chat') {
+        opened.scope = 'chat'
         activeContainerId.value = container.id
         activationToken.value++
       }
@@ -48,9 +58,12 @@ export const useContainerTerminalStore = defineStore('containerTerminal', () => 
         error: '',
         exitCode: null,
         generation: 0,
+        scope,
       })
-      activeContainerId.value = container.id
-      activationToken.value++
+      if (scope === 'chat') {
+        activeContainerId.value = container.id
+        activationToken.value++
+      }
     })()
     pendingOpens.set(container.id, pendingOpen)
     try {
@@ -87,8 +100,9 @@ export const useContainerTerminalStore = defineStore('containerTerminal', () => 
     if (index < 0) return
     tabs.value.splice(index, 1)
     if (activeContainerId.value === containerId) {
+      const remaining = chatTabs.value
       activeContainerId.value =
-        tabs.value[Math.min(index, tabs.value.length - 1)]?.containerId ?? null
+        remaining[Math.min(index, remaining.length - 1)]?.containerId ?? null
     }
   }
 
@@ -99,7 +113,7 @@ export const useContainerTerminalStore = defineStore('containerTerminal', () => 
     tab.error = ''
     tab.exitCode = null
     tab.generation++
-    activationToken.value++
+    if (tab.scope !== 'env') activationToken.value++
   }
 
   const closeAll = () => {
@@ -109,6 +123,7 @@ export const useContainerTerminalStore = defineStore('containerTerminal', () => 
 
   return {
     tabs,
+    chatTabs,
     activeContainerId,
     activeTab,
     activationToken,

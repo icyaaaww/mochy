@@ -13,6 +13,7 @@ import (
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
+	envapp "github.com/mochyai/mochy/internal/environment/app"
 	"github.com/mochyai/mochy/internal/execenv"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -65,8 +66,8 @@ type stdinArgs struct {
 // for it. A rerun would type the input again, so it is not Idempotent.
 // Like TaskStop it is in every run's set, with or without the shell group
 // (old biz/task_stop.go configureBackgroundTools).
-func writeStdin(s Sessions, worlds Worlds, notices Notices, clock kernel.Clock) toolrt.Tool {
-	st := stdin{s: s, worlds: worlds, notices: notices, clock: clock}
+func writeStdin(s Sessions, worlds Worlds, resolve *envapp.ResolveWorld, notices Notices, clock kernel.Clock) toolrt.Tool {
+	st := stdin{s: s, worlds: worlds, resolve: resolve, notices: notices, clock: clock}
 	return outcomeTool{
 		info: info(ToolWriteStdin, "Writes characters to an existing exec_command session and returns recent output. "+
 			"Prefer automatic completion notifications over routine polling; use write_stdin only when you need intermediate output or must answer a prompt.",
@@ -101,6 +102,7 @@ var errAwaiting = errors.New("tools: session awaits input")
 type stdin struct {
 	s       Sessions
 	worlds  Worlds
+	resolve *envapp.ResolveWorld
 	notices Notices
 	clock   kernel.Clock
 }
@@ -137,7 +139,18 @@ func (x stdin) interact(ctx context.Context, sc toolrt.Scope, a stdinArgs) (tool
 	}
 	var ea execArgs
 	_ = decode(h.Args, &ea) // exec_command's Start already parsed them
-	w, err := x.worlds.Open(ctx, execenv.Ref{Provider: h.Provider, Handle: h.RefHandle})
+	ref := execenv.Ref{Provider: h.Provider, Handle: h.RefHandle}
+	var w execenv.World
+	if x.resolve != nil && sc.Branch != "" {
+		w, err = x.resolve.OpenTarget(ctx, sc.Branch, envapp.CallTarget{
+			Ref:      ref,
+			Machine:  kernel.MachineID(h.Machine),
+			WorldKey: execenv.WorldKey(h.WorldKey),
+			WorldID:  h.WorldID,
+		})
+	} else {
+		w, err = x.worlds.Open(ctx, ref)
+	}
 	if err != nil {
 		return toolrt.Outcome{}, err
 	}

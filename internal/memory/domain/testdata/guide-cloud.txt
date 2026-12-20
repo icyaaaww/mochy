@@ -1,7 +1,7 @@
 Memory root: `space:/.agents/memories/`. Layout:
 - `global/summary.md` (read-only) and `global/cards/*.md`: global summary and cards
 - `sections/<name>/summary.md` (read-only) and `sections/<name>/cards/*.md`: section summary and cards
-Read, Write, Edit, Delete, and Glob work on `space:/.agents/memories/...` directly; for Grep, cloud_pull the root then Read hits via `space:/.agents/memories/...`.
+Read, Write, Edit, Delete, and Glob work on `space:/.agents/memories/...` directly; for Grep, use Copy to bring only the files or directories needed into the current environment, then Read matches via `space:/.agents/memories/...`.
 Card file (memory record, not docs/README): Markdown with YAML frontmatter, at most 16384 bytes. Write title, summary, and body in the user's language. Example:
 ---
 id: "c-3f9a1b2c4d5e"

@@ -166,6 +166,27 @@ func TestWithTokenShared(t *testing.T) {
 	}
 }
 
+func TestBootIDUniqueAcrossRestarts(t *testing.T) {
+	tok := strings.Repeat("b", local.MinTokenLen)
+	a, err := local.WithToken(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := local.WithToken(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.BootID() == "" || b.BootID() == "" {
+		t.Fatal("BootID must be non-empty")
+	}
+	if a.BootID() == b.BootID() {
+		t.Fatalf("distinct process instances with same WithToken shared BootID %q", a.BootID())
+	}
+	if len(a.BootID()) < 26 {
+		t.Fatalf("BootID %q shorter than 128 bits", a.BootID())
+	}
+}
+
 // Two processes given one token are the contract's two instances. A
 // supplied token survives restart by design (D-id-38), so local_only's
 // restart case is replaced by a token this deployment never issued.

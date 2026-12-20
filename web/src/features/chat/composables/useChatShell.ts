@@ -9,6 +9,8 @@ import { useNavButton } from '@/shared/composables/useNavButton'
 import { useChat, isEphemeralConversationId } from '@/features/chat/composables/useChat'
 import { writeAppStorage, removeAppStorage } from '@/shared/lib/storage/appStorage'
 import { fetchAttachmentContent, resolveBranchAttachments } from '@/features/chat/api/chatApi'
+import { fetchBranchFiles } from '@/features/chat/api/branchFilesApi'
+import { provideSessionFilesHost } from './sessionFilesContext'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 
 export function useChatShell() {
@@ -69,6 +71,13 @@ export function useChatShell() {
       fetchAttachmentContent
     )
   )
+  provideSessionFilesHost({
+    branchOf,
+    fetchFiles: async (id, signal) => {
+      const branch = branchOf(id)
+      return branch ? fetchBranchFiles(branch, signal) : []
+    },
+  })
   provideChatPagination({ loadMoreSessions, loadOlderMessages })
 
   const { isExpanded, handleMouseEnter, handleMouseLeave } = useNavButton()

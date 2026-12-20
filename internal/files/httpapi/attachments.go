@@ -22,17 +22,29 @@ const (
 
 type presignRequest struct {
 	Filename    string `json:"filename"`
+	Name        string `json:"name"`
 	ContentType string `json:"content_type"`
+	Mime        string `json:"mime"`
 	Path        string `json:"path"`
 	Size        *int64 `json:"size"`
 	SHA256      string `json:"sha256"`
+	IdemKey     string `json:"idem_key"`
 }
 
 type presignResponse struct {
 	UploadURL string            `json:"upload_url"`
+	SignedURL string            `json:"signed_url"`
+	UploadID  string            `json:"upload_id,omitempty"`
+	ObjectID  string            `json:"object_id,omitempty"`
 	S3Key     string            `json:"s3_key"`
 	ExpiresIn int               `json:"expires_in"`
 	Headers   map[string]string `json:"headers"`
+	Mode      string            `json:"mode"`
+}
+
+type commitRequest struct {
+	UploadID string `json:"upload_id"`
+	ObjectID string `json:"object_id"`
 }
 
 type uploadMeta struct {
@@ -42,14 +54,16 @@ type uploadMeta struct {
 }
 
 type uploadResponse struct {
-	S3Key string     `json:"s3_key"`
-	Meta  uploadMeta `json:"meta"`
+	ObjectID string     `json:"object_id,omitempty"`
+	S3Key    string     `json:"s3_key"`
+	Name     string     `json:"name"`
+	Mime     string     `json:"mime"`
+	Size     int64      `json:"size"`
+	Meta     uploadMeta `json:"meta"`
 }
 
-// presign mints a signed PUT for a client upload. When size and sha256 are
-// omitted it reserves an unmeasured staged upload whose body is committed on
-// first use; otherwise it requires size and sha256 and signs a measured
-// attachment PUT.
+// presign mints a signed PUT for a client upload. Accepts both legacy
+// filename/content_type and name/mime aliases plus idem_key.
 func (d *deps) presign(w http.ResponseWriter, r *http.Request) {
 	p, ok := principal(w, r)
 	if !ok {
@@ -61,11 +75,18 @@ func (d *deps) presign(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, codeInvalidInput, "invalid JSON body: "+err.Error())
 		return
 	}
-	if req.Filename == "" {
+	filename := req.Filename
+	if filename == "" {
+		filename = req.Name
+	}
+	if filename == "" {
 		writeError(w, http.StatusBadRequest, codeInvalidInput, "filename is required")
 		return
 	}
 	rawType := req.ContentType
+	if rawType == "" {
+		rawType = req.Mime
+	}
 	ct := rawType
 	if ct == "" {
 		ct = "application/octet-stream"
@@ -73,7 +94,7 @@ func (d *deps) presign(w http.ResponseWriter, r *http.Request) {
 	var pre app.Presigned
 	var err error
 	if req.Size == nil && req.SHA256 == "" {
-		name := domain.CleanName(req.Filename)
+		name := domain.CleanName(filename)
 		if name == "" {
 			name = "uploaded_file"
 		}
@@ -84,18 +105,18 @@ func (d *deps) presign(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, codeInvalidInput, "size and sha256 are required for a signed upload")
 			return
 		}
-		pre, err = d.keys.Presign(r.Context(), p.Owner, domain.Declared{
+		pre, err = d.keys.PresignIdem(r.Context(), p.Owner, domain.Declared{
 			Size:      *req.Size,
 			Hash:      hash,
 			MediaType: ct,
-			Name:      domain.SanitizeFilename(req.Filename),
-		})
+			Name:      domain.SanitizeFilename(filename),
+		}, strings.TrimSpace(req.IdemKey))
 	}
 	switch {
 	case errors.Is(err, domain.ErrTooLarge):
 		writeError(w, http.StatusRequestEntityTooLarge, codeTooLarge, err.Error())
 		return
-	case errors.Is(err, domain.ErrInvalidDeclaration):
+	case errors.Is(err, domain.ErrInvalidDeclaration), errors.Is(err, domain.ErrContentMismatch):
 		writeError(w, http.StatusBadRequest, codeInvalidInput, err.Error())
 		return
 	case err != nil:
@@ -107,17 +128,82 @@ func (d *deps) presign(w http.ResponseWriter, r *http.Request) {
 	for k := range pre.Signed.Headers {
 		headers[k] = pre.Signed.Headers.Get(k)
 	}
+	mode := "proxy"
+	if d.keys.PublicURLReachable() && !strings.HasPrefix(pre.Signed.URL, "/api/blob/") {
+		mode = "direct"
+	}
+	objID := string(pre.ObjectID)
 	writeJSON(w, http.StatusOK, presignResponse{
 		UploadURL: pre.Signed.URL,
+		SignedURL: pre.Signed.URL,
+		UploadID:  objID,
+		ObjectID:  objID,
 		S3Key:     pre.Key,
 		ExpiresIn: d.expiresIn(pre.Signed),
 		Headers:   headers,
+		Mode:      mode,
+	})
+}
+
+// commit verifies an uploaded blob's size and SHA-256 at ObjectKey(owner, id)
+// and commits ONE files_objects row without creating any files_entries row yet.
+func (d *deps) commit(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
+	var req commitRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, codeInvalidInput, "invalid JSON body: "+err.Error())
+		return
+	}
+	rawID := strings.TrimSpace(req.ObjectID)
+	if rawID == "" {
+		rawID = strings.TrimSpace(req.UploadID)
+	}
+	if req.ObjectID != "" && req.UploadID != "" && strings.TrimSpace(req.ObjectID) != strings.TrimSpace(req.UploadID) {
+		writeError(w, http.StatusBadRequest, codeInvalidInput, "upload_id and object_id must match")
+		return
+	}
+	id, err := domain.ParseObjectID(rawID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, codeInvalidInput, "valid object_id or upload_id is required")
+		return
+	}
+	m, err := d.keys.Commit(r.Context(), p.Owner, id)
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+		writeError(w, http.StatusNotFound, "object_not_found", "upload not found")
+		return
+	case errors.Is(err, domain.ErrObjectExpired):
+		writeError(w, http.StatusGone, "upload_expired", "upload has expired")
+		return
+	case errors.Is(err, domain.ErrContentMismatch), errors.Is(err, domain.ErrObjectNotReady), errors.Is(err, domain.ErrObjectMisbound):
+		writeError(w, http.StatusBadRequest, codeInvalidInput, err.Error())
+		return
+	case errors.Is(err, domain.ErrTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, codeTooLarge, err.Error())
+		return
+	case err != nil:
+		d.log.ErrorContext(r.Context(), "files/httpapi: commit", "err", err)
+		writeError(w, http.StatusInternalServerError, codeUploadFailed, "failed to commit upload")
+		return
+	}
+	writeJSON(w, http.StatusOK, uploadResponse{
+		ObjectID: string(m.ID),
+		S3Key:    m.Key,
+		Name:     m.Name,
+		Mime:     m.MediaType,
+		Size:     m.Size,
+		Meta:     uploadMeta{Name: m.Name, Size: m.Size, ContentType: m.MediaType},
 	})
 }
 
 type multipartFile struct {
 	name      string
 	dir       string
+	idemKey   string
 	mediaType string
 	data      []byte
 }
@@ -171,13 +257,20 @@ func (d *deps) readMultipartFile(w http.ResponseWriter, r *http.Request) (multip
 	if name == "" {
 		name = "uploaded_file"
 	}
-	return multipartFile{name: name, dir: r.FormValue("path"), mediaType: ct, data: data}, true
+	return multipartFile{
+		name:      name,
+		dir:       r.FormValue("path"),
+		idemKey:   strings.TrimSpace(r.FormValue("idem_key")),
+		mediaType: ct,
+		data:      data,
+	}, true
 }
 
-// upload stores a multipart file through the server. When Space is configured,
-// it delegates to Space.Upload so both the committed attachment and the
-// matching cloud-space entry are written (keeping uploaded chat images visible
-// in Cloud Space).
+// upload stores a multipart file through the server. When idem_key is supplied
+// (app-relay fallback for single-write composer uploads), it stores ONE
+// committed attachment at ObjectKey(owner, id) with zero space entries until
+// message submission binds it. Legacy callers without idem_key preserve
+// dual-write behavior when Cloud Space is configured.
 func (d *deps) upload(w http.ResponseWriter, r *http.Request) {
 	p, ok := principal(w, r)
 	if !ok {
@@ -203,23 +296,37 @@ func (d *deps) upload(w http.ResponseWriter, r *http.Request) {
 		m   app.ObjectMeta
 		err error
 	)
-	if d.space != nil {
+	switch {
+	case f.idemKey != "":
+		m, err = d.keys.UploadDraft(r.Context(), up, f.idemKey)
+	case d.space != nil:
 		m, err = d.space.Upload(r.Context(), up)
-	} else {
+	default:
 		m, err = d.keys.Upload(r.Context(), up)
 	}
 	switch {
 	case errors.Is(err, domain.ErrTooLarge):
 		writeError(w, http.StatusRequestEntityTooLarge, codeTooLarge, fmt.Sprintf("file too large: max %d bytes", d.maxSize))
 		return
+	case errors.Is(err, domain.ErrContentMismatch):
+		writeError(w, http.StatusConflict, codeInvalidInput, err.Error())
+		return
 	case err != nil:
 		d.log.ErrorContext(r.Context(), "files/httpapi: upload", "err", err)
 		writeError(w, http.StatusInternalServerError, codeUploadFailed, "failed to upload file")
 		return
 	}
+	mt := f.mediaType
+	if mt == "" {
+		mt = m.MediaType
+	}
 	writeJSON(w, http.StatusOK, uploadResponse{
-		S3Key: m.Key,
-		Meta:  uploadMeta{Name: m.Name, Size: m.Size, ContentType: f.mediaType},
+		ObjectID: string(m.ID),
+		S3Key:    m.Key,
+		Name:     m.Name,
+		Mime:     mt,
+		Size:     m.Size,
+		Meta:     uploadMeta{Name: m.Name, Size: m.Size, ContentType: mt},
 	})
 }
 

@@ -56,13 +56,17 @@ func (c *Catalog) Execute(ctx context.Context, inv toolrt.Invocation) (toolrt.Ou
 			return o, err
 		}
 		if !e.Traits.NoSpill {
-			o = shape(ctx, e.Name, inv.World, inv.Exec, o)
+			o = shape(ctx, e.Name, c.images, inv.Owner, inv.Exec, o)
 		}
 		return noteCreated(e.Name, inv.World, o), nil
 	}
 	var o toolrt.Outcome
 	if detachable(t, e.Traits, inv) {
-		o, err = c.detach(ctx, inv, e.Traits.Needs.World, run)
+		pinWorld := e.Traits.Needs.World || domain.CallNeedsWorld(inv.Name, inv.Args)
+		if pinWorld && e.Traits.Group == domain.GroupFS && !domain.FSPermissions(inv.Selection, true).AllowNativeFS {
+			pinWorld = false
+		}
+		o, err = c.detach(ctx, inv, pinWorld, run)
 	} else {
 		o, err = run(ctx, inv)
 	}

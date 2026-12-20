@@ -174,6 +174,7 @@ describe('image upload feedback', () => {
               mimeType: 'image/jpeg',
               name: 'photo.jpg',
               data: '',
+              size: 16,
               s3Key: 'images/photo.jpg',
               url: 'blob:photo-0',
             },
@@ -511,6 +512,46 @@ describe('a draft becoming its branch', () => {
     expect(w.emitted('send')?.[0]?.[0]).toMatchObject({
       text: 'typed while it was sent',
       attachments: [{ s3Key: 'images/photo.jpg' }],
+    })
+  })
+})
+
+describe('arbitrary file uploads when allowAnyFile is enabled', () => {
+  it('accepts documents, archives, and code files and persists size and objectId', async () => {
+    const w = (wrapper = mount(ChatInput, {
+      props: { composerKey: 'agent-files', showUploadButton: true, allowAnyFile: true },
+    }))
+    expect(w.get('input[type="file"]').attributes('accept')).toBeUndefined()
+    const pdf = new File([new Uint8Array(2048)], 'spec.pdf', { type: 'application/pdf' })
+    const script = new File(['print(1)'], 'analyze.py', { type: '' })
+    await w.vm.addImageFiles([pdf, script])
+    await w.vm.$nextTick()
+    expect(w.findAll('[data-testid="composer-file-card"]')).toHaveLength(2)
+    expect(attempts.map((a) => a.file.type)).toEqual(['application/pdf', 'text/x-python'])
+    attempts[0]!.resolve({ s3Key: 'u/1/o/obj_pdf', objectId: 'obj_pdf', method: 'direct' })
+    attempts[1]!.resolve({ s3Key: 'u/1/o/obj_py', objectId: 'obj_py', method: 'proxy' })
+    await flushPromises()
+    await w.get('[aria-label="发送消息"]').trigger('click')
+    expect(w.emitted('send')?.[0]?.[0]).toMatchObject({
+      text: '',
+      attachments: [
+        {
+          kind: 'file',
+          name: 'spec.pdf',
+          mimeType: 'application/pdf',
+          size: 2048,
+          s3Key: 'u/1/o/obj_pdf',
+          objectId: 'obj_pdf',
+        },
+        {
+          kind: 'file',
+          name: 'analyze.py',
+          mimeType: 'text/x-python',
+          size: 8,
+          s3Key: 'u/1/o/obj_py',
+          objectId: 'obj_py',
+        },
+      ],
     })
   })
 })

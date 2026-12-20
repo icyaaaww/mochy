@@ -182,7 +182,7 @@ func (a *attempt) liveCloudSpace(ctx context.Context) (wire.CloudSpaceState, err
 	}
 	id, err := a.d.p.CloudSpace.SpaceID(ctx, a.spec.Owner)
 	if err != nil {
-		return wire.CloudSpaceState{}, fmt.Errorf("cloud space id: %w", err)
+		return wire.CloudSpaceState{}, fmt.Errorf("file space id: %w", err)
 	}
 	return wire.CloudSpaceState{Available: true, SpaceID: id, HostScope: a.d.hostScope}, nil
 }

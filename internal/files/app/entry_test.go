@@ -21,13 +21,13 @@ func TestWriteEntry(t *testing.T) {
 			t.Fatalf("stale write = %v, want ErrVersionConflict", err)
 		}
 		v2 := f.mustWrite(mem, ".memory/notes.md", "two", v1.Token)
-		if obj, _, _ := f.object(mem.Owner, domain.ObjectID(v1.Token)); obj.State() != domain.Released {
+		if obj, _, _ := f.object(mem.Owner, v1.ObjectID); obj.State() != domain.Released {
 			t.Fatalf("old object %s", obj.State())
 		}
-		if _, ok := f.reclaim(domain.ObjectID(v1.Token), app.StageReleased); !ok {
+		if _, ok := f.reclaim(v1.ObjectID, app.StageReleased); !ok {
 			t.Fatal("no released reclaim for the replaced object")
 		}
-		if obj, ver, _ := f.object(mem.Owner, domain.ObjectID(v2.Token)); obj.State() != domain.Bound || ver != 2 {
+		if obj, ver, _ := f.object(mem.Owner, v2.ObjectID); obj.State() != domain.Bound || ver != 2 {
 			t.Fatalf("new object %+v v%d", obj.Snapshot(), ver)
 		}
 	})
@@ -104,10 +104,10 @@ func TestDeleteEntry(t *testing.T) {
 				t.Errorf("%s: err = %v, want %v", tt.name, err, tt.want)
 			}
 		}
-		if obj, _, _ := f.object(user.Owner, domain.ObjectID(v.Token)); obj.State() != domain.Released {
+		if obj, _, _ := f.object(user.Owner, v.ObjectID); obj.State() != domain.Released {
 			t.Fatalf("deleted entry's object %s", obj.State())
 		}
-		if _, ok := f.reclaim(domain.ObjectID(v.Token), app.StageReleased); !ok {
+		if _, ok := f.reclaim(v.ObjectID, app.StageReleased); !ok {
 			t.Fatal("no released reclaim after delete")
 		}
 		if _, ok := f.entry(user.Owner, path(t, "a")); ok {

@@ -3,7 +3,11 @@ import { uploadFileToS3 } from '@/shared/composables/useFileUpload'
 import { normalizeApiError } from '@/shared/api/errors'
 import { randomUUID } from '@/shared/utils/randomUUID'
 import { MAX_IMAGE_COUNT } from '@/shared/models/imageCapabilities'
-import { CHAT_IMAGE_REFUSAL, chatImageFile } from '@/features/chat/utils/chatImages'
+import {
+  CHAT_IMAGE_REFUSAL,
+  isChatImageAttachment,
+  normalizeComposerFile,
+} from '@/features/chat/utils/chatImages'
 import { attachmentSrc } from '@/features/chat/utils/imageQuote'
 import type { ImageReferenceResult } from '@/features/chat/composables/useImageReference'
 import type {
@@ -25,27 +29,34 @@ export const uploadLabel = (image: SelectedImage) => {
 }
 
 // A quote is sent by what it quotes, so it needs neither bytes nor a stored key.
-const needsUpload = (image: ImageAttachment) => !image.quotedRef && !image.s3Key && !image.data
+const needsUpload = (image: ImageAttachment) =>
+  !image.quotedRef && !image.s3Key && !image.objectId && !image.fileId && !image.data
 
 export const toSelectedImage = (image: ImageAttachment, id: string): SelectedImage => ({
   ...image,
   id,
-  size: 0,
-  previewUrl: attachmentSrc(image) || undefined,
+  size: image.size ?? 0,
+  previewUrl: isChatImageAttachment(image) ? attachmentSrc(image) || undefined : undefined,
   uploadError:
     needsUpload(image) && (!image.url || image.url.startsWith('blob:'))
-      ? '原始图片不可用，请重新选择'
+      ? isChatImageAttachment(image)
+        ? '原始图片不可用，请重新选择'
+        : '原始文件不可用，请重新选择'
       : undefined,
 })
 
 /**
- * What a composer image sends or keeps as a draft: its content and quote, without local
+ * What a composer attachment sends or keeps as a draft: its content and quote, without local
  * upload state. url is the preview to keep, if any.
  */
 export const toImageAttachment = (image: SelectedImage, url?: string): ImageAttachment => ({
+  ...(image.kind ? { kind: image.kind } : {}),
   mimeType: image.mimeType,
   data: image.data,
   name: image.name,
+  ...(image.size > 0 ? { size: image.size } : {}),
+  ...(image.fileId ? { fileId: image.fileId } : {}),
+  ...(image.objectId ? { objectId: image.objectId } : {}),
   s3Key: image.s3Key,
   ...(url ? { url } : {}),
   ...(image.quotedRef ? { quotedRef: image.quotedRef } : {}),
@@ -57,6 +68,7 @@ export const revokePreviewUrl = (img: SelectedImage) => {
 
 export function useComposerAttachments(options: {
   maxImages: () => number | undefined
+  allowAnyFile?: () => boolean
   selectedImages?: Ref<SelectedImage[]>
 }) {
   const selectedImages = options.selectedImages ?? ref<SelectedImage[]>([])
@@ -64,11 +76,22 @@ export function useComposerAttachments(options: {
   const uploads = new Map<string, AbortController>()
   let referenceSeq = 0
 
+  const acceptsAnyFile = computed(() => Boolean(options.allowAnyFile?.()))
+
   const effectiveMaxImages = computed(() => {
     const raw = options.maxImages()
     if (raw === undefined) return MAX_IMAGE_COUNT
     return Math.max(0, Math.min(MAX_IMAGE_COUNT, Math.floor(raw)))
   })
+
+  const hasUnsupportedFiles = computed(
+    () =>
+      !acceptsAnyFile.value && selectedImages.value.some((image) => !isChatImageAttachment(image))
+  )
+
+  const unsupportedFileError = computed(() =>
+    hasUnsupportedFiles.value ? '当前模式仅支持图片附件，请移除非图片文件或切换回 Agent 模式' : ''
+  )
 
   const imageLimitError = computed(() => {
     const count = selectedImages.value.length
@@ -84,6 +107,7 @@ export function useComposerAttachments(options: {
 
   const imageError = computed(
     () =>
+      unsupportedFileError.value ||
       imageLimitError.value ||
       selectionError.value ||
       selectedImages.value.find((image) => image.uploadError)?.uploadError
@@ -121,20 +145,24 @@ export function useComposerAttachments(options: {
         if (controller.signal.aborted) return
         image.file = new File([blob], image.name || 'image', { type: image.mimeType })
         image.size = image.file.size
-        image.previewUrl = URL.createObjectURL(image.file)
+        if (isChatImageAttachment(image)) image.previewUrl = URL.createObjectURL(image.file)
       }
-      const ext = image.file.name.split('.').pop() || 'bin'
-      image.previewUrl ||= URL.createObjectURL(image.file)
-      const { s3Key } = await uploadFileToS3(image.file, 'images/uploaded', `${imageId}.${ext}`, {
+      if (isChatImageAttachment(image)) image.previewUrl ||= URL.createObjectURL(image.file)
+      const { s3Key, objectId } = await uploadFileToS3(image.file, undefined, image.file.name, {
+        measured: true,
         signal: controller.signal,
         onProgress: (percent) => {
           if (!controller.signal.aborted) image.uploadProgress = percent
         },
       })
-      if (!controller.signal.aborted) image.s3Key = s3Key
+      if (!controller.signal.aborted) {
+        image.s3Key = s3Key
+        if (objectId) image.objectId = objectId
+      }
     } catch (error) {
       if (!controller.signal.aborted) {
-        image.uploadError = `${image.name || '图片'}：${normalizeApiError(error, '上传失败').message}`
+        const label = image.name || (isChatImageAttachment(image) ? '图片' : '文件')
+        image.uploadError = `${label}：${normalizeApiError(error, '上传失败').message}`
       }
     } finally {
       if (uploads.get(imageId) === controller) {
@@ -154,22 +182,28 @@ export function useComposerAttachments(options: {
     if (files.length === 0) return
     selectionError.value = ''
     if (effectiveMaxImages.value === 0) {
-      selectionError.value = '当前模型不支持上传图片'
+      selectionError.value = acceptsAnyFile.value
+        ? '当前模型不支持上传附件'
+        : '当前模型不支持上传图片'
       return
     }
     for (const original of files) {
       if (!canUploadImages()) {
-        selectionError.value = `最多添加 ${effectiveMaxImages.value} 张图片`
+        selectionError.value = acceptsAnyFile.value
+          ? `最多添加 ${effectiveMaxImages.value} 个附件`
+          : `最多添加 ${effectiveMaxImages.value} 张图片`
         break
       }
-      const file = chatImageFile(original)
+      const file = normalizeComposerFile(original, acceptsAnyFile.value)
       if (!file) {
         selectionError.value = `${original.name}：${CHAT_IMAGE_REFUSAL}`
         continue
       }
+      const isImage = isChatImageAttachment({ mimeType: file.type })
       const imageId = randomUUID()
       selectedImages.value.push({
         id: imageId,
+        ...(isImage ? {} : { kind: 'file' as const }),
         name: file.name,
         mimeType: file.type,
         data: '',
@@ -194,7 +228,7 @@ export function useComposerAttachments(options: {
     return { ok: true }
   }
 
-  // Moves an image one place earlier or later; the order is the order it is sent in.
+  // Moves an attachment one place earlier or later; the order is the order it is sent in.
   const moveImage = (id: string, delta: -1 | 1) => {
     const list = selectedImages.value
     const from = list.findIndex((item) => item.id === id)
@@ -218,6 +252,7 @@ export function useComposerAttachments(options: {
     selectedImages,
     selectionError,
     effectiveMaxImages,
+    unsupportedFileError,
     imageLimitError,
     imageError,
     canUploadImages,

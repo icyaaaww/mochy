@@ -54,10 +54,10 @@ describe('FilePreviewPane', () => {
     const download = vi.spyOn(store, 'download').mockResolvedValue()
     const wrapper = mount(FilePreviewPane)
 
-    expect(wrapper.text()).toContain('Preview is not supported')
+    expect(wrapper.text()).toContain('暂不支持在线预览此文件')
     const downloadButtons = wrapper
       .findAll('button')
-      .filter((button) => button.text() === 'Download')
+      .filter((button) => button.text() === '下载文件')
     await downloadButtons[0]?.trigger('click')
     expect(download).toHaveBeenCalledOnce()
   })

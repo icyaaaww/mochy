@@ -80,6 +80,8 @@ import { toolBubbleEnteringKey } from './toolCall/useToolAutoDisclosure'
 import StreamWaitingDots from './StreamWaitingDots.vue'
 import ChatImages from './image/ChatImages.vue'
 import MessageUserImages from './image/MessageUserImages.vue'
+import MessageFileAttachments from './image/MessageFileAttachments.vue'
+import { isChatImageAttachment } from '@/features/chat/utils/chatImages'
 import { provideMessageTurn } from './image/imageFold'
 import { useMessageImages } from './image/useMessageImages'
 import AssistantMarkdownSegments from './messageBubble/AssistantMarkdownSegments.vue'
@@ -831,6 +833,11 @@ watch(toolCallRenderItems, (items, previous) => {
   }
 })
 
+const assistantFileAttachments = computed(() =>
+  isUser.value
+    ? []
+    : (message.value.attachments ?? []).filter((item) => !isChatImageAttachment(item))
+)
 const hasBranches = computed(() => (props.branchInfo?.total ?? 0) > 1)
 const branchLabel = computed(() => {
   const branch = props.branchInfo
@@ -862,6 +869,7 @@ watch(
         displayContent.value.trim() ||
         message.value.images?.length ||
         message.value.imageItems?.length ||
+        assistantFileAttachments.value.length ||
         showImageSkeletons.value ||
         isError.value
       )
@@ -1216,6 +1224,19 @@ watch(
           </div>
         </div>
       </Transition>
+
+      <div
+        v-if="assistantFileAttachments.length"
+        data-message-chrome
+        v-bind="surfaceAttrs('assistant')"
+        class="images-container"
+      >
+        <MessageFileAttachments
+          :attachments="assistantFileAttachments"
+          :conversation-id="message.conversationId"
+          align="start"
+        />
+      </div>
 
       <button
         v-if="failedTextImages.length"

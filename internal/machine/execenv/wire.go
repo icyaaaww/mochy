@@ -17,6 +17,7 @@ const (
 	opFSRead         = "fs.read"
 	opFSWrite        = "fs.write"
 	opFSRemove       = "fs.remove"
+	opFSRename       = "fs.rename"
 	opFSReadDir      = "fs.readdir"
 	opFSWalk         = "fs.walk"
 	opFSPut          = "fs.put"
@@ -110,6 +111,13 @@ type (
 		World worldRef `json:"world"`
 		Path  string   `json:"path"`
 		Guard guard    `json:"guard"`
+	}
+	fsRenameReq struct {
+		World    worldRef `json:"world"`
+		Src      string   `json:"src"`
+		Dst      string   `json:"dst"`
+		SrcGuard guard    `json:"src_guard"`
+		DstGuard guard    `json:"dst_guard"`
 	}
 	readDirRes struct {
 		Entries []info `json:"entries"`

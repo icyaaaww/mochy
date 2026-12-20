@@ -87,6 +87,13 @@ describe('mapSessionMessages image extensions', () => {
     const [userMsg, assistantMsg] = mapSessionMessages(rows, 'branch-1')
     expect(userMsg?.attachments).toEqual([
       {
+        kind: 'file',
+        mimeType: 'application/octet-stream',
+        data: '',
+        name: 'brief.pdf',
+        s3Key: 'u/o1/files/brief.pdf',
+      },
+      {
         mimeType: 'image/png',
         data: '',
         url: 'https://signed.example.test/u.png',

@@ -19,7 +19,7 @@ import (
 
 // transferTools are the tools whose foreground transfer progress is relayed on
 // the parent run's SSE stream as CUSTOM tool_progress.
-var transferTools = []string{toolsdomain.ToolCloudPull, toolsdomain.ToolCloudPush}
+var transferTools = []string{toolsdomain.ToolCloudPull, toolsdomain.ToolCloudPush, toolsdomain.ToolCopy}
 
 type roundProgress struct {
 	ToolCallID string `json:"tool_call_id"`

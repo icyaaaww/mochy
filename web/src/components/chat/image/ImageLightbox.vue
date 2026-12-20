@@ -1,6 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, Download, Image, Quote, RefreshCw, X } from '@/shared/icons'
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  FileQuestion,
+  Image,
+  Quote,
+  RefreshCw,
+  X,
+} from '@/shared/icons'
 import {
   formatImageParamsSummary,
   type ImageGenMeta,
@@ -44,6 +53,7 @@ const {
   onLoad,
   onError,
   unavailable,
+  deleted,
   retry,
   refreshing,
   revision,
@@ -71,6 +81,7 @@ let feedbackTimer: ReturnType<typeof setTimeout> | undefined
 const prefetched = ref<PrefetchedImageBlob | null>(null)
 let prefetchController: AbortController | undefined
 
+const isDeleted = computed(() => !!current.value && deleted(current.value))
 const isExpired = computed(() => !current.value || unavailable(current.value))
 const savePreparing = computed(
   () =>
@@ -142,10 +153,12 @@ const sourceSummary = computed(() => {
 // An image waiting in the composer is already on its way into the next message.
 const offersReference = computed(() => !!imageRefHost && props.source !== 'composer')
 
-// A quote names the stored attachment, so an expired link does not stop it.
+// A quote names the stored attachment, so an expired link does not stop it,
+// except when the attachment itself was deleted.
 const referenceBlockedReason = computed(() => {
   const item = current.value
   if (!item) return '图片不可用'
+  if (isDeleted.value) return '附件已删除，无法引用'
   if (props.source === 'composer') return ''
   if (!quotableAttachmentRef(item)) return '这张图片没有保存在对话里，无法引用'
   return ''
@@ -306,7 +319,17 @@ onBeforeUnmount(() => {
             <ChevronLeft :size="20" />
           </button>
 
-          <div v-if="isExpired" class="lightbox-expired rounded-lg" role="status">
+          <div
+            v-if="isDeleted"
+            data-testid="lightbox-deleted"
+            class="lightbox-expired rounded-lg"
+            role="status"
+          >
+            <FileQuestion :size="28" class="text-ink-3" aria-hidden="true" />
+            <p class="text-sm text-ink-2">[附件已删除]</p>
+          </div>
+
+          <div v-else-if="isExpired" class="lightbox-expired rounded-lg" role="status">
             <Image :size="28" class="text-ink-3" />
             <p class="text-sm text-ink-2">图片加载失败</p>
             <button

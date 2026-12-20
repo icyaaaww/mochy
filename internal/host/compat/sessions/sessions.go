@@ -17,6 +17,7 @@ import (
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/host/compat/kit"
 	"github.com/mochyai/mochy/internal/identity"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
@@ -54,6 +55,7 @@ type deps struct {
 	models   models
 	files    signer
 	inline   inliner
+	refs     *filesapp.RefService
 	registry *wire.Registry
 	mount    sessionMachine
 	log      *slog.Logger
@@ -65,6 +67,9 @@ func Register(mux *http.ServeMux, s kit.Services) {
 		presets: s.Agents.Get, items: s.Inbox.ItemAt, models: s.Models, files: s.Files, registry: s.Registry,
 		mount: s.Sessions.Machine, log: s.Log()}
 	d.inline, _ = s.Files.(inliner)
+	if rp, ok := s.Files.(interface{ Refs() *filesapp.RefService }); ok {
+		d.refs = rp.Refs()
+	}
 	d.register(mux)
 }
 

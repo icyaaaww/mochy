@@ -58,8 +58,12 @@ func (f worldFile) put(ctx context.Context, data []byte, g execenv.Guard, create
 	return s, &domain.NotConfirmedError{Create: create, Path: f.t.DisplayPath, Err: err}
 }
 
-// writeDesc is 5c7889d tools.go:172-179 verbatim.
-const writeDesc = `Writes a file to the active environment.
+func writeDesc(hasSpace bool) string {
+	target := "the active environment."
+	if hasSpace {
+		target = "the active environment or File Space."
+	}
+	return "Writes a file to " + target + `
 
 Usage:
 - This tool will overwrite the existing file if there is one at the provided path.
@@ -67,11 +71,17 @@ Usage:
 - Prefer the Edit tool for modifying existing files — it only sends the diff. Only use this tool to create new files or for complete rewrites.
 - NEVER create documentation files (*.md) or README files unless explicitly requested by the User.
 - Only use emojis if the user explicitly requests it. Avoid writing emojis to files unless asked.`
+}
 
 func writeFile(cloud CloudSpace) toolrt.Tool {
+	hasSpace := cloud != nil
+	filePathDesc := "Absolute path in the active environment to the file to write."
+	if hasSpace {
+		filePathDesc = "Absolute path in the active environment or a space:/ path to the file to write."
+	}
 	return fileTool{
-		info: info(ToolWriteFile, writeDesc, map[string]*schema.ParameterInfo{
-			"file_path": str("The absolute path to the file to write (must be absolute, not relative)"),
+		info: info(ToolWriteFile, writeDesc(hasSpace), map[string]*schema.ParameterInfo{
+			"file_path": str(filePathDesc),
 			"content":   str("The content to write to the file"),
 		}, "file_path", "content"),
 		traits: pure(GroupFS, tool.No, tool.Needs{}),
@@ -87,8 +97,18 @@ func writeFile(cloud CloudSpace) toolrt.Tool {
 			if err != nil {
 				return "", nil, err
 			}
+			perms := fsPerms(sc, cloud)
 			if ref.Kind == resourceuri.KindSpace {
+				if cloud == nil {
+					return "", nil, errCloudUnavailable
+				}
+				if !perms.AllowSpaceFS {
+					return "", nil, errSpaceFSDenied
+				}
 				return writeCloud(ctx, cloud, sc, a.FilePath, ref, domain.NormalizeText(a.Content))
+			}
+			if !perms.AllowNativeFS {
+				return "", nil, errNativeFSDenied
 			}
 			f, _, _, unlock, err := openWritable(ctx, sc, ref.Path)
 			if err != nil {

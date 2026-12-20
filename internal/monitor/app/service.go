@@ -7,6 +7,7 @@ import (
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
+	envapp "github.com/mochyai/mochy/internal/environment/app"
 	"github.com/mochyai/mochy/internal/execenv"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -38,10 +39,17 @@ type Deps struct {
 	// none.
 	Zones Zones
 	// Deferrer keeps the release of a check's process for when its offline
-	// machine is back; the execenv Registry is one.
+	// machine or sleeping sandbox is back; the execenv Registry is one.
 	Deferrer execenv.Deferrer
-	Clock    kernel.Clock
-	Log      *slog.Logger
+	// WorldHolds binds durable monitor_stream / monitor_clock holds to monitor Txs.
+	WorldHolds func(store.Tx) envapp.TxHolds
+	// EnvBranches reads branch boundaries for MonitorOutput caller-branch authz.
+	EnvBranches envapp.BranchEnvRepo
+	// ListUnpinned and BackfillRow self-backfill legacy monitors.world_id on startup.
+	ListUnpinned func(store.Snapshot) ([]domain.Monitor, error)
+	BackfillRow  func(store.Tx, domain.ID, string, string) (bool, error)
+	Clock        kernel.Clock
+	Log          *slog.Logger
 }
 
 // Service is the monitor use cases: Create, List and Stop for the tools

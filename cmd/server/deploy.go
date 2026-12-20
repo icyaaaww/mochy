@@ -58,6 +58,7 @@ type deployFile struct {
 	Auth               authSection           `yaml:"auth"`
 	Storage            storageSection        `yaml:"storage"`
 	Runner             runnerSection         `yaml:"runner"`
+	E2B                e2bSection            `yaml:"e2b"`
 	Web                webSection            `yaml:"web"`
 	ClientExecutor     clientExecutorSection `yaml:"client_executor"`
 	ConversationImport importSection         `yaml:"conversation_import"`

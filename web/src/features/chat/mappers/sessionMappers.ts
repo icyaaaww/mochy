@@ -390,6 +390,7 @@ export function mapSessionMessages(rows: NativeMessageRow[], conversationId: str
       const reasoningParts: string[] = []
       const images: string[] = []
       const imageItems: MessageImageItem[] = []
+      const assistantFiles: ImageAttachment[] = []
       const calls: Array<{ id: string; name: string; args: string }> = []
       for (const part of parts) {
         if (part.t === 'text' && part.text) textParts.push(part.text)
@@ -400,6 +401,25 @@ export function mapSessionMessages(rows: NativeMessageRow[], conversationId: str
             if (item.src) images.push(item.src)
             imageItems.push(item)
           }
+        } else if (part.t === 'file') {
+          if (!part.url && !part.data && !part.key && !part.ref && !part.file_id && !part.deleted) {
+            continue
+          }
+          assistantFiles.push({
+            kind: 'file',
+            mimeType: part.mime || 'application/octet-stream',
+            data: part.deleted ? '' : part.data || '',
+            url: part.deleted ? undefined : part.url,
+            ...(part.name ? { name: part.name } : {}),
+            ...(typeof part.size === 'number' && Number.isFinite(part.size)
+              ? { size: part.size }
+              : {}),
+            ...(part.file_id ? { fileId: part.file_id } : {}),
+            ...(part.object_id ? { objectId: part.object_id } : {}),
+            ...(part.key ? { s3Key: part.key } : {}),
+            ...(part.ref ? { ref: part.ref } : {}),
+            ...(part.deleted ? { deleted: true } : {}),
+          })
         } else if (part.t === 'tool_call' && part.call) {
           calls.push({ id: part.call, name: part.name ?? '', args: part.args ?? '' })
         }
@@ -428,6 +448,7 @@ export function mapSessionMessages(rows: NativeMessageRow[], conversationId: str
         reasoningMs,
         images: images.length > 0 ? images : undefined,
         ...(imageItems.length > 0 ? { imageItems } : {}),
+        ...(assistantFiles.length > 0 ? { attachments: assistantFiles } : {}),
         ...(view.resolved_attachments ? { resolvedAttachments: view.resolved_attachments } : {}),
         ...(imageGen ? { imageGen } : {}),
         timestamp: ts,
@@ -520,16 +541,27 @@ export function mapSessionMessages(rows: NativeMessageRow[], conversationId: str
     const attachments: ImageAttachment[] = []
     if (role === 'user') {
       for (const part of parts) {
-        if (part.t !== 'image' || (!part.url && !part.data && !part.key)) continue
+        if (part.t !== 'image' && part.t !== 'file') continue
+        if (!part.url && !part.data && !part.key && !part.file_id && !part.ref && !part.deleted) {
+          continue
+        }
         attachments.push({
-          mimeType: part.mime || 'image/png',
-          data: part.data || '',
-          url: part.url,
+          ...(part.t === 'file' ? { kind: 'file' as const } : {}),
+          mimeType: part.mime || (part.t === 'file' ? 'application/octet-stream' : 'image/png'),
+          data: part.deleted ? '' : part.data || '',
+          url: part.deleted ? undefined : part.url,
+          ...(part.name ? { name: part.name } : {}),
+          ...(typeof part.size === 'number' && Number.isFinite(part.size)
+            ? { size: part.size }
+            : {}),
+          ...(part.file_id ? { fileId: part.file_id } : {}),
+          ...(part.object_id ? { objectId: part.object_id } : {}),
           // The signed URL is only a preview; edits must resend the durable storage key.
           s3Key: part.key,
           ...(part.ref ? { ref: part.ref } : {}),
           // Only an explicit quote names what it quotes; an upload reusing a key does not.
           ...quoteOf(part.quoted_ref),
+          ...(part.deleted ? { deleted: true } : {}),
         })
       }
     }

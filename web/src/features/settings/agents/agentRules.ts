@@ -1,6 +1,12 @@
 // The rules the Agent pages follow, kept apart from them so they can be tested: what a
 // new agent starts from, what its row says, what keeps it from being saved.
-import type { Agent, AgentConfiguration, CreateAgentRequest, MemorySection } from '@/features/agent'
+import type {
+  Agent,
+  AgentConfiguration,
+  AgentEnvPolicy,
+  CreateAgentRequest,
+  MemorySection,
+} from '@/features/agent'
 import { readThinking, thinkingSummary, thinkingWithin } from '@/features/agent/thinking'
 import { ladderOf } from '@/features/provider'
 import { firstUsableModel, sendProblem, type ModelWorld } from '../models/modelRules'
@@ -16,6 +22,7 @@ export interface AgentDraft {
   tools: string[]
   skills: string[]
   memory_sections: string[]
+  envPolicy: AgentEnvPolicy
 }
 
 /**
@@ -37,6 +44,7 @@ export const draftOf = (
   tools: [...((agent ? agent.tools : defaults?.tools) ?? [])],
   skills: [...((agent ? agent.skills : defaults?.skills) ?? [])],
   memory_sections: [...(agent?.memory_sections ?? [])],
+  envPolicy: agent?.envPolicy === 'isolated' ? 'isolated' : 'default',
 })
 
 /** What the server is sent: the draft, its name trimmed. */
@@ -50,6 +58,7 @@ export const requestOf = (d: AgentDraft): CreateAgentRequest => ({
   tools: [...d.tools],
   skills: [...d.skills],
   memory_sections: [...d.memory_sections],
+  envPolicy: d.envPolicy,
 })
 
 /** A memory section's row on the agent's page; missing when the server no longer has it. */

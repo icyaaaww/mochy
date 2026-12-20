@@ -1,0 +1,291 @@
+import { usePreviewRevocations } from '@/shared/stores/previewRevocations'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { createHttpStatusError } from '@/shared/api/errors'
+import type { ContainerDetail, PreviewGrant } from '../types'
+
+const api = vi.hoisted(() => ({
+  fetchContainers: vi.fn(),
+  createEnvironment: vi.fn(),
+  upgradeEnvironmentSpec: vi.fn(),
+  wakeEnvironment: vi.fn(),
+  sleepEnvironment: vi.fn(),
+  deleteEnvironment: vi.fn(),
+  fetchEnvironmentPreviews: vi.fn(),
+  createEnvironmentPreview: vi.fn(),
+  revokePreview: vi.fn(),
+  mintPreviewOpenTicket: vi.fn(),
+}))
+
+const external = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  close: vi.fn(),
+  prepareExternalWindow: vi.fn(),
+}))
+
+vi.mock('../api/containerApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../api/containerApi')>()),
+  ...api,
+}))
+
+vi.mock('@/shared/services/externalLinks', () => ({
+  prepareExternalWindow: external.prepareExternalWindow,
+}))
+
+import { useContainerInspectorStore } from './containerInspectorStore'
+
+const makeEnv = (overrides: Partial<ContainerDetail> = {}): ContainerDetail => ({
+  id: 'c-12345678',
+  world_id: 'w-primary',
+  kind: 'container',
+  trust: 'personal',
+  tier: 'primary',
+  persistent: true,
+  is_default: true,
+  profile: 'default',
+  capability_tier: 'standard',
+  image: 'debian:bookworm-slim',
+  state: 'running',
+  status: 'Up 10 minutes',
+  work_dir: '/home/dev',
+  network_mode: 'mochy-sandbox',
+  created: 1700000000,
+  can_upgrade_spec: true,
+  ...overrides,
+})
+
+const makePreview = (overrides: Partial<PreviewGrant> = {}): PreviewGrant => ({
+  id: 'pv1234567890',
+  target_kind: 'sandbox',
+  world_id: 'w-primary',
+  port: 5173,
+  initial_path: '/',
+  title: 'Vite App',
+  expires_at: new Date(Date.now() + 3600_000).toISOString(),
+  created_at: new Date().toISOString(),
+  ...overrides,
+})
+
+describe('useContainerInspectorStore', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    external.navigate.mockResolvedValue(undefined)
+    external.prepareExternalWindow.mockReturnValue({
+      navigate: external.navigate,
+      close: external.close,
+    })
+  })
+
+  it('groups environments into persistent workspaces, ephemeral sandboxes, and user machines', async () => {
+    api.fetchContainers.mockResolvedValue([
+      makeEnv({ id: 'c-primary', world_id: 'w-primary', persistent: true, is_default: true }),
+      makeEnv({
+        id: 'c-extra',
+        world_id: 'w-extra',
+        tier: 'persistent',
+        persistent: true,
+        is_default: false,
+      }),
+      makeEnv({
+        id: 'c-iso',
+        world_id: 'w-iso',
+        trust: 'isolated',
+        tier: 'isolated',
+        persistent: false,
+        is_default: false,
+      }),
+      makeEnv({
+        id: 'm-1',
+        world_id: undefined,
+        kind: 'user_machine',
+        name: 'MacBook Pro',
+        persistent: false,
+        is_default: false,
+      }),
+    ])
+
+    const store = useContainerInspectorStore()
+    await store.loadContainers()
+
+    expect(store.persistentWorkspaces.map((e) => e.id)).toEqual(['c-primary', 'c-extra'])
+    expect(store.ephemeralSandboxes.map((e) => e.id)).toEqual(['c-iso'])
+    expect(store.userMachines.map((e) => e.id)).toEqual(['m-1'])
+  })
+
+  it('creates isolated and explicitly confirmed additional persistent environments', async () => {
+    const iso = makeEnv({
+      id: 'c-iso-1',
+      world_id: 'w-iso-1',
+      trust: 'isolated',
+      tier: 'isolated',
+      persistent: false,
+      is_default: false,
+    })
+    const extra = makeEnv({
+      id: 'c-extra-1',
+      world_id: 'w-extra-1',
+      trust: 'personal',
+      tier: 'persistent',
+      persistent: true,
+      is_default: false,
+    })
+    api.createEnvironment.mockResolvedValueOnce(iso).mockResolvedValueOnce(extra)
+
+    const store = useContainerInspectorStore()
+    await store.createIsolated()
+    expect(api.createEnvironment).toHaveBeenNthCalledWith(1, {
+      trust: 'isolated',
+      persistent: false,
+    })
+    expect(store.ephemeralSandboxes.map((e) => e.id)).toEqual(['c-iso-1'])
+
+    await store.createAdditionalPersistent()
+    expect(api.createEnvironment).toHaveBeenNthCalledWith(2, {
+      trust: 'personal',
+      persistent: true,
+      confirm_additional_persistent: true,
+    })
+    expect(store.persistentWorkspaces.map((e) => e.id)).toEqual(['c-extra-1'])
+  })
+
+  it('surfaces active hold reasons when sleep fails with 409 world_busy', async () => {
+    const env = makeEnv({ id: 'c-1', world_id: 'w-primary', state: 'running' })
+    api.sleepEnvironment.mockRejectedValue(
+      createHttpStatusError(409, 'Conflict', {
+        error: 'world_busy',
+        message: 'environment has active operations',
+        active_holds: ['terminal', 'bg_exec'],
+      })
+    )
+
+    const store = useContainerInspectorStore()
+    store.containers = [env]
+    const result = await store.sleep(env)
+
+    expect(result).toBeNull()
+    expect(store.envErrors['w-primary']).toContain('终端会话')
+    expect(store.envErrors['w-primary']).toContain('后台命令')
+  })
+
+  it('wakes, upgrades spec, and deletes environments cleanly', async () => {
+    const stopped = makeEnv({ id: 'c-1', world_id: 'w-1', state: 'stopped', profile: 'default' })
+    const woken = makeEnv({ id: 'c-1', world_id: 'w-1', state: 'running', profile: 'default' })
+    const upgraded = makeEnv({ id: 'c-2', world_id: 'w-1', state: 'running', profile: 'heavy' })
+    api.wakeEnvironment.mockResolvedValue(woken)
+    api.upgradeEnvironmentSpec.mockResolvedValue(upgraded)
+    api.deleteEnvironment.mockResolvedValue(undefined)
+
+    const store = useContainerInspectorStore()
+    store.containers = [stopped]
+
+    await store.wake(stopped)
+    expect(api.wakeEnvironment).toHaveBeenCalledWith('w-1')
+    expect(store.containers[0]?.state).toBe('running')
+
+    await store.upgradeSpec(woken, { profile: 'heavy', startup_cmd: '~/.mochy/on-start.sh' })
+    expect(api.upgradeEnvironmentSpec).toHaveBeenCalledWith('w-1', {
+      profile: 'heavy',
+      startup_cmd: '~/.mochy/on-start.sh',
+    })
+    expect(store.containers[0]?.profile).toBe('heavy')
+
+    const removed = await store.remove(upgraded)
+    expect(removed).toBe(true)
+    expect(api.deleteEnvironment).toHaveBeenCalledWith('w-1')
+    expect(store.containers).toEqual([])
+  })
+
+  it('loads, creates, opens via open-ticket, and revokes previews', async () => {
+    const grant = makePreview()
+    api.fetchEnvironmentPreviews.mockResolvedValue([grant])
+    api.createEnvironmentPreview.mockResolvedValue(makePreview({ id: 'pv-new', port: 3000 }))
+    api.mintPreviewOpenTicket.mockResolvedValue({
+      url: 'https://pv1234567890.preview.example/_mochy_preview_auth?ticket=abc',
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    })
+    api.revokePreview.mockResolvedValue(undefined)
+
+    const store = useContainerInspectorStore()
+    await store.loadPreviews('w-primary')
+    expect(store.previewsByEnv['w-primary']).toHaveLength(1)
+
+    await store.createPreview('w-primary', { port: 3000, initial_path: '/app' })
+    expect(store.previewsByEnv['w-primary']?.map((p) => p.id)).toEqual(['pv-new', 'pv1234567890'])
+
+    const openRes = await store.openPreview('pv1234567890')
+    expect(openRes.ok).toBe(true)
+    expect(external.prepareExternalWindow).toHaveBeenCalledTimes(1)
+    expect(api.mintPreviewOpenTicket).toHaveBeenCalledWith('pv1234567890')
+    expect(external.navigate).toHaveBeenCalledWith(
+      'https://pv1234567890.preview.example/_mochy_preview_auth?ticket=abc'
+    )
+    expect(external.close).not.toHaveBeenCalled()
+
+    api.mintPreviewOpenTicket.mockRejectedValueOnce(new Error('expired'))
+    const failedRes = await store.openPreview('pv1234567890')
+    expect(failedRes.ok).toBe(false)
+    expect(external.close).toHaveBeenCalledTimes(1)
+
+    const revokeRes = await store.revokePreviewById('pv1234567890', 'w-primary')
+    expect(revokeRes.ok).toBe(true)
+    expect(store.revokedPreviewIds['pv1234567890']).toBe(true)
+    expect(store.previewsByEnv['w-primary']?.map((p) => p.id)).toEqual(['pv-new'])
+  })
+
+  it('discards stale polling results that started before wake/sleep completed', async () => {
+    const stopped = makeEnv({ id: 'c-1', world_id: 'w-1', state: 'paused' })
+    const woken = makeEnv({ id: 'c-1', world_id: 'w-1', state: 'running' })
+    let resolvePoll!: (list: ContainerDetail[]) => void
+    api.fetchContainers.mockImplementationOnce(
+      () => new Promise<ContainerDetail[]>((resolve) => (resolvePoll = resolve))
+    )
+    api.wakeEnvironment.mockResolvedValueOnce(woken)
+
+    const store = useContainerInspectorStore()
+    store.containers = [stopped]
+
+    const pollPromise = store.loadContainers()
+    await store.wake(stopped)
+    expect(store.containers[0]?.state).toBe('running')
+
+    // Stale poll returns the pre-wake paused state; must be ignored.
+    resolvePoll([stopped])
+    await pollPromise
+    expect(store.containers[0]?.state).toBe('running')
+  })
+
+  it('keeps an agent-closed preview out of both current and refreshed lists', async () => {
+    const store = useContainerInspectorStore()
+    const active = makePreview({ id: 'pv-remains' })
+    api.fetchEnvironmentPreviews.mockResolvedValue([makePreview({ id: 'pv-closed' }), active])
+    await store.loadPreviews('w-primary')
+    expect(store.previewsByEnv['w-primary']).toHaveLength(2)
+    usePreviewRevocations().markInactive('pv-closed')
+    expect(store.previewsByEnv['w-primary']).toEqual([active])
+    expect(await store.loadPreviews('w-primary')).toEqual([active])
+    expect(api.revokePreview).not.toHaveBeenCalled()
+  })
+
+  it('drops stale preview list responses after a revoke so revoked previews never reappear', async () => {
+    const active = makePreview({ id: 'pv-1' })
+    const store = useContainerInspectorStore()
+    api.fetchEnvironmentPreviews.mockResolvedValueOnce([active])
+    await store.loadPreviews('w-primary')
+    expect(store.previewsByEnv['w-primary']).toEqual([active])
+
+    let resolveList!: (list: PreviewGrant[]) => void
+    api.fetchEnvironmentPreviews.mockImplementationOnce(
+      () => new Promise<PreviewGrant[]>((resolve) => (resolveList = resolve))
+    )
+    api.revokePreview.mockResolvedValueOnce(undefined)
+
+    const listPromise = store.loadPreviews('w-primary')
+    await store.revokePreviewById('pv-1', 'w-primary')
+    expect(store.previewsByEnv['w-primary']).toEqual([])
+
+    resolveList([active])
+    await listPromise
+    expect(store.previewsByEnv['w-primary']).toEqual([])
+  })
+})

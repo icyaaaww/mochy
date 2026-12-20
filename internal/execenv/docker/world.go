@@ -16,25 +16,34 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/image"
+	"github.com/docker/docker/api/types/mount"
+	"github.com/docker/docker/api/types/network"
 
 	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/execenv/sandboxhelper"
 )
 
-// containerName is the deterministic name of key's container, so
-// concurrent and cross-process Ensures converge on one container: the
-// daemon refuses a second container of the same name.
-func (p *Provider) containerName(key execenv.WorldKey) string {
+func (p *Provider) defaultContainerName(key execenv.WorldKey) string {
 	sum := sha256.Sum256([]byte(key))
 	return p.cfg.LabelPrefix + "-world-" + hex.EncodeToString(sum[:12])
 }
 
-// Ensure returns key's container, creating it when there is none and
-// starting it when it stopped. A container of another owner, or one with
-// no owner label, is ErrNotFound and is left alone. A container that
-// keeps failing to start is replaced, so Ensure is also how a broken world
-// heals; the replacement has a new Ref. Concurrent callers converge: the
-// daemon refuses a second container of the same name, and a start that
-// races another start is judged by inspecting again.
+func (p *Provider) volumeLabel() string { return p.label("volume") }
+
+// containerName is the container name for (key, spec): caller-supplied opaque
+// spec.ContainerName wins when set; otherwise a deterministic hash of key.
+func (p *Provider) containerName(key execenv.WorldKey, spec execenv.Spec) string {
+	if spec.ContainerName != "" {
+		return spec.ContainerName
+	}
+	return p.defaultContainerName(key)
+}
+
+// Ensure returns key's container, creating it when there is none, unpausing it
+// when paused, and starting it when stopped. A container of another owner, or
+// one with no owner label, is ErrNotFound and is left alone. A broken container
+// is replaced unless it is a legacy persistent world without a named volume
+// (Persistent && VolumeName == ""); replacement never removes named volumes.
 func (p *Provider) Ensure(ctx context.Context, key execenv.WorldKey, spec execenv.Spec) (execenv.Ref, error) {
 	if spec.Owner == "" {
 		return execenv.Ref{}, fmt.Errorf("%w: no owner", execenv.ErrNotFound)
@@ -42,7 +51,7 @@ func (p *Provider) Ensure(ctx context.Context, key execenv.WorldKey, spec execen
 	if err := p.cli.ready(ctx); err != nil {
 		return execenv.Ref{}, classify(err)
 	}
-	name := p.containerName(key)
+	name := p.containerName(key, spec)
 	var startErr error
 	for attempt := range ensureAttempts {
 		if attempt > 0 {
@@ -62,28 +71,88 @@ func (p *Provider) Ensure(ctx context.Context, key execenv.WorldKey, spec execen
 		case c.Config == nil || c.Config.Labels[p.ownerLabel()] != string(spec.Owner):
 			return execenv.Ref{}, fmt.Errorf("%w: world %s belongs to another owner", execenv.ErrNotFound, key)
 		}
+		if err := p.verifyContainerRuntime(c); err != nil {
+			return execenv.Ref{}, err
+		}
+		if err := p.verifyContainerNetwork(c, spec); err != nil {
+			return execenv.Ref{}, err
+		}
 		ref := execenv.Ref{Provider: p.id, Handle: c.ID}
 		switch c.State.Status {
 		case "running":
+			p.flushDeferred(ctx, c.ID)
 			return ref, nil
+		case "paused":
+			if startErr = p.cli.ContainerUnpause(ctx, c.ID); startErr == nil {
+				p.flushDeferred(ctx, c.ID)
+				return ref, nil
+			}
+			if attempt < ensureAttempts/2 {
+				continue
+			}
 		case "created", "exited":
 			if startErr = p.cli.ContainerStart(ctx, c.ID, container.StartOptions{}); startErr == nil {
+				p.flushDeferred(ctx, c.ID)
+				if err := p.runStartupHook(ctx, c.ID, spec.StartupCmd); err != nil {
+					return execenv.Ref{}, err
+				}
 				return ref, nil
 			}
 			if attempt < ensureAttempts/2 {
 				continue // perhaps another caller's start or removal; look again
 			}
 		case "dead":
-		default: // restarting, removing, paused: another hand is on it
+		default: // restarting, removing: another hand is on it
 			continue
 		}
+		if spec.Persistent && spec.VolumeName == "" {
+			return execenv.Ref{}, fmt.Errorf("%w: persistent world %s without volume cannot be replaced: %v", execenv.ErrUnavailable, key, startErr)
+		}
 		p.log.WarnContext(ctx, "docker: world does not start, replacing it", "container", c.ID, "state", c.State.Status, "err", startErr)
-		if err := p.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+		if err := p.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true, RemoveVolumes: false}); err != nil && !cerrdefs.IsNotFound(err) {
 			return execenv.Ref{}, classify(err)
 		}
 		p.forget(c.ID)
 	}
 	return execenv.Ref{}, fmt.Errorf("%w: world %s did not settle: %v", execenv.ErrUnavailable, key, startErr)
+}
+
+func (p *Provider) verifyContainerRuntime(c container.InspectResponse) error {
+	actual := ""
+	if c.HostConfig != nil {
+		actual = strings.TrimSpace(c.HostConfig.Runtime)
+	}
+	if p.cfg.Runtime != "" {
+		if actual != p.cfg.Runtime {
+			return fmt.Errorf("%w: container %s runtime %q does not match required %q", execenv.ErrUnavailable, c.ID, actual, p.cfg.Runtime)
+		}
+		return nil
+	}
+	p.isoMu.Lock()
+	strong := p.isoCache != nil && p.isoCache.report.StrongIsolation
+	p.isoMu.Unlock()
+	if strong && actual != "" && !IsIsolatingRuntime(actual) {
+		return fmt.Errorf("%w: container %s runtime %q does not satisfy strong isolation", execenv.ErrUnavailable, c.ID, actual)
+	}
+	return nil
+}
+
+func (p *Provider) verifyContainerNetwork(c container.InspectResponse, spec execenv.Spec) error {
+	want := strings.TrimSpace(spec.NetworkMode)
+	if want == "" {
+		want = strings.TrimSpace(p.cfg.NetworkMode)
+	}
+	if !strings.EqualFold(want, "none") {
+		return nil
+	}
+	actual := ""
+	if c.HostConfig != nil {
+		actual = strings.TrimSpace(string(c.HostConfig.NetworkMode))
+	}
+	if !strings.EqualFold(actual, "none") {
+		return fmt.Errorf("%w: container %s network mode %q does not match required \"none\"", execenv.ErrUnavailable, c.ID, actual)
+	}
+	return nil
 }
 
 // ensureAttempts bounds Ensure's inspections; the pauses between them add
@@ -101,9 +170,9 @@ func napCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// create creates name's container and starts it; a name taken meanwhile
-// is cerrdefs.IsConflict, which Ensure reads as another caller's container.
-// A container that does not start stays for Ensure to judge.
+// create creates name's container, stages machine-id/helper/.ready before
+// starting it, starts it, and runs startup hooks. A name taken meanwhile is
+// cerrdefs.IsConflict, which Ensure reads as another caller's container.
 func (p *Provider) create(ctx context.Context, name string, key execenv.WorldKey, spec execenv.Spec) error {
 	img := spec.Image
 	if img == "" {
@@ -112,25 +181,189 @@ func (p *Provider) create(ctx context.Context, name string, key execenv.WorldKey
 	if err := p.pull(ctx, img); err != nil {
 		return fmt.Errorf("docker: pull %s: %w", img, err)
 	}
-	pids := p.cfg.PidsLimit
+	res, err := p.cfg.resolveResources(spec)
+	if err != nil {
+		return err
+	}
+	capDrop, capAdd, secOpt, err := p.securityConfig(spec.CapabilityTier)
+	if err != nil {
+		return err
+	}
+
+	var imgInfo image.InspectResponse
+	if ins, ierr := p.cli.ImageInspect(ctx, img); ierr == nil {
+		imgInfo = ins
+	}
+	homeDir := resolveHomeDir(imgInfo, spec.HomeDir, p.cfg.WorkDir)
+	workDir := p.cfg.WorkDir
+	if workDir == "" && spec.HomeDir != "" {
+		workDir = spec.HomeDir
+	}
+
+	netMode := spec.NetworkMode
+	if netMode == "" {
+		netMode = p.cfg.NetworkMode
+	}
+	if netMode == p.cfg.BridgeName && netMode != "" {
+		if _, err := p.EnsureBridge(ctx); err != nil {
+			return err
+		}
+	}
+
+	initEnabled := !p.cfg.DisableInit || spec.Init
+	pids := res.PidsLimit
+	hostCfg := &container.HostConfig{
+		Resources: container.Resources{
+			Memory:    res.MemoryBytes,
+			NanoCPUs:  res.NanoCPUs,
+			PidsLimit: &pids,
+		},
+		ShmSize:     res.ShmSize,
+		Init:        &initEnabled,
+		Runtime:     p.cfg.Runtime,
+		CapDrop:     capDrop,
+		CapAdd:      capAdd,
+		SecurityOpt: secOpt,
+		NetworkMode: container.NetworkMode(netMode),
+	}
+	if netMode != "none" {
+		if dns := parseCSV(p.cfg.DNS); len(dns) > 0 {
+			hostCfg.DNS = dns
+		}
+	}
+	if spec.VolumeName != "" && homeDir != "" {
+		hostCfg.Mounts = append(hostCfg.Mounts, mount.Mount{
+			Type:   mount.TypeVolume,
+			Source: spec.VolumeName,
+			Target: homeDir,
+		})
+	}
+
+	var netCfg *network.NetworkingConfig
+	if spec.MacAddress != "" && netMode != "none" {
+		epKey := netMode
+		if epKey == "" {
+			epKey = "bridge"
+		}
+		netCfg = &network.NetworkingConfig{
+			EndpointsConfig: map[string]*network.EndpointSettings{
+				epKey: {MacAddress: spec.MacAddress},
+			},
+		}
+	}
+
+	// Derive Hostname strictly from immutable WorldKey so recreating a
+	// persistent world with a rotated opaque ContainerName keeps a stable
+	// hostname across spec upgrades and crash recovery.
+	hostname := stableHostname(p.defaultContainerName(key))
+	labels := map[string]string{
+		p.ownerLabel(): string(spec.Owner),
+		p.worldLabel(): string(spec.Label),
+		p.keyLabel():   string(key),
+	}
+	if spec.VolumeName != "" {
+		labels[p.volumeLabel()] = spec.VolumeName
+	}
 	resp, err := p.cli.ContainerCreate(ctx, &container.Config{
 		Image:      img,
+		Hostname:   hostname,
 		Cmd:        []string{"sleep", "infinity"},
-		WorkingDir: p.cfg.WorkDir,
-		Labels: map[string]string{
-			p.ownerLabel(): string(spec.Owner), p.worldLabel(): string(spec.Label), p.keyLabel(): string(key),
-		},
-	}, &container.HostConfig{
-		Resources:   container.Resources{Memory: p.cfg.MemoryBytes, NanoCPUs: p.cfg.NanoCPUs, PidsLimit: &pids},
-		NetworkMode: container.NetworkMode(p.cfg.NetworkMode),
-	}, nil, nil, name)
+		WorkingDir: workDir,
+		Labels:     labels,
+	}, hostCfg, netCfg, nil, name)
 	if err != nil {
+		return err
+	}
+	if err := p.stageBeforeStart(ctx, resp.ID, spec, imgInfo.Architecture); err != nil {
+		p.log.WarnContext(ctx, "docker: staging failed before start", "container", resp.ID, "err", err)
+		if rerr := p.cli.ContainerRemove(ctx, resp.ID, container.RemoveOptions{Force: true, RemoveVolumes: false}); rerr != nil && !cerrdefs.IsNotFound(rerr) {
+			p.log.WarnContext(ctx, "docker: remove failed container after staging error", "container", resp.ID, "err", rerr)
+		}
 		return err
 	}
 	if err := p.cli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
 		p.log.WarnContext(ctx, "docker: a new world did not start", "container", resp.ID, "err", err)
+		return nil
+	}
+	if err := p.runStartupHook(ctx, resp.ID, spec.StartupCmd); err != nil {
+		return err
 	}
 	return nil
+}
+
+func (p *Provider) securityConfig(tier string) (capDrop, capAdd, secOpt []string, err error) {
+	switch tier {
+	case "", TierStandard:
+		return []string{"NET_RAW", "MKNOD"}, nil, []string{"no-new-privileges:true"}, nil
+	case TierElevated:
+		if !p.cfg.AllowElevated {
+			return nil, nil, nil, fmt.Errorf("docker: capability tier %q is disabled by server configuration", tier)
+		}
+		allowed := parseCSV(p.cfg.ElevatedCaps)
+		return []string{"NET_RAW", "MKNOD"}, allowed, nil, nil
+	default:
+		return nil, nil, nil, fmt.Errorf("docker: unknown capability tier %q", tier)
+	}
+}
+
+func resolveHomeDir(img image.InspectResponse, specHome, cfgWorkDir string) string {
+	if strings.HasPrefix(specHome, "/") {
+		return specHome
+	}
+	if img.Config != nil {
+		for _, kv := range img.Config.Env {
+			if v, ok := strings.CutPrefix(kv, "HOME="); ok && strings.HasPrefix(v, "/") {
+				return v
+			}
+		}
+		user := strings.TrimSpace(img.Config.User)
+		if user == "" || user == "0" || user == "root" || strings.HasPrefix(user, "0:") || strings.HasPrefix(user, "root:") {
+			return "/root"
+		}
+		if strings.HasPrefix(img.Config.WorkingDir, "/") && img.Config.WorkingDir != "/" {
+			return img.Config.WorkingDir
+		}
+		name, _, _ := strings.Cut(user, ":")
+		if name != "" && !isNumericUID(name) {
+			return "/home/" + name
+		}
+	}
+	if strings.HasPrefix(cfgWorkDir, "/") && cfgWorkDir != "/" {
+		return cfgWorkDir
+	}
+	return "/root"
+}
+
+func isNumericUID(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func stableHostname(name string) string {
+	if len(name) <= 63 {
+		return name
+	}
+	return name[:63]
+}
+
+func parseCSV(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []string
+	for part := range strings.SplitSeq(raw, ",") {
+		if s := strings.TrimSpace(part); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func (p *Provider) pull(ctx context.Context, img string) error {
@@ -184,13 +417,19 @@ func (p *Provider) Inspect(ctx context.Context, ref execenv.Ref) (execenv.Status
 	return execenv.Status{Alive: c.State.Running, RootOwned: true}, nil
 }
 
-// List is the containers labelled with label, by Ref.
+// List returns managed containers matching label, or all managed containers
+// across all labels when label is empty.
 func (p *Provider) List(ctx context.Context, label execenv.Label) ([]execenv.Ref, error) {
 	if err := p.cli.ready(ctx); err != nil {
 		return nil, classify(err)
 	}
-	cs, err := p.cli.ContainerList(ctx, container.ListOptions{All: true, Filters: filters.NewArgs(
-		filters.Arg("label", p.worldLabel()+"="+string(label)), filters.Arg("label", p.keyLabel()))})
+	args := []filters.KeyValuePair{filters.Arg("label", p.keyLabel())}
+	if label == "" {
+		args = append(args, filters.Arg("label", p.ownerLabel()))
+	} else {
+		args = append(args, filters.Arg("label", p.worldLabel()+"="+string(label)))
+	}
+	cs, err := p.cli.ContainerList(ctx, container.ListOptions{All: true, Filters: filters.NewArgs(args...)})
 	if err != nil {
 		return nil, classify(err)
 	}
@@ -202,7 +441,9 @@ func (p *Provider) List(ctx context.Context, label execenv.Label) ([]execenv.Ref
 	return refs, nil
 }
 
-// Destroy removes the container and so everything it ran.
+// Destroy removes only the container, leaving any named home volume intact so
+// spec upgrades and crash recovery can recreate the container against it.
+// Permanent world reclamation deletes the volume via DeleteVolume.
 func (p *Provider) Destroy(ctx context.Context, ref execenv.Ref) error {
 	c, err := p.container(ctx, ref)
 	if errors.Is(err, execenv.ErrNotFound) {
@@ -211,10 +452,25 @@ func (p *Provider) Destroy(ctx context.Context, ref execenv.Ref) error {
 	if err != nil {
 		return err
 	}
-	if err := p.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	if err := p.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true, RemoveVolumes: false}); err != nil && !cerrdefs.IsNotFound(err) {
 		return classify(err)
 	}
 	p.forget(c.ID)
+	return nil
+}
+
+// DeleteVolume removes a named persistent volume after permanent world reclaim.
+func (p *Provider) DeleteVolume(ctx context.Context, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	if err := p.cli.ready(ctx); err != nil {
+		return classify(err)
+	}
+	if err := p.cli.VolumeRemove(ctx, name, true); err != nil && !cerrdefs.IsNotFound(err) {
+		return fmt.Errorf("docker: remove volume %s: %w", name, classify(err))
+	}
 	return nil
 }
 
@@ -237,10 +493,13 @@ func (p *Provider) AttachTerminal(ctx context.Context, ref execenv.Ref, t execen
 // containerState caches what a container's first use probes. Each lock is
 // held across its probe, so concurrent first uses probe once.
 type containerState struct {
-	mu      sync.Mutex
-	probed  bool
-	workDir string
-	shell   string // bash, zsh or sh; empty when the container has none
+	mu            sync.Mutex
+	probed        bool
+	workDir       string
+	shell         string // bash, zsh or sh; empty when the container has none
+	search        sandboxhelper.SearchCache
+	helperChecked bool
+	hasHelper     bool
 }
 
 func (p *Provider) stateOf(cid string) *containerState {
@@ -257,7 +516,6 @@ func (p *Provider) stateOf(cid string) *containerState {
 // forget drops what was cached of a removed container.
 func (p *Provider) forget(cid string) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	delete(p.state, cid)
 	for k, t := range p.ttys {
 		if k.cid == cid {
@@ -265,6 +523,11 @@ func (p *Provider) forget(cid string) {
 			delete(p.ttys, k)
 		}
 	}
+	p.mu.Unlock()
+
+	p.deferredMu.Lock()
+	delete(p.deferred, cid)
+	p.deferredMu.Unlock()
 }
 
 // probe reads the container's work dir and shell once: the work dir is

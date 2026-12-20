@@ -20,7 +20,7 @@ func newExecRegistry(machine execenv.Provisioner, cat app.ProviderCatalog, plan 
 	if id == envapp.MachineProvider {
 		return nil, fmt.Errorf("wire: sandbox provider %q collides", id)
 	}
-	p, err := cat.Exec[plan.Sandbox](plan.Cfg)
+	p, err := cat.Exec[plan.Sandbox](plan)
 	if err != nil {
 		return nil, fmt.Errorf("wire: sandbox provider %q: %w", id, err)
 	}

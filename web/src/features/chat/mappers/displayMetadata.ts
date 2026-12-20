@@ -76,18 +76,29 @@ export function parseImageItem(image: unknown): MessageImageItem | undefined {
   const extra = displayRecord(value?.extra)
   const s3Key =
     optionalString(value?.s3_key) ?? optionalString(value?.key) ?? optionalString(extra?.s3_key)
+  const fileId = optionalString(value?.file_id) ?? optionalString(extra?.file_id)
   const mimeType = optionalString(value?.mime_type) ?? optionalString(value?.mime)
+  const name = optionalString(value?.name)
+  const size =
+    typeof value?.size === 'number' && Number.isFinite(value.size) && value.size >= 0
+      ? value.size
+      : undefined
   const ref = optionalString(value?.ref) ?? optionalString(extra?.ref)
   const sourceRef = optionalString(value?.source_ref) ?? optionalString(extra?.source_ref)
   const originKey = optionalString(value?.origin_key)
-  if (!src && !s3Key && !ref) return undefined
+  const deleted = value?.deleted === true
+  if (!src && !s3Key && !ref && !deleted) return undefined
   return {
-    src,
+    src: deleted ? '' : src,
     ...(s3Key ? { s3Key } : {}),
+    ...(fileId ? { fileId } : {}),
     ...(mimeType ? { mimeType } : {}),
+    ...(name ? { name } : {}),
+    ...(size !== undefined ? { size } : {}),
     ...(ref ? { ref } : {}),
     ...(sourceRef ? { sourceRef } : {}),
     ...(originKey ? { originKey } : {}),
+    ...(deleted ? { deleted: true } : {}),
   }
 }
 

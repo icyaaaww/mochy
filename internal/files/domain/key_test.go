@@ -73,12 +73,20 @@ func TestAttachmentKeyLayout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		k := o.Key()
-		if k != tt.prefix+string(o.ID())+tt.suffix {
-			t.Errorf("%s: key %q, want %s<id>%s", tt.media, k, tt.prefix, tt.suffix)
+		if o.Key() != ObjectKey("user-1", o.ID()) {
+			t.Errorf("%s: unified attachment key %q, want %q", tt.media, o.Key(), ObjectKey("user-1", o.ID()))
+		}
+		// Pre-convergence attachments restored with an empty blob_key keep the
+		// legacy layout and round-trip through ParseAttachmentKey.
+		legacy := RestoreObject(ObjectSnapshot{
+			Owner: "user-1", ID: o.ID(), Use: UseAttachment, Declared: d, State: Committed, ExpiresAt: now,
+		})
+		k := legacy.Key()
+		if k != tt.prefix+string(legacy.ID())+tt.suffix {
+			t.Errorf("%s: legacy key %q, want %s<id>%s", tt.media, k, tt.prefix, tt.suffix)
 		}
 		id, err := ParseAttachmentKey("user-1", k)
-		if err != nil || id != o.ID() {
+		if err != nil || id != legacy.ID() {
 			t.Errorf("%s: ParseAttachmentKey(%q) = %q, %v", tt.media, k, id, err)
 		}
 	}

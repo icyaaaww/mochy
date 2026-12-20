@@ -1,3 +1,4 @@
+import { usePreviewRevocations } from '@/shared/stores/previewRevocations'
 import { touchContent, separatesToolPrelude } from '../utils/contentTiming'
 import { ROUND_REMNANT_EVENT, reconcileRoundRemnant } from './roundRemnant'
 import { restoreBodyThinking } from '../utils/streamBody'
@@ -722,6 +723,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
         if (found) {
           found.tc.awaitingResult = false
           found.tc.result = contentText(event.content)
+          if (found.tc.name === 'Preview') recordPreviewClose(found.tc.result)
           found.tc.status = 'done'
         }
         showToolResult(
@@ -934,5 +936,23 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
     state,
     resetForNewStream,
     forceClose,
+  }
+}
+
+// Failed calls may return plain text. A close result also identifies an
+// already inactive preview (closed: false).
+function recordPreviewClose(content: string) {
+  let result
+  try {
+    result = JSON.parse(content)
+  } catch {
+    return
+  }
+  if (
+    typeof result?.closed === 'boolean' &&
+    typeof result.preview_id === 'string' &&
+    result.preview_id
+  ) {
+    usePreviewRevocations().markInactive(result.preview_id)
   }
 }

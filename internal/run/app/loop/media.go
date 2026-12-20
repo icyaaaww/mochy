@@ -47,25 +47,32 @@ func (a *attempt) resultMedia(ctx context.Context, exec string, r *schema.ToolRe
 	}
 	var out wire.Parts
 	for i, p := range r.Parts {
-		if p.Type != schema.ToolPartTypeImage || p.Image == nil {
-			continue
-		}
-		img := p.Image.MessagePartCommon
-		var key string
-		switch k, ok := msg.ToolBlobKey(p); {
-		case ok:
-			key = k
-		case img.Base64Data != nil:
-			k, err := a.putBase64(ctx, fmt.Sprintf("%s/%d", exec, i), img.MIMEType, *img.Base64Data)
-			if err != nil {
-				return nil, fmt.Errorf("store tool image: %w", err)
+		switch {
+		case p.Type == schema.ToolPartTypeImage && p.Image != nil:
+			img := p.Image.MessagePartCommon
+			var key string
+			switch k, ok := msg.ToolBlobKey(p); {
+			case ok:
+				key = k
+			case img.Base64Data != nil:
+				k, err := a.putBase64(ctx, fmt.Sprintf("%s/%d", exec, i), img.MIMEType, *img.Base64Data)
+				if err != nil {
+					return nil, fmt.Errorf("store tool image: %w", err)
+				}
+				key = k
+			default:
+				a.d.log.Warn("tool image is not stored; dropped", "run", a.spec.Run, "exec", exec)
+				continue
 			}
-			key = k
-		default:
-			a.d.log.Warn("tool image is not stored; dropped", "run", a.spec.Run, "exec", exec)
-			continue
+			out = append(out, wire.Image{Key: key, Mime: img.MIMEType, SourceRef: msg.ToolSourceRef(p)})
+		case p.Type == schema.ToolPartTypeFile && p.File != nil:
+			f, ok := msg.ToolFileMeta(p)
+			if !ok {
+				a.d.log.Warn("tool file is not stored; dropped", "run", a.spec.Run, "exec", exec)
+				continue
+			}
+			out = append(out, f)
 		}
-		out = append(out, wire.Image{Key: key, Mime: img.MIMEType, SourceRef: msg.ToolSourceRef(p)})
 	}
 	return out, nil
 }

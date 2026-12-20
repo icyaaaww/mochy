@@ -1,10 +1,12 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
@@ -20,16 +22,11 @@ import (
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
-// The agent-facing values of an environment's kind and of a machine's meta.
+// The agent-facing values of an environment's type and of a machine's meta.
 const (
 	kindUserMachine = "user_machine"
 	metaMounted     = "mounted"
-	metaMount       = "mount"
-	mountPrompt     = "prompt"
 )
-
-// kindContainer is the agent-facing kind of a sandbox world.
-const kindContainer = "container"
 
 // EnvDeps are the environment use cases the environment tools call;
 // Sandboxes is nil when the deployment runs no sandbox. Current says where
@@ -39,25 +36,52 @@ type EnvDeps struct {
 	List      *envapp.ListMachines
 	Sandboxes *envapp.Sandboxes
 	Current   *envapp.ResolveWorld
+	Previews  *envapp.Previews
 }
 
-// EnvTools returns use_environment and query_environments, in the shell
-// group as the old runner group held them.
+// EnvTools exposes environment selection and optional port previews.
 func EnvTools(d EnvDeps) []toolrt.Tool {
-	return []toolrt.Tool{useEnvironment(d.Use, d.Sandboxes), queryEnvironments(d.List, d.Sandboxes, d.Current)}
-}
-
-// containerInfo is a sandbox world as the model reads it, the old
-// container info.
-func containerInfo(v envapp.SandboxView) environmentInfo {
-	var meta map[string]string
-	if v.Image != "" {
-		meta = map[string]string{"image": v.Image}
+	ts := []toolrt.Tool{environmentTool(d)}
+	if d.Previews != nil {
+		ts = append(ts, previewTool(d.Previews, d.Current))
 	}
-	return environmentInfo{ID: v.ID, Kind: kindContainer, WorkDir: v.WorkDir, Meta: meta}
+	return ts
 }
 
-// useResultText is the use_environment result for info.
+// containerInfo is a cloud environment as the model reads it.
+func containerInfo(v envapp.SandboxView) environmentInfo {
+	lifecycle := v.Lifecycle
+	if lifecycle == "" {
+		if v.Persistent {
+			lifecycle = envdomain.LifecyclePersistentWorkspace
+		} else if v.Trust != "" || v.WorldID != "" {
+			lifecycle = envdomain.LifecycleEphemeralSandbox
+		}
+	}
+	typ := cmp.Or(domain.EnvironmentLabel(lifecycle), "sandbox")
+	meta := map[string]string{}
+	if v.Name != "" {
+		meta["name"] = v.Name
+	}
+	if v.Image != "" {
+		meta["image"] = v.Image
+	}
+	if v.Profile != "" {
+		meta["profile"] = string(v.Profile)
+	}
+	if v.CapabilityTier != "" {
+		meta["capability_tier"] = string(v.CapabilityTier)
+	}
+	if v.Trust != "" {
+		meta["trust"] = string(v.Trust)
+	}
+	if len(meta) == 0 {
+		meta = nil
+	}
+	return environmentInfo{ID: envapp.SandboxID(v.WorldID, v.ID), Type: typ, WorkDir: v.WorkDir, Meta: meta}
+}
+
+// useResultText is the Environment result for info.
 func useResultText(info environmentInfo) string {
 	return jsonText(struct {
 		EnvironmentID string          `json:"environment_id"`
@@ -110,15 +134,15 @@ func (t envTool) execute(ctx context.Context, sc toolrt.Scope, args string) (too
 	return o, nil
 }
 
-// environmentInfo is one environment as the model reads it, the old shape.
+// environmentInfo is one environment as the model reads it.
 type environmentInfo struct {
-	ID      string
-	Kind    string
-	WorkDir string
-	Meta    map[string]string
+	ID      string            `json:"id"`
+	Type    string            `json:"type"`
+	WorkDir string            `json:"work_dir,omitempty"`
+	Meta    map[string]string `json:"meta,omitempty"`
 }
 
-// machineDetail is a machine as use_environment shows it (old
+// machineDetail is a machine as Environment shows it (old
 // infoFromDetail): its platform, and while it is online the work dir and
 // shell its client reported.
 func machineDetail(v envapp.MachineView) environmentInfo {
@@ -134,82 +158,126 @@ func machineDetail(v envapp.MachineView) environmentInfo {
 			meta[k] = val
 		}
 	}
-	return environmentInfo{ID: string(s.ID), Kind: kindUserMachine, WorkDir: workDir, Meta: meta}
+	return environmentInfo{ID: string(s.ID), Type: kindUserMachine, WorkDir: workDir, Meta: meta}
 }
 
-// machineInfo is a machine as query_environments lists it (old
+// machineInfo is a machine as Environment list lists it (old
 // machineInfo and describeMachineAccess): its detail, whether it is
 // online, whether this conversation mounts it and how to get it if not.
 func machineInfo(v envapp.MachineView) environmentInfo {
 	info := machineDetail(v)
-	info.Meta[metaMounted], info.Meta[metaMount], info.Meta["status"] = fmt.Sprint(v.Mounted), mountPrompt, "offline"
+	info.Meta[metaMounted], info.Meta["status"] = fmt.Sprint(v.Mounted), "offline"
 	if v.Online() {
 		info.Meta["status"] = "online"
 	}
 	switch {
 	case v.Mounted:
 	case v.Unasked:
-		info.Meta["access"] = "not mounted: use_environment mounts it without asking"
+		info.Meta["access"] = "not mounted: Environment mounts it without asking"
 	default:
-		info.Meta["access"] = "not mounted: use_environment asks the user first"
+		info.Meta["access"] = "not mounted: Environment asks the user first"
 	}
 	return info
 }
 
-// useEnvironment switches the branch's active environment or creates a new
-// sandbox container when environment_id is omitted. Container creation derives
-// a deterministic WorldKey from sc.Exec so crash replays reuse the same
-// container, while Idempotent stays No so an interrupted mid-switch call is
-// not silently retried without inspection.
-func useEnvironment(u *envapp.UseMachine, sb *envapp.Sandboxes) envTool {
+type environmentArgs struct {
+	Action        string `json:"action"`
+	EnvironmentID string `json:"environment_id"`
+	Scope         string `json:"scope"`
+}
+
+func environmentToolInfo(hasSandbox bool) *schema.ToolInfo {
+	if !hasSandbox {
+		return info(domain.ToolEnvironment, "List paired user machines or switch the active execution environment. Reuse the current environment unless the user asks for another.", map[string]*schema.ParameterInfo{
+			"action":         {Type: schema.String, Enum: []string{"list", "switch"}, Desc: "list inspects the current (or predicted default) target and paired user machines. switch selects a user_machine (may ask the user for approval)."},
+			"environment_id": str("Environment ID from list. Required for switch; optional for list to inspect one environment."),
+		}, "action")
+	}
+	return info(domain.ToolEnvironment, "List execution environments, switch to an existing one, or create a temporary sandbox. Reuse the current environment unless the user asks for another or the task requires isolation.", map[string]*schema.ParameterInfo{
+		"action":         {Type: schema.String, Enum: []string{"list", "switch", "create"}, Desc: "list inspects the current (or predicted default) target and discoverable environments without starting a machine. switch selects an environment (user_machine may ask the user for approval). create starts and selects a new temporary sandbox only for isolation or when requested."},
+		"environment_id": str("Environment ID from list. Required for switch; optional for list to inspect one environment."),
+		"scope":          {Type: schema.String, Enum: []string{"session", "all"}, Desc: `For list without environment_id: "session" (default) lists this session's environments, shared workspaces, and paired user machines; "all" also includes environments from your other sessions.`},
+	}, "action")
+}
+
+func environmentTool(d EnvDeps) envTool {
 	return envTool{
-		info: info("use_environment",
-			"Switch the environment your commands and file operations run in. Not needed to start working: without a switch they run in the current environment, which query_environments reports. Call it only to work somewhere else: give environment_id to switch to that environment; omit it to create a new container, where this server offers containers. Environments with kind=user_machine are the user's own computers and cannot be created here; switching to one this conversation has not mounted may first ask the user for permission, and fails if they decline or the machine is offline.",
-			map[string]*schema.ParameterInfo{
-				"environment_id": str("environment ID to switch to; omit to create a new container"),
-			}),
+		info:   environmentToolInfo(d.Sandboxes != nil),
 		traits: tool.Traits{Idempotent: tool.No, Yieldable: tool.No, ConcurrentSafe: tool.No, Group: GroupShell, Defers: tool.DeferQuestion},
 		run: func(ctx context.Context, sc toolrt.Scope, args string) (envOut, error) {
-			var in struct {
-				EnvironmentID string `json:"environment_id"`
+			var in environmentArgs
+			dec := json.NewDecoder(strings.NewReader(args))
+			dec.DisallowUnknownFields()
+			if !json.Valid([]byte(args)) {
+				return envOut{}, errors.New("invalid arguments: expected one JSON object")
 			}
-			if err := decode(args, &in); err != nil {
-				return envOut{}, err
+			if err := dec.Decode(&in); err != nil {
+				return envOut{}, fmt.Errorf("invalid arguments: %w", err)
 			}
+			in.EnvironmentID = strings.TrimSpace(in.EnvironmentID)
 			p := kernel.Principal{Owner: sc.Owner}
-			if in.EnvironmentID == "" {
-				if sb == nil {
+			if in.Scope != "" {
+				if d.Sandboxes == nil {
+					return envOut{}, errors.New("scope is not supported when sandboxes are unavailable")
+				}
+				if in.Action != "list" || in.EnvironmentID != "" {
+					return envOut{}, errors.New("scope is only valid for list without an environment_id")
+				}
+			}
+			switch in.Action {
+			case "list":
+				text, err := listEnvironments(ctx, p, sc.Branch, d, in)
+				return envOut{text: text}, err
+			case "switch":
+				if in.EnvironmentID == "" {
+					return envOut{}, errors.New("switch requires environment_id")
+				}
+				return switchEnvironment(ctx, sc, d.Use, d.Sandboxes, in.EnvironmentID)
+			case "create":
+				if in.EnvironmentID != "" {
+					return envOut{}, errors.New("create does not accept environment_id")
+				}
+				if d.Sandboxes == nil {
 					return envOut{}, envapp.ErrNoSandbox
 				}
-				v, err := sb.Create(ctx, p, sc.Branch, sc.Exec)
+				v, err := d.Sandboxes.Create(ctx, p, sc.Branch, sc.Exec)
 				if err != nil {
 					return envOut{}, err
 				}
 				return envOut{text: useResultText(containerInfo(v))}, nil
-			}
-			out, err := u.Do(ctx, envapp.UseCall{Principal: p, Branch: sc.Branch,
-				Run: sc.Run, Pos: sc.Pos, Machine: kernel.MachineID(in.EnvironmentID)})
-			if offline := (*envapp.ErrMachineOffline)(nil); sb != nil && errors.As(err, &offline) {
-				// Where a sandbox runs, a container is somewhere else to go.
-				return envOut{}, &agentError{msg: envErrorText(err) + ", or switch to a container", err: err}
-			}
-			if errors.Is(err, envapp.ErrUnknownEnvironment) && sb != nil {
-				v, err := sb.Switch(ctx, p, sc.Branch, in.EnvironmentID)
-				if err != nil {
-					return envOut{}, err
+			default:
+				if d.Sandboxes == nil {
+					return envOut{}, errors.New("action must be list or switch")
 				}
-				return envOut{text: useResultText(containerInfo(v))}, nil
+				return envOut{}, errors.New("action must be list, switch, or create")
 			}
-			if err != nil {
-				return envOut{}, err
-			}
-			if out.Ask != nil {
-				d, err := inboxapp.QuestionDeferred(sc.Exec, sc.Pos, *out.Ask)
-				return envOut{ask: &d}, err
-			}
-			return useResult(out)
 		},
 	}
+}
+
+func switchEnvironment(ctx context.Context, sc toolrt.Scope, u *envapp.UseMachine, sb *envapp.Sandboxes, id string) (envOut, error) {
+	p := kernel.Principal{Owner: sc.Owner}
+	out, err := u.Do(ctx, envapp.UseCall{Principal: p, Branch: sc.Branch,
+		Run: sc.Run, Pos: sc.Pos, Machine: kernel.MachineID(id)})
+	if offline := (*envapp.ErrMachineOffline)(nil); sb != nil && errors.As(err, &offline) {
+		// Where a sandbox runs, a container is somewhere else to go.
+		return envOut{}, &agentError{msg: envErrorText(err) + ", or switch to a cloud environment", err: err}
+	}
+	if errors.Is(err, envapp.ErrUnknownEnvironment) && sb != nil {
+		v, err := sb.Switch(ctx, p, sc.Branch, id)
+		if err != nil {
+			return envOut{}, err
+		}
+		return envOut{text: useResultText(containerInfo(v))}, nil
+	}
+	if err != nil {
+		return envOut{}, err
+	}
+	if out.Ask != nil {
+		d, err := inboxapp.QuestionDeferred(sc.Exec, sc.Pos, *out.Ask)
+		return envOut{ask: &d}, err
+	}
+	return useResult(out)
 }
 
 // useResult is the result of a switch to out's machine; one this call's
@@ -227,81 +295,98 @@ func useResult(out envapp.UseOutcome) (envOut, error) {
 	return res, nil
 }
 
-func queryEnvironments(l *envapp.ListMachines, sb *envapp.Sandboxes, cur *envapp.ResolveWorld) fn {
-	return fn{
-		info: info("query_environments",
-			"List the environments you can work in. current is where your next command or file operation runs: its ID and Kind, an empty ID for a container made on first use, and null when there is nowhere to run yet. By default lists this session's environments; scope=all lists all of yours across sessions; environment_id inspects one. Each environment has a Kind: container (a disposable sandbox) or user_machine (the user's real computer; meta.mounted says whether this conversation has mounted it, and meta.access says how to get one that is not mounted).",
-			map[string]*schema.ParameterInfo{
-				"environment_id": str("specific environment ID to inspect"),
-				"scope":          str("visibility scope: session (default) shows current session environments only; all shows all user environments"),
-			}),
-		traits: pure(GroupShell, tool.No, tool.Needs{}),
-		run: func(ctx context.Context, sc toolrt.Scope, args string) (string, error) {
-			var in struct {
-				EnvironmentID string `json:"environment_id"`
-				Scope         string `json:"scope"`
-			}
-			if err := decode(args, &in); err != nil {
-				return "", err
-			}
-			p := kernel.Principal{Owner: sc.Owner}
-			var infos []environmentInfo
-			switch {
-			case in.EnvironmentID != "":
-				info, err := queryOne(ctx, l, sb, p, sc.Branch, in.EnvironmentID)
-				if err != nil {
-					return "", err
-				}
-				infos = []environmentInfo{info}
-			case in.Scope != "" && in.Scope != "session" && in.Scope != "all":
-				return "", fmt.Errorf("invalid scope: %q (use 'session' or 'all')", in.Scope)
-			default:
-				if sb != nil {
-					vs, err := sb.List(ctx, p, sc.Branch, in.Scope == "all")
-					if err != nil {
-						return "", err
-					}
-					for _, v := range vs {
-						infos = append(infos, containerInfo(v))
-					}
-				}
-				views, err := l.Do(ctx, p, sc.Branch)
-				if err != nil {
-					return "", err
-				}
-				for _, v := range views {
-					infos = append(infos, machineInfo(v))
-				}
-			}
-			if infos == nil {
-				infos = []environmentInfo{}
-			}
-			c, err := cur.Current(ctx, p, sc.Branch)
+func listEnvironments(ctx context.Context, p kernel.Principal, branch kernel.BranchID, d EnvDeps, in environmentArgs) (string, error) {
+	var infos []environmentInfo
+	switch {
+	case in.EnvironmentID != "":
+		info, err := queryOne(ctx, d.List, d.Sandboxes, p, branch, in.EnvironmentID)
+		if err != nil {
+			return "", err
+		}
+		infos = []environmentInfo{info}
+	case in.Scope != "" && in.Scope != "session" && in.Scope != "all":
+		return "", fmt.Errorf("invalid scope: %q (use 'session' or 'all')", in.Scope)
+	default:
+		if d.Sandboxes != nil {
+			vs, err := d.Sandboxes.List(ctx, p, branch, in.Scope == "all")
 			if err != nil {
 				return "", err
 			}
-			return jsonText(struct {
-				Environments []environmentInfo `json:"environments"`
-				Count        int               `json:"count"`
-				Current      *currentEnv       `json:"current"`
-			}{infos, len(infos), currentOf(c)}), nil
-		},
+			for _, v := range vs {
+				infos = append(infos, containerInfo(v))
+			}
+		}
+		views, err := d.List.Do(ctx, p, branch)
+		if err != nil {
+			return "", err
+		}
+		for _, v := range views {
+			infos = append(infos, machineInfo(v))
+		}
 	}
+	if infos == nil {
+		infos = []environmentInfo{}
+	}
+	c, err := d.Current.Current(ctx, p, branch)
+	if err != nil {
+		return "", err
+	}
+	scope := ""
+	if d.Sandboxes != nil && in.EnvironmentID == "" {
+		if in.Scope == "all" {
+			scope = "all"
+		} else {
+			scope = "session"
+		}
+	}
+	return jsonText(struct {
+		Scope        string            `json:"scope,omitempty"`
+		Environments []environmentInfo `json:"environments"`
+		Count        int               `json:"count"`
+		Current      *currentEnv       `json:"current"`
+		EnvLocked    bool              `json:"env_locked"`
+	}{scope, infos, len(infos), currentOf(c), c.EnvLocked}), nil
 }
 
 // currentEnv is where the next operation runs, in environmentInfo's terms.
 type currentEnv struct {
-	ID   string
-	Kind string
+	ID        string `json:"id,omitempty"`
+	Type      string `json:"type"`
+	Predicted bool   `json:"predicted,omitempty"`
+	Status    string `json:"status,omitempty"`
 }
+
+const predictedTargetStatus = "Default target predicted for the first command or environment file operation (not yet attached to this session)."
 
 // currentOf is c for the model, nil for nowhere.
 func currentOf(c envapp.Current) *currentEnv {
 	switch c.Kind {
 	case envapp.CurrentMachine:
-		return &currentEnv{ID: c.ID, Kind: kindUserMachine}
+		if c.Predicted {
+			return &currentEnv{ID: c.ID, Type: kindUserMachine, Predicted: true, Status: predictedTargetStatus}
+		}
+		return &currentEnv{ID: c.ID, Type: kindUserMachine}
 	case envapp.CurrentSandbox:
-		return &currentEnv{ID: c.ID, Kind: kindContainer}
+		id := envapp.SandboxID(c.WorldID, c.ID)
+		typ := domain.EnvironmentLabel(c.Lifecycle)
+		if typ == "" {
+			if id == "" && !c.EnvLocked {
+				typ = "workspace"
+			} else {
+				typ = "sandbox"
+			}
+		}
+		if id == "" {
+			target := "the default workspace"
+			if c.EnvLocked {
+				target = "this session's isolated sandbox"
+			}
+			return &currentEnv{Type: typ, Status: "No specific environment selected. The first command or environment file operation will use " + target + ", starting it if needed."}
+		}
+		if c.Predicted {
+			return &currentEnv{ID: id, Type: typ, Predicted: true, Status: predictedTargetStatus}
+		}
+		return &currentEnv{ID: id, Type: typ}
 	}
 	return nil
 }
@@ -326,20 +411,32 @@ func envErrorText(err error) string {
 	)
 	switch {
 	case errors.As(err, &offline) && offline.Local:
-		return fmt.Sprintf("user machine %q (%s), the computer this server runs on, is not connected: ask the user to restart Mochy",
+		return fmt.Sprintf("user machine %q (%s), the computer this server runs on, is not connected: ask the user to restart the desktop app",
 			offline.Name, offline.Machine)
 	case errors.As(err, &offline):
-		return fmt.Sprintf("user machine %q (%s) is offline: ask the user to start `mochy run` on it",
+		return fmt.Sprintf("user machine %q (%s) is offline: ask the user to reconnect the machine client on it",
 			offline.Name, offline.Machine)
 	case errors.As(err, &unmounted):
-		return fmt.Sprintf("user machine %q was unmounted from this conversation by the user; use use_environment to switch to another environment",
+		return fmt.Sprintf("user machine %q was unmounted from this conversation by the user; switch to another environment with Environment",
 			unmounted.Machine)
+	case errors.Is(err, envapp.ErrIsolationUnavailable):
+		return "The server cannot provide an isolated environment. Only the server administrator can resolve this. Do not retry or run the task in another environment."
 	case errors.Is(err, envapp.ErrUnknownEnvironment):
-		return "environment not found: use query_environments to list the environments you can use"
+		return "environment not found: call Environment with action=list"
 	case errors.Is(err, envapp.ErrMountRefused):
 		return "the user did not allow this conversation to use that computer; stay where you are or ask the user"
+	case errors.Is(err, envdomain.ErrIsolatedBoundaryRefused):
+		return "this isolated conversation cannot access the user's personal computer or environments outside its isolation boundary"
+	case errors.Is(err, envdomain.ErrIsolationRequiresSandbox):
+		return "isolated conversations require a sandbox deployment and cannot run without a sandbox provider"
+	case errors.Is(err, envdomain.ErrLegacyNoVolumeUpgrade):
+		return "this legacy container has no persistent volume and cannot be upgraded in place; create a new container instead"
+	case errors.Is(err, envapp.ErrPolicyDenied):
+		return "the requested sandbox profile or capability tier is not allowed by server policy"
+	case errors.Is(err, envdomain.ErrWorldBusy):
+		return "the environment is currently busy with other active work and cannot be rebuilt right now"
 	case errors.Is(err, domain.ErrWorldOffline) && errors.Is(err, execenv.ErrOffline):
-		return "the active environment is offline: ask the user to reconnect it, or use use_environment to switch to another environment"
+		return "the active environment is offline: ask the user to reconnect it, or switch to another environment with Environment"
 	case errors.Is(err, domain.ErrWorldOffline):
 		return "the active environment is temporarily unreachable; retry shortly or ask the user to check its connection"
 	}

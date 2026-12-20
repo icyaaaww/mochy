@@ -1,0 +1,42 @@
+.sidebar-list {
+  transition: opacity 150ms;
+}
+.sidebar-drawer {
+  position: absolute;
+  inset-block: var(--shell-edge);
+  left: calc(100% + var(--shell-seam));
+  padding-inline: var(--shell-seam);
+  background: var(--plate-solid);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--elev-2);
+  opacity: 0;
+  transform: translateX(calc(-1 * var(--shell-seam)));
+  transition:
+    transform var(--motion-layout-duration) var(--motion-layout),
+    opacity 150ms;
+}
+.sidebar-drawer.is-open {
+  opacity: 1;
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-list {
+    transition: none;
+  }
+}
+.resize-grip {
+  background-color: hsl(var(--muted-foreground) / 0.1);
+}
+
+.resize-handle:hover .resize-grip,
+.resize-handle.is-dragging .resize-grip {
+  background-color: hsl(var(--muted-foreground) / 0.4);
+}
+
+.is-resizing :deep(*) {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.is-resizing :deep(:not(.sidebar-container, .sidebar-container *)) {
+  transition: none !important;
+}

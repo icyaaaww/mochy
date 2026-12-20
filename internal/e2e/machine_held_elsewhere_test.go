@@ -28,7 +28,7 @@ func TestComputerHeldOnBStoppedOnB(t *testing.T) {
 
 	gate := fakeoai.NewGate()
 	cmd := jsonArgs(map[string]any{"cmd": `echo x >> starts; echo $$ > fg.pid; exec sleep 600`, "shell": "/bin/sh", "yield_time_ms": 600000})
-	r.up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_use", Name: "use_environment", Arguments: useOnce(r.pc.id)}}, Hold: gate},
+	r.up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_use", Name: "Environment", Arguments: useOnce(r.pc.id)}}, Hold: gate},
 		fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_fg", Name: "exec_command", Arguments: cmd}}})
 	body := message(r.preset, "go")
 	var adm admission

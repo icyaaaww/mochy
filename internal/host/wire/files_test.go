@@ -102,7 +102,7 @@ func TestFilePorts(t *testing.T) {
 		if k2, err := x.PutImage(ctx, "o1", "image/png", strings.NewReader(string(png))); err != nil || k2 != k1 {
 			t.Fatalf("PutImage again = %q, %v; want %q", k2, err, k1)
 		}
-		if !strings.HasPrefix(k1, "u/o1/images/uploaded/") {
+		if !strings.HasPrefix(k1, "u/o1/o/") {
 			t.Fatalf("image key %q", k1)
 		}
 		a1, err := x.Put(ctx, "o1", "run/0", "image/webp", strings.NewReader("w"))

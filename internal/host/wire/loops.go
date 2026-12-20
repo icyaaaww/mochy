@@ -26,11 +26,17 @@ func (l *loops) Start(ctx context.Context) {
 	l.mu.Lock()
 	l.cancel = cancel
 	l.mu.Unlock()
-	runs := []func(context.Context){l.stack.RunBatcher, l.watch, l.stack.Capture.Cache.Run}
+	bgRuns := []func(context.Context){l.stack.RunBatcher, l.watch, l.stack.Capture.Cache.Run}
 	if l.stack.Model.CatalogSync != nil {
-		runs = append(runs, l.stack.Model.CatalogSync.Run)
+		bgRuns = append(bgRuns, l.stack.Model.CatalogSync.Run)
 	}
-	for _, run := range runs {
+	if l.stack.PreviewHandler != nil {
+		bgRuns = append(bgRuns, l.stack.PreviewHandler.WatchHints)
+	}
+	if l.stack.ResolveWorld != nil {
+		bgRuns = append(bgRuns, l.stack.ResolveWorld.WatchHints)
+	}
+	for _, run := range bgRuns {
 		l.bg.Add(1)
 		go func() {
 			defer l.bg.Done()
@@ -66,6 +72,9 @@ func (l *loops) Drain(ctx context.Context, grace time.Duration) int {
 	// Grace and deliver there.
 	if err := l.stack.Machine.Service.Drain(ctx); err != nil {
 		slog.WarnContext(ctx, "wire: hand machine connections over", "err", err)
+	}
+	if l.stack.PreviewHandler != nil {
+		l.stack.PreviewHandler.Close()
 	}
 	if cancel != nil {
 		cancel()

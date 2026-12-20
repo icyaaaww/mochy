@@ -22,8 +22,24 @@ func (d *deps) modelAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		// Never echo or log the bearer token from query parameters.
 		d.readError(w, r, err)
 		return
+	}
+	if !m.Hash.IsZero() {
+		etag := `"` + m.Hash.String() + `"`
+		h.Set("ETag", etag)
+		if match := strings.TrimSpace(r.Header.Get("If-None-Match")); match != "" && match == etag {
+			if body != nil {
+				_ = body.Close() // response is 304 Not Modified; body is not streamed
+			}
+			h.Set("Cache-Control", "private, no-store")
+			h.Set("Content-Security-Policy", "sandbox; default-src 'none'")
+			h.Set("X-Content-Type-Options", "nosniff")
+			h.Set("Referrer-Policy", "no-referrer")
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 	}
 	if rg.Status == http.StatusPartialContent {
 		h.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", rg.Offset, rg.Offset+rg.Length-1, m.Size))
@@ -35,7 +51,7 @@ func (d *deps) modelAttachment(w http.ResponseWriter, r *http.Request) {
 	if body != nil {
 		defer body.Close()
 		if _, err := io.CopyN(w, body, rg.Length); err != nil {
-			d.log.WarnContext(r.Context(), "files/httpapi: model attachment cut short", "err", err)
+			d.log.WarnContext(r.Context(), "files/httpapi: signed read cut short", "path", r.URL.Path, "err", err)
 		}
 	}
 }

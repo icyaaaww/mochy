@@ -29,7 +29,7 @@ func TestSubagentCommandWakeReportsToParent(t *testing.T) {
 				childPreset := s.configureAgentFor(child, "child", "shell")
 				parentPreset := s.configureAgentFor(parent, "parent", "agent")
 				mount, wakeHold := fakeoai.NewGate(), fakeoai.NewGate()
-				child.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "use", Name: "use_environment", Arguments: useOnce(pc.id)}}, Hold: mount},
+				child.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "use", Name: "Environment", Arguments: useOnce(pc.id)}}, Hold: mount},
 					fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "cmd", Name: "exec_command", Arguments: jsonArgs(map[string]any{
 						"cmd": "while [ ! -e release ]; do sleep 0.05; done; echo command-finished", "shell": "/bin/sh", "yield_time_ms": 250,
 					})}}}, fakeoai.Text("interim-child-result"), held(wakeHold, "final-child-result"))

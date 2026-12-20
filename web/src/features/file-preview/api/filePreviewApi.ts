@@ -8,6 +8,10 @@ const contentPath = (file: PreviewFile): string => {
   if (file.source === 'cloud-space') {
     return `/api/cloud-space/files/${encodeURIComponent(file.id)}/content`
   }
+  if (file.source === 'attachment') {
+    if (!file.branchId) throw new Error('Attachment preview requires a branch id')
+    return `/api/branches/${encodeURIComponent(file.branchId)}/attachments/content`
+  }
   if (!file.containerId) throw new Error('Container preview requires a container id')
   return `/api/environments/${encodeURIComponent(file.containerId)}/files/content`
 }
@@ -15,6 +19,7 @@ const contentPath = (file: PreviewFile): string => {
 const contentParams = (file: PreviewFile, download = false): Record<string, string | number> => {
   const params: Record<string, string | number> = {}
   if (file.source === 'container') params.path = file.path
+  if (file.source === 'attachment' && file.ref) params.ref = file.ref
   if (download) params.download = 1
   return params
 }
@@ -34,6 +39,10 @@ export const buildPreviewContentUrl = (file: PreviewFile): string => {
   const path = `${base}${contentPath(file)}`
   const params = new URLSearchParams()
   if (file.source === 'container') params.set('path', file.path)
+  if (file.source === 'attachment') {
+    if (file.ref) params.set('ref', file.ref)
+    if (file.previewKind === 'pdf') params.set('inline', '1')
+  }
   const query = params.toString()
   return query ? `${path}?${query}` : path
 }
@@ -78,10 +87,28 @@ export const fetchPreviewRange = async (
           headers: { Range: `bytes=${start}-${end}` },
         }
       )
+      const rawBytes = new Uint8Array(response.data)
+      const contentType = String(response.headers['content-type'] ?? file.contentType)
+      const hasContentRange = /^bytes\s+\d+-\d+\/\d+$/i.test(
+        String(response.headers['content-range'] ?? '')
+      )
+      if (response.status !== 206 && !hasContentRange) {
+        const total = rawBytes.byteLength
+        const sliceStart = Math.min(start, total)
+        const sliceEnd = Math.min(end + 1, total)
+        const sliced = rawBytes.slice(sliceStart, sliceEnd)
+        return {
+          bytes: sliced,
+          contentType,
+          start: sliceStart,
+          end: sliced.byteLength === 0 ? sliceStart - 1 : sliceStart + sliced.byteLength - 1,
+          total,
+        }
+      }
       const range = parseContentRange(response, start)
       return {
-        bytes: new Uint8Array(response.data),
-        contentType: String(response.headers['content-type'] ?? file.contentType),
+        bytes: rawBytes,
+        contentType,
         ...range,
       }
     },

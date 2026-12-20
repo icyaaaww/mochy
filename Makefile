@@ -58,7 +58,12 @@ endif
 # individual recipes manage their own Go test parallelism via P and E2E_PARALLEL.
 .NOTPARALLEL:
 
-.PHONY: verify verify-static verify-guard verify-unit verify-test verify-e2e verify-flake verify-fuzz
+.PHONY: verify verify-static verify-guard verify-unit verify-test verify-e2e verify-flake verify-fuzz sandbox-helper
+
+sandbox-helper:
+	mkdir -p dist
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/sandbox-helper.amd64 ./cmd/sandbox-helper
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/sandbox-helper.arm64 ./cmd/sandbox-helper
 
 verify: verify-static verify-test verify-e2e
 

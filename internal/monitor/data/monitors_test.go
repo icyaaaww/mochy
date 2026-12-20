@@ -45,6 +45,7 @@ func TestMonitors(t *testing.T) {
 			{"CountActiveByConversation", testCountActive},
 			{"ListActiveThenRecentlyEnded", testList},
 			{"PurgeClosedRowsEndedBeforeTheCut", testPurgeEnded},
+			{"BackfillWorldIDAndListUnpinnedSandbox", testBackfillWorldID},
 		} {
 			t.Run(c.name, func(t *testing.T) { c.fn(t, db) })
 		}
@@ -178,6 +179,7 @@ func testRoundTrip(t *testing.T, db store.DB) {
 	full := c.monitor(t, true, t0)
 	full.World.Provider, full.World.Handle = "docker", "c0ffee"
 	full.Machine, full.WorldKey = "m-1", "branch/b1"
+	full.WorldID, full.ContainerHandle = "world-uuid-1", "ctr-incarnation-1"
 	full.LastTickAt, full.LastCheckedAt, full.LastFiredAt = t0.Add(time.Minute), t0.Add(61*time.Second), t0.Add(62*time.Second)
 	full.Fires, full.CheckErrors, full.LastEventHash, full.LastError = 3, 2, "abc", "the check was killed"
 	full.EndReason, full.EndedAt = domain.EndExpired, t0.Add(time.Hour)
@@ -597,5 +599,77 @@ func testAdvanceStream(t *testing.T, db store.DB) {
 	}
 	if got := get(t, db, m.ID); got != ended {
 		t.Fatalf("after the end\n%+v\nwant\n%+v", got, ended)
+	}
+}
+
+func testBackfillWorldID(t *testing.T, db store.DB) {
+	c := newConv()
+	unpinned := c.stream(t, t0, nil)
+	unpinned.World.Provider, unpinned.World.Handle = "docker", "ctr-old"
+	unpinned.WorldKey = "branch/b-old"
+	unpinned = insert(t, db, unpinned)
+
+	alreadyPinned := c.monitor(t, false, t0)
+	alreadyPinned.WorldID, alreadyPinned.ContainerHandle = "w-existing", "ctr-existing"
+	alreadyPinned = insert(t, db, alreadyPinned)
+
+	onMachine := c.monitor(t, false, t0)
+	onMachine.Machine = "m-paired"
+	onMachine = insert(t, db, onMachine)
+
+	var list []domain.Monitor
+	err := db.Read(context.Background(), func(_ context.Context, h store.Snapshot) (err error) {
+		list, err = monitordata.ListUnpinnedSandbox(h)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, m := range list {
+		if m.ID == unpinned.ID {
+			found = true
+		}
+		if m.ID == alreadyPinned.ID || m.ID == onMachine.ID {
+			t.Fatalf("unexpected monitor in unpinned list: %s", m.ID)
+		}
+	}
+	if !found {
+		t.Fatalf("unpinned monitor %s missing from ListUnpinnedSandbox", unpinned.ID)
+	}
+
+	var changed bool
+	err = db.InTx(context.Background(), func(_ context.Context, tx store.Tx) error {
+		ok, err := monitordata.BackfillWorldID(tx, unpinned.ID, "w-backfilled", "ctr-old")
+		if err != nil {
+			return err
+		}
+		tx.OnCommit(func() { changed = ok })
+		return nil
+	})
+	if err != nil || !changed {
+		t.Fatalf("BackfillWorldID = %v, %v; want true, nil", changed, err)
+	}
+	got := get(t, db, unpinned.ID)
+	if got.WorldID != "w-backfilled" || got.ContainerHandle != "ctr-old" {
+		t.Fatalf("after backfill = world_id=%q handle=%q", got.WorldID, got.ContainerHandle)
+	}
+
+	// Second backfill does not overwrite already-populated values.
+	var changedAgain bool
+	err = db.InTx(context.Background(), func(_ context.Context, tx store.Tx) error {
+		ok, err := monitordata.BackfillWorldID(tx, unpinned.ID, "w-other", "ctr-other")
+		if err != nil {
+			return err
+		}
+		tx.OnCommit(func() { changedAgain = ok })
+		return nil
+	})
+	if err != nil || changedAgain {
+		t.Fatalf("second BackfillWorldID = %v, %v; want false, nil", changedAgain, err)
+	}
+	got = get(t, db, unpinned.ID)
+	if got.WorldID != "w-backfilled" || got.ContainerHandle != "ctr-old" {
+		t.Fatalf("overwritten by second backfill: world_id=%q handle=%q", got.WorldID, got.ContainerHandle)
 	}
 }

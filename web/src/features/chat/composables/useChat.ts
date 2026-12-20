@@ -1060,8 +1060,14 @@ export function useChat() {
             if (!accepted.queued && accepted.branch && accepted.run) {
               agentStore.recordAcceptedRun(accepted.branch, accepted.run)
             }
-            // The hook's contract: the server took a run carrying this machine.
-            if (!accepted.queued && runInput.machineId !== undefined)
+            // The hook's contract: the server took a run carrying this machine or isolated boundary.
+            if (
+              !accepted.queued &&
+              (runInput.lockEnv === true ||
+                (runInput.lockEnv !== false && runInput.envPolicy === 'isolated'))
+            )
+              machineMountHooks()?.markIsolated?.(streamConversationId)
+            else if (!accepted.queued && runInput.machineId !== undefined)
               machineMountHooks()?.markSynced(streamConversationId, runInput.machineId)
           },
           onEvent: (event, id) => {
@@ -1248,7 +1254,7 @@ export function useChat() {
   // sent; else a new tree (a draft's, or a view of the demo's), which starts on the owner's
   // default machine. A read of that still in flight is waited for inside the run, so a fast
   // first send still mounts it.
-  const heldRun = (view?: EntryView) => {
+  const heldRun = (view?: EntryView, isolated = false, lockEnv?: boolean) => {
     if (view?.session) {
       return {
         fields: {
@@ -1256,13 +1262,25 @@ export function useChat() {
           sessionId: view.session,
           branchParentMessageId: view.anchor ?? undefined,
           branchFromRoot: view.anchor === null,
-          ...withMachineMount(view.sourceId),
+          ...(isolated ? {} : withMachineMount(view.sourceId)),
+        },
+      }
+    }
+    if (isolated) {
+      return {
+        fields: {
+          envPolicy: 'isolated' as const,
+          ...(lockEnv !== undefined ? { lockEnv } : {}),
         },
       }
     }
     const defaultRead = machineMountHooks()?.ensureDefaultLoaded?.()
     const mount = () => withMachineMount('', true)
-    return { fields: defaultRead ? {} : mount(), lateInput: defaultRead?.then(mount) }
+    const lockField = lockEnv !== undefined ? { lockEnv } : {}
+    return {
+      fields: defaultRead ? lockField : { ...lockField, ...mount() },
+      lateInput: defaultRead?.then(mount),
+    }
   }
 
   /** What shows under a key: a draft's exchange, the view over an entry, else its messages. */
@@ -1302,7 +1320,7 @@ export function useChat() {
   // A send from the composer: from the draft on screen, else from the open entry: from the
   // view over it (a map node's, or one whose send failed or stopped, again from where it
   // branches), from a new view when the entry is the demo, else on its own branch.
-  const sendMessage = async ({ text, attachments, selection }: ChatSend) => {
+  const sendMessage = async ({ text, attachments, selection, envPolicy, lockEnv }: ChatSend) => {
     const model = selectionModel(selection)
     const agent = selectionPresetId(selection)
     const source = activeConversationId.value
@@ -1339,7 +1357,12 @@ export function useChat() {
       const { held: from, key: composer } = holderOf(target)
       if (from.pending) return chatStore.restoreToComposer(composer, text, attachments)
       from.messages.splice(0, from.messages.length, newMessage)
-      const { fields, lateInput } = heldRun('view' in target ? target.view : undefined)
+      const effectiveIsolated = lockEnv === true || (lockEnv !== false && envPolicy === 'isolated')
+      const { fields, lateInput } = heldRun(
+        'view' in target ? target.view : undefined,
+        effectiveIsolated,
+        lockEnv
+      )
       await executeStream({
         target,
         anchorUserMsgId: newMessage.id,
@@ -1387,7 +1410,7 @@ export function useChat() {
       runInput: runInput({
         threadId: branch.tree,
         sessionId: branch.session,
-        ...withMachineMount(source),
+        ...(envPolicy === 'isolated' ? {} : withMachineMount(source)),
       }),
       model,
       agent,

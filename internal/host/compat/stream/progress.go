@@ -42,7 +42,7 @@ func ChildrenOf(x ChildReader, p kernel.Principal) Children {
 
 // TransferTools are the tools whose live transfer progress the old
 // frontend shows on the call's card.
-var TransferTools = []string{toolsdomain.ToolCloudPull, toolsdomain.ToolCloudPush}
+var TransferTools = []string{toolsdomain.ToolCopy, toolsdomain.ToolCloudPull, toolsdomain.ToolCloudPush}
 
 // Subagents is what the stream of a run reads of the calls it waits for:
 // execution's ForegroundCalls of the run with TransferTools (its

@@ -7,6 +7,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/blob"
 	"github.com/mochyai/mochy/internal/files/domain"
+	"github.com/mochyai/mochy/internal/kernel"
 )
 
 // ErrInvalidPolicy: a ReclaimPolicy breaks the timing constraints.
@@ -64,6 +65,9 @@ const (
 	deploymentPendingTTL  = 15 * time.Minute
 	deploymentRead        = 10 * time.Minute
 	deploymentUploadGrace = time.Minute
+	// DraftOrphanTTL is how long a committed client upload without any space
+	// entry or conversation reference lives before background reclaim sweeps it.
+	DraftOrphanTTL = 24 * time.Hour
 )
 
 // DeploymentConfig is files' Config from the deployment's two storage
@@ -92,15 +96,9 @@ func (c Config) pendingReclaim(o domain.Object) ReclaimAt {
 	return ReclaimAt{Owner: o.Owner(), ID: o.ID(), Stage: StagePending, At: o.ExpiresAt().Add(c.policy.UploadGrace)}
 }
 
-// releasedReclaims schedules the reclaim of objects released at now.
-func (c Config) releasedReclaims(pl domain.Placement, now time.Time) []ReclaimAt {
-	var out []ReclaimAt
-	for _, o := range pl.Objects {
-		if o.State() == domain.Released {
-			out = append(out, ReclaimAt{Owner: o.Owner(), ID: o.ID(), Stage: StageReleased, At: now.Add(c.policy.ReadGrace)})
-		}
-	}
-	return out
+// draftReclaim schedules the abandoned-draft orphan check for a committed upload.
+func (c Config) draftReclaim(o domain.Object, now time.Time) ReclaimAt {
+	return ReclaimAt{Owner: o.Owner(), ID: o.ID(), Stage: StageDraft, At: now.Add(DraftOrphanTTL)}
 }
 
 // newPending creates o and schedules its reclaim, in one Apply.
@@ -109,16 +107,71 @@ func (c Config) newPending(s Store, o domain.Object, idemKey string) error {
 }
 
 // placementChanges turns a non-Noop placement into one Apply. versions
-// holds the current row version of every object in it.
-func (c Config) placementChanges(pl domain.Placement, versions map[domain.ObjectID]Version, now time.Time) Changes {
-	ch := Changes{Reclaim: c.releasedReclaims(pl, now)}
+// holds the current row version of every object in it. Release candidates are
+// checked and released separately after the entry write under the owner lock.
+func (c Config) placementChanges(pl domain.Placement, versions map[domain.ObjectID]Version, _ time.Time) Changes {
+	var ch Changes
 	for _, o := range pl.Objects {
 		ch.Objects = append(ch.Objects, ObjectWrite{Obj: o, Expected: versions[o.ID()]})
 	}
-	ew := EntryWrite{Owner: pl.Objects[0].Owner(), Path: pl.Path, Expected: pl.Expected, Delete: pl.DeleteEntry}
+	owner := pl.Owner
+	if owner == "" && len(pl.Objects) > 0 {
+		owner = pl.Objects[0].Owner()
+	}
+	ew := EntryWrite{Owner: owner, Path: pl.Path, Expected: pl.Expected, Delete: pl.DeleteEntry}
 	if pl.Entry != nil {
 		ew.Entry = pl.Entry.View()
 	}
 	ch.Entries = []EntryWrite{ew}
 	return ch
+}
+
+// releaseCandidates transitions each candidate object to Released and enqueues
+// its deferred reclaim ONLY if zero files_entries and zero active
+// files_references remain for (owner, id). Caller must hold owner namespace lock.
+func (c Config) releaseCandidates(s Store, owner kernel.OwnerID, ids []domain.ObjectID, now time.Time) error {
+	seen := make(map[domain.ObjectID]bool, len(ids))
+	var ch Changes
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		entries, err := s.CountEntriesByObject(owner, id)
+		if err != nil {
+			return err
+		}
+		if entries > 0 {
+			continue
+		}
+		refs, err := s.CountActiveRefsByObject(owner, id)
+		if err != nil {
+			return err
+		}
+		if refs > 0 {
+			continue
+		}
+		o, v, err := s.Object(owner, id)
+		if errors.Is(err, domain.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !o.Live() {
+			continue
+		}
+		o.Release()
+		ch.Objects = append(ch.Objects, ObjectWrite{Obj: o, Expected: v})
+		ch.Reclaim = append(ch.Reclaim, ReclaimAt{
+			Owner: owner,
+			ID:    id,
+			Stage: StageReleased,
+			At:    now.Add(c.policy.ReadGrace),
+		})
+	}
+	if len(ch.Objects) == 0 {
+		return nil
+	}
+	return s.Apply(ch)
 }

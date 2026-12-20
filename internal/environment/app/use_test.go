@@ -164,8 +164,8 @@ func TestUseMachineAllowedMountsAndFocuses(t *testing.T) {
 	if err != nil || out.Ask != nil || out.Focused.Status.ID != laptop || !out.Focused.Mounted || !out.Mounted {
 		t.Fatalf("allowed = %+v, %v; want it mounted by this call", out, err)
 	}
-	if s := r.branches.snap(t, root); s.Focus.Machine != laptop || len(s.Mounts) != 1 || s.Mounts[0].Machine != laptop {
-		t.Fatalf("branch = %+v, want m1 alone, focused", s)
+	if s := r.branches.snap(t, root); s.Focus.Machine != laptop || len(s.Mounts) != 2 || s.Mounts[0].Machine != "m2" || s.Mounts[1].Machine != laptop {
+		t.Fatalf("branch = %+v, want m2+m1 mounted and m1 focused", s)
 	}
 	r.calls.state = inboxdomain.ApprovalNone
 	if out, err := r.do(laptop); err != nil || out.Focused.Status.ID != laptop || out.Mounted {
@@ -212,7 +212,7 @@ func TestMountPromptIsFixedByTheServer(t *testing.T) {
 	if p.Default != MountDeny || p.Header != "使用电脑" || p.Question != "是否允许本会话使用你的电脑「Alice Mac（alice-mbp）」？" {
 		t.Fatalf("prompt = %+v", p)
 	}
-	if p.Detail != "允许后，Agent 可以在这台电脑上以你的身份运行命令、读写文件，直到你在输入框里卸载它。拒绝后，Agent 会继续在容器里工作。" {
+	if p.Detail != "允许后，Agent 可以在这台电脑上以你的身份运行命令、读写文件，直到你在面板里卸载它。拒绝后，Agent 会继续在当前环境里工作。" {
 		t.Fatalf("detail = %q", p.Detail)
 	}
 	if len(p.Options) != 2 || p.Options[0].Label != MountAllow || p.Options[1].Label != MountDeny {
@@ -244,11 +244,11 @@ func TestMountPromptIsFixedByTheServer(t *testing.T) {
 func TestMountPromptReplaceSaysWhichMachineGoesAway(t *testing.T) {
 	current := view("m-0", "Work PC", "", machinedomain.PresenceOnline)
 	p := mountPrompt(view(laptop, "Alice Mac", "alice-mbp", 0), &current)
-	want := "允许后，Agent 可以在这台电脑上以你的身份运行命令、读写文件，直到你在输入框里卸载它；本会话将不再能使用「Work PC」。拒绝后，本会话仍使用「Work PC」。"
+	want := "允许后，Agent 可以在这台电脑上以你的身份运行命令、读写文件，直到你在面板里卸载它；已挂载的「Work PC」也会保留。拒绝后，本会话仍使用「Work PC」。"
 	if p.Detail != want {
 		t.Fatalf("detail = %q", p.Detail)
 	}
-	if !strings.Contains(p.Options[0].Description, "不再能使用「Work PC」") || !strings.Contains(p.Options[1].Description, "仍使用「Work PC」") {
+	if !strings.Contains(p.Options[0].Description, "已挂载的「Work PC」也会保留") || !strings.Contains(p.Options[1].Description, "仍使用「Work PC」") {
 		t.Fatalf("options = %+v", p.Options)
 	}
 	r := newUseRig(t)

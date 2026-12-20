@@ -70,8 +70,13 @@ func NewPending(owner kernel.OwnerID, use Use, d Declared, target Path, now time
 	case d.Size > lim.MaxSize(use):
 		return Object{}, fmt.Errorf("%w: %d > %d", ErrTooLarge, d.Size, lim.MaxSize(use))
 	}
-	return Object{owner: owner, id: NewObjectID(), use: use, decl: d, target: target,
-		state: Pending, expiresAt: now.Add(lim.PendingTTL())}, nil
+	id := NewObjectID()
+	var key string
+	if use == UseAttachment {
+		key = ObjectKey(owner, id)
+	}
+	return Object{owner: owner, id: id, use: use, decl: d, target: target,
+		state: Pending, expiresAt: now.Add(lim.PendingTTL()), key: key}, nil
 }
 
 func (o Object) Owner() kernel.OwnerID { return o.owner }
@@ -159,6 +164,14 @@ func (o *Object) commit(obs *Observed, now time.Time) error {
 	return nil
 }
 
+// SetDraftExpiry records the orphan reclaim deadline on a committed draft
+// attachment so StageDraft reclaim never releases it before DraftOrphanTTL.
+func (o *Object) SetDraftExpiry(at time.Time) {
+	if o.state == Committed && o.use == UseAttachment {
+		o.expiresAt = at
+	}
+}
+
 // bind commits a pending entry object and binds it to p in one step.
 func (o *Object) bind(owner kernel.OwnerID, p Path, obs *Observed, now time.Time) error {
 	if o.owner != owner || o.use != UseEntry || o.target != p {
@@ -171,7 +184,11 @@ func (o *Object) bind(owner kernel.OwnerID, p Path, obs *Observed, now time.Time
 	return nil
 }
 
-func (o *Object) release() { o.state = Released }
+// Release transitions an unreferenced object to Released for deferred reclaim.
+func (o *Object) Release() { o.state = Released }
+
+// SetTarget updates an entry object's recorded target path on rename.
+func (o *Object) SetTarget(p Path) { o.target = p }
 
 // Readable checks that a may read the object by ID: same owner, live, and
 // for an entry object, read access to its path. Every refusal is

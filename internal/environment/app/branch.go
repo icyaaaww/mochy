@@ -110,19 +110,27 @@ func (u *GetBranchEnv) Do(ctx context.Context, p kernel.Principal, b kernel.Bran
 	return s, nil
 }
 
-// SetFocus sets branch b's focus: a mounted machine, or None.
+// SetFocus sets branch b's focus: a mounted machine, a sandbox world, or None.
 type SetFocus struct {
-	branches BranchEnvRepo
-	access   *actapp.BranchAccess
+	branches  BranchEnvRepo
+	access    *actapp.BranchAccess
+	lifecycle *Lifecycle
 }
 
 func NewSetFocus(r Repos, access *actapp.BranchAccess) *SetFocus {
 	return &SetFocus{branches: r.Branches, access: access}
 }
 
+// WithLifecycle attaches Lifecycle so SetFocus.DoWorld can validate and focus
+// persisted sandbox worlds.
+func (u *SetFocus) WithLifecycle(l *Lifecycle) *SetFocus {
+	u.lifecycle = l
+	return u
+}
+
 func (u *SetFocus) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID, f domain.Focus) error {
 	return changeVisibleBranch(ctx, u.branches, u.access, p, b, func(e *domain.BranchEnv) (bool, error) {
-		if e.Focus() == f {
+		if e.Focus() == f && (f.Machine != "" || e.FocusWorldID() == "") {
 			return false, nil
 		}
 		if f.None() {
@@ -133,8 +141,41 @@ func (u *SetFocus) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID
 	})
 }
 
+// DoWorld focuses branch b on sandbox world worldID (or clears machine focus to
+// use the default sandbox when worldID is empty).
+func (u *SetFocus) DoWorld(ctx context.Context, p kernel.Principal, b kernel.BranchID, worldID string) error {
+	if worldID == "" {
+		return u.Do(ctx, p, b, domain.Focus{})
+	}
+	if u.lifecycle == nil {
+		return ErrNoSandbox
+	}
+	w, err := u.lifecycle.resolveOwnedWorld(ctx, p, worldID)
+	if err != nil {
+		return err
+	}
+	return changeVisibleBranch(ctx, u.branches, u.access, p, b, func(e *domain.BranchEnv) (bool, error) {
+		scope := domain.SandboxScope{
+			Auth:          u.lifecycle.plan.Auth,
+			Owner:         p.Owner,
+			Boundary:      e.Boundary(),
+			MountedWorlds: e.MountedWorlds(),
+		}
+		if err := domain.CheckSandboxWorld(scope, w, ""); err != nil {
+			return false, &ErrSandboxDenied{Reason: err}
+		}
+		sf := domain.SandboxFocus{Key: w.WorldKey, Handle: w.Handle}
+		if e.Focus() == (domain.Focus{Sandbox: sf}) && e.FocusWorldID() == w.ID {
+			return false, nil
+		}
+		e.FocusWorld(w.ID, sf)
+		return true, nil
+	})
+}
+
 // MountMachine is the owner mounting a machine by hand, which is consent
-// itself, so no approval is asked. It leaves the focus unchanged.
+// itself, so no approval is asked. It leaves the focus unchanged and is
+// allowed even while the branch environment is locked.
 type MountMachine struct {
 	branches BranchEnvRepo
 	access   *actapp.BranchAccess
@@ -159,24 +200,60 @@ func (u *MountMachine) Do(ctx context.Context, p kernel.Principal, b kernel.Bran
 	})
 }
 
-// DetachMount unmounts a machine from branch b; a focus on it is kept.
+// MountWorld adds a sandbox world to branch b's authorized mounted-worlds set.
+// Allowed even while the branch environment is locked.
+type MountWorld struct {
+	branches  BranchEnvRepo
+	access    *actapp.BranchAccess
+	lifecycle *Lifecycle
+}
+
+func NewMountWorld(r Repos, access *actapp.BranchAccess, l *Lifecycle) *MountWorld {
+	return &MountWorld{branches: r.Branches, access: access, lifecycle: l}
+}
+
+func (u *MountWorld) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID, worldID string) error {
+	if u.lifecycle == nil {
+		return ErrNoSandbox
+	}
+	if _, _, err := ownVisibleBranch(ctx, u.branches, u.access, p, b); err != nil {
+		return err
+	}
+	w, err := u.lifecycle.resolveOwnedWorld(ctx, p, worldID)
+	if err != nil {
+		return err
+	}
+	return changeVisibleBranch(ctx, u.branches, u.access, p, b, func(e *domain.BranchEnv) (bool, error) {
+		return e.MountWorld(w.ID), nil
+	})
+}
+
+// DetachMount unmounts a machine from branch b.
 type DetachMount struct {
 	branches BranchEnvRepo
 	access   *actapp.BranchAccess
+	sandbox  bool
 }
 
 func NewDetachMount(r Repos, access *actapp.BranchAccess) *DetachMount {
 	return &DetachMount{branches: r.Branches, access: access}
 }
 
+// WithSandbox configures whether the deployment runs a sandbox so Detach can
+// fall back to it when the last mounted machine is removed.
+func (u *DetachMount) WithSandbox(sb SandboxPlan) *DetachMount {
+	u.sandbox = sb.Runs()
+	return u
+}
+
 func (u *DetachMount) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID, m kernel.MachineID) error {
 	return changeVisibleBranch(ctx, u.branches, u.access, p, b, func(e *domain.BranchEnv) (bool, error) {
-		return true, e.Detach(m)
+		return true, e.Detach(m, u.sandbox)
 	})
 }
 
-// Clear unmounts whichever machine branch b currently mounts; when none is
-// mounted it is a no-op with no store write. Any focus is kept.
+// Clear unmounts every machine branch b currently mounts; when none is
+// mounted it is a no-op with no store write.
 func (u *DetachMount) Clear(ctx context.Context, p kernel.Principal, b kernel.BranchID) error {
 	return changeVisibleBranch(ctx, u.branches, u.access, p, b, func(e *domain.BranchEnv) (bool, error) {
 		ms := e.Mounts()
@@ -184,12 +261,55 @@ func (u *DetachMount) Clear(ctx context.Context, p kernel.Principal, b kernel.Br
 			return false, nil
 		}
 		for _, m := range ms {
-			if err := e.Detach(m.Machine); err != nil {
+			if err := e.Detach(m.Machine, u.sandbox); err != nil {
 				return false, err
 			}
 		}
 		return true, nil
 	})
+}
+
+// DetachWorld removes a sandbox world from branch b's mounted-worlds set.
+type DetachWorld struct {
+	branches  BranchEnvRepo
+	access    *actapp.BranchAccess
+	lifecycle *Lifecycle
+}
+
+func NewDetachWorld(r Repos, access *actapp.BranchAccess, l *Lifecycle) *DetachWorld {
+	return &DetachWorld{branches: r.Branches, access: access, lifecycle: l}
+}
+
+func (u *DetachWorld) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID, worldID string) error {
+	targetID := normalizeID(worldID)
+	if u.lifecycle != nil && targetID != "" {
+		if w, err := u.lifecycle.resolveOwnedWorld(ctx, p, targetID); err == nil {
+			targetID = w.ID
+		}
+	}
+	return changeVisibleBranch(ctx, u.branches, u.access, p, b, func(e *domain.BranchEnv) (bool, error) {
+		return true, e.DetachWorld(targetID)
+	})
+}
+
+// SetBranchLock toggles live environment lock on branch b.
+type SetBranchLock struct {
+	branches BranchEnvRepo
+	access   *actapp.BranchAccess
+}
+
+func NewSetBranchLock(r Repos, access *actapp.BranchAccess) *SetBranchLock {
+	return &SetBranchLock{branches: r.Branches, access: access}
+}
+
+func (u *SetBranchLock) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID, locked bool) (domain.BranchEnvSnapshot, error) {
+	var snap domain.BranchEnvSnapshot
+	err := changeVisibleBranch(ctx, u.branches, u.access, p, b, func(e *domain.BranchEnv) (bool, error) {
+		changed := e.SetEnvLocked(locked)
+		snap = e.Snapshot()
+		return changed, nil
+	})
+	return snap, err
 }
 
 // SessionMachine is the old per-conversation machine slot: the one machine
@@ -202,10 +322,16 @@ type SessionMachine struct {
 	access   *actapp.BranchAccess
 	machines Machines
 	clock    kernel.Clock
+	sandbox  bool
 }
 
 func NewSessionMachine(r Repos, access *actapp.BranchAccess, m Machines, c kernel.Clock) *SessionMachine {
 	return &SessionMachine{branches: r.Branches, access: access, machines: m, clock: c}
+}
+
+func (u *SessionMachine) WithSandbox(sb SandboxPlan) *SessionMachine {
+	u.sandbox = sb.Runs()
+	return u
 }
 
 // Get is the machine b mounts, "" when none or when it was revoked or
@@ -247,7 +373,12 @@ func (u *SessionMachine) Set(ctx context.Context, p kernel.Principal, b kernel.B
 		if len(ms) == 0 {
 			return false, nil
 		}
-		return true, e.Detach(ms[0].Machine)
+		for i := len(ms) - 1; i >= 0; i-- {
+			if err := e.Detach(ms[i].Machine, u.sandbox); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
 	})
 	if errors.Is(err, store.ErrNotFound) {
 		return domain.ErrForeignOwner
@@ -292,21 +423,23 @@ func (u *SessionMachine) Prepare(ctx context.Context, p kernel.Principal, m kern
 }
 
 // ApplySendMount applies s to child's row in the admission Tx r is bound
-// to: mounting replaces the mounted machine, unmounting keeps the focus.
-func ApplySendMount(ctx context.Context, r BranchEnvRepo, child kernel.BranchID, s SendMount, at time.Time) error {
+// to and returns the post-mount BranchEnv so admission needs no extra SELECT.
+func ApplySendMount(ctx context.Context, r BranchEnvRepo, child kernel.BranchID, s SendMount, at time.Time, hasSandbox ...bool) (*domain.BranchEnv, error) {
 	e, v, err := r.Get(ctx, child)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	changed := false
 	if !s.Detach {
 		changed, err = e.AttachApproved(s.Info, at)
 	} else if ms := e.Mounts(); len(ms) > 0 {
-		changed, err = true, e.Detach(ms[0].Machine)
+		changed, err = true, e.Detach(ms[0].Machine, hasSandbox...)
 	}
 	if err != nil || !changed {
-		return err
+		return e, err
 	}
-	_, err = r.Save(ctx, e, v)
-	return err
+	if _, err = r.Save(ctx, e, v); err != nil {
+		return nil, err
+	}
+	return e, nil
 }

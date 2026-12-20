@@ -42,7 +42,7 @@ func TestStreamPullExtractPanicFailsTheCall(t *testing.T) {
 	space.seed("a.txt", "a")
 	space.seed("b.txt", "b")
 	w := panicMemWorld{fs: panicTreesFS{treesFS: treesFS{newMemFS(true, nil)}}}
-	o := runCloud(t, cloudCatalog(t, space, 1<<20, false), domain.ToolCloudPull, `{}`, w, nil)
+	o := runCloud(t, cloudCatalog(t, space, 1<<20), domain.ToolCopy, `{"source":"space:/","dest":"/cloud"}`, w, nil)
 	wantPanicResult(t, o, logs)
 }
 
@@ -58,7 +58,7 @@ func TestPushUploadPanicFailsTheCall(t *testing.T) {
 			logs := testkit.CaptureLogs(t)
 			space := newMemSpace()
 			space.beforePut = func() { panic("boom in put") }
-			o := runCloud(t, cloudCatalog(t, space, 1<<20, false), domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, w, nil)
+			o := runCloud(t, cloudCatalog(t, space, 1<<20), domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`, w, nil)
 			wantPanicResult(t, o, logs)
 		})
 	}
@@ -85,14 +85,14 @@ func TestStreamPushLinkReadPanicFailsTheCall(t *testing.T) {
 	logs := testkit.CaptureLogs(t)
 	space := newMemSpace()
 	space.read = func(context.Context) error { panic("boom in link read") }
-	o := runCloud(t, cloudCatalog(t, space, 1<<20, false), domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, hardLinkWorld(t), nil)
+	o := runCloud(t, cloudCatalog(t, space, 1<<20), domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`, hardLinkWorld(t), nil)
 	wantPanicResult(t, o, logs)
 }
 
 func TestStreamPushRejectsShortLinkTarget(t *testing.T) {
 	space := newStreamCloudSpace()
 	space.seedStream("proj/a.txt", 6, func() io.Reader { return strings.NewReader("sha") })
-	o := runCloud(t, cloudCatalog(t, space, 0, false), domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`, hardLinkWorld(t), nil)
+	o := runCloud(t, cloudCatalog(t, space, 0), domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`, hardLinkWorld(t), nil)
 	if !o.IsError || !strings.Contains(text(o), io.ErrUnexpectedEOF.Error()) {
 		t.Fatalf("short link target result = %q", text(o))
 	}
@@ -115,8 +115,8 @@ func TestPullChecksBufferedReadsAgainstOpenedVersion(t *testing.T) {
 			space.seedStream("changed", 4, func() io.Reader { return strings.NewReader("full") })
 			over := space.seedStream("over", 6, func() io.Reader { return strings.NewReader("abcdef") })
 			f := newMemFS(trees, map[string]string{"/cloud/short": "keep"})
-			o := runCloud(t, cloudCatalog(t, space, 4, false), domain.ToolCloudPull, `{}`, memWorld{f}, nil)
-			out := decodeOut[app.PullOutput](t, o)
+			o := runCloud(t, cloudCatalog(t, space, 4), domain.ToolCopy, `{"source":"space:/","dest":"/cloud"}`, memWorld{f}, nil)
+			out := decodeOut[app.CopyOutput](t, o)
 			if !o.Failed || out.Errors != 3 || out.New != 2 || out.Updated != 0 {
 				t.Fatalf("out = %+v failed %v", out, o.Failed)
 			}
@@ -142,7 +142,7 @@ func TestBatchPanicFailsTheCall(t *testing.T) {
 	logs := testkit.CaptureLogs(t)
 	fs := newBatchReaderFS(bigTree(5))
 	fs.onBatch = func(context.Context, []execenv.Target) ([][]byte, error) { panic("boom in batch read") }
-	o := runCloud(t, cloudCatalog(t, newMemSpace(), 1<<20, false), domain.ToolCloudPush, `{"path":"/root/proj","dest":"proj"}`,
+	o := runCloud(t, cloudCatalog(t, newMemSpace(), 1<<20), domain.ToolCopy, `{"source":"/root/proj","dest":"space:/proj"}`,
 		batchReaderWorld{fs}, nil)
 	wantPanicResult(t, o, logs)
 }
@@ -171,8 +171,8 @@ func TestPullReaderPanicStopsOtherReads(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
 				defer cancel()
 				start := time.Now()
-				o, err := cloudCatalog(t, space, 1<<20, false).Execute(ctx,
-					cloudCall(domain.ToolCloudPull, `{}`, memWorld{newMemFS(trees, nil)}, nil, nil))
+				o, err := cloudCatalog(t, space, 1<<20).Execute(ctx,
+					cloudCall(domain.ToolCopy, `{"source":"space:/","dest":"/cloud"}`, memWorld{newMemFS(trees, nil)}, nil, nil))
 				if err != nil || time.Since(start) != 0 {
 					t.Fatalf("err = %v after %v, want the panic at once", err, time.Since(start))
 				}
@@ -211,12 +211,12 @@ func TestStreamPullDirectReadFailures(t *testing.T) {
 		space := newMemSpace()
 		space.seed("a.txt", "aaa")
 		space.getErr["a.txt"] = errUnavailable
-		o := runCloud(t, cloudCatalog(t, space, 1<<20, false), domain.ToolCloudPull, `{}`, memWorld{newMemFS(true, nil)}, nil)
-		out := decodeOut[app.PullOutput](t, o)
+		o := runCloud(t, cloudCatalog(t, space, 1<<20), domain.ToolCopy, `{"source":"space:/","dest":"/cloud"}`, memWorld{newMemFS(true, nil)}, nil)
+		out := decodeOut[app.CopyOutput](t, o)
 		if out.Errors != 1 || !o.Failed {
 			t.Fatalf("out = %+v failed %v", out, o.Failed)
 		}
-		if got := logs.String(); strings.Count(got, "tools: cloud_pull skipped a file") != 1 || !strings.Contains(got, "path=a.txt") {
+		if got := logs.String(); strings.Count(got, "tools: Copy skipped a file") != 1 || !strings.Contains(got, "path=a.txt") {
 			t.Fatalf("log = %q, want the skipped file", got)
 		}
 	})
@@ -225,7 +225,7 @@ func TestStreamPullDirectReadFailures(t *testing.T) {
 		space.seed("a.txt", "aaa")
 		space.bodyErr = map[string]error{"a.txt": errUnavailable}
 		f := newMemFS(true, nil)
-		o := runCloud(t, cloudCatalog(t, space, 1<<20, false), domain.ToolCloudPull, `{}`,
+		o := runCloud(t, cloudCatalog(t, space, 1<<20), domain.ToolCopy, `{"source":"space:/","dest":"/cloud"}`,
 			fsWorld{memWorld{f}, cancelledExtractFS{treesFS{f}}}, nil)
 		if !o.IsError || !strings.Contains(text(o), "a.txt: 503") {
 			t.Fatalf("result = %q, want the failed file and why", text(o))

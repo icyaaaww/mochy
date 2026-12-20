@@ -41,9 +41,14 @@ const PATHS = [
   '/chat',
   '/chat/c/tree_1',
   '/chat/draft/5f0c3b8e-2d1a-4c6b-9e7f-0a1b2c3d4e5f',
+  '/chat/environments',
+  '/chat/environments/env-1',
+  '/chat/files',
+  '/chat/files/Documents/reports',
   '/chat/settings',
   '/chat/settings/display',
   '/chat/settings/channels/p-1/models',
+  '/chat/settings/devices?pair=tok-1',
   '/chat/models',
   '/chat/models?tab=agents',
 ]
@@ -95,6 +100,13 @@ describe('chat routes shared by the app and the replay frame', () => {
     const frame = frameRouter()
     await frame.push('/chat/settings/models?tab=providers')
     expect(frame.currentRoute.value.fullPath).toBe('/chat/settings/channels')
+  })
+
+  it('redirect /chat/settings/devices to /chat/environments preserving ?pair=', async () => {
+    const frame = frameRouter()
+    await frame.push('/chat/settings/devices?pair=abc-123')
+    expect(frame.currentRoute.value.name).toBe('environments')
+    expect(frame.currentRoute.value.query.pair).toBe('abc-123')
   })
 
   it('navigate in the frame without any auth or admin guard', async () => {

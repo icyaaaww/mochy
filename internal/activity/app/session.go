@@ -148,3 +148,22 @@ func (a *BranchAccess) TreeExists(ctx context.Context, owner kernel.OwnerID, t k
 	})
 	return found, err
 }
+
+// BranchTitle returns the visible session title for branch b owned by owner, or
+// "" when the branch has no visible session entry or no title yet.
+func (a *BranchAccess) BranchTitle(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID) (string, error) {
+	if a == nil || b == "" {
+		return "", nil
+	}
+	var title string
+	err := a.db.Read(ctx, func(_ context.Context, sn store.Snapshot) error {
+		title = ""
+		e, err := a.sessions.Branch(sn, owner, b)
+		if err != nil || e == nil {
+			return err
+		}
+		title = e.Title
+		return nil
+	})
+	return title, err
+}

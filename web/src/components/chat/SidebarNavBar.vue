@@ -20,8 +20,8 @@ const emit = defineEmits<{
 
 const allItems = [
   { view: 'conversations' as const, icon: MessageSquare, label: '消息' },
-  { view: 'cloud-space' as const, icon: Cloud, label: '云空间' },
-  { view: 'containers' as const, icon: Server, label: '容器' },
+  { view: 'cloud-space' as const, icon: Cloud, label: '文件空间' },
+  { view: 'containers' as const, icon: Server, label: '环境' },
 ]
 
 const items = computed(() =>

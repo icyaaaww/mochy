@@ -47,6 +47,14 @@ type CatalogModelID string
 // Aliases kernel.ImageParams so all contexts share one value type.
 type ImageParams = kernel.ImageParams
 
+// EnvPolicy constants control the execution environment trust boundary for runs
+// created from a preset. Empty ("") uses the default personal boundary;
+// "isolated" creates an untrusted isolated boundary.
+const (
+	EnvPolicyDefault  = ""
+	EnvPolicyIsolated = "isolated"
+)
+
 // Spec is the full editable content of an agent. MemorySections names the
 // memory sections whose summaries a run of it loads when its context opens;
 // the sections stay readable whether named or not.
@@ -61,6 +69,15 @@ type Spec struct {
 	ToolGroups     []string
 	Skills         []SkillName
 	MemorySections []string
+	EnvPolicy      string
+	DefaultLockEnv bool
+}
+
+// EffectiveDefaultLockEnv reports whether new conversations created from s
+// start with their execution environment locked, dual-reading legacy
+// EnvPolicyIsolated.
+func (s Spec) EffectiveDefaultLockEnv() bool {
+	return s.DefaultLockEnv || s.EnvPolicy == EnvPolicyIsolated
 }
 
 func (s Spec) clone() Spec {
@@ -215,6 +232,14 @@ type RunConfig struct {
 	SkillNames     []SkillName
 	MemorySections []string
 	Hidden         bool
+	EnvPolicy      string
+	DefaultLockEnv bool
+}
+
+// EffectiveDefaultLockEnv reports whether the resolved run config requests
+// locked execution environments by default, dual-reading legacy EnvPolicyIsolated.
+func (c RunConfig) EffectiveDefaultLockEnv() bool {
+	return c.DefaultLockEnv || c.EnvPolicy == EnvPolicyIsolated
 }
 
 // ModelKey names the run's model as clients key it: its client key, else

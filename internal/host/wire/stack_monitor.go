@@ -20,9 +20,26 @@ import (
 // was claimed. It adds the monitor kinds' Terminal hooks to terminal. The
 // tools need it, so it is built before them.
 func (s *stack) buildMonitor(tx runapp.Stores, world *envapp.ResolveWorld, terminal map[workdomain.KindName]workapp.TerminalHook) {
-	s.Monitor = monitorapp.New(monitorapp.Deps{DB: s.DB, Bind: monitordata.Bind, ReadBind: monitordata.ReadBind, Work: s.Queue, Conv: s.Conv,
-		Inbox: s.InboxSvc, Activity: s.Activity.Bind, Notify: tx, Roots: s.Runs, Targets: world, Zones: s.Profiles, Deferrer: s.Worlds,
-		Clock: s.Clock, Log: slog.Default()})
+	s.Monitor = monitorapp.New(monitorapp.Deps{
+		DB:           s.DB,
+		Bind:         monitordata.Bind,
+		ReadBind:     monitordata.ReadBind,
+		Work:         s.Queue,
+		Conv:         s.Conv,
+		Inbox:        s.InboxSvc,
+		Activity:     s.Activity.Bind,
+		Notify:       tx,
+		Roots:        s.Runs,
+		Targets:      world,
+		Zones:        s.Profiles,
+		Deferrer:     s.Worlds,
+		WorldHolds:   s.Lifecycle.Bind,
+		EnvBranches:  s.Env.Branches,
+		ListUnpinned: monitordata.ListUnpinnedSandbox,
+		BackfillRow:  monitordata.BackfillWorldID,
+		Clock:        s.Clock,
+		Log:          slog.Default(),
+	})
 	for kind, h := range monitorworker.Terminal(s.Monitor) {
 		terminal[kind] = h
 	}

@@ -4,11 +4,19 @@ import {
   createCloudFolder,
   deleteCloudFile,
   deleteCloudFolder,
+  deleteCloudWithImpact,
+  extractDeleteConflictImpact,
+  fetchCloudEntryReferences,
   fetchCloudFiles,
+  getCloudDeleteImpact,
   getCloudFileDownloadUrl,
+  moveCloudEntry,
+  moveCloudFolder,
   requestUploadPlan,
+  saveAttachmentToCloudSpace,
   uploadCloudFile,
 } from './cloudSpaceApi'
+import { createHttpStatusError } from '@/shared/api/errors'
 
 describe('cloudSpaceApi', () => {
   beforeEach(() => vi.restoreAllMocks())
@@ -88,6 +96,113 @@ describe('cloudSpaceApi', () => {
     expect(post).toHaveBeenLastCalledWith(
       '/api/cloud-space/upload-plan',
       { path: 'docs', files },
+      expect.any(Object)
+    )
+  })
+
+  it('calls move, delete-impact, force delete, references, and save-attachment endpoints', async () => {
+    const post = vi.spyOn(chatApiClient, 'post').mockResolvedValue({
+      data: {
+        id: 'f_01',
+        file_id: 'f_01',
+        name: 'renamed.md',
+        path: 'Documents/renamed.md',
+        is_dir: false,
+        size: 12,
+        content_type: 'text/markdown',
+        created_at: '',
+      },
+    } as never)
+    const get = vi.spyOn(chatApiClient, 'get').mockResolvedValue({
+      data: {
+        affected_files: 1,
+        session_count: 2,
+        total_refs: 3,
+        sibling_copies: 1,
+        impact_token: 'tok-1',
+      },
+    } as never)
+    const del = vi.spyOn(chatApiClient, 'delete').mockResolvedValue({ data: undefined } as never)
+
+    await moveCloudEntry('f_01', 'Documents/renamed.md')
+    expect(post).toHaveBeenCalledWith(
+      '/api/cloud-space/entries/f_01/move',
+      { dest_path: 'Documents/renamed.md' },
+      expect.any(Object)
+    )
+
+    await moveCloudFolder('dir-1', 'Projects/dir-1')
+    expect(post).toHaveBeenCalledWith(
+      '/api/cloud-space/folders/dir-1/move',
+      { dest_path: 'Projects/dir-1' },
+      expect.any(Object)
+    )
+
+    await expect(getCloudDeleteImpact('f_01', false)).resolves.toMatchObject({
+      session_count: 2,
+      total_refs: 3,
+      impact_token: 'tok-1',
+    })
+    expect(get).toHaveBeenCalledWith(
+      '/api/cloud-space/entries/f_01/delete-impact',
+      expect.any(Object)
+    )
+
+    await deleteCloudWithImpact('f_01', false, { force: true, impactToken: 'tok-1' })
+    expect(del).toHaveBeenCalledWith(
+      '/api/cloud-space/entries/f_01',
+      expect.objectContaining({ params: { force: 'true', impact_token: 'tok-1' } })
+    )
+
+    const conflict = createHttpStatusError(409, 'Conflict', {
+      error: 'delete_impact_changed',
+      message: 'impact changed',
+      impact: {
+        affected_files: 2,
+        session_count: 3,
+        total_refs: 4,
+        sibling_copies: 0,
+        impact_token: 'tok-2',
+      },
+    })
+    expect(extractDeleteConflictImpact(conflict)).toEqual({
+      drifted: true,
+      impact: {
+        affected_files: 2,
+        session_count: 3,
+        total_refs: 4,
+        sibling_copies: 0,
+        impact_token: 'tok-2',
+      },
+    })
+
+    get.mockResolvedValueOnce({
+      data: {
+        references: [
+          {
+            tree_id: 't-1',
+            branch_id: 'b-1',
+            title: '部署讨论',
+            node_id: 'n-1',
+            created_at: '2026-12-18T00:00:00Z',
+          },
+        ],
+      },
+    } as never)
+    await expect(fetchCloudEntryReferences('f_01')).resolves.toHaveLength(1)
+    expect(get).toHaveBeenLastCalledWith(
+      '/api/cloud-space/entries/f_01/references',
+      expect.any(Object)
+    )
+
+    await saveAttachmentToCloudSpace({
+      branch_id: 'b-1',
+      ref: 'attachment:/n-1/0',
+      dest_path: 'Downloads/spec.pdf',
+    })
+    expect(post).toHaveBeenLastCalledWith(
+      '/api/cloud-space/save-attachment',
+      { branch_id: 'b-1', ref: 'attachment:/n-1/0', dest_path: 'Downloads/spec.pdf' },
       expect.any(Object)
     )
   })

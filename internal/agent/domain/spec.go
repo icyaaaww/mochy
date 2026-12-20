@@ -33,6 +33,9 @@ func ValidateSpec(s Spec) error {
 	if err := unique("memory section", s.MemorySections, validSectionName); err != nil {
 		return err
 	}
+	if s.EnvPolicy != EnvPolicyDefault && s.EnvPolicy != EnvPolicyIsolated {
+		return fmt.Errorf("%w: env_policy %q", ErrInvalidSpec, s.EnvPolicy)
+	}
 	if s.Mode == ModeChat && (len(s.ToolGroups) > 0 || len(s.Skills) > 0 || len(s.MemorySections) > 0) {
 		return ErrModeConflict
 	}

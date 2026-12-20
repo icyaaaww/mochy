@@ -50,10 +50,25 @@ func TestCloudSpaceBrowseSearchUploadDeleteAndDownloadURL(t *testing.T) {
 	matrix.Run(t, []storepkg.Migrations{filesdata.Migrations()}, func(t *testing.T, db storepkg.DB) {
 		f := newFixture(t, db, 1<<20, 1<<20)
 
-		// Empty root serializes files as [] (non-null).
+		// Fresh root listing seeds the 4 Unix-home default folders once per owner.
+		seededRec := f.do("u1", http.MethodGet, "/cloud-space/files", nil, "")
+		if seededRec.Code != http.StatusOK {
+			t.Fatalf("seeded root = %d %s", seededRec.Code, seededRec.Body.String())
+		}
+		seededRoot := decodeJSON[cloudListJSON](t, seededRec)
+		if got, want := pathsOf(seededRoot), []string{"Documents/", "Downloads/", "Pictures/", "Projects/"}; !slices.Equal(got, want) {
+			t.Fatalf("fresh root = %v, want %v", got, want)
+		}
+		// Deleting the seeded folders keeps them deleted on subsequent root listings;
+		// empty root serializes files as [] (non-null).
+		for _, item := range seededRoot.Files {
+			if rec := f.do("u1", http.MethodDelete, "/cloud-space/folders/"+item.ID, nil, ""); rec.Code != http.StatusNoContent {
+				t.Fatalf("delete seeded folder %s = %d %s", item.Path, rec.Code, rec.Body.String())
+			}
+		}
 		emptyRec := f.do("u1", http.MethodGet, "/cloud-space/files", nil, "")
 		if emptyRec.Code != http.StatusOK || !strings.Contains(emptyRec.Body.String(), `"files":[]`) {
-			t.Fatalf("empty list = %d %s", emptyRec.Code, emptyRec.Body.String())
+			t.Fatalf("empty list after deleting seeded folders = %d %s", emptyRec.Code, emptyRec.Body.String())
 		}
 
 		// Upload older file, advance clock, upload newer file, plus nested folder & Unicode path.

@@ -701,7 +701,7 @@ func TestMidRunEditsInstructionsAndCloudSpaceMigration(t *testing.T) {
 			t.Fatalf("driveRun r4: %v", err)
 		}
 		r5 := h.model.input(4)
-		if !strings.Contains(r5[len(r5)-1].Content, "switched to a different cloud space") {
+		if !strings.Contains(r5[len(r5)-1].Content, "switched to a different File Space") {
 			t.Fatalf("cloud B run missing switched cloud space delta: %q", r5[len(r5)-1].Content)
 		}
 	})

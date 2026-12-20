@@ -264,7 +264,7 @@ func (p *proc) holds(id string) bool {
 // useOnce is the model's first round on a computer: it focuses the
 // machine.
 func useOnce(machine string) string {
-	return jsonArgs(map[string]any{"environment_id": machine})
+	return jsonArgs(map[string]any{"action": "switch", "environment_id": machine})
 }
 
 // cancelTask is the old task cancel route.

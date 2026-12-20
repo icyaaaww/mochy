@@ -102,6 +102,15 @@ func (k *Keys) access(ctx context.Context, owner kernel.OwnerID, key string) (Ob
 	return m, err
 }
 
+// Refs returns a RefService sharing Keys' database, binder, clock, and config.
+func (k *Keys) Refs() *RefService {
+	return NewRefService(k.tx, k.bind, k.clock, k.cfg)
+}
+
+// PublicURLReachable reports whether the underlying blob store's signed PUT/GET
+// URLs are directly reachable from clients (e.g. S3 direct upload vs local proxy).
+func (k *Keys) PublicURLReachable() bool { return k.public }
+
 // keyOf reads the blob key of owner's object id: BeginUpload and
 // CreateAttachment return only the id.
 func (k *Keys) keyOf(ctx context.Context, owner kernel.OwnerID, id domain.ObjectID) (string, error) {

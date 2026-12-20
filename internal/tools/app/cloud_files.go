@@ -17,8 +17,10 @@ import (
 )
 
 var (
-	errCloudUnavailable = errors.New("the cloud space is not available")
-	errCloudNoSpaceID   = errors.New("cloud space identity is unavailable")
+	//lint:ignore ST1005 model-facing guidance text, worded as the model reads it
+	errCloudUnavailable = errors.New("File Space is unavailable")
+	//lint:ignore ST1005 model-facing guidance text, worded as the model reads it
+	errCloudNoSpaceID = errors.New("File Space ID is unavailable")
 )
 
 // cloudFile is a resolved path in the owner's cloud space together with its
@@ -154,7 +156,8 @@ func cloudPutRefused(err error) bool {
 		errors.Is(err, filesdomain.ErrInvalidPath) ||
 		errors.Is(err, filesdomain.ErrInvalidDeclaration) ||
 		errors.Is(err, filesdomain.ErrTooLarge) ||
-		errors.Is(err, filesdomain.ErrNotFound)
+		errors.Is(err, filesdomain.ErrNotFound) ||
+		isDeleteConfirmErr(err)
 }
 
 // putExpected commits data via strict CAS (expected == "" creates only when

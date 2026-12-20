@@ -331,4 +331,16 @@ describe('useChat machine mount', () => {
     expect(runs[1]).toMatchObject({ sessionId: 'c1', machineId: 'm-2' })
     expect(machines.defaultMachineId).toBe('m-default')
   })
+
+  it('never attaches machineId when starting an isolated conversation even with a default machine', async () => {
+    const { sendMessage } = useChat()
+    const machines = useMachineStore()
+    await machines.chooseDefault('m-default')
+    openNewDraft()
+
+    await sendMessage({ text: 'inspect untrusted repo', envPolicy: 'isolated' })
+    expect(runs[0]?.envPolicy).toBe('isolated')
+    expect(hasMachineId(runs[0])).toBe(false)
+    expect(machines.isIsolatedBranch('session_1')).toBe(true)
+  })
 })

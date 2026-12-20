@@ -21,10 +21,7 @@ import (
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
-// Port of 910e189 TestCopyMatchesBaseline (tools and biz goldens, S01/S11):
-// the shell tools' descriptions and parameters and the result layouts
-// are the old ones word for word, but for the sentence TaskStop's
-// description adds about stopping a Monitor.
+// Keep the command tools’ public descriptions, schemas and saved-output notice in sync with the baseline.
 func TestCopyMatchesBaseline(t *testing.T) {
 	b, err := os.ReadFile("testdata/exec_copy_golden.json")
 	if err != nil {

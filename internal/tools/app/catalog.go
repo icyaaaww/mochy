@@ -14,6 +14,7 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
+	envapp "github.com/mochyai/mochy/internal/environment/app"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/tool"
@@ -30,6 +31,8 @@ import (
 type Deps struct {
 	Clock      kernel.Clock
 	Worlds     Worlds
+	Resolve    *envapp.ResolveWorld
+	Images     ImageStore
 	YieldAfter time.Duration
 	AllowTool  func(owner kernel.OwnerID, name tool.ToolName) bool
 }
@@ -38,13 +41,15 @@ type Deps struct {
 // once in main and read-only afterwards, so it is safe for concurrent use;
 // the in-process calls gone to the background have their own lock.
 type Catalog struct {
-	reg    *domain.Registry[*schema.ToolInfo]
-	tools  map[tool.ToolName]toolrt.Tool
-	snaps  map[tool.ToolName]wire.ToolSnapshot
-	allow  func(owner kernel.OwnerID, name tool.ToolName) bool
-	clock  kernel.Clock
-	worlds Worlds
-	yield  time.Duration
+	reg     *domain.Registry[*schema.ToolInfo]
+	tools   map[tool.ToolName]toolrt.Tool
+	snaps   map[tool.ToolName]wire.ToolSnapshot
+	allow   func(owner kernel.OwnerID, name tool.ToolName) bool
+	clock   kernel.Clock
+	worlds  Worlds
+	resolve *envapp.ResolveWorld
+	images  ImageStore
+	yield   time.Duration
 	// local are the in-process calls gone to the background (detach.go).
 	local *localCalls
 }
@@ -55,14 +60,16 @@ type Catalog struct {
 // fail startup.
 func RegisterTools(ctx context.Context, d Deps, tools []toolrt.Tool) (*Catalog, error) {
 	c := &Catalog{
-		reg:    domain.NewRegistry[*schema.ToolInfo](),
-		tools:  make(map[tool.ToolName]toolrt.Tool, len(tools)),
-		snaps:  make(map[tool.ToolName]wire.ToolSnapshot, len(tools)),
-		allow:  d.AllowTool,
-		clock:  d.Clock,
-		worlds: d.Worlds,
-		yield:  d.YieldAfter,
-		local:  &localCalls{calls: map[kernel.ExecID]*detached{}},
+		reg:     domain.NewRegistry[*schema.ToolInfo](),
+		tools:   make(map[tool.ToolName]toolrt.Tool, len(tools)),
+		snaps:   make(map[tool.ToolName]wire.ToolSnapshot, len(tools)),
+		allow:   d.AllowTool,
+		clock:   d.Clock,
+		worlds:  d.Worlds,
+		resolve: d.Resolve,
+		images:  d.Images,
+		yield:   d.YieldAfter,
+		local:   &localCalls{calls: map[kernel.ExecID]*detached{}},
 	}
 	for _, t := range tools {
 		info, err := t.Info(ctx)
@@ -169,6 +176,13 @@ func (c *Catalog) KnownGroups(groups []string) error {
 	for _, g := range groups {
 		if xs, alias := domain.GroupAliases[g]; alias && len(xs) == 0 {
 			continue
+		}
+		// Legacy "s3" selects the space-capable subset of GroupFS when cloud
+		// space tools are registered (omitted on Desktop with DisableCloudSpace).
+		if g == domain.GroupS3 {
+			if _, ok := c.tools[domain.ToolFileInfo]; ok {
+				continue
+			}
 		}
 		if !slices.ContainsFunc(domain.ExpandGroups([]string{g}), func(x string) bool { return known[x] }) {
 			return fmt.Errorf("%w: %s", domain.ErrUnknownToolGroup, g)

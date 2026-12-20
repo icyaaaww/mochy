@@ -59,7 +59,7 @@ func computerLifecycle(t *testing.T) *lifeSession {
 	preset := s.configure(up, "fs", "shell")
 
 	// The first turn mounts the computer, the owner's only one: no card.
-	up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "mount", Name: "use_environment", Arguments: useOnce(pc.id)}}},
+	up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "mount", Name: "Environment", Arguments: useOnce(pc.id)}}},
 		fakeoai.Text("mounted"))
 	adm := s.newTree(preset, "mount")
 	st := s.follow(adm, "")

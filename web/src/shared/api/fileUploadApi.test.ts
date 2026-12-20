@@ -350,3 +350,109 @@ describe('uploads without a progress callback', () => {
     })
   }
 })
+
+describe('single-entity measured upload with commit and fallback', () => {
+  it('declares size, sha256, and idem_key, sends presign headers, and commits the uploaded object', async () => {
+    const calls: Array<{ url?: string; body?: unknown; headers?: Record<string, unknown> }> = []
+    setTransport({
+      ...nativeTransport,
+      adapter: async (config) => {
+        calls.push({
+          url: config.url,
+          body: typeof config.data === 'string' ? JSON.parse(config.data) : config.data,
+          headers: config.headers?.toJSON?.() as Record<string, unknown> | undefined,
+        })
+        if (config.url === '/api/files/presign-upload') {
+          return reply(config, {
+            signed_url: 'https://storage.test/u/1/o/obj_1',
+            headers: { 'x-amz-checksum-sha256': 'abc123' },
+            upload_id: 'up_1',
+            object_id: 'obj_1',
+            s3_key: 'u/1/o/obj_1',
+            mode: 'direct',
+          })
+        }
+        if (config.url === 'https://storage.test/u/1/o/obj_1') {
+          expect(config.headers.get('x-amz-checksum-sha256')).toBe('abc123')
+          return reply(config)
+        }
+        expect(config.url).toBe('/api/files/commit')
+        return reply(config, {
+          object_id: 'obj_1',
+          s3_key: 'u/1/o/obj_1',
+          name: 'report.pdf',
+          mime: 'application/pdf',
+          size: 5,
+        })
+      },
+    })
+    const doc = new File(['hello'], 'report.pdf', { type: 'application/pdf' })
+    const result = await uploadFileToS3(doc, undefined, 'report.pdf', {
+      measured: true,
+      idemKey: 'idem-1',
+    })
+    expect(result).toEqual({ s3Key: 'u/1/o/obj_1', objectId: 'obj_1', method: 'direct' })
+    expect(calls[0]?.body).toMatchObject({
+      filename: 'report.pdf',
+      mime: 'application/pdf',
+      content_type: 'application/pdf',
+      size: 5,
+      idem_key: 'idem-1',
+    })
+    expect((calls[0]?.body as { sha256?: string }).sha256).toMatch(/^[a-f0-9]{64}$/)
+    expect(calls[2]?.body).toEqual({ upload_id: 'up_1', object_id: 'obj_1' })
+  })
+
+  it('falls back to /api/files/upload relay with idem_key when direct PUT fails, but never bypasses 403', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let relayForm: FormData | undefined
+    setTransport({
+      ...nativeTransport,
+      adapter: async (config) => {
+        if (config.url === '/api/files/presign-upload') {
+          return reply(config, {
+            upload_url: 'https://storage.test/u/1/o/obj_2',
+            upload_id: 'up_2',
+            object_id: 'obj_2',
+            mode: 'direct',
+          })
+        }
+        if (config.url === 'https://storage.test/u/1/o/obj_2') {
+          throw new Error('Network unreachable')
+        }
+        relayForm = config.data as FormData
+        return reply(config, { object_id: 'obj_2', s3_key: 'u/1/o/obj_2', name: 'data.csv' })
+      },
+    })
+    const csv = new File(['a,b'], 'data.csv', { type: 'text/csv' })
+    await expect(
+      uploadFileToS3(csv, undefined, 'data.csv', { measured: true, idemKey: 'idem-2' })
+    ).resolves.toEqual({ s3Key: 'u/1/o/obj_2', objectId: 'obj_2', method: 'proxy' })
+    expect(relayForm?.get('idem_key')).toBe('idem-2')
+
+    const urls: Array<string | undefined> = []
+    setTransport({
+      ...nativeTransport,
+      adapter: async (config) => {
+        urls.push(config.url)
+        if (config.url === '/api/files/presign-upload') {
+          return reply(config, {
+            upload_url: 'https://storage.test/u/1/o/obj_3',
+            upload_id: 'up_3',
+            object_id: 'obj_3',
+          })
+        }
+        throw new AxiosError('Forbidden', undefined, config, undefined, {
+          ...reply(config, { error: 'forbidden', message: 'denied' }),
+          status: 403,
+        })
+      },
+    })
+    await expect(
+      uploadFileToS3(csv, undefined, 'data.csv', { measured: true })
+    ).rejects.toMatchObject({
+      status: 403,
+    })
+    expect(urls).toEqual(['/api/files/presign-upload', 'https://storage.test/u/1/o/obj_3'])
+  })
+})

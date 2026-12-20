@@ -104,7 +104,7 @@ func TestReadImageStreamsWithItsResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	up := fakeoai.New(t,
-		fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "use", Name: "use_environment", Arguments: useOnce(pc.id)}}},
+		fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "use", Name: "Environment", Arguments: useOnce(pc.id)}}},
 		fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "read", Name: "Read", Arguments: jsonArgs(map[string]any{
 			"file_path": pc.path("dot.png")})}}},
 		fakeoai.Text("a dot"))

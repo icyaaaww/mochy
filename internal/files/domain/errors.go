@@ -44,4 +44,26 @@ var (
 	ErrImageIncompressible = errors.New("files: image cannot be compressed within limit")
 	// ErrGrantOverlap: two grant prefixes overlap.
 	ErrGrantOverlap = errors.New("files: grant prefixes overlap")
+	// ErrObjectDeleted: the file or attachment reference was deleted/revoked by
+	// the user and is permanently gone.
+	ErrObjectDeleted = errors.New("files: object deleted")
+	// ErrDeleteConfirmationRequired: deleting a file or folder with active
+	// references requires explicit confirmation with the current impact token.
+	ErrDeleteConfirmationRequired = errors.New("files: delete confirmation required")
 )
+
+// DeleteConflictError reports that a delete cannot proceed without explicit
+// confirmation (or that the confirmed impact token drifted before commit).
+type DeleteConflictError struct {
+	Impact  DeleteImpact
+	Drifted bool
+}
+
+func (e *DeleteConflictError) Error() string {
+	if e.Drifted {
+		return "files: delete impact changed; refresh confirmation"
+	}
+	return "files: delete confirmation required"
+}
+
+func (e *DeleteConflictError) Unwrap() error { return ErrDeleteConfirmationRequired }

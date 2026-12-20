@@ -106,7 +106,7 @@ func newFx(t *testing.T, db store.DB) fx {
 	conv, inbox := conversationdata.New(db, reg), inboxdata.New(db)
 	runs := runapp.NewRuns(exec)
 	return fx{DB: db, Stores: runapp.Stores{Tx: db, Leases: db.Leases(), Process: db.Process(), Hints: db.Hints(), Clock: clk, Conversation: convapp.NewService(conv.Bind, conv),
-		Runs: runs, BindRuns: runs.Bind, Exec: exec, Inbox: inboxapp.NewService(inbox.Bind, inbox), Work: q, Env: environmentdata.Bind,
+		Runs: runs, BindRuns: runs.Bind, Exec: exec, Inbox: inboxapp.NewService(inbox.Bind, inbox), Work: q, Env: environmentdata.Binder(db),
 		Activity: activitydata.New(db).Bind}, Registry: reg, Conversation: conv, ExecStore: es, Inbox: inbox, Work: ws}
 }
 

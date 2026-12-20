@@ -1,19 +1,19 @@
 {
   "Monitor": {
-    "compat_version": 3,
-    "desc": "Creates a persistent monitor that wakes this conversation later without user input. Returns task_id; stop with TaskStop(task_id). Monitors survive restarts and context compaction — after compaction or when unsure if one exists, call MonitorList first to avoid duplicates.\n\nTrigger modes:\n- Clock (at most one of interval_ms, at, cron): wakes on schedule, optionally gated by a check command. Without command, every tick wakes you, so repeating schedules need \u003e= 10m spacing (cron matches included). Use cron for wall-clock times (\"every day at 9:00\") in the user's time zone, and at for a single instant (compute an RFC 3339 timestamp — never pass relative text; for short delays add a few seconds for call latency). You cannot see current time: run `date` before at; check next_fire_at (plus time_zone and time_zone_defaulted for cron).\n- Stream (command alone, no interval_ms/at/cron): runs once until exit; each non-blank line wakes you (batched while unread), ending with an exit-code notice. For one-off waits, prefer at, or interval_ms/cron with recurring=false.\n\nCommand rules:\n- Shared: pinned to creation environment (kind=user_machine runs on the user's real computer); stdin closed, stdout/stderr merged — silence noise (curl -s, 2\u003e/dev/null) and print failure states too since silence means quiet.\n- Check (command + schedule): fresh shell per tick; must exit within 60s (no loop, sleep, --watch). Empty/whitespace output is quiet regardless of exit code; any output wakes you with output and exit code, except output identical to the last event is skipped until an empty tick intervenes (print run/commit IDs, not timestamps). Exit 126/127, timeout, or \u003e1 MiB fail the check; 5 in a row end the monitor and notify you.\n- Stream: filter to waking lines only, and line-buffer every pipe stage (grep --line-buffered, awk with fflush(), sed -u; never end with head).",
+    "compat_version": 4,
+    "desc": "Creates a persistent monitor that wakes this conversation later without user input. Returns task_id; stop with TaskStop(task_id). Monitors survive restarts and context compaction — after compaction or when unsure if one exists, call MonitorList first to avoid duplicates. When it fires, continue the task within what the user already asked for.\n\nScheduled monitors (give at most one of interval_ms, at, cron):\n- Use at for a single time, interval_ms for fixed spacing, or cron for wall-clock times in the user's time zone. Before at, run `date` (you cannot see current time) and pass a future RFC 3339 timestamp with UTC offset, never relative text; for short delays add a few seconds for call latency. Check next_fire_at (and time_zone, time_zone_defaulted for cron).\n- Without command, every tick wakes you, so repeating schedules need \u003e= 10 minutes between ticks (cron matches included).\n- With command (check): runs once per tick in a fresh shell and must exit within 60s (no loop, sleep, or --watch). Empty/whitespace output is quiet regardless of exit code; any output wakes you with output and exit code, except output identical to the last event is skipped until an empty tick comes between (print run/commit IDs, not timestamps). Exit 126/127, 60s timeout, or \u003e1 MiB fail the check; 5 in a row end the monitor and tell you.\n\nStream monitors (command alone, no interval_ms/at/cron):\n- Starts once and runs until exit. Each non-blank line wakes you (lines arriving together or while unread are batched); when the command exits you get a final notice with its exit code, and the monitor ends. Keeps cloud environments awake.\n- Filter in the command so it prints only wake-up lines, and flush every pipe stage (grep --line-buffered, awk with fflush(), sed -u; no final head).\n- Do not leave an unbounded stream (tail -f, while true) running just to wait for one condition — make the command exit once done, or use a scheduled check (at, or interval_ms/cron with recurring=false).\n\nCommands stay in the creation environment (type=user_machine runs on the user's real computer: ask before installing software, deleting files, or changing global config). Stdin is closed and stdout/stderr are merged — silence noise (curl -s, 2\u003e/dev/null) and print failure states too, since silence means quiet.",
     "params": {
       "properties": {
         "at": {
-          "description": "One-time RFC 3339 time with UTC offset, e.g. 2026-12-04T15:30:00+08:00.",
+          "description": "One-time future RFC 3339 time with UTC offset, e.g. 2026-12-04T15:30:00+08:00.",
           "type": "string"
         },
         "command": {
-          "description": "Shell command in the current environment (check with a schedule; stream alone).",
+          "description": "Shell command in the current environment: with interval_ms, at, or cron, runs once per tick as a check; alone, starts once as a stream and wakes you on each line until exit.",
           "type": "string"
         },
         "cron": {
-          "description": "5-field wall-clock cron (min hour dom mon dow, e.g. \"0 9 * * 1-5\"; no seconds or @daily).",
+          "description": "5-field wall-clock cron (minute hour day-of-month month day-of-week, e.g. \"0 9 * * 1-5\"; no seconds or @daily).",
           "type": "string"
         },
         "description": {
@@ -21,11 +21,11 @@
           "type": "string"
         },
         "expires_in_ms": {
-          "description": "Lifetime in ms (at most 2592000000 = 30d). Default 604800000 (7d) for clock monitors — pass a larger value if the first at/cron fire is \u003e7d out — and none for streams. Ends quietly on expiry.",
+          "description": "Lifetime in ms (max 2592000000 = 30d). Default 604800000 (7d) for scheduled monitors (pass larger if first fire is \u003e7d out), none for streams. Ends quietly on expiry.",
           "type": "integer"
         },
         "interval_ms": {
-          "description": "Repeat interval in ms: at least 600000 when repeating without command; otherwise at least 60000.",
+          "description": "Interval in ms: at least 60000 (600000 if recurring without command).",
           "type": "integer"
         },
         "prompt": {
@@ -33,7 +33,7 @@
           "type": "string"
         },
         "recurring": {
-          "description": "Default true. false ends after the first delivered notice (interval/cron keeps checking until one delivers; stream ends after its first batch). Invalid with at (at ends after its first completed check).",
+          "description": "For interval_ms and cron only (default true). false stops after the first delivered notice (with a check command, keeps checking until one delivers). Omit for at and streams (command alone), which already run once.",
           "type": "boolean"
         },
         "timezone": {
@@ -60,11 +60,11 @@
   },
   "MonitorOutput": {
     "compat_version": 0,
-    "desc": "Reads skipped or truncated output from a stream monitor by byte offset (from its notice), without waiting for new output. Returns {from, to, text}.",
+    "desc": "Reads a stream monitor's output from a byte offset (including lines skipped or truncated in a notice), without waiting for new output. Returns {from, to, text}.",
     "params": {
       "properties": {
         "from": {
-          "description": "Start byte offset from a notice or the previous read's to.",
+          "description": "Start byte offset (0, an offset from a notice, or the previous read's to).",
           "type": "integer"
         },
         "max_bytes": {

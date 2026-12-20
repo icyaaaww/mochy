@@ -6,62 +6,69 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/mochyai/mochy/internal/conversation/app"
 	"github.com/mochyai/mochy/internal/conversation/domain"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
-	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/resourceuri"
 )
-
-// An attachment:/<node_id>/<n> reference a model writes in its text shows
-// the image it names only when that image is on the writer's own path
-// (app.RowAttachments). The messages endpoints resolve them from the rows
-// they already read; the resolve endpoint refreshes them on a branch once
-// their URLs expire (app.Service.ResolveAttachments). Both answer with
-// resolvedAttachmentJSON, keyed by the reference written lower case, and
-// leave out what does not resolve.
 
 // resolvedAttachmentJSON is what one reference shows: the stored image, its
 // preview (Data only in history, within the response's inline budget), the
 // original a scaled copy was made from, the key that merges every
-// occurrence of the picture (wire.ImageOriginKey), and the seconds its URL
-// still has.
+// occurrence of the picture (wire.ImageOriginKey), the seconds its URL
+// still has, and Deleted when the attachment was revoked.
 type resolvedAttachmentJSON struct {
 	Key       string `json:"key"`
+	FileID    string `json:"file_id,omitempty"`
 	Mime      string `json:"mime"`
+	Size      int64  `json:"size,omitempty"`
 	URL       string `json:"url,omitempty"`
 	Data      string `json:"data,omitempty"`
 	SourceRef string `json:"source_ref,omitempty"`
 	OriginKey string `json:"origin_key"`
 	ExpiresIn *int   `json:"expires_in,omitempty"`
+	Deleted   bool   `json:"deleted,omitempty"`
 }
 
-func (h *handler) resolved(ctx context.Context, owner kernel.OwnerID, img wire.Image, originKey string, inlineRemaining *int64) resolvedAttachmentJSON {
-	p := h.preview(ctx, owner, img.Key, inlineRemaining)
-	return resolvedAttachmentJSON{
-		Key:       img.Key,
-		Mime:      img.Mime,
-		URL:       p.url,
-		Data:      p.data,
-		SourceRef: img.SourceRef.Format(),
-		OriginKey: originKey,
-		ExpiresIn: p.expiresIn,
+func (h *handler) resolved(ctx context.Context, owner kernel.OwnerID, branch kernel.BranchID, a app.ResolvedAttachment, inlineRemaining *int64) resolvedAttachmentJSON {
+	out := resolvedAttachmentJSON{
+		Key:       a.Image.Key,
+		FileID:    a.Image.FileID,
+		Mime:      a.Image.Mime,
+		Size:      a.Image.Size,
+		SourceRef: a.Image.SourceRef.Format(),
+		OriginKey: a.OriginKey,
 	}
+	refID := ""
+	if branch != "" && a.Ref.Valid() {
+		refID = filesdomain.FormatConvRefID(branch, a.Ref.Node, a.Ref.Index)
+	}
+	if a.Deleted || h.isAttachmentDeleted(ctx, owner, refID, filesdomain.FileID(a.Image.FileID), a.Image.Key) {
+		out.Deleted = true
+		return out
+	}
+	p := h.preview(ctx, owner, a.Image.Key, inlineRemaining)
+	out.URL = p.url
+	out.Data = p.data
+	out.ExpiresIn = p.expiresIn
+	return out
 }
 
 // resolvedByRef is found as a messages response shows it: keyed by the
 // reference written lower case, nil when nothing resolved.
-func (h *handler) resolvedByRef(ctx context.Context, owner kernel.OwnerID, found []app.ResolvedAttachment, inlineRemaining *int64) map[string]resolvedAttachmentJSON {
+func (h *handler) resolvedByRef(ctx context.Context, owner kernel.OwnerID, branch kernel.BranchID, found []app.ResolvedAttachment, inlineRemaining *int64) map[string]resolvedAttachmentJSON {
 	if len(found) == 0 {
 		return nil
 	}
 	out := make(map[string]resolvedAttachmentJSON, len(found))
 	for _, a := range found {
-		out[a.Ref.Format()] = h.resolved(ctx, owner, a.Image, a.OriginKey, inlineRemaining)
+		out[a.Ref.Format()] = h.resolved(ctx, owner, branch, a, inlineRemaining)
 	}
 	return out
 }
@@ -80,9 +87,7 @@ type resolveResponseJSON struct {
 
 // resolveAttachments serves POST /branches/{id}/attachments/resolve: what
 // each of 1..64 references resolves to on the branch's path, with a fresh
-// URL. A reference that does not resolve, or is not an attachment
-// reference at all, is left out. A foreign branch is 403; a missing,
-// deleted or malformed one is 404.
+// URL (or deleted:true when revoked).
 func (h *handler) resolveAttachments(w http.ResponseWriter, r *http.Request) {
 	o, ok := owner(w, r)
 	if !ok {
@@ -113,15 +118,17 @@ func (h *handler) resolveAttachments(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
-	out := resolveResponseJSON{Resolved: h.resolvedByRef(r.Context(), o, found, nil)}
+	out := resolveResponseJSON{Resolved: h.resolvedByRef(r.Context(), o, b, found, nil)}
 	if out.Resolved == nil {
 		out.Resolved = map[string]resolvedAttachmentJSON{}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// attachmentContent serves the displayed copy, even when it names an
-// original in SourceRef. Only the branch path supplies the storage key.
+// attachmentContent streams an authorized branch attachment (image inline,
+// PDF inline when ?inline=1 is requested, other non-image files as attachment),
+// supporting HTTP byte Range requests (206 Partial Content). Revoked/deleted
+// attachments return 410 Gone before touching storage or caches.
 func (h *handler) attachmentContent(w http.ResponseWriter, r *http.Request) {
 	o, ok := owner(w, r)
 	if !ok {
@@ -138,7 +145,7 @@ func (h *handler) attachmentContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	img, err := h.reads.ResolveAttachment(ctx, o, b, p.Attachment.Node, p.Attachment.Index)
+	auth, err := h.reads.AuthorizeAttachmentRef(ctx, o, b, p.Attachment.Node, p.Attachment.Index)
 	if err != nil {
 		h.writeError(w, r, err)
 		return
@@ -151,38 +158,137 @@ func (h *handler) attachmentContent(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, app.ErrImageNotFound)
 		return
 	}
-	m, body, err := h.files.Open(ctx, o, img.Key)
+	// Run revocation check via h.files.Refs() as well in case Service.WithFiles
+	// was not wired separately in standalone tests.
+	if err := h.files.Refs().CheckRefLive(ctx, o, filesdomain.FormatConvRefID(b, p.Attachment.Node, p.Attachment.Index), auth.FileID, auth.Key); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	openKey := auth.Key
+	if auth.IsImage && auth.Image.Key != "" {
+		openKey = auth.Image.Key
+	}
+
+	rangeHdr := r.Header.Get("Range")
+	var (
+		sample []byte
+		reader *bufio.Reader
+		body   io.ReadCloser
+	)
+	m, body, err := h.files.OpenRange(ctx, o, openKey, 0, -1)
 	if err != nil {
 		h.writeError(w, r, err)
 		return
 	}
-	defer body.Close()
-	// Detect the type from the same stream we serve. Neither the message
-	// nor the uploader's declared type can authorize active content here.
-	reader := bufio.NewReader(body)
-	sample, err := reader.Peek(int(min(512, m.Size)))
-	if err != nil {
-		h.writeError(w, r, err)
-		return
+	if rangeHdr != "" || r.Method == http.MethodHead {
+		sample, err = io.ReadAll(io.LimitReader(body, 512))
+		_ = body.Close() // sample read complete before range open
+		if err != nil {
+			h.writeError(w, r, err)
+			return
+		}
+		body = nil
+	} else {
+		defer body.Close()
+		reader = bufio.NewReader(body)
+		sample, err = reader.Peek(int(min(512, m.Size)))
+		if err != nil && err != io.EOF {
+			h.writeError(w, r, err)
+			return
+		}
 	}
-	mt, ok := filesdomain.ImageMediaType(http.DetectContentType(sample))
-	if !ok || (m.ID != "" && m.Use != filesdomain.UseAttachment) {
-		h.writeError(w, r, app.ErrImageNotFound)
-		return
-	}
+
 	headers := w.Header()
-	headers.Set("Content-Type", mt)
-	headers.Set("Content-Length", strconv.FormatInt(m.Size, 10))
-	headers.Set("Content-Disposition", "inline")
+	if auth.IsImage {
+		mt, ok := filesdomain.ImageMediaType(http.DetectContentType(sample))
+		if !ok || (m.ID != "" && m.Use != filesdomain.UseAttachment) {
+			h.writeError(w, r, app.ErrImageNotFound)
+			return
+		}
+		headers.Set("Content-Type", mt)
+		headers.Set("Content-Disposition", "inline")
+	} else {
+		if m.ID != "" && m.Use != filesdomain.UseAttachment {
+			h.writeError(w, r, app.ErrImageNotFound)
+			return
+		}
+		name := auth.Name
+		if name == "" {
+			name = m.Name
+		}
+		if name == "" {
+			name = "attachment"
+		}
+		ct := safeAttachmentContentType(auth.Mime, sample)
+		disp := "attachment"
+		if ct == "application/pdf" && (r.URL.Query().Get("inline") == "1" || r.URL.Query().Get("inline") == "true") {
+			disp = "inline"
+		}
+		headers.Set("Content-Type", ct)
+		headers.Set("Content-Disposition", mime.FormatMediaType(disp, map[string]string{"filename": name}))
+	}
+
+	rg, rerr := filesdomain.ParseRange(rangeHdr, m.Size)
+	if rerr != nil {
+		headers.Set("Accept-Ranges", "bytes")
+		headers.Set("Content-Range", fmt.Sprintf("bytes */%d", m.Size))
+		writeJSON(w, http.StatusRequestedRangeNotSatisfiable, map[string]string{
+			"error":   "range_not_satisfiable",
+			"message": "invalid or unsupported byte range",
+		})
+		return
+	}
+	if rg.Status == http.StatusPartialContent {
+		headers.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", rg.Offset, rg.Offset+rg.Length-1, m.Size))
+	}
+	headers.Set("Accept-Ranges", "bytes")
+	headers.Set("Content-Length", strconv.FormatInt(rg.Length, 10))
 	headers.Set("Cache-Control", "private, no-store")
 	headers.Set("X-Content-Type-Options", "nosniff")
 	headers.Set("Content-Security-Policy", "sandbox; default-src 'none'")
-	w.WriteHeader(http.StatusOK)
-	if r.Method != http.MethodHead {
-		if _, err := io.CopyN(w, reader, m.Size); err != nil {
-			h.log.WarnContext(ctx, "conversation/httpapi: image cut short", "err", err)
+
+	if r.Method == http.MethodHead || rg.Length == 0 {
+		w.WriteHeader(rg.Status)
+		return
+	}
+	if rangeHdr != "" {
+		if rg.Offset == 0 && rg.Length <= int64(len(sample)) {
+			w.WriteHeader(rg.Status)
+			if _, err := w.Write(sample[:rg.Length]); err != nil {
+				h.log.WarnContext(ctx, "conversation/httpapi: attachment range cut short", "err", err)
+			}
+			return
+		}
+		_, rangeBody, oerr := h.files.OpenRange(ctx, o, openKey, rg.Offset, rg.Length)
+		if oerr != nil {
+			h.writeError(w, r, oerr)
+			return
+		}
+		defer rangeBody.Close()
+		w.WriteHeader(rg.Status)
+		if _, err := io.CopyN(w, rangeBody, rg.Length); err != nil {
+			h.log.WarnContext(ctx, "conversation/httpapi: attachment range cut short", "err", err)
+		}
+		return
+	}
+	w.WriteHeader(rg.Status)
+	if _, err := io.CopyN(w, reader, rg.Length); err != nil {
+		h.log.WarnContext(ctx, "conversation/httpapi: attachment cut short", "err", err)
+	}
+}
+
+func safeAttachmentContentType(declared string, sample []byte) string {
+	raw := declared
+	if raw == "" && len(sample) > 0 {
+		raw = http.DetectContentType(sample)
+	}
+	if mt, _, err := mime.ParseMediaType(raw); err == nil {
+		if _, image := filesdomain.ImageMediaType(mt); image || mt == "application/pdf" || mt == "text/plain" ||
+			strings.HasPrefix(mt, "audio/") || strings.HasPrefix(mt, "video/") {
+			return mt
 		}
 	}
+	return "application/octet-stream"
 }
 
 // attachmentRefs are the attachment references among raw, each once.

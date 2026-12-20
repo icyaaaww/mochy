@@ -16,14 +16,14 @@ import (
 // picks them (rule 4).
 var formProviders = []string{
 	"store/pg", "store/sqlite", redisBus, "blob/s3",
-	"identity/local", "identity/builtin", "identity/oidc", "execenv/docker",
+	"identity/local", "identity/builtin", "identity/oidc", "execenv/docker", "execenv/e2b",
 	"hostui/wails",
 }
 
 // desktopBanned are the server-only providers cmd/desktop never links, and
 // desktopBannedExt their drivers; the AWS SDK only the S3 provider links.
 var (
-	desktopBanned    = []string{"store/pg", redisBus, "blob/s3", "identity/oidc", "execenv/docker"}
+	desktopBanned    = []string{"store/pg", redisBus, "blob/s3", "identity/oidc", "execenv/docker", "execenv/e2b"}
 	desktopBannedExt = []string{"github.com/jackc/pgx/v5", goRedis, "github.com/aws/aws-sdk-go-v2", goJose, dockerSDK}
 )
 
@@ -163,6 +163,8 @@ var thirdParty = map[string][]string{
 	"execenv/docker": {dockerSDK, "github.com/opencontainers/image-spec", "github.com/containerd/errdefs"},
 	// The container terminal WebSocket is served with gorilla's.
 	"environment/wsterm": {"github.com/gorilla/websocket"},
+	// Preview proxy verifies distinct eTLD+1 domain separation via publicsuffix.
+	"environment/previewproxy": {"golang.org/x/net/publicsuffix"},
 	// The old terminal WebSocket is served with gorilla's.
 	"host/compat/containers": {"github.com/gorilla/websocket"},
 	// The daemon WebSocket and the user-machine client that dials it; the

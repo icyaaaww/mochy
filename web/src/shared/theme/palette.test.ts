@@ -158,6 +158,7 @@ function surfaces(tk: (key: string) => string) {
     paneLit: layOver(tk('--plate'), layOver(tk('--light-key'), canvas)),
     paneShaded: layOver(tk('--plate'), layOver(tk('--light-shade'), canvas)),
     card: oklchRgb(tk('--surface')).rgb,
+    inspectorSheet: layOver(tk('--inspector-sheet'), pane),
     popover: oklchRgb(tk('--raised-solid')).rgb,
     field: layOver(tk('--field'), pane),
   }
@@ -541,6 +542,7 @@ describe('palette', () => {
     for (const key of [
       '--accent-color',
       '--canvas',
+      '--inspector-sheet',
       '--fill-1',
       '--line',
       '--ink',

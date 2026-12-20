@@ -18,6 +18,7 @@ import (
 	"github.com/mochyai/mochy/internal/host/compat/kit"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/redact"
 )
 
 // maxTurnBytes bounds one turn upload, as the site's proxy does. The client
@@ -82,8 +83,14 @@ func (d *deps) uploadTurn(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, errors.New("turn id must be a UUID"))
 		return
 	}
+	rawBody, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxTurnBytes))
+	if err != nil {
+		jsonError(w, http.StatusBadRequest, captureapp.ErrInvalidTurn)
+		return
+	}
+	redactedBody := redact.URLTokens(string(rawBody))
 	var t captureapp.Turn
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxTurnBytes)).Decode(&t); err != nil {
+	if err := json.Unmarshal([]byte(redactedBody), &t); err != nil {
 		jsonError(w, http.StatusBadRequest, captureapp.ErrInvalidTurn)
 		return
 	}

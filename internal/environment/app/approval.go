@@ -49,8 +49,10 @@ func (u *ApplyMountApproval) Do(ctx context.Context, s MountSettle) error {
 			if err := e.ApplyApproval(info, u.clock.Now()); err != nil {
 				return err
 			}
-			_, err = r.Branches.ApplyApproval(ctx, e, v, s.Ref)
-			return err
+			if _, err = r.Branches.ApplyApproval(ctx, e, v, s.Ref); err != nil {
+				return err
+			}
+			return nil
 		})
 	})
 	if errors.Is(err, ErrAlreadyApplied) {

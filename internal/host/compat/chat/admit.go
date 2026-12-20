@@ -99,7 +99,7 @@ func (d *deps) admitRequest(ctx context.Context, p kernel.Principal, rq request,
 	}
 	if rq.session == "" && rq.thread == "" {
 		return d.admit.AdmitRun(ctx, p, runapp.AdmitRunInput{Target: rundomain.NewTree(), Key: rq.key, Sent: rq.sent,
-			Message: rq.message, ClientID: rq.clientID, Agent: sel, Queue: queue, Mount: rq.mount})
+			Message: rq.message, ClientID: rq.clientID, Agent: sel, Queue: queue, Mount: rq.mount, EnvPolicy: rq.envPolicy, LockEnv: rq.lockEnv})
 	}
 	b, err := d.branchOf(ctx, p, rq)
 	if err != nil {
@@ -112,7 +112,7 @@ func (d *deps) admitRequest(ctx context.Context, p kernel.Principal, rq request,
 		})
 	}
 	return d.admit.Send(ctx, p, runapp.SendInput{Branch: b, Key: rq.key, Message: rq.message, Sent: rq.sent,
-		ClientID: rq.clientID, Agent: sel, Queue: queue, Mount: rq.mount})
+		ClientID: rq.clientID, Agent: sel, Queue: queue, Mount: rq.mount, EnvPolicy: rq.envPolicy})
 }
 
 // branchOf is the branch rq sends on: its sessionId's, which a threadId

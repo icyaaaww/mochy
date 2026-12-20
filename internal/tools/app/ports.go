@@ -82,10 +82,13 @@ type ImageStore interface {
 	Open(ctx context.Context, owner kernel.OwnerID, key string) (filesapp.ObjectMeta, io.ReadCloser, error)
 }
 
-// CloudSpace is the owner's file space as Read, Write, Edit and Glob reach
-// it for a space:/ reference, without an execution environment. It is nil
-// when the deployment has cloud space disabled.
+// CloudSpace is the owner's file space as Read, Write, Edit, Delete, Glob,
+// Copy, Move, FileInfo and FileDownloadLink reach it for space:/ references,
+// without an execution environment. It is nil when the deployment has cloud
+// space disabled.
 type CloudSpace interface {
+	MoveEntryWithOptions(ctx context.Context, owner kernel.OwnerID, src, dst filesdomain.Path, opts filesapp.MoveOptions, check func(context.Context, store.Tx) error) (filesdomain.EntryView, error)
+	MoveTree(ctx context.Context, owner kernel.OwnerID, srcDir, dstDir filesdomain.Path, check func(context.Context, store.Tx) error) (int, error)
 	SpaceID(ctx context.Context, owner kernel.OwnerID) (string, error)
 	Walk(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path, fn func(filesdomain.EntryView) error) error
 	Read(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path, offset, length int64) (filesdomain.EntryView, io.ReadCloser, error)

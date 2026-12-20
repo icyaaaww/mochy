@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -106,9 +108,73 @@ func ObjectKey(owner kernel.OwnerID, id ObjectID) string {
 	return "u/" + string(owner) + "/o/" + string(id)
 }
 
-// EntryToken is the CAS token of a SpaceEntry: its current ObjectID. The
-// empty token expects the entry to be absent.
+// FileID is the stable logical identifier of a cloud-space file across moves
+// and renames. Every Copy mints a fresh FileID sharing the underlying ObjectID.
+type FileID string
+
+// NewFileID mints a fresh random logical file identifier.
+func NewFileID() FileID { return FileID("f_" + strings.ToLower(rand.Text())) }
+
+// IsFileID reports whether s has the syntax of a logical file ID.
+func IsFileID(s string) bool {
+	if !strings.HasPrefix(s, "f_") || len(s) < 8 || len(s) > 64 {
+		return false
+	}
+	for i := 2; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// EntryToken is the CAS token of a SpaceEntry: "<object_id>:<version>". The
+// empty token expects the entry to be absent. Legacy bare "<object_id>" tokens
+// are also accepted when comparing against an entry.
 type EntryToken string
+
+// FormatEntryToken encodes obj and version into a CAS token.
+func FormatEntryToken(obj ObjectID, version int64) EntryToken {
+	if obj == "" {
+		return ""
+	}
+	if version <= 0 {
+		version = 1
+	}
+	return EntryToken(string(obj) + ":" + strconv.FormatInt(version, 10))
+}
+
+// ParseEntryToken splits tok into its ObjectID and optional version.
+func ParseEntryToken(tok EntryToken) (obj ObjectID, version int64, hasVersion bool) {
+	if tok == "" {
+		return "", 0, false
+	}
+	if id, vStr, ok := strings.Cut(string(tok), ":"); ok {
+		if v, err := strconv.ParseInt(vStr, 10, 64); err == nil && v > 0 && id != "" {
+			return ObjectID(id), v, true
+		}
+	}
+	return ObjectID(tok), 0, false
+}
+
+// TokenMatches reports whether expected matches cur (nil means absent).
+func TokenMatches(expected EntryToken, cur *SpaceEntry) bool {
+	if cur == nil {
+		return expected == ""
+	}
+	if expected == "" {
+		return false
+	}
+	obj, ver, hasVer := ParseEntryToken(expected)
+	if obj != cur.object {
+		return false
+	}
+	if hasVer {
+		return ver == cur.version
+	}
+	return true
+}
 
 // ConsumerID names a context granted a protected prefix.
 type ConsumerID string

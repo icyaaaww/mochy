@@ -26,6 +26,7 @@ import {
  * - 这里会直接操作 DOM（给 html 加/去掉 dark class），把副作用集中到 store 里，避免各个组件重复做。
  */
 export type SessionPanelLayout = 'drawer' | 'tiles'
+export type FileInspectorStyle = 'inset' | 'tapered'
 
 const isThemeMode = (value: string): value is ThemeMode =>
   value === 'light' || value === 'dark' || value === 'system'
@@ -56,6 +57,8 @@ export const usePreferenceStore = defineStore('preference', () => {
   const autoExpandStreamingTools = ref(true)
   // The session panel behind the header capsule: a side drawer, or a tile popover.
   const sessionPanelLayout = ref<SessionPanelLayout>('tiles')
+  // File preview sheet presentation inside the workspace glass plate: concentric inset card or same-plane tapered seam.
+  const fileInspectorStyle = ref<FileInspectorStyle>('inset')
   // This device's own choice: notification permission is granted per browser.
   const systemNotifications = ref(false)
   // This device's own choice: a link to another site opens in a new tab (on)
@@ -197,6 +200,8 @@ export const usePreferenceStore = defineStore('preference', () => {
 
     sessionPanelLayout.value =
       readAppStorage('sessionPanelLayout') === 'drawer' ? 'drawer' : 'tiles'
+    fileInspectorStyle.value =
+      readAppStorage('fileInspectorStyle') === 'tapered' ? 'tapered' : 'inset'
     systemNotifications.value = readAppStorage('systemNotifications') === 'true'
     openLinksInNewTab.value = readAppStorage('openLinksInNewTab') !== 'false'
   }
@@ -297,6 +302,11 @@ export const usePreferenceStore = defineStore('preference', () => {
   const setSessionPanelLayout = (value: SessionPanelLayout): void => {
     sessionPanelLayout.value = value
     writeAppStorage('sessionPanelLayout', value)
+  }
+
+  const setFileInspectorStyle = (value: FileInspectorStyle): void => {
+    fileInspectorStyle.value = value
+    writeAppStorage('fileInspectorStyle', value)
   }
 
   const setSystemNotifications = (value: boolean): void => {
@@ -511,6 +521,7 @@ export const usePreferenceStore = defineStore('preference', () => {
     headerFade,
     autoExpandStreamingTools,
     sessionPanelLayout,
+    fileInspectorStyle,
     systemNotifications,
     openLinksInNewTab,
     memoryEnabled,
@@ -542,6 +553,7 @@ export const usePreferenceStore = defineStore('preference', () => {
     setHeaderFade,
     setAutoExpandStreamingTools,
     setSessionPanelLayout,
+    setFileInspectorStyle,
     setSystemNotifications,
     setOpenLinksInNewTab,
     setMemoryEnabled,

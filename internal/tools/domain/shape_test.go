@@ -18,12 +18,13 @@ func TestShapeText(t *testing.T) {
 		t.Fatalf("limits %d %d %d", ResultLimit, PersistLimit, PreviewBytes)
 	}
 	text := "HEAD\n" + strings.Repeat("完成\n", 100_000) + "stderr tail\n[exit code 3]"
-	s := ShapeText("Shell", text, "x1")
-	if s.Spill == nil || s.Spill.Path != SpillPath("x1") || s.Saved != text || s.Spill.Bytes != int64(len(text)) {
+	const ref = "attachment:/n1/0"
+	s := ShapeText("Shell", text, ref)
+	if s.Spill == nil || s.Spill.Path != ref || s.Saved != text || s.Spill.Bytes != int64(len(text)) {
 		t.Fatalf("spill %+v saved %d", s.Spill, len(s.Saved))
 	}
 	for _, want := range []string{"[Partial preview only; content and result entries may be omitted.]\nHEAD\n",
-		"stderr tail\n[exit code 3]\n\n<persisted-output>\nComplete tool result saved: " + SpillPath("x1")} {
+		"stderr tail\n[exit code 3]\n\n<persisted-output>\nComplete tool result saved: " + ref} {
 		if !strings.Contains(s.Text, want) {
 			t.Fatalf("text lacks %q:\n%s", want, s.Text)
 		}
@@ -32,11 +33,8 @@ func TestShapeText(t *testing.T) {
 		t.Fatalf("valid %v len %d", utf8.ValidString(s.Text), len(s.Text))
 	}
 	huge := strings.Repeat("x", PersistLimit+10)
-	if h := ShapeText("Shell", huge, "x2"); len(h.Saved) != PersistLimit || !strings.Contains(h.Text, "Partial tool result saved") {
+	if h := ShapeText("Shell", huge, "attachment:/n2/0"); len(h.Saved) != PersistLimit || !strings.Contains(h.Text, "Partial tool result saved") {
 		t.Fatalf("saved %d", len(h.Saved))
-	}
-	if a, b := SpillPath("x1"), SpillPath("x1"); a != b || a == SpillPath("x2") {
-		t.Fatal("SpillPath is not a function of exec alone")
 	}
 	u := UnsavedText("Shell", text, UnsavedNoWorld)
 	if !strings.HasSuffix(u, "[Output exceeds the inline limit. Not saved: "+UnsavedNoWorld+
@@ -138,7 +136,7 @@ func TestShapeTextUpstreamCut(t *testing.T) {
 		{"grep", body + GrepTruncatedNote, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := ShapeText("Shell", tc.text, "x")
+			s := ShapeText("Shell", tc.text, "attachment:/n1/0")
 			if s.Saved != tc.text {
 				t.Fatalf("saved %d of %d bytes", len(s.Saved), len(tc.text))
 			}
@@ -149,14 +147,10 @@ func TestShapeTextUpstreamCut(t *testing.T) {
 	}
 }
 
-// The note on a tool whose slow calls move on their own is the old text
-// word for word (old tools/background.go Info with
-// toolmeta.BackgroundTaskGuidance).
+// The automatic handoff must tell the model when to expect a result.
 func TestAutoBackgroundNote(t *testing.T) {
-	const want = "\n\nLong-running calls move to the background after 2 minutes. A task receipt means running, not success. " +
-		"Continue independent work, or end your turn when nothing else can be done; completion notifications will resume the conversation. " +
-		"Prefer those notifications over polling. Use TaskStop to cancel."
-	if AutoBackgroundNote != want {
-		t.Fatalf("note %q\nwant %q", AutoBackgroundNote, want)
+	const want = "Task was moved to the background after running for over 2 minutes (ID: job). You will be notified when it completes. Use TaskStop to cancel."
+	if got := Receipt(AutoMoved, "job", AutoBackgroundAfter); got != want {
+		t.Fatalf("automatic handoff = %q, want %q", got, want)
 	}
 }

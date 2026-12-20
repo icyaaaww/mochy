@@ -108,12 +108,20 @@ type BranchRepo interface {
 	ReadPhysicalRange(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID, from, to kernel.Seq) (domain.PhysicalSlice, error)
 }
 
+// PurgedNode identifies one conversation node deleted by PurgeRepo.Cut so
+// downstream contexts can remove its file references in the same Tx.
+type PurgedNode struct {
+	Owner    kernel.OwnerID
+	BranchID kernel.BranchID
+	NodeID   kernel.NodeID
+}
+
 // PurgeRepo is the purge of deleted branches, in the Repos Tx.
 //   - Due lists, up to limit, the trees with a branch whose purge_at is at
 //     or before now, and whether each tree is deleted.
 //   - Cut deletes the log entries and node index of b above keep, at most
 //     n, from the top, and moves the head down to match; it returns how
-//     many entries it deleted and the head left.
+//     many entries it deleted, the head left, and the exact purged nodes.
 //   - Drop removes branches whose log Cut emptied: their log head, node
 //     index, meta, row and import receipts, and forgets their writer key
 //     unless a process still holds it.
@@ -121,7 +129,7 @@ type BranchRepo interface {
 //   - Schedule writes each branch's deleted_at and purge_at, zero as NULL.
 type PurgeRepo interface {
 	Due(ctx context.Context, now time.Time, limit int) ([]DueTree, error)
-	Cut(ctx context.Context, b kernel.BranchID, keep kernel.Seq, n int) (int, kernel.Seq, error)
+	Cut(ctx context.Context, b kernel.BranchID, keep kernel.Seq, n int) (int, kernel.Seq, []PurgedNode, error)
 	Drop(ctx context.Context, t kernel.TreeID, bs []kernel.BranchID) error
 	DropTree(ctx context.Context, t kernel.TreeID) error
 	Schedule(ctx context.Context, ts []domain.PurgeTime) error
@@ -130,6 +138,7 @@ type PurgeRepo interface {
 // DueTree is a tree with a deleted branch due for its purge.
 type DueTree struct {
 	Tree    kernel.TreeID
+	Owner   kernel.OwnerID
 	Deleted bool
 }
 

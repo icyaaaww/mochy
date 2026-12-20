@@ -206,8 +206,7 @@ func (s Stores) subagentContext(ctx context.Context, l *actapp.Listing, p Admiss
 	return loop.ContextNode(id, text), nil
 }
 
-// focusOf is the environment b works in, as query_environments names it: a
-// machine's id or a sandbox world's short id; "" before it has one.
+// focusOf uses the same environment ID as the agent's Environment list.
 func (s Stores) focusOf(ctx context.Context, tx store.Tx, b kernel.BranchID) (string, error) {
 	e, _, err := s.Env(tx).Branches.Get(ctx, b)
 	switch {
@@ -221,7 +220,7 @@ func (s Stores) focusOf(ctx context.Context, tx store.Tx, b kernel.BranchID) (st
 		return string(f.Machine), nil
 	}
 	if f.OnSandbox() {
-		return envapp.ShortID(f.Sandbox.Handle), nil
+		return envapp.SandboxID(e.FocusWorldID(), envapp.ShortID(f.Sandbox.Handle)), nil
 	}
 	return "", nil
 }

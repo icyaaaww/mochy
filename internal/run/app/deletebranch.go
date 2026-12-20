@@ -11,6 +11,7 @@ import (
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	"github.com/mochyai/mochy/internal/kernel"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
@@ -40,6 +41,7 @@ type DeleteDeps struct {
 	Agent        agentapp.Binder
 	Activity     actapp.Binder
 	Models       *modelapp.Router
+	FileRefs     *filesapp.RefService
 	Clock        kernel.Clock
 }
 
@@ -268,10 +270,16 @@ func (u PurgeDeleted) round(ctx context.Context) (bool, error) {
 	now := u.d.Clock.Now()
 	var p convapp.Purged
 	err := u.d.Tx.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		p = convapp.Purged{}
 		l := u.d.Activity.Begin(tx)
 		var err error
 		if p, err = convapp.PurgeDeletedIn(ctx, u.d.Conversation.Bind(tx, convapp.Listed{List: l, Clock: u.d.Clock}), now); err != nil {
 			return err
+		}
+		if u.d.FileRefs != nil {
+			if err := u.purgeFileRefs(ctx, tx, p); err != nil {
+				return err
+			}
 		}
 		if len(p.Dropped) > 0 {
 			if err := inboxapp.ForgetBranches(ctx, u.d.Inbox(tx, inboxapp.Listed{List: l}), p.Dropped); err != nil {
@@ -287,4 +295,35 @@ func (u PurgeDeleted) round(ctx context.Context) (bool, error) {
 		return l.Flush(ctx)
 	})
 	return p.Progress(), err
+}
+
+func (u PurgeDeleted) purgeFileRefs(ctx context.Context, tx store.Tx, p convapp.Purged) error {
+	if len(p.Nodes) > 0 {
+		targets := make([]filesapp.NodeRefTarget, 0, len(p.Nodes))
+		for _, pn := range p.Nodes {
+			if pn.Owner == "" || pn.NodeID == "" {
+				continue
+			}
+			targets = append(targets, filesapp.NodeRefTarget{
+				Owner:    pn.Owner,
+				BranchID: pn.BranchID,
+				NodeID:   pn.NodeID,
+			})
+		}
+		if err := u.d.FileRefs.RemoveNodeRefsInTx(ctx, tx, targets); err != nil {
+			return err
+		}
+	}
+	if len(p.Dropped) > 0 {
+		byOwner := map[kernel.OwnerID][]kernel.BranchID{}
+		for _, b := range p.Dropped {
+			if owner := p.DroppedOwners[b]; owner != "" {
+				byOwner[owner] = append(byOwner[owner], b)
+			}
+		}
+		if err := u.d.FileRefs.RemoveBranchRefsInTx(ctx, tx, byOwner); err != nil {
+			return err
+		}
+	}
+	return nil
 }

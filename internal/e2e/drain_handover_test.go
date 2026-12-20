@@ -69,7 +69,7 @@ func TestDrainMidSessionHandsOver(t *testing.T) {
 
 	// A background command on the user's computer.
 	mount := fakeoai.NewGate()
-	upT.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_use", Name: "use_environment",
+	upT.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_use", Name: "Environment",
 		Arguments: useOnce(pc.id)}}, Hold: mount},
 		fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_sh", Name: "exec_command",
 			Arguments: jsonArgs(map[string]any{"cmd": `while [ ! -e go ]; do sleep 0.05; done; echo bg-done`,

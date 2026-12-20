@@ -65,7 +65,8 @@ func (p *Provider) invokeRaw(ctx context.Context, h handle, kind string, payload
 			Op:       domain.Op{Kind: domain.OpKind(kind), Payload: payload},
 			Deadline: p.clock.Now().Add(wait + p.timeout),
 		})
-		if retried || !errors.Is(err, app.ErrConnClosed) || ctx.Err() != nil {
+		// Stream reads and writes advance the socket and cannot be replayed.
+		if domain.OpKind(kind) == domain.OpPreview || retried || !errors.Is(err, app.ErrConnClosed) || ctx.Err() != nil {
 			break
 		}
 		retried = true

@@ -291,6 +291,7 @@ export function derivePalette(
         surfaceSubtle: m(0.222, 1, 0.9),
         // a recessed well for code and terminal output inside a reply
         surfaceCode: { L: 0, C: 0, H: 0, a: 0.26 },
+        inspectorSheet: m(0.258, 0.84, 0.9),
         raised: m(0.294, 0.94, 0.9),
         raisedSolid: m(0.294, 1, 0.9),
         field: m(0.3, 0.5),
@@ -312,6 +313,7 @@ export function derivePalette(
         surface: { L: 1, C: 0, H, a: 1 },
         surfaceSubtle: m(0.98, 1, 0.7),
         surfaceCode: m(0.32, 0.045, 0.45),
+        inspectorSheet: { L: 1, C: 0, H, a: 0.78 },
         raised: { L: 0.996, C: 0, H, a: 0.94 },
         raisedSolid: { L: 1, C: 0, H, a: 1 },
         field: { L: 1, C: 0, H, a: 0.56 },
@@ -424,6 +426,7 @@ export function derivePalette(
     // an open tool sits straight on its reply, so the two layers never darken twice
     '--surface-tool': 'transparent',
     '--surface-code': ok(s.surfaceCode),
+    '--inspector-sheet': ok(s.inspectorSheet),
     // a selected list row: the neutral step-2 fill, not an accent tint
     '--selected-surface': 'var(--fill-2)',
     '--raised': ok(s.raised),

@@ -662,8 +662,8 @@ func TestFSTieredVersionAndEarlyStopOver512MiB(t *testing.T) {
 		},
 	}
 	f, w := newStubFS(t, Config{}, cli)
-	if w.p.cfg.MemoryBytes != 512<<20 {
-		t.Fatalf("default MemoryBytes = %d, want %d", w.p.cfg.MemoryBytes, 512<<20)
+	if w.p.cfg.MemoryBytes != Defaults.MemoryBytes {
+		t.Fatalf("default MemoryBytes = %d, want %d", w.p.cfg.MemoryBytes, Defaults.MemoryBytes)
 	}
 	tg := execenv.Target{Path: "/over512m.bin"}
 

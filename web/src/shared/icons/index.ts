@@ -86,6 +86,7 @@ import {
   SidebarRightIcon,
   SlidersHorizontalIcon,
   SourceCodeIcon,
+  SquareLock02Icon,
   StopIcon,
   StopWatchIcon,
   Sun03Icon,
@@ -208,6 +209,7 @@ export const ListChecks = createHugeIcon('list-checks', Task01Icon)
 export const LayoutList = createHugeIcon('layout-list', LayoutListIcon)
 export const ListEnd = createHugeIcon('list-end', ListViewIcon)
 export const Loader2 = createHugeIcon('loader2', Loading03Icon)
+export const Lock = createHugeIcon('lock', SquareLock02Icon)
 export const LogOut = createHugeIcon('log-out', Logout01Icon)
 export const MapPinned = createHugeIcon('map-pinned', MapsLocation01Icon)
 export const Menu = createHugeIcon('menu', Menu01Icon)

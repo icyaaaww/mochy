@@ -6,7 +6,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/tool"
 )
 
@@ -17,14 +16,10 @@ const (
 	PreviewBytes = 2_000    // how much of a saved result the model sees
 )
 
-// SpillNote ends the description of a tool whose long results are saved
-// (5c7889d output_storage.go:43).
-const SpillNote = "\n\nOutputs over 30,000 bytes return a partial preview and, when a sandbox is available, a saved file path. " +
-	"Use Read with offset/limit or Grep on that path to inspect omitted content. A saved result can still be incomplete when marked partial."
-
 // Reasons a long result was not saved.
 const (
 	UnsavedNoWorld = "sandbox unavailable; enable a sandbox and Read/Grep tools to retrieve large results"
+	UnsavedNoStore = "attachment storage is unavailable; cannot save large tool result"
 	UnsavedFailed  = "could not write result file"
 )
 
@@ -61,29 +56,19 @@ func UnsavedOutput(name tool.ToolName, text, reason string) Output {
 	return Output{OriginalBytes: len(text), Preview: previewBody(name, text), Error: reason}
 }
 
-// SpillPath is where the full result of exec goes in its World: under
-// /tmp/tool-results, as 910e189 saveToolResult (internal/tools/
-// output_storage.go:180-201), outside the user's working directory. It
-// depends on exec alone, so a rerun overwrites the same file.
-func SpillPath(exec kernel.ExecID) string {
-	return spillDir + string(exec) + ".txt"
-}
-
 const spillDir = "/tmp/tool-results/"
 
-// ShapeText is a result of tool name over ResultLimit saved to
-// SpillPath(exec): the model gets a preview and the old <persisted-output>
-// block (5c7889d output_storage.go:146-178). The saved result is partial
-// when the storage cut it or a tool already did (910e189
-// output_storage.go:170). A search result is saved with its Links JSON
-// indented, so its saved bytes may exceed the bytes received.
-func ShapeText(name tool.ToolName, text string, exec kernel.ExecID) Shaped {
+// ShapeText shapes a result of tool name over ResultLimit with an explicit
+// saved reference path (such as an attachment:/ handle): the model gets a
+// preview and a <persisted-output> block. The saved result is partial when
+// storage cut it or a tool already did. A search result is saved with its
+// Links JSON indented, so its saved bytes may exceed the bytes received.
+func ShapeText(name tool.ToolName, text, path string) Shaped {
 	full := text
 	if name == ToolWebSearch {
 		full = searchSaved(text)
 	}
 	saved := Preview(full, PersistLimit)
-	path := SpillPath(exec)
 	complete := len(saved) == len(full) && !upstreamCut(text)
 	status := "Complete tool result saved"
 	if !complete {

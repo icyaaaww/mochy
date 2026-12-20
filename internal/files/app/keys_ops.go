@@ -12,20 +12,43 @@ import (
 
 // Presigned is a pending attachment and the signed PUT that fills it.
 type Presigned struct {
-	Key    string
-	Signed Signed
+	ObjectID domain.ObjectID
+	Key      string
+	Signed   Signed
 }
 
-// Presign declares one attachment and signs its PUT; it commits when its
-// key is first used.
+// Presign declares one attachment and signs its PUT; it commits via Commit or
+// when its key is first used.
 func (k *Keys) Presign(ctx context.Context, owner kernel.OwnerID, d domain.Declared) (Presigned, error) {
+	return k.PresignIdem(ctx, owner, d, "")
+}
+
+// PresignIdem declares one attachment with an optional idempotency key and
+// signs its PUT at ObjectKey(owner, id).
+func (k *Keys) PresignIdem(ctx context.Context, owner kernel.OwnerID, d domain.Declared, idemKey string) (Presigned, error) {
 	up, err := NewBeginUpload(k.tx, k.bind, k.blobs, k.clock, k.cfg).Do(ctx,
-		BeginRequest{Actor: domain.Actor{Owner: owner}, Use: domain.UseAttachment, Declared: d})
+		BeginRequest{Actor: domain.Actor{Owner: owner}, Use: domain.UseAttachment, Declared: d, IdemKey: idemKey})
 	if err != nil {
 		return Presigned{}, err
 	}
 	key, err := k.keyOf(ctx, owner, up.ID)
-	return Presigned{Key: key, Signed: up.Signed}, err
+	return Presigned{ObjectID: up.ID, Key: key, Signed: up.Signed}, err
+}
+
+// Commit finalizes a presigned draft upload by verifying the uploaded blob's
+// size and SHA-256 at ObjectKey(owner, id) without creating any space entry yet.
+func (k *Keys) Commit(ctx context.Context, owner kernel.OwnerID, id domain.ObjectID) (ObjectMeta, error) {
+	c, err := k.commit.Do(ctx, domain.Actor{Owner: owner}, id, "")
+	if err != nil {
+		return ObjectMeta{}, err
+	}
+	return c.Object, nil
+}
+
+// UploadDraft stores a single-write app-relay draft attachment at
+// ObjectKey(owner, id) without creating any space entry yet.
+func (k *Keys) UploadDraft(ctx context.Context, r UploadRequest, idemKey string) (ObjectMeta, error) {
+	return NewUploadAttachment(k.tx, k.bind, k.blobs, k.clock, k.cfg).DoDraft(ctx, r, idemKey)
 }
 
 // PresignNamed reserves a named attachment for clients that presign without
@@ -100,12 +123,19 @@ func (k *Keys) Read(ctx context.Context, owner kernel.OwnerID, key string) ([]by
 // its underlying blob as a stream without reading it into memory. For legacy
 // unrecorded keys whose ObjectMeta lacks Size or MediaType, those fields are
 // populated from the blob store's info.
+// Open streams the whole object key names for owner.
 func (k *Keys) Open(ctx context.Context, owner kernel.OwnerID, key string) (ObjectMeta, io.ReadCloser, error) {
+	return k.OpenRange(ctx, owner, key, 0, blob.Whole.Length)
+}
+
+// OpenRange streams length bytes of key starting at offset for owner (length < 0
+// reads to EOF), returning the object's full metadata.
+func (k *Keys) OpenRange(ctx context.Context, owner kernel.OwnerID, key string, offset, length int64) (ObjectMeta, io.ReadCloser, error) {
 	m, err := k.access(ctx, owner, key)
 	if err != nil {
 		return ObjectMeta{}, nil, forbidden(err)
 	}
-	rc, info, err := openInfo(ctx, k.blobs, key, 0, blob.Whole.Length, k.cfg.policy.ReadDeadline)
+	rc, info, err := openInfo(ctx, k.blobs, key, offset, length, k.cfg.policy.ReadDeadline)
 	if err != nil {
 		return ObjectMeta{}, nil, forbidden(err)
 	}

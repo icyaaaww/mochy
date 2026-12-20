@@ -104,9 +104,9 @@ func (s txStore) writeObject(w app.ObjectWrite) error {
 		}
 		return soft(query.ExpectOne(r))
 	}
-	r, err := query.Of(s.tx).Exec(`UPDATE files_objects SET size = ?, hash = ?, md5 = ?, media_type = ?, state = ?, version = version + 1
+	r, err := query.Of(s.tx).Exec(`UPDATE files_objects SET size = ?, hash = ?, md5 = ?, media_type = ?, state = ?, expires_at = ?, version = version + 1
 		WHERE owner = ? AND id = ? AND version = ?`,
-		d.Size, d.Hash.String(), d.MD5.String(), d.MediaType, string(o.State()), string(o.Owner()), string(o.ID()), int64(w.Expected))
+		d.Size, d.Hash.String(), d.MD5.String(), d.MediaType, string(o.State()), o.ExpiresAt(), string(o.Owner()), string(o.ID()), int64(w.Expected))
 	if err != nil {
 		return err
 	}
@@ -132,6 +132,13 @@ func (s txStore) dropObject(ref app.ObjectRef) error {
 		return err
 	}
 	return fmt.Errorf("%w: drop %s at version %d", domain.ErrVersionConflict, ref.ID, ref.Expected)
+}
+
+// UpdateObjectTarget updates an entry object's recorded target path on rename.
+func (s txStore) UpdateObjectTarget(owner kernel.OwnerID, id domain.ObjectID, target domain.Path) error {
+	_, err := query.Of(s.tx).Exec(`UPDATE files_objects SET target = ? WHERE owner = ? AND id = ? AND use = ?`,
+		target.String(), string(owner), string(id), string(domain.UseEntry))
+	return err
 }
 
 // nullable stores "" as NULL, so the unique indexes skip it.

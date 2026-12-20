@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"cmp"
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -83,8 +84,17 @@ func (m *Machine) ApplyHello(h VerifiedHello) (MachineCapabilitiesChanged, bool)
 	m.caps, m.proto = h.caps, h.version
 	if m.origin == OriginPaired {
 		if meta := h.meta.Clean(); meta != (Metadata{}) {
-			meta.DisplayName = m.meta.DisplayName
-			m.meta = meta
+			next := Metadata{
+				DisplayName:   m.meta.DisplayName,
+				Hostname:      cmp.Or(meta.Hostname, m.meta.Hostname),
+				OS:            cmp.Or(meta.OS, m.meta.OS),
+				Arch:          cmp.Or(meta.Arch, m.meta.Arch),
+				DaemonVersion: cmp.Or(meta.DaemonVersion, m.meta.DaemonVersion),
+				WorkDir:       cmp.Or(meta.WorkDir, m.meta.WorkDir),
+				Shell:         cmp.Or(meta.Shell, m.meta.Shell),
+			}
+			changed = changed || m.meta != next
+			m.meta = next
 		}
 		changed = changed || !m.lastSeen.Equal(h.at)
 		m.lastSeen = h.at

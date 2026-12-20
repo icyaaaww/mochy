@@ -107,4 +107,14 @@ describe('SessionCapsule: the header says what the session holds', () => {
     expect(capsule(w).attributes('aria-expanded')).toBe('true')
     expect(capsule(w).classes()).toContain('is-open')
   })
+
+  it('shows calm locked state and focus name when envLocked is enabled', async () => {
+    const w = mount(SessionCapsule, {
+      props: { conversationId: 'thread-1', open: false, running: 0, envLocked: true },
+    })
+    await flushPromises()
+    expect(capsule(w).attributes('data-state')).toBe('locked')
+    expect(capsule(w).attributes('aria-label')).toContain('已锁定环境 · MacBook Pro')
+    expect(capsule(w).text()).toContain('MacBook Pro')
+  })
 })

@@ -220,3 +220,83 @@ describe('query_environments friendly view', () => {
     expect(buildFriendlyToolView('query_environments', {}, { environments: null }, done)).toBeNull()
   })
 })
+
+describe('Environment actions', () => {
+  it('distinguishes creation from switching and identifies the current list entry', () => {
+    expect(envView('Environment', { action: 'create' }, null).displayName).toBe('新建临时环境')
+    expect(
+      envView('Environment', { action: 'switch', environment_id: 'm-a' }, null).isMachine
+    ).toBe(true)
+    expect(
+      buildFriendlyToolView(
+        'Environment',
+        { action: 'list' },
+        {
+          current: { ID: 'm-a' },
+          environments: [{ ID: 'm-a', Kind: 'user_machine' }],
+        }
+      )
+    ).toMatchObject({ kind: 'environment-list', currentId: 'm-a', environments: [{ id: 'm-a' }] })
+  })
+
+  it('reads lowercase type/id/work_dir/meta payloads for user_machine, workspace, and sandbox', () => {
+    const view = buildFriendlyToolView(
+      'Environment',
+      { action: 'list' },
+      {
+        current: { id: 'w-1', type: 'workspace' },
+        environments: [
+          {
+            id: 'w-1',
+            type: 'workspace',
+            work_dir: '/workspace',
+            meta: { name: 'Development', image: 'debian:12' },
+          },
+          {
+            id: 'sb-1',
+            type: 'sandbox',
+            work_dir: '/tmp/sb',
+            meta: { image: 'alpine:3.20' },
+          },
+          {
+            id: 'm-9',
+            type: 'user_machine',
+            work_dir: '/Users/me',
+            meta: { name: 'Mac', os: 'darwin', arch: 'arm64', status: 'online', mounted: 'true' },
+          },
+        ],
+      },
+      { status: 'done', resultAvailable: true }
+    )
+    expect(view).toMatchObject({
+      kind: 'environment-list',
+      currentId: 'w-1',
+      environments: [
+        {
+          id: 'w-1',
+          isMachine: false,
+          name: 'Development',
+          platform: 'debian:12',
+          workDir: '/workspace',
+          state: '',
+        },
+        {
+          id: 'sb-1',
+          isMachine: false,
+          name: '',
+          platform: 'alpine:3.20',
+          workDir: '/tmp/sb',
+          state: '',
+        },
+        {
+          id: 'm-9',
+          isMachine: true,
+          name: 'Mac',
+          platform: 'darwin/arm64',
+          workDir: '/Users/me',
+          state: 'mounted',
+        },
+      ],
+    })
+  })
+})

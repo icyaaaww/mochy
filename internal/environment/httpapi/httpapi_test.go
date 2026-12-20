@@ -68,8 +68,8 @@ func TestGetBranchEnv(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body)
 	}
-	want := `{"branch_id":"b-1","tree_id":"t-1","focus":{"kind":"machine","machine_id":"m-1"},` +
-		`"mounts":[{"machine_id":"m-1","attached_at":"2026-10-30T09:00:00Z"}]}`
+	want := `{"branch_id":"b-1","tree_id":"t-1","trust":"personal","env_locked":false,"focus":{"kind":"machine","machine_id":"m-1"},` +
+		`"mounts":[{"machine_id":"m-1","attached_at":"2026-10-30T09:00:00Z"}],"mounted_worlds":[]}`
 	if strings.TrimSpace(w.Body.String()) != want {
 		t.Fatalf("body = %s\nwant   %s", w.Body, want)
 	}
@@ -93,7 +93,7 @@ func TestStatusCodes(t *testing.T) {
 		{"mount bad body", "POST", "/branches/b-1/environment/mounts", `{`, false, 400, "bad_request"},
 		{"mount no machine", "POST", "/branches/b-1/environment/mounts", `{}`, false, 400, "bad_request"},
 		{"focus unmounted", "PUT", "/branches/b-1/environment/focus", `{"kind":"machine","machine_id":"m-2"}`, false, 409, "mount_not_active"},
-		{"focus unknown kind", "PUT", "/branches/b-1/environment/focus", `{"kind":"sandbox"}`, false, 400, "bad_request"},
+		{"focus unknown kind", "PUT", "/branches/b-1/environment/focus", `{"kind":"unknown"}`, false, 400, "bad_request"},
 		{"focus none with machine", "PUT", "/branches/b-1/environment/focus", `{"kind":"none","machine_id":"m-1"}`, false, 400, "bad_request"},
 		{"detach unmounted", "DELETE", "/branches/b-1/environment/mounts/m-2", "", false, 409, "mount_not_active"},
 		{"detach foreign branch", "DELETE", "/branches/b-2/environment/mounts/m-1", "", false, 404, "not_found"},
@@ -129,14 +129,16 @@ func TestCommands(t *testing.T) {
 		name, method, path, body string
 		check                    func(domain.BranchEnvSnapshot) bool
 	}{
-		{"mount m-2 replaces m-1, focus kept", "POST", "/branches/b-1/environment/mounts", `{"machine_id":"m-2"}`,
-			func(s domain.BranchEnvSnapshot) bool { return mountsOnly(s, "m-2") && s.Focus.Machine == "m-1" }},
+		{"mount m-2 appends alongside m-1, focus kept", "POST", "/branches/b-1/environment/mounts", `{"machine_id":"m-2"}`,
+			func(s domain.BranchEnvSnapshot) bool { return mountsSet(s, "m-1", "m-2") && s.Focus.Machine == "m-1" }},
 		{"mount m-2 again is a no-op", "POST", "/branches/b-1/environment/mounts", `{"machine_id":"m-2"}`,
-			func(s domain.BranchEnvSnapshot) bool { return mountsOnly(s, "m-2") }},
+			func(s domain.BranchEnvSnapshot) bool { return mountsSet(s, "m-1", "m-2") }},
 		{"focus m-2", "PUT", "/branches/b-1/environment/focus", `{"kind":"machine","machine_id":"m-2"}`,
 			func(s domain.BranchEnvSnapshot) bool { return s.Focus.Machine == "m-2" }},
-		{"detach focused m-2 keeps the focus", "DELETE", "/branches/b-1/environment/mounts/m-2", "",
-			func(s domain.BranchEnvSnapshot) bool { return len(s.Mounts) == 0 && s.Focus.Machine == "m-2" }},
+		{"detach focused m-2 falls back to remaining mount m-1", "DELETE", "/branches/b-1/environment/mounts/m-2", "",
+			func(s domain.BranchEnvSnapshot) bool { return mountsOnly(s, "m-1") && s.Focus.Machine == "m-1" }},
+		{"detach last mount m-1 keeps focus on sandboxless deployment", "DELETE", "/branches/b-1/environment/mounts/m-1", "",
+			func(s domain.BranchEnvSnapshot) bool { return len(s.Mounts) == 0 && s.Focus.Machine == "m-1" }},
 		{"mount m-1", "POST", "/branches/b-1/environment/mounts", `{"machine_id":"m-1"}`,
 			func(s domain.BranchEnvSnapshot) bool { return mountsOnly(s, "m-1") }},
 		{"focus m-1", "PUT", "/branches/b-1/environment/focus", `{"kind":"machine","machine_id":"m-1"}`,
@@ -160,6 +162,18 @@ func TestCommands(t *testing.T) {
 // mountsOnly reports whether m is the branch's one mount.
 func mountsOnly(s domain.BranchEnvSnapshot, m kernel.MachineID) bool {
 	return len(s.Mounts) == 1 && s.Mounts[0].Machine == m
+}
+
+func mountsSet(s domain.BranchEnvSnapshot, want ...kernel.MachineID) bool {
+	if len(s.Mounts) != len(want) {
+		return false
+	}
+	for i, w := range want {
+		if s.Mounts[i].Machine != w {
+			return false
+		}
+	}
+	return true
 }
 
 func TestDefaultMachine(t *testing.T) {

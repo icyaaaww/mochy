@@ -42,6 +42,7 @@ func (u *Attempts) driveIn(ctx context.Context, r domain.Record, lease kernel.Le
 		Kind: string(r.Kind), Hidden: props.Hidden,
 		SourceKind: string(props.Source.Kind), SourceID: string(props.Source.ID),
 		CompactOnly: r.Kind == domain.KindCompact,
+		Isolated:    cfg.EffectiveDefaultLockEnv(),
 		RootRun:     lin.Root, RootBranch: lin.RootBranch, AdmitKey: string(r.AdmitKey), Lease: lease, Canceled: canceled,
 		AllowHistoricalAnchor: r.Kind == domain.KindRegenerate || r.Kind == domain.KindContinue,
 		AutoBackground:        auto,

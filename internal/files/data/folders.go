@@ -147,3 +147,45 @@ func (s txStore) DropFolders(owner kernel.OwnerID, dir domain.Path) error {
 		string(owner), dir.String(), dir.String()+"/", dir.String()+"0")
 	return err
 }
+
+// MoveFolders moves dir and every recorded folder below it to dstDir.
+func (s txStore) MoveFolders(owner kernel.OwnerID, srcDir, dstDir domain.Path) error {
+	if srcDir.IsRoot() || dstDir.IsRoot() {
+		return fmt.Errorf("%w: the root is no folder", domain.ErrInvalidPath)
+	}
+	rows, err := query.Of(s.tx).Query(`SELECT path FROM files_folders WHERE owner = ? AND (path = ? OR (path >= ? AND path < ?)) ORDER BY path`,
+		string(owner), srcDir.String(), srcDir.String()+"/", srcDir.String()+"0")
+	if err != nil {
+		return err
+	}
+	var oldPaths []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			rows.Close()
+			return err
+		}
+		oldPaths = append(oldPaths, p)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if len(oldPaths) == 0 {
+		return nil
+	}
+	if err := s.DropFolders(owner, srcDir); err != nil {
+		return err
+	}
+	prefix := srcDir.String()
+	for _, old := range oldPaths {
+		moved := dstDir.String() + strings.TrimPrefix(old, prefix)
+		p, err := domain.ParsePath(moved)
+		if err != nil {
+			return err
+		}
+		if err := s.PutFolder(owner, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -99,9 +99,17 @@
 
 ## 5. 侧栏与底部导航
 
+### 会话上传目录
+
+开启文件空间时，首次上传在 `Uploads/` 下为会话树分配 UUID。分支复用同一目录，主标题随消息列表中的主线更新。浏览、复制、引用和工具读取始终使用真实路径。旧目录保留原路径，用户自己改名、移动过的目录按实际名称显示。
+
 ### 桌面侧栏三态：展开、图标栏、隐藏
 
 列表头部按钮是"隐藏"：列表收走，只留主导航栏（`HIDDEN_SIDEBAR_WIDTH`），以便仍能切到云空间、容器、设置。把手的拖动和点击仍是"展开 ⇄ 图标栏"；隐藏时点把手、键盘切换、向右拖、点导航项都会恢复。隐藏只在桌面生效（桌面的内容区总有东西：会话、草稿或目的页），草稿页上也能用；切换会话不重置，也不持久化。桌面上列表不再有"铺满整行"的形态。改侧栏宽度或折叠逻辑时三态都要覆盖。
+
+桌面消息、文件空间、环境共用一套让位规则。右侧工作区先缩，达到上次手调宽度推算的 35∶65 分界后改缩左栏。手调超过默认宽度时，按默认宽度计算右侧预留空间，避免换到小屏后列表过早消失。打开预览、工具原文或终端时，右侧至少先留 860px。默认宽度下，窗口小于 1060px 时自动隐藏列表，只留 40px 主导航。小于 840px 才让预览盖住中栏，低于 768px 沿用手机全屏。没有预览时，左栏放不下 168px 也会自动隐藏。
+
+自动隐藏时点当前导航项或分隔把手，列表以抽屉浮在工作区上。选中、点击工作区或按 Escape 收回。关闭预览或拉宽窗口后按原来的宽度和展开状态恢复。自动让位不写入偏好。
 
 - 代码：`src/features/chat/composables/useSidebarResize.ts` 的 `hidden`；`src/layout/ChatLayout.vue` 的 `listHidden`
 - 测试：`src/features/chat/composables/useSidebarResize.test.ts` describe「useSidebarResize hidden list」；`src/layout/ChatLayout.test.ts`「on desktop something always shows beside the list: it never widens over the row」「on desktop a list mode change mid-step carries on from where the list is」

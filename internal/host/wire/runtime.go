@@ -39,7 +39,10 @@ type Runtime struct {
 	// activeRuns counts the desktop owner's runs that have not ended; nil
 	// on a form without a single local owner.
 	activeRuns func(context.Context) (int, error)
-	caps       hostdomain.Capabilities
+	// onListen runs once net.Listen binds a port, before serving HTTP or
+	// starting workers (updates dynamic :0 loopback preview ports).
+	onListen func(port uint16)
+	caps     hostdomain.Capabilities
 }
 
 var _ app.Runtime = (*Runtime)(nil)
@@ -73,6 +76,11 @@ func (r *Runtime) Start(ctx context.Context) error {
 	ln, err := net.Listen("tcp", r.listen)
 	if err != nil {
 		return err
+	}
+	if r.onListen != nil {
+		if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok && tcpAddr.Port > 0 {
+			r.onListen(uint16(tcpAddr.Port))
+		}
 	}
 	srv := &http.Server{Handler: r.handler, ReadHeaderTimeout: 10 * time.Second}
 	served := make(chan error, 1)

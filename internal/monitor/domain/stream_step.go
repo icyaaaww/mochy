@@ -13,8 +13,7 @@ type StreamExit struct{ Code *int }
 
 // Deliver is the commit of b at now: the cursor moves past it, and its
 // notice carries its lines and the runs it skipped or lost, with the task
-// whenever it carries any. A batch with lines counts as a fire, and ends a
-// monitor that is not recurring. With exit
+// whenever it carries any. A batch with lines counts as a fire. With exit
 // the command has ended: the notice is the stream's last, sent whatever
 // it carries, and the monitor ends exited.
 func (m Monitor) Deliver(b Batch, exit *StreamExit, now time.Time) Step {
@@ -33,12 +32,9 @@ func (m Monitor) Deliver(b Batch, exit *StreamExit, now time.Time) Step {
 		n.Prompt = r.Prompt
 	}
 	n.Fire = r.Fires
-	switch {
-	case exit != nil:
+	if exit != nil {
 		r = r.end(EndExited, now)
 		n.Status, n.Exit = inboxdomain.MonitorExited, exit.Code
-	case b.Lines() > 0 && !r.Recurring:
-		r = r.end(EndDone, now)
 	}
 	return Step{Row: r, Notice: n, Visible: true}
 }

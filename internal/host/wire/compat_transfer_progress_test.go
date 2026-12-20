@@ -76,13 +76,13 @@ func TestCloudPullProgressReachesTheCard(t *testing.T) {
 	t.Parallel()
 	cat := catalog(nil)
 	b := fake.NewBackend(t.TempDir())
-	cat.Exec = map[hostdomain.SandboxProviderID]func(hostdomain.RawConfig) (execenv.Provisioner, error){
-		hostdomain.SandboxDocker: func(hostdomain.RawConfig) (execenv.Provisioner, error) { return asDocker{b.New()}, nil },
+	cat.Exec = map[hostdomain.SandboxProviderID]func(hostdomain.DeploymentPlan) (execenv.Provisioner, error){
+		hostdomain.SandboxDocker: func(hostdomain.DeploymentPlan) (execenv.Provisioner, error) { return asDocker{b.New()}, nil },
 	}
 	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		// A relative dest stays inside the fake world's root.
-		args, _ := json.Marshal(map[string]any{"path": "docs", "dest": "pulled"})
-		up := fakeoai.New(t, fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_pull", Name: "cloud_pull", Arguments: string(args)}}},
+		args, _ := json.Marshal(map[string]any{"source": "space:/docs", "dest": "pulled"})
+		up := fakeoai.New(t, fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_pull", Name: "Copy", Arguments: string(args)}}},
 			fakeoai.Text("pulled"))
 		plan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "compat-root")
 		plan.Sandbox = hostdomain.SandboxDocker

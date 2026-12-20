@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { AlertCircle, Image, Quote, RefreshCw } from '@/shared/icons'
+import { AlertCircle, FileQuestion, Image, Quote, RefreshCw } from '@/shared/icons'
 import {
   aspectRatioValue,
   MAX_IMAGE_COUNT,
@@ -50,10 +50,11 @@ const props = withDefaults(
 
 const lightbox = injectImageLightbox()
 const imageRefHost = injectImageReference()
-const { items, onLoad, onError, unavailable, retry, refreshing, revision } = useImageSources(
-  () => props.conversationId,
-  () => props.items
-)
+const { items, onLoad, onError, unavailable, deleted, retry, refreshing, revision } =
+  useImageSources(
+    () => props.conversationId,
+    () => props.items
+  )
 const turn = injectMessageTurn()
 const detachFromBottom = inject(detachFromBottomKey, () => {})
 
@@ -371,7 +372,20 @@ function openLightbox(index: number) {
           :style="foldable ? { zIndex: items.length - index } : undefined"
           :inert="folded || undefined"
         >
-          <div v-if="unavailable(item)" class="chat-image-expired" role="status">
+          <div
+            v-if="deleted(item)"
+            data-testid="chat-image-deleted"
+            class="chat-image-deleted"
+            role="status"
+          >
+            <FileQuestion :size="16" class="shrink-0 text-ink-3" aria-hidden="true" />
+            <span class="text-xs text-ink-3">[附件已删除]</span>
+            <span v-if="item.name" class="max-w-44 truncate text-meta text-ink-3">{{
+              item.name
+            }}</span>
+          </div>
+
+          <div v-else-if="unavailable(item)" class="chat-image-expired" role="status">
             <Image :size="20" class="text-ink-3" />
             <span class="text-xs text-ink-2">图片加载失败</span>
             <button
@@ -543,6 +557,14 @@ function openLightbox(index: number) {
   border-radius: var(--radius-lg);
   border: 1px solid var(--edge);
   background: var(--fill-1);
+}
+.chat-image-deleted {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 48px;
+  padding: 8px 12px;
+  color: var(--ink-3);
 }
 /* The box caps the picture here, with no percentage in it: a percentage cap would not
    count when the cell and its column size to their content (a replaced element's), and a

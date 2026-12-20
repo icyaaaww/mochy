@@ -7,12 +7,8 @@ import {
 import { buildGrepView, parseGrepResult, type FriendlyGrepView } from './grepTool/grepToolView'
 import { buildSessionToolView, type SessionToolView } from './sessionTools/sessionToolView'
 import {
-  buildEnvironmentListView,
-  buildEnvironmentView,
-  ENVIRONMENT_LIST_TOOL_NAME,
-  ENVIRONMENT_TOOL_NAME,
-  type FriendlyEnvironmentListView,
-  type FriendlyEnvironmentView,
+  buildEnvironmentToolView,
+  type EnvironmentToolView,
 } from './environmentTools/environmentToolView'
 import { buildMonitorToolView, type MonitorToolView } from './monitorTools/monitorToolView'
 import {
@@ -33,6 +29,11 @@ import {
   getWebSearchResultsFromString,
   type FriendlyWebSearchResult,
 } from './webSearch/webSearchResults'
+import {
+  buildUnifiedFileToolView,
+  type FriendlyFileDeleteView,
+  type FriendlyFileMoveView,
+} from './fileTransfer/fileTransferToolView'
 import type {
   AskUserQuestionSpec,
   SubagentMeta,
@@ -207,14 +208,15 @@ export interface FriendlyAskUserView {
   questions: AskUserQuestionSpec[]
 }
 
-export type FriendlyCloudSyncDirection = 'pull' | 'push'
+export type FriendlyCloudSyncDirection = 'pull' | 'push' | 'copy'
 
 export interface FriendlyCloudSyncView {
   kind: 'cloud-sync'
-  displayName: '拉取云端文件' | '推送到云端'
+  displayName: '拉取云端文件' | '推送到云端' | '复制文件'
   direction: FriendlyCloudSyncDirection
   source: string
   target: string
+  scopeBadge?: '文件空间' | '会话附件' | ''
   hasResult: boolean
   newCount: number
   updatedCount: number
@@ -242,13 +244,16 @@ export type FriendlyCloudObjectAction = 'link' | 'info' | 'delete'
 
 export interface FriendlyCloudObjectView {
   kind: 'cloud-object'
-  displayName: '生成下载链接' | '查看云端文件信息' | '删除云端文件'
+  displayName: '生成下载链接' | '查看云端文件信息' | '查看文件信息' | '删除云端文件'
   action: FriendlyCloudObjectAction
   path: string
-  // Only http(s) links; anything else is not rendered as a link.
+  scopeBadge?: '文件空间' | '会话附件' | ''
+  fileId?: string
+  // Only http(s) or app-relative /api links; anything else is not rendered as a link.
   url: string
   host: string
   expiresInSeconds: number
+  permanent?: boolean
   size: number
   contentType: string
   modTime: string
@@ -306,7 +311,7 @@ export interface FriendlyAgentView {
   error: string
 }
 
-export type { FriendlyWebSearchResult }
+export type { FriendlyWebSearchResult, FriendlyFileMoveView, FriendlyFileDeleteView }
 
 export type FriendlyToolView =
   | SessionToolView
@@ -322,8 +327,9 @@ export type FriendlyToolView =
   | FriendlyWebFetchView
   | FriendlyWebSearchView
   | FriendlyCloudSyncView
-  | FriendlyEnvironmentView
-  | FriendlyEnvironmentListView
+  | FriendlyFileMoveView
+  | FriendlyFileDeleteView
+  | EnvironmentToolView
   | FriendlySkillView
   | FriendlyCloudObjectView
   | FriendlyTaskStopView
@@ -1643,18 +1649,6 @@ export function buildFriendlyToolView(
 
   const normalizedName = normalizeToolName(toolName)
 
-  if (normalizedName === ENVIRONMENT_TOOL_NAME) {
-    const view = buildEnvironmentView(parsedArgs, parsedResult)
-    // The approval shows its own decision under the card.
-    const answered = options.gated === true && typeof parsedResult === 'string'
-    return settled && !view.info && !answered ? null : view
-  }
-
-  if (normalizedName === ENVIRONMENT_LIST_TOOL_NAME) {
-    const view = buildEnvironmentListView(parsedArgs, parsedResult)
-    return settled && !view.hasResult ? null : view
-  }
-
   if (normalizedName === CLOUD_TREE_TOOL_NAME) {
     const view = buildCloudTreeView(parsedArgs, parsedResult)
     return settled && view.entries.length === 0 && !view.noEntries ? null : view
@@ -1691,7 +1685,19 @@ export function buildFriendlyToolView(
     return view
   }
 
+  const unifiedFileView = buildUnifiedFileToolView(normalizedName, parsedArgs, parsedResult, {
+    status: options.status,
+    requireComplete,
+    settled,
+    progress: options.progress,
+  })
+  if (unifiedFileView) return unifiedFileView
+
   return (
+    buildEnvironmentToolView(toolName, parsedArgs, parsedResult, {
+      settled,
+      gated: options.gated,
+    }) ??
     buildImageToolView(toolName, parsedArgs, parsedResult, options.imageGenMeta) ??
     buildSessionToolView(toolName, parsedArgs, parsedResult) ??
     buildMonitorToolView(toolName, parsedArgs, parsedResult, settled, requireComplete)

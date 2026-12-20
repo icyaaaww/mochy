@@ -57,7 +57,11 @@ export function restoreLoginReturn(): void {
     const pairs = url.searchParams.getAll('pair')
     if (pairs.length) url.searchParams.delete('pair')
     window.history.replaceState(window.history.state, '', url.href)
-    if (pairs.length === 1 && url.pathname.endsWith('/chat/settings/devices')) {
+    if (
+      pairs.length === 1 &&
+      (url.pathname.endsWith('/chat/settings/devices') ||
+        url.pathname.endsWith('/chat/environments'))
+    ) {
       returnedPair = pairs[0] ?? ''
     }
   } catch {

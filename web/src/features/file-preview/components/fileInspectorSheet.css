@@ -1,0 +1,190 @@
+@import './inspectorSheetSlot.css';
+
+/* Unified 48px header with inset tapered bottom hairline */
+.inspector-head {
+  position: relative;
+  height: 48px;
+  flex-shrink: 0;
+  padding: 0 8px 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inspector-head::after {
+  content: '';
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  bottom: 0;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--line) 10%,
+    var(--line) 90%,
+    transparent 100%
+  );
+}
+
+.inspector-title-wrap {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.inspector-title {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspector-subtitle {
+  margin: 0;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspector-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.inspector-close-btn {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-md);
+  color: var(--ink-2);
+  flex-shrink: 0;
+  transition:
+    background-color 140ms var(--motion-fade),
+    color 140ms var(--motion-fade);
+}
+
+.inspector-close-btn--mobile {
+  width: 44px;
+  height: 44px;
+  border-radius: 9999px;
+}
+
+.inspector-close-btn:hover {
+  background: var(--fill-1);
+  color: var(--ink);
+}
+
+.inspector-body {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+.inspector-body--scroll {
+  overflow: auto;
+}
+
+.inspector-body--contained {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.inspector-sheet.is-swapping .inspector-body,
+.inspector-sheet.is-swapping .inspector-title-wrap,
+.inspector-mobile-sheet .is-swapping {
+  animation: inspector-swap 180ms var(--motion-fade);
+}
+
+@keyframes inspector-swap {
+  from {
+    opacity: 0.45;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Narrow clickable full-path copy footer (text-meta: 11/16) */
+.inspector-foot {
+  flex-shrink: 0;
+  padding: 4px 16px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  color: var(--ink-3);
+}
+
+.inspector-foot-path {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  color: var(--ink-3);
+  cursor: pointer;
+  transition: color 140ms var(--motion-fade);
+}
+
+.inspector-foot-path:hover {
+  color: var(--ink);
+}
+
+.inspector-foot-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.inspector-foot-link {
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  color: var(--accent-ink);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.inspector-foot-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .inspector-foot-path,
+  .inspector-foot-link {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .inspector-sheet.is-swapping .inspector-body,
+  .inspector-sheet.is-swapping .inspector-title-wrap,
+  .inspector-mobile-sheet .is-swapping {
+    animation: none;
+  }
+}

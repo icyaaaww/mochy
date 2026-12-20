@@ -4,11 +4,14 @@ package wire
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"image"
 	"image/png"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -116,15 +119,18 @@ func TestDisableCloudSpaceCapabilitiesRoutesToolsAndRead(t *testing.T) {
 			registered[e.Name] = true
 		}
 		for _, omitted := range []string{
+			toolsdomain.ToolFileInfo, toolsdomain.ToolFileDownloadLink,
 			toolsdomain.ToolCloudPull, toolsdomain.ToolCloudPush, toolsdomain.ToolCloudTree,
-			toolsdomain.ToolGetDownloadURL, toolsdomain.ToolGetObjectInfo,
+			toolsdomain.ToolGetDownloadURL, toolsdomain.ToolGetObjectInfo, toolsdomain.ToolDeleteObject,
 		} {
 			if registered[omitted] {
 				t.Errorf("GET /api/tools still registered cloud tool %q with DisableCloudSpace", omitted)
 			}
 		}
-		if !registered[toolsapp.ToolReadFile] {
-			t.Errorf("GET /api/tools missing Read with DisableCloudSpace")
+		for _, present := range []string{toolsapp.ToolReadFile, toolsdomain.ToolCopy, toolsdomain.ToolMove} {
+			if !registered[present] {
+				t.Errorf("GET /api/tools missing %q with DisableCloudSpace", present)
+			}
 		}
 		var regResp struct {
 			Tools []string `json:"tools"`
@@ -146,8 +152,8 @@ func TestDisableCloudSpaceCapabilitiesRoutesToolsAndRead(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, c := range []struct{ path, want string }{
-			{"space:/notes/a.txt", "cloud space is not available"},
-			{"space:/", "cloud space is not available"},
+			{"space:/notes/a.txt", "File Space is unavailable"},
+			{"space:/", "File Space is unavailable"},
 			{"files://notes/a.txt", "use space:/notes/a.txt"},
 		} {
 			o, err := s.Tools.Execute(t.Context(), toolrt.Invocation{
@@ -332,6 +338,280 @@ func TestCompatChatContextStateAndHistoryInstructionsHash(t *testing.T) {
 		p.call(http.MethodGet, "/api/branches/"+r.session+"/messages", nil, http.StatusOK, &nativeMsgs)
 		if nativeMsgs.InstructionsHash != wantHash {
 			t.Fatalf("GET /api/branches/%s/messages instructions_hash = %q, want %q", r.session, nativeMsgs.InstructionsHash, wantHash)
+		}
+	})
+}
+
+// TestFileSpaceConvergenceWiring verifies the assembled stack wires WithFiles,
+// convhttp Space routes, BackfillRefs startup, ref-count delete protection, and
+// centralized 410 attachment revocation end to end.
+func TestFileSpaceConvergenceWiring(t *testing.T) {
+	t.Parallel()
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
+		up := fakeoai.New(t, fakeoai.Reply{Content: []string{"looks good"}})
+		p := newCompatProc(t, db)
+		p.start()
+		p.configureModel(up, []string{"text", "image"})
+
+		data := testPNG(t, 64)
+		sum := sha256.Sum256(data)
+		var pre struct {
+			UploadURL string            `json:"upload_url"`
+			ObjectID  string            `json:"object_id"`
+			S3Key     string            `json:"s3_key"`
+			Headers   map[string]string `json:"headers"`
+		}
+		p.call(http.MethodPost, "/api/files/presign-upload", map[string]any{
+			"filename":     "diagram.png",
+			"content_type": "image/png",
+			"size":         len(data),
+			"sha256":       hex.EncodeToString(sum[:]),
+			"idem_key":     "wire-conv-1",
+		}, http.StatusOK, &pre)
+
+		put, err := http.NewRequestWithContext(t.Context(), http.MethodPut, p.srv.URL+pre.UploadURL, bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range pre.Headers {
+			put.Header.Set(k, v)
+		}
+		if put.Header.Get("Content-Type") == "" {
+			put.Header.Set("Content-Type", "image/png")
+		}
+		p.do(put, http.StatusCreated, nil)
+
+		var committed struct {
+			ObjectID string `json:"object_id"`
+			S3Key    string `json:"s3_key"`
+		}
+		p.call(http.MethodPost, "/api/files/commit", map[string]string{"object_id": pre.ObjectID}, http.StatusOK, &committed)
+
+		r := p.send(p.imageChat("run-conv", "inspect diagram", s3Part(committed.S3Key)))
+		if r.session == "" {
+			t.Fatalf("missing session id from chat run")
+		}
+
+		// GET /api/branches/{id}/files lists the bound upload with its file_id & path.
+		var bf struct {
+			Files []struct {
+				FileID  string `json:"file_id"`
+				Ref     string `json:"ref"`
+				Path    string `json:"path"`
+				Deleted bool   `json:"deleted"`
+			} `json:"files"`
+		}
+		p.call(http.MethodGet, "/api/branches/"+r.session+"/files", nil, http.StatusOK, &bf)
+		if len(bf.Files) != 1 || bf.Files[0].FileID == "" || bf.Files[0].Path == "" || bf.Files[0].Ref == "" {
+			t.Fatalf("GET /api/branches/%s/files = %+v, want 1 bound upload", r.session, bf.Files)
+		}
+		fileID, ref := bf.Files[0].FileID, bf.Files[0].Ref
+
+		type uploadDir struct {
+			Version int64  `json:"session_version"`
+			Name    string `json:"name"`
+			Path    string `json:"path"`
+			Tree    string `json:"session_tree"`
+			Title   string `json:"session_title"`
+		}
+		listUpload := func() uploadDir {
+			t.Helper()
+			var folders struct {
+				Files []uploadDir `json:"files"`
+			}
+			p.call(http.MethodGet, "/api/cloud-space/files?path=Uploads", nil, http.StatusOK, &folders)
+			if len(folders.Files) != 1 {
+				t.Fatalf("upload folders = %+v", folders.Files)
+			}
+			return folders.Files[0]
+		}
+		before := listUpload()
+		if before.Tree == "" || before.Title != "inspect diagram" || before.Path != "Uploads/"+before.Name+"/" || !strings.HasPrefix(bf.Files[0].Path, before.Path) {
+			t.Fatalf("folder = %+v for %s", before, bf.Files[0].Path)
+		}
+		p.call(http.MethodPatch, "/api/branches/"+r.session, map[string]string{"title": "Budget / revised"}, http.StatusNoContent, nil)
+		after := listUpload()
+		if before.Version == 0 || after.Version <= before.Version || after.Title != "Budget / revised" || after.Name != before.Name || after.Path != before.Path || after.Tree != before.Tree {
+			t.Fatalf("rename changed folder binding or left stale title: %+v -> %+v", before, after)
+		}
+		var contents struct {
+			Files []uploadDir `json:"files"`
+		}
+		p.call(http.MethodGet, "/api/cloud-space/files?path="+url.QueryEscape(strings.TrimSuffix(before.Path, "/")), nil, http.StatusOK, &contents)
+		if len(contents.Files) != 1 || contents.Files[0].Path != bf.Files[0].Path {
+			t.Fatalf("original path after rename: %+v", contents.Files)
+		}
+
+		// GET /api/cloud-space/entries/{id}/references returns the referencing branch.
+		var refs struct {
+			References []struct {
+				BranchID string `json:"branch_id"`
+			} `json:"references"`
+		}
+		p.call(http.MethodGet, "/api/cloud-space/entries/"+fileID+"/references", nil, http.StatusOK, &refs)
+		if len(refs.References) != 1 || refs.References[0].BranchID != r.session {
+			t.Fatalf("GET references = %+v, want branch %q", refs.References, r.session)
+		}
+
+		// Unforced delete is blocked with 409; forced delete with impact_token succeeds and revokes content to 410 Gone.
+		var conflict struct {
+			Error  string `json:"error"`
+			Impact struct {
+				TotalRefs   int    `json:"total_refs"`
+				ImpactToken string `json:"impact_token"`
+			} `json:"impact"`
+		}
+		p.call(http.MethodDelete, "/api/cloud-space/entries/"+fileID, nil, http.StatusConflict, &conflict)
+		if conflict.Error != "delete_confirmation_required" || conflict.Impact.TotalRefs < 1 || conflict.Impact.ImpactToken == "" {
+			t.Fatalf("unforced delete = %+v, want delete_confirmation_required with impact_token", conflict)
+		}
+		p.call(http.MethodDelete, "/api/cloud-space/entries/"+fileID+"?force=true&impact_token="+url.QueryEscape(conflict.Impact.ImpactToken), nil, http.StatusNoContent, nil)
+
+		var gone struct {
+			Error string `json:"error"`
+		}
+		p.call(http.MethodGet, "/api/branches/"+r.session+"/attachments/content?ref="+url.QueryEscape(ref), nil, http.StatusGone, &gone)
+		if gone.Error != "attachment_deleted" {
+			t.Fatalf("revoked attachment content = %+v, want attachment_deleted", gone)
+		}
+	})
+}
+
+// TestFilePartAdmissionRoundTrip verifies that a native Agent-mode turn with
+// both image and non-image file parts survives inbox admission, binds both
+// uploads under Uploads/, and replays the file part with its file_id.
+func TestFilePartAdmissionRoundTrip(t *testing.T) {
+	t.Parallel()
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
+		up := fakeoai.New(t, fakeoai.Reply{Content: []string{"received both files"}})
+		p := newCompatProc(t, db)
+		p.start()
+		p.configureModel(up, []string{"text", "image"})
+		var ag struct {
+			ID string `json:"id"`
+		}
+		p.call(http.MethodPost, "/api/agents", map[string]any{
+			"id": "file-agent",
+			"spec": map[string]any{
+				"name":         "file-agent",
+				"instructions": "test",
+				"model":        p.model.ID,
+				"mode":         "agent",
+				"tool_groups":  []string{},
+				"skills":       []string{},
+			},
+		}, http.StatusCreated, &ag)
+
+		upload := func(name, mime, idem string, data []byte) string {
+			t.Helper()
+			sum := sha256.Sum256(data)
+			var pre struct {
+				UploadURL string            `json:"upload_url"`
+				ObjectID  string            `json:"object_id"`
+				Headers   map[string]string `json:"headers"`
+			}
+			p.call(http.MethodPost, "/api/files/presign-upload", map[string]any{
+				"filename":     name,
+				"content_type": mime,
+				"size":         len(data),
+				"sha256":       hex.EncodeToString(sum[:]),
+				"idem_key":     idem,
+			}, http.StatusOK, &pre)
+
+			put, err := http.NewRequestWithContext(t.Context(), http.MethodPut, p.srv.URL+pre.UploadURL, bytes.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for k, v := range pre.Headers {
+				put.Header.Set(k, v)
+			}
+			if put.Header.Get("Content-Type") == "" {
+				put.Header.Set("Content-Type", mime)
+			}
+			p.do(put, http.StatusCreated, nil)
+
+			var committed struct {
+				S3Key string `json:"s3_key"`
+			}
+			p.call(http.MethodPost, "/api/files/commit", map[string]string{"object_id": pre.ObjectID}, http.StatusOK, &committed)
+			return committed.S3Key
+		}
+
+		imgKey := upload("diagram.png", "image/png", "file-turn-img-1", testPNG(t, 64))
+		mdData := []byte("# Quarterly Draft\n\nSummary metrics.\n")
+		mdKey := upload("notes.md", "text/markdown", "file-turn-md-1", mdData)
+
+		var adm struct {
+			Run    string `json:"run"`
+			Branch string `json:"branch"`
+		}
+		p.call(http.MethodPost, "/api/trees", map[string]any{
+			"key": "file-turn-roundtrip",
+			"agent": map[string]any{
+				"preset_id": ag.ID,
+			},
+			"message": map[string]any{
+				"parts": []map[string]any{
+					{"t": "text", "text": "review both attachments"},
+					{"t": "image", "key": imgKey, "mime": "image/png"},
+					{"t": "file", "key": mdKey, "name": "notes.md", "mime": "text/markdown", "size": len(mdData)},
+				},
+			},
+		}, http.StatusAccepted, &adm)
+		if end := readNativeTerminalType(t, p, adm.Branch, adm.Run, testClient); end != "RUN_FINISHED" {
+			t.Fatalf("run %s ended with %s, want RUN_FINISHED", adm.Run, end)
+		}
+
+		var bf struct {
+			Files []struct {
+				FileID string `json:"file_id"`
+				Path   string `json:"path"`
+				Name   string `json:"name"`
+			} `json:"files"`
+		}
+		p.call(http.MethodGet, "/api/branches/"+adm.Branch+"/files", nil, http.StatusOK, &bf)
+		if len(bf.Files) != 2 {
+			t.Fatalf("GET /api/branches/%s/files = %+v, want 2 bound uploads", adm.Branch, bf.Files)
+		}
+		var mdFileID string
+		for _, f := range bf.Files {
+			if f.FileID == "" || !strings.HasPrefix(f.Path, "Uploads/") {
+				t.Fatalf("unexpected bound upload entry: %+v", f)
+			}
+			if f.Name == "notes.md" || strings.HasSuffix(f.Path, "notes.md") {
+				mdFileID = f.FileID
+			}
+		}
+		if mdFileID == "" {
+			t.Fatalf("bound uploads missing notes.md: %+v", bf.Files)
+		}
+
+		var msgs struct {
+			Messages []struct {
+				Node struct {
+					Role  string `json:"role"`
+					Parts []struct {
+						Type   string `json:"t"`
+						FileID string `json:"file_id"`
+						Name   string `json:"name"`
+					} `json:"parts"`
+				} `json:"node"`
+			} `json:"messages"`
+		}
+		p.call(http.MethodGet, "/api/branches/"+adm.Branch+"/messages", nil, http.StatusOK, &msgs)
+		foundFilePart := false
+		for _, m := range msgs.Messages {
+			if m.Node.Role != "user" {
+				continue
+			}
+			for _, pt := range m.Node.Parts {
+				if pt.Type == "file" && pt.FileID == mdFileID && pt.Name == "notes.md" {
+					foundFilePart = true
+				}
+			}
+		}
+		if !foundFilePart {
+			t.Fatalf("GET /api/branches/%s/messages missing persisted file part (want file_id=%q): %+v", adm.Branch, mdFileID, msgs.Messages)
 		}
 	})
 }

@@ -91,12 +91,14 @@ type specCol struct {
 	// MemorySections is absent in a row an older server wrote, and such a
 	// server drops it on its next save of the row.
 	MemorySections []string `json:"memory_sections,omitempty"`
+	EnvPolicy      string   `json:"env_policy,omitempty"`
+	DefaultLockEnv bool     `json:"default_lock_env,omitempty"`
 }
 
 func encodeSpec(s domain.Spec) (string, error) {
 	c := specCol{Name: s.Name, Description: s.Description, Instructions: s.Instructions,
 		Model: string(s.Model), ImageModel: string(s.ImageModel), Thinking: string(s.Thinking), Mode: string(s.Mode), ToolGroups: s.ToolGroups,
-		MemorySections: s.MemorySections}
+		MemorySections: s.MemorySections, EnvPolicy: s.EnvPolicy, DefaultLockEnv: s.EffectiveDefaultLockEnv()}
 	for _, n := range s.Skills {
 		c.Skills = append(c.Skills, string(n))
 	}
@@ -112,7 +114,8 @@ func decodeSpec(text string) (domain.Spec, error) {
 	s := domain.Spec{Name: c.Name, Description: c.Description, Instructions: c.Instructions,
 		Model: domain.CatalogModelID(c.Model), ImageModel: domain.CatalogModelID(c.ImageModel),
 		Thinking: kernel.ThinkingLevel(c.Thinking),
-		Mode:     domain.Mode(c.Mode), ToolGroups: c.ToolGroups, MemorySections: c.MemorySections}
+		Mode:     domain.Mode(c.Mode), ToolGroups: c.ToolGroups, MemorySections: c.MemorySections,
+		EnvPolicy: c.EnvPolicy, DefaultLockEnv: c.DefaultLockEnv || c.EnvPolicy == domain.EnvPolicyIsolated}
 	for _, n := range c.Skills {
 		s.Skills = append(s.Skills, domain.SkillName(n))
 	}

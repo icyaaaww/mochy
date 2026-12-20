@@ -2,15 +2,18 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	actdomain "github.com/mochyai/mochy/internal/activity/domain"
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
+	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	envapp "github.com/mochyai/mochy/internal/environment/app"
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
@@ -59,7 +62,7 @@ func (s Stores) admitIn(ctx context.Context, l *actapp.Listing, p AdmissionPlan)
 			return out, err
 		}
 	}
-	if p.Target.Kind == domain.TargetExisting && (p.Run == nil || !RecordProps(ctx, nil, *p.Run).Hidden) {
+	if p.Target.Kind == domain.TargetExisting && (p.Run == nil || p.WakeHead == "" || !RecordProps(ctx, nil, *p.Run).Hidden) {
 		v, err := conv.Branches().WriteView(ctx, p.Branch)
 		if err != nil {
 			return AdmitCommitted{}, err
@@ -73,6 +76,32 @@ func (s Stores) admitIn(ctx context.Context, l *actapp.Listing, p AdmissionPlan)
 		}
 		if !visible {
 			return AdmitCommitted{}, convdomain.ErrBranchNotFound
+		}
+	}
+	// Enforce boundary & mount policy BEFORE branching into queue or
+	// QueueIfBusy so queued turns on busy branches can never bypass
+	// RequireIsolated or isolated mount refusal. Mount mutations themselves
+	// stay in startRun (or WakeOnFacts) so a queued turn never hijacks an
+	// in-flight turn's active mount.
+	if p.Boundary.IsIsolated() && p.Mount != nil && !p.Mount.Detach {
+		return AdmitCommitted{}, envdomain.ErrIsolatedBoundaryRefused
+	}
+	if p.Target.Kind == domain.TargetExisting && s.Env != nil && (p.RequireIsolated || (p.Mount != nil && !p.Mount.Detach)) {
+		bEnv, _, err := s.Env(tx).Branches.Get(ctx, p.Branch)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			if p.RequireIsolated {
+				return AdmitCommitted{}, ErrEnvPolicyMismatch
+			}
+		case err != nil:
+			return AdmitCommitted{}, err
+		default:
+			if p.RequireIsolated && !bEnv.IsIsolated() {
+				return AdmitCommitted{}, ErrEnvPolicyMismatch
+			}
+			if p.Mount != nil && !p.Mount.Detach && bEnv.IsIsolated() {
+				return AdmitCommitted{}, envdomain.ErrIsolatedBoundaryRefused
+			}
 		}
 	}
 	if p.Run == nil {
@@ -102,7 +131,12 @@ func (s Stores) queue(ctx context.Context, l *actapp.Listing, conv convapp.Repos
 		return s.existing(ctx, conv, p, it)
 	}
 	if p.Run == nil && p.Target.Kind == domain.TargetNewTree {
-		err = convapp.NewOpenRoot().Do(ctx, conv, p.Owner, p.Tree, p.Branch, s.Clock.Now())
+		if err = convapp.NewOpenRoot().Do(ctx, conv, p.Owner, p.Tree, p.Branch, s.Clock.Now()); err != nil {
+			return AdmitCommitted{}, err
+		}
+		if p.Boundary.IsIsolated() && s.Env != nil {
+			_, err = envapp.InheritFocusWithBoundary(ctx, s.Env(l.Tx()).Branches, p.Owner, p.Tree, "", p.Branch, p.Boundary)
+		}
 	}
 	return AdmitCommitted{Queued: true, Item: string(it.ID())}, err
 }
@@ -157,13 +191,27 @@ func (s Stores) startRun(ctx context.Context, l *actapp.Listing, conv convapp.Re
 		if parentBranch, err = s.withEnv(ctx, tx, parentBranch); err != nil {
 			return err
 		}
-		if err := envapp.InheritFocus(ctx, s.Env(tx).Branches, r.Owner, p.Tree, parentBranch, p.Branch); err != nil {
+		bEnv, err := envapp.InheritFocusWithBoundary(ctx, s.Env(tx).Branches, r.Owner, p.Tree, parentBranch, p.Branch, p.Boundary)
+		if err != nil {
 			return err
 		}
+		if p.RequireIsolated && !bEnv.IsIsolated() {
+			return ErrEnvPolicyMismatch
+		}
 		if p.Mount != nil {
-			if err := envapp.ApplySendMount(ctx, s.Env(tx).Branches, p.Branch, *p.Mount, s.Clock.Now()); err != nil {
+			bEnv, err = envapp.ApplySendMount(ctx, s.Env(tx).Branches, p.Branch, *p.Mount, s.Clock.Now(), s.HasSandbox)
+			if err != nil {
 				return err
 			}
+		}
+		if bEnv.EnvLocked() && len(r.Config.Body) > 0 {
+			body, err := agentapp.WithEnvPolicy(r.Config.Body, agentdomain.EnvPolicyIsolated)
+			if err != nil {
+				return err
+			}
+			r.Config.Body = body
+			h := sha256.Sum256(body)
+			r.Config.Hash = h[:]
 		}
 	}
 	s.recordStarted(ctx, l, r)

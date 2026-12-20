@@ -1062,7 +1062,7 @@ func TestPureChatOmitsCloudProseAndMidEpochToolAdditionsPropagateProseAndWebMont
 	if !strings.Contains(prose2, "now available") || !strings.Contains(prose2, "space:/") || !strings.Contains(prose2, "November 2026") {
 		t.Fatalf("mid-epoch add Read+WebSearch prose = %q, want now available, space:/, and November 2026", prose2)
 	}
-	if strings.Contains(prose2, "switched to a different cloud space") {
+	if strings.Contains(prose2, "switched to a different File Space") {
 		t.Fatalf("pure chat -> first Agent on server B must not falsely report switch: %q", prose2)
 	}
 	nodes = commitReconcile(t, nodes, snaps, r2)
@@ -1143,7 +1143,7 @@ func TestPureChatOmitsCloudProseAndMidEpochToolAdditionsPropagateProseAndWebMont
 		Instructions: "sys",
 		Env:          wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-C"}},
 	})
-	if rd3.Kind != ReconcileDelta || !strings.Contains(wire.ContextText(rd3.Entry), "switched to a different cloud space") {
+	if rd3.Kind != ReconcileDelta || !strings.Contains(wire.ContextText(rd3.Entry), "switched to a different File Space") {
 		t.Fatalf("delete_object cloud space switch notice missing: %q", wire.ContextText(rd3.Entry))
 	}
 
@@ -1254,7 +1254,7 @@ func TestWrapSystemReminderAndContextProseEscaping(t *testing.T) {
 	snaps := map[string]wire.ToolSnapshot{}
 	nodes := timeline(wUser("u1", "hi"))
 
-	// Non-empty Epoch wraps with <system-reminder>, includes ambient-context footer,
+	// Non-empty Epoch wraps with <system-reminder>, starts with the trust rule and includes the ambient-context footer,
 	// and escapes embedded system-reminder tags in user-controlled agent metadata.
 	r1 := reconcile(ReconcileInput{
 		Entries:      nodes,
@@ -1272,9 +1272,9 @@ func TestWrapSystemReminderAndContextProseEscaping(t *testing.T) {
 		t.Fatalf("want Epoch, got %+v", r1)
 	}
 	epText := wire.ContextText(r1.Entry)
-	wantFooter := "\n\n" + untrustedDataNote + "\n\n" + ambientContextNote + "\n</system-reminder>"
-	if !strings.HasPrefix(epText, "<system-reminder>\n") || !strings.HasSuffix(epText, wantFooter) {
-		t.Fatalf("epoch wrapper/footer mismatch:\n%s", epText)
+	wantPreamble := "<system-reminder>\n" + untrustedDataNote + "\n\n"
+	if !strings.HasPrefix(epText, wantPreamble) || !strings.HasSuffix(epText, "\n\n"+ambientContextNote+"\n</system-reminder>") {
+		t.Fatalf("epoch wrapper/preamble mismatch:\n%s", epText)
 	}
 	if strings.Count(epText, "<system-reminder>") != 1 || strings.Count(epText, "</system-reminder>") != 1 {
 		t.Fatalf("unescaped system-reminder tag in epoch:\n%s", epText)

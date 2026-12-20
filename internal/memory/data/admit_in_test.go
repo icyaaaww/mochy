@@ -117,7 +117,7 @@ func TestDispatchLibrarianAdmitInNoDispatchDeadlineAndRollback(t *testing.T) {
 			stores := runapp.Stores{
 				Tx: db, Leases: db.Leases(), Process: db.Process(), Hints: db.Hints(),
 				Clock: d.Clock, Conversation: cs, Runs: runs, BindRuns: runs.Bind,
-				Exec: execSvc, Inbox: inbSvc, Work: d.Work, Env: environmentdata.Bind,
+				Exec: execSvc, Inbox: inbSvc, Work: d.Work, Env: environmentdata.Binder(db),
 				Activity: act.Bind,
 			}
 			origBind := d.Bind
@@ -270,7 +270,7 @@ func TestOnRunEndedUnreadableConfigSlotRelease(t *testing.T) {
 			stores = runapp.Stores{
 				Tx: db, Leases: db.Leases(), Process: db.Process(), Hints: db.Hints(),
 				Clock: d.Clock, Conversation: cs, Runs: runs, BindRuns: runs.Bind,
-				Exec: execSvc, Inbox: inbSvc, Work: d.Work, Env: environmentdata.Bind,
+				Exec: execSvc, Inbox: inbSvc, Work: d.Work, Env: environmentdata.Binder(db),
 				Activity: act.Bind,
 				RunEnded: []runapp.OnRunEnded{func(ctx context.Context, tx store.Tx, e rundomain.RunEnded) error {
 					return svcRef.OnRunEnded(ctx, tx, e)
@@ -469,7 +469,7 @@ func TestLockOrderChainsConcurrent(t *testing.T) {
 			stores = runapp.Stores{
 				Tx: db, Leases: db.Leases(), Process: db.Process(), Hints: db.Hints(),
 				Clock: d.Clock, Conversation: cs, Runs: runs, BindRuns: runs.Bind,
-				Exec: execSvc, Inbox: inbSvc, Work: d.Work, Env: environmentdata.Bind,
+				Exec: execSvc, Inbox: inbSvc, Work: d.Work, Env: environmentdata.Binder(db),
 				Activity: act.Bind,
 				RunEnded: []runapp.OnRunEnded{func(ctx context.Context, tx store.Tx, e rundomain.RunEnded) error {
 					return svcRef.OnRunEnded(ctx, tx, e)

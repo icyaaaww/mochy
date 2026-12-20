@@ -31,16 +31,41 @@ type Environment struct {
 
 // UserEnvironments are the user's own paths onto their environments (the
 // old /v1/containers routes): not confined to one conversation, so the
-// tree half of the access rule does not apply. Machines are listed and
-// described; browsing, the terminal and uploads reach sandbox worlds only.
+// tree half of the access rule does not apply. A machine is accessed through its owner's paired connection.
 type UserEnvironments struct {
-	sb     *Sandboxes // nil without a sandbox
-	status MachineStatus
+	machine   execenv.Provisioner
+	limits    *TerminalLimits
+	sb        *Sandboxes // nil without a sandbox
+	lifecycle *Lifecycle // nil in legacy setups without worlds table
+	status    MachineStatus
 }
 
 func NewUserEnvironments(sb *Sandboxes, s MachineStatus) *UserEnvironments {
-	return &UserEnvironments{sb: sb, status: s}
+	var lc *Lifecycle
+	if sb != nil {
+		lc = sb.lifecycle
+	}
+	return &UserEnvironments{sb: sb, lifecycle: lc, status: s, limits: NewTerminalLimits()}
 }
+
+// WithMachines enables direct owner access, independently of agent mounts.
+func (u *UserEnvironments) WithMachines(provider execenv.Provisioner) *UserEnvironments {
+	u.machine = provider
+	return u
+}
+
+// WithLifecycle attaches Lifecycle so user environment routes use
+// environment_worlds, auto-wake hibernated worlds, and hold io/terminal holds.
+func (u *UserEnvironments) WithLifecycle(l *Lifecycle) *UserEnvironments {
+	u.lifecycle = l
+	if u.sb != nil {
+		u.sb.WithLifecycle(l)
+	}
+	return u
+}
+
+// Lifecycle returns the wired Lifecycle coordinator, or nil if absent.
+func (u *UserEnvironments) Lifecycle() *Lifecycle { return u.lifecycle }
 
 func (u *UserEnvironments) scope(p kernel.Principal) domain.SandboxScope {
 	return domain.SandboxScope{Auth: u.sb.plan.Auth, Owner: p.Owner}
@@ -49,7 +74,16 @@ func (u *UserEnvironments) scope(p kernel.Principal) domain.SandboxScope {
 // List is p's sandbox worlds, then p's machines (revoked ones left out).
 func (u *UserEnvironments) List(ctx context.Context, p kernel.Principal) ([]Environment, error) {
 	var out []Environment
-	if u.sb != nil {
+	if u.lifecycle != nil {
+		views, err := u.lifecycle.ListUserWorlds(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		for _, wv := range views {
+			v := viewOfUserWorld(wv)
+			out = append(out, Environment{Sandbox: &v})
+		}
+	} else if u.sb != nil {
 		ds, err := u.sb.inv.Owned(ctx, p.Owner)
 		if err != nil {
 			return nil, err
@@ -80,6 +114,14 @@ func (u *UserEnvironments) Get(ctx context.Context, p kernel.Principal, id strin
 	if !errors.Is(err, ErrUnknownEnvironment) {
 		return Environment{}, err
 	}
+	if u.lifecycle != nil {
+		wv, err := u.lifecycle.GetUserWorld(ctx, p, id)
+		if err != nil {
+			return Environment{}, err
+		}
+		v := viewOfUserWorld(wv)
+		return Environment{Sandbox: &v}, nil
+	}
 	if u.sb == nil {
 		return Environment{}, err
 	}
@@ -90,55 +132,212 @@ func (u *UserEnvironments) Get(ctx context.Context, p kernel.Principal, id strin
 	return Environment{Sandbox: &v}, nil
 }
 
-// running is p's sandbox world id, which must run; a machine is
-// execenv.ErrUnsupported (the old file_browser_unavailable).
-func (u *UserEnvironments) running(ctx context.Context, p kernel.Principal, id string) (SandboxView, error) {
-	env, err := u.Get(ctx, p, id)
-	switch {
-	case err != nil:
-		return SandboxView{}, err
-	case env.Machine != nil:
-		return SandboxView{}, fmt.Errorf("%w: a machine has no server-side file browser or terminal", execenv.ErrUnsupported)
-	case !env.Sandbox.Running():
-		return SandboxView{}, ErrSandboxNotRunning
+// openUserSandbox wakes and holds a sandbox already resolved by Get.
+func (u *UserEnvironments) openUserSandbox(ctx context.Context, p kernel.Principal, v SandboxView, holdKind domain.HoldKind, needOpen bool) (execenv.World, SandboxView, func(), error) {
+	if u.lifecycle != nil && v.WorldID != "" {
+		var hold *domain.Hold
+		if holdKind != "" {
+			hold = &domain.Hold{
+				HoldKey:       string(holdKind) + ":" + randomHex(8),
+				Kind:          holdKind,
+				PreventsSleep: true,
+				AttemptID:     randomHex(8),
+			}
+		}
+		opened, err := u.lifecycle.AcquireAndOpen(ctx, AcquireReq{
+			Owner:    p.Owner,
+			WorldID:  v.WorldID,
+			Boundary: domain.Boundary{Trust: v.Trust, ID: v.BoundaryID},
+			Hold:     hold,
+		})
+		if err != nil {
+			return nil, SandboxView{}, nil, err
+		}
+		v.ref = opened.World.Ref()
+		v.ID = ShortID(v.ref.Handle)
+		return opened.World, v, opened.Release, nil
 	}
-	return *env.Sandbox, nil
+	ref := v.ref
+	if !v.Running() {
+		if v.key == "" {
+			return nil, SandboxView{}, nil, ErrSandboxNotRunning
+		}
+		woken, err := u.sb.p.Ensure(ctx, v.key, execenv.Spec{Owner: v.Owner, Label: execenv.Label(v.Tree)})
+		if err != nil {
+			return nil, SandboxView{}, nil, err
+		}
+		ref = woken
+		v.ref = woken
+	}
+	if !needOpen {
+		return nil, v, func() {}, nil
+	}
+	w, err := u.sb.p.Open(ctx, ref)
+	if err != nil {
+		return nil, SandboxView{}, nil, err
+	}
+	return w, v, func() {}, nil
 }
 
-// Browser is p's running sandbox world id's file browser.
+// userWorld opens the selected machine or sandbox for file operations.
+func (u *UserEnvironments) userWorld(ctx context.Context, p kernel.Principal, id string, hold domain.HoldKind) (execenv.World, string, func(), error) {
+	e, err := u.Get(ctx, p, id)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	if m := e.Machine; m != nil {
+		ref, err := u.machineRef(ctx, p, m)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		w, err := u.machine.Open(ctx, ref)
+		return w, "", func() {}, err
+	}
+	w, v, release, err := u.openUserSandbox(ctx, p, *e.Sandbox, hold, true)
+	return w, v.WorldID, release, err
+}
+
+func (u *UserEnvironments) machineRef(ctx context.Context, p kernel.Principal, m *machinedomain.StatusView) (execenv.Ref, error) {
+	if u.machine == nil {
+		return execenv.Ref{}, execenv.ErrUnsupported
+	}
+	if m.Presence != machinedomain.PresenceOnline {
+		return execenv.Ref{}, execenv.ErrOffline
+	}
+	return u.machine.Ensure(ctx, MachineKey(m.ID), machineSpec(p.Owner))
+}
+
+// Browser provides access to the owner's files. Only managed worlds need an IO hold.
 func (u *UserEnvironments) Browser(ctx context.Context, p kernel.Principal, id string) (execenv.Browser, error) {
-	v, err := u.running(ctx, p, id)
+	w, worldID, release, err := u.userWorld(ctx, p, id, "")
 	if err != nil {
 		return nil, err
 	}
-	w, err := u.sb.p.Open(ctx, v.ref)
-	if err != nil {
-		return nil, err
-	}
+	defer release()
 	b, ok := w.(execenv.Browser)
 	if !ok {
 		return nil, fmt.Errorf("%w: file browser", execenv.ErrUnsupported)
 	}
-	return b, nil
+	if u.lifecycle == nil || worldID == "" {
+		return b, nil
+	}
+	return &heldBrowser{b: b, lc: u.lifecycle, worldID: worldID}, nil
 }
 
-// OpenTerminal opens a terminal on p's running sandbox world id within the
-// limits; release frees its place once the terminal is closed. The
-// handler calls it before upgrading the connection, so a refusal is a
-// plain HTTP answer.
+type heldBrowser struct {
+	b       execenv.Browser
+	lc      *Lifecycle
+	worldID string
+}
+
+func (h *heldBrowser) ListFiles(ctx context.Context, path string, scanLimit int) ([]execenv.BrowseEntry, bool, error) {
+	hold := domain.Hold{
+		WorldID:       h.worldID,
+		HoldKey:       "io:ls:" + randomHex(8),
+		Kind:          domain.HoldIO,
+		PreventsSleep: true,
+		AttemptID:     randomHex(8),
+	}
+	if _, err := h.lc.AcquireHold(ctx, h.worldID, hold); err != nil {
+		return nil, false, err
+	}
+	defer func() {
+		if _, rerr := h.lc.ReleaseHold(ctx, h.worldID, hold.HoldKey, hold.AttemptID); rerr != nil {
+			h.lc.log.WarnContext(context.WithoutCancel(ctx), "environment: release browser ls hold failed", "world_id", h.worldID, "err", rerr)
+		}
+	}()
+	return h.b.ListFiles(ctx, path, scanLimit)
+}
+
+func (h *heldBrowser) OpenFile(ctx context.Context, path string) (execenv.BrowseFile, error) {
+	hold := domain.Hold{
+		WorldID:       h.worldID,
+		HoldKey:       "io:file:" + randomHex(8),
+		Kind:          domain.HoldIO,
+		PreventsSleep: true,
+		AttemptID:     randomHex(8),
+	}
+	if _, err := h.lc.AcquireHold(ctx, h.worldID, hold); err != nil {
+		return execenv.BrowseFile{}, err
+	}
+	f, err := h.b.OpenFile(ctx, path)
+	if err != nil {
+		if _, rerr := h.lc.ReleaseHold(ctx, h.worldID, hold.HoldKey, hold.AttemptID); rerr != nil {
+			h.lc.log.WarnContext(context.WithoutCancel(ctx), "environment: release browser open hold failed", "world_id", h.worldID, "err", rerr)
+		}
+		return execenv.BrowseFile{}, err
+	}
+	var once sync.Once
+	f.ReadCloser = &heldReadCloser{
+		ReadCloser: f.ReadCloser,
+		onClose: func() {
+			once.Do(func() {
+				if _, rerr := h.lc.ReleaseHold(context.WithoutCancel(ctx), h.worldID, hold.HoldKey, hold.AttemptID); rerr != nil {
+					h.lc.log.WarnContext(context.WithoutCancel(ctx), "environment: release browser close hold failed", "world_id", h.worldID, "err", rerr)
+				}
+			})
+		},
+	}
+	return f, nil
+}
+
+type heldReadCloser struct {
+	io.ReadCloser
+	onClose func()
+}
+
+func (h *heldReadCloser) Close() error {
+	err := h.ReadCloser.Close()
+	h.onClose()
+	return err
+}
+
+// OpenTerminal shares per-user and per-environment limits across providers.
 func (u *UserEnvironments) OpenTerminal(ctx context.Context, p kernel.Principal, id string, rows, cols uint16) (execenv.Terminal, func(), error) {
-	v, err := u.running(ctx, p, id)
+	env, err := u.Get(ctx, p, id)
 	if err != nil {
 		return nil, nil, err
 	}
-	release, err := u.sb.limits.acquire(string(p.Owner), v.ref.Handle)
+	spec := execenv.TermSpec{Rows: rows, Cols: cols}
+	var ref execenv.Ref
+	var provider execenv.Provisioner
+	var limitKey string
+	releaseHold := func() {}
+	if m := env.Machine; m != nil {
+		ref, err = u.machineRef(ctx, p, m)
+		if err != nil {
+			return nil, nil, err
+		}
+		provider = u.machine
+		limitKey = "machine:" + string(m.ID)
+	} else {
+		_, v, release, err := u.openUserSandbox(ctx, p, *env.Sandbox, domain.HoldTerminal, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		provider, ref, releaseHold = u.sb.p, v.ref, release
+		limitKey = v.WorldID
+		if limitKey == "" {
+			limitKey = ref.Handle
+		}
+	}
+	releaseLimit, err := u.limits.acquire(string(p.Owner), limitKey)
 	if err != nil {
+		releaseHold()
 		return nil, nil, err
 	}
-	t, err := u.sb.p.AttachTerminal(ctx, v.ref, execenv.TermSpec{Rows: rows, Cols: cols})
+	t, err := provider.AttachTerminal(ctx, ref, spec)
 	if err != nil {
-		release()
+		releaseLimit()
+		releaseHold()
 		return nil, nil, err
+	}
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			releaseLimit()
+			releaseHold()
+		})
 	}
 	return t, release, nil
 }
@@ -146,22 +345,18 @@ func (u *UserEnvironments) OpenTerminal(ctx context.Context, p kernel.Principal,
 // uploadedFile is an upload's name when nothing is left of its own.
 const uploadedFile = "uploaded_file"
 
-// Upload writes data as name in the work dir of p's running sandbox world
-// id, replacing a file of that name, and returns the file's name and
-// path. The name is sanitized as the old upload's was.
+// Upload writes data as name in the work dir of the selected environment
+// (auto-waking stopped worlds and holding an io hold during the transfer).
 func (u *UserEnvironments) Upload(ctx context.Context, p kernel.Principal, id, name string, data io.Reader) (string, string, error) {
 	name = filesdomain.CleanName(name)
 	if name == "" {
 		name = uploadedFile
 	}
-	v, err := u.running(ctx, p, id)
+	w, _, releaseHold, err := u.userWorld(ctx, p, id, domain.HoldIO)
 	if err != nil {
 		return "", "", err
 	}
-	w, err := u.sb.p.Open(ctx, v.ref)
-	if err != nil {
-		return "", "", err
-	}
+	defer releaseHold()
 	t, err := w.FS().Resolve(ctx, name)
 	if err != nil {
 		return "", "", err

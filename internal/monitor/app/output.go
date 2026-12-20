@@ -5,6 +5,7 @@ import (
 	"errors"
 	"unicode/utf8"
 
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/monitor/domain"
@@ -31,16 +32,14 @@ type OutputRead struct {
 }
 
 // Output reads at most max bytes of the output of the stream monitor id
-// of owner, from from. Any of the owner's conversations may read it: its
-// id is random and shows only in the owner's own notices and lists. It
-// answers at the end of the output after domain.OutputWait, with what
-// there is, rather than waiting for more; a stream that has not started
-// its command yet has none. A monitor that is not the owner's, or none,
-// is store.ErrNotFound; an offline machine is an error matching
+// of owner, from from, authorizing callerBranch's trust boundary against the
+// target monitor's branch before opening (or waking) its world. A monitor that
+// is not the owner's, or none, is store.ErrNotFound; a cross-boundary read is
+// envdomain.ErrIsolatedBoundaryRefused; an offline machine is an error matching
 // execenv.ErrOffline; a world that is gone is envapp.ErrTargetGone. An
 // ended stream's output is let go at its close, at the latest a day after
 // its end, and sooner when its item went Dead: then it is ErrReleased.
-func (s *Service) Output(ctx context.Context, owner kernel.OwnerID, id domain.ID, from int64, max int) (OutputRead, error) {
+func (s *Service) Output(ctx context.Context, owner kernel.OwnerID, callerBranch kernel.BranchID, id domain.ID, from int64, max int) (OutputRead, error) {
 	m, err := s.get(ctx, id)
 	switch {
 	case err != nil:
@@ -51,6 +50,9 @@ func (s *Service) Output(ctx context.Context, owner kernel.OwnerID, id domain.ID
 		return OutputRead{}, ErrNotStream
 	case m.Closed || !m.Active() && !s.now().Before(m.ReleaseAt()):
 		return OutputRead{}, ErrReleased
+	}
+	if err := s.checkOutputBoundary(ctx, callerBranch, m.Branch); err != nil {
+		return OutputRead{}, err
 	}
 	w, err := s.d.Targets.OpenTarget(ctx, m.Branch, target(m))
 	if err != nil {
@@ -86,6 +88,40 @@ func (s *Service) Output(ctx context.Context, owner kernel.OwnerID, id domain.ID
 		return OutputRead{}, err
 	}
 	return OutputRead{Text: string(data), From: start, To: start + int64(len(data)), Rotated: start - from}, nil
+}
+
+func (s *Service) checkOutputBoundary(ctx context.Context, caller, targetBranch kernel.BranchID) error {
+	if caller == "" || s.d.EnvBranches == nil {
+		return nil
+	}
+	callerB, err := branchBoundary(ctx, s.d.EnvBranches, caller)
+	if err != nil {
+		return err
+	}
+	targetB, err := branchBoundary(ctx, s.d.EnvBranches, targetBranch)
+	if err != nil {
+		return err
+	}
+	if !callerB.Equal(targetB) {
+		return envdomain.ErrIsolatedBoundaryRefused
+	}
+	return nil
+}
+
+func branchBoundary(ctx context.Context, repo interface {
+	Get(ctx context.Context, b kernel.BranchID) (*envdomain.BranchEnv, int64, error)
+}, b kernel.BranchID) (envdomain.Boundary, error) {
+	if b == "" {
+		return envdomain.PersonalBoundary(), nil
+	}
+	e, _, err := repo.Get(ctx, b)
+	if errors.Is(err, store.ErrNotFound) {
+		return envdomain.PersonalBoundary(), nil
+	}
+	if err != nil {
+		return envdomain.Boundary{}, err
+	}
+	return e.Boundary(), nil
 }
 
 // whole is ch's data without a character cut short at its end, which the

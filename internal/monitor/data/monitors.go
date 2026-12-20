@@ -30,7 +30,7 @@ func wrap(what string, err error) error {
 
 const cols = `id, owner, branch, tree, root_branch, root_tree, create_exec, description, prompt,
 	at, COALESCE(interval_ms, 0), anchor, recurring, expires_at, cron, time_zone,
-	command, world_provider, world_handle, machine, world_key,
+	command, world_provider, world_handle, machine, world_key, world_id, world_incarnation,
 	end_reason, ended_at, closed, next_at, last_tick_at, fires, check_errors, last_event_hash,
 	last_checked_at, last_fired_at, last_error, created_at, stream_offset`
 
@@ -59,7 +59,7 @@ func scan(row interface{ Scan(...any) error }) (domain.Monitor, error) {
 	)
 	err := row.Scan(&id, &owner, &branch, &tree, &rootBranch, &rootTree, &exec, &m.Description, &m.Prompt,
 		&at, &intervalMS, &anchor, &m.Recurring, &m.ExpiresAt, &m.Cron, &zone,
-		&m.Command, &m.World.Provider, &m.World.Handle, &machine, &worldKey,
+		&m.Command, &m.World.Provider, &m.World.Handle, &machine, &worldKey, &m.WorldID, &m.ContainerHandle,
 		&endReason, &endedAt, &m.Closed, &m.NextAt, &lastTick, &fires, &checkErrors, &m.LastEventHash,
 		&checked, &fired, &m.LastError, &m.CreatedAt, &m.StreamOffset)
 	if err != nil {
@@ -93,14 +93,14 @@ func (r monitors) Insert(m domain.Monitor) error {
 		interval = m.Interval.Milliseconds()
 	}
 	_, err := r.q().Exec(`INSERT INTO monitors (id, owner, branch, tree, root_branch, root_tree, create_exec, description, prompt,
-	at, interval_ms, anchor, recurring, expires_at, cron, time_zone, command, world_provider, world_handle, machine, world_key,
+	at, interval_ms, anchor, recurring, expires_at, cron, time_zone, command, world_provider, world_handle, machine, world_key, world_id, world_incarnation,
 	end_reason, ended_at, closed, next_at, last_tick_at, fires, check_errors, last_event_hash,
 	last_checked_at, last_fired_at, last_error, created_at, stream_offset)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		string(m.ID), string(m.Owner), string(m.Branch), string(m.Tree), string(m.RootBranch), string(m.RootTree),
 		string(m.CreateExec), m.Description, m.Prompt,
 		nullTime(m.At), interval, nullTime(m.Anchor), m.Recurring, m.ExpiresAt, m.Cron, m.ZoneName(),
-		m.Command, m.World.Provider, m.World.Handle, string(m.Machine), string(m.WorldKey),
+		m.Command, m.World.Provider, m.World.Handle, string(m.Machine), string(m.WorldKey), m.WorldID, m.ContainerHandle,
 		string(m.EndReason), nullTime(m.EndedAt), false, m.NextAt, nullTime(m.LastTickAt), int64(m.Fires), int64(m.CheckErrors),
 		m.LastEventHash, nullTime(m.LastCheckedAt), nullTime(m.LastFiredAt), m.LastError, m.CreatedAt, m.StreamOffset)
 	return wrap("insert", err)
@@ -206,6 +206,32 @@ func (r monitors) PurgeEnded(before time.Time, limit int) (int, error) {
 	}
 	n, err := res.RowsAffected()
 	return int(n), wrap("purge ended", err)
+}
+
+// BackfillWorldID fills world_id and/or world_incarnation on an active
+// (ended_at IS NULL) monitor when currently empty. Already-populated or ended
+// monitors are left untouched and report updated=false.
+func (r monitors) BackfillWorldID(id domain.ID, worldID, containerHandle string) (bool, error) {
+	if worldID == "" && containerHandle == "" {
+		return false, nil
+	}
+	res, err := r.q().Exec(`UPDATE monitors
+SET world_id = CASE WHEN world_id = '' AND ? <> '' THEN ? ELSE world_id END,
+	world_incarnation = CASE WHEN world_incarnation = '' AND ? <> '' THEN ? ELSE world_incarnation END
+WHERE id = ? AND ended_at IS NULL AND ((world_id = '' AND ? <> '') OR (world_incarnation = '' AND ? <> ''))`,
+		worldID, worldID, containerHandle, containerHandle, string(id), worldID, containerHandle)
+	return affected("backfill world id", res, err)
+}
+
+// BackfillWorldID fills world_id and/or world_incarnation on monitor id inside tx.
+func BackfillWorldID(tx store.Tx, id domain.ID, worldID, containerHandle string) (bool, error) {
+	return monitors{h: tx}.BackfillWorldID(id, worldID, containerHandle)
+}
+
+// ListUnpinnedSandbox returns active command-bearing sandbox monitors whose
+// world_id has not yet been backfilled.
+func ListUnpinnedSandbox(h store.Snapshot) ([]domain.Monitor, error) {
+	return monitors{h: h}.list(`SELECT ` + cols + ` FROM monitors WHERE ended_at IS NULL AND command <> '' AND machine = '' AND world_id = '' ORDER BY created_at, id`)
 }
 
 // affected is whether an update keyed on one row changed it: 0 rows is a

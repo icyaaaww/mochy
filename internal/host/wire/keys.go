@@ -27,6 +27,8 @@ const (
 	PurposeFilesPut = "files-put"
 	// PurposeWebCred seals the hosted web provider keys users save.
 	PurposeWebCred = "web-cred"
+	// PurposePreviewCookie signs isolated preview origin cookies.
+	PurposePreviewCookie = "preview-cookie"
 )
 
 // Keys are the subkeys derived from the root key. KeyID is the root key's
@@ -35,13 +37,14 @@ const (
 // imported deployment whose root key is the old key in hex hashes every
 // user as the old system did.
 type Keys struct {
-	KeyID        string
-	ChannelCred  []byte
-	EgressRelay  []byte
-	MachineRelay []byte
-	FilesPut     []byte
-	WebCred      []byte
-	UserHash     []byte
+	KeyID         string
+	ChannelCred   []byte
+	EgressRelay   []byte
+	MachineRelay  []byte
+	FilesPut      []byte
+	WebCred       []byte
+	PreviewCookie []byte
+	UserHash      []byte
 }
 
 // RootKey returns the configured root key; a single-process form without
@@ -84,7 +87,7 @@ func DeriveKeys(root kernel.Secret) (Keys, error) {
 		purpose string
 		out     *[]byte
 	}{{PurposeChannelCred, &k.ChannelCred}, {PurposeEgressRelay, &k.EgressRelay}, {PurposeMachineRelay, &k.MachineRelay},
-		{PurposeFilesPut, &k.FilesPut}, {PurposeWebCred, &k.WebCred}} {
+		{PurposeFilesPut, &k.FilesPut}, {PurposeWebCred, &k.WebCred}, {PurposePreviewCookie, &k.PreviewCookie}} {
 		key, err := hkdf.Key(sha256.New, secret, nil, "mochy/"+d.purpose, 32)
 		if err != nil {
 			return Keys{}, fmt.Errorf("wire: derive %s: %w", d.purpose, err)

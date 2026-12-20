@@ -74,7 +74,7 @@ func testApprovalMountsOnce(t *testing.T, db store.DB) {
 		Owner: owner, Branch: "b-flow", Machine: "m-flow",
 	}
 	ms := machines{"m-flow": {Machine: "m-flow", Owner: owner}}
-	apply := app.NewApplyMountApproval(online{ms}, ms, db, environmentdata.Bind, logicalclock.New(t0))
+	apply := app.NewApplyMountApproval(online{ms}, ms, db, environmentdata.Binder(db), logicalclock.New(t0))
 	must(t, "apply", apply.Do(ctx, s))
 	must(t, "apply again", apply.Do(ctx, s))
 

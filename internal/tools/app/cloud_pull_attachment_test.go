@@ -137,8 +137,8 @@ func TestCloudPullAttachmentStreamingDedupeAndIsolation(t *testing.T) {
 				string(owner) + "|b1|n3|0": {Key: "k/utf8", Mime: "image/png"},
 				string(owner) + "|b1|n3|1": {Key: "k/trav", Mime: "text/plain"},
 			}}
-			cat, err := app.RegisterTools(t.Context(), app.Deps{}, app.CloudTools(app.CloudDeps{
-				Space: sp, Images: blobs, Conversation: conv, Clock: fixedClock{}, MaxFileSize: 100 << 20,
+			cat, err := app.RegisterTools(t.Context(), app.Deps{}, app.GeneralTools(app.GeneralDeps{
+				CloudSpace: sp, Images: blobs, Conversation: conv, Clock: fixedClock{}, MaxFileSize: 100 << 20,
 			}))
 			if err != nil {
 				t.Fatal(err)
@@ -146,7 +146,7 @@ func TestCloudPullAttachmentStreamingDedupeAndIsolation(t *testing.T) {
 
 			w := memWorld{fs: &memFS{trees: trees, files: map[string][]byte{}}}
 			call := func(args string) toolrt.Outcome {
-				inv := cloudCall(domain.ToolCloudPull, args, w, nil, nil)
+				inv := cloudCall(domain.ToolCopy, args, w, nil, nil)
 				inv.Scope.Branch = "b1"
 				o, err := cat.Execute(t.Context(), inv)
 				if err != nil {
@@ -155,71 +155,67 @@ func TestCloudPullAttachmentStreamingDedupeAndIsolation(t *testing.T) {
 				return o
 			}
 
-			// 1. Pull >32 MiB image attachment defaults to /attachments/<node>/<idx>-<name>, never /cloud.
-			o := call(`{"path":"attachment:/n1/0"}`)
-			out := decodeOut[app.PullOutput](t, o)
+			// 1. Copy >32 MiB image attachment into destination directory.
+			o := call(`{"source":"attachment:/n1/0","dest":"/attachments/n1/"}`)
+			out := decodeOut[app.CopyOutput](t, o)
 			wantPath := "/attachments/n1/0-policy.png"
-			if out.Dest != domain.AttachmentsDir || out.New != 1 || out.Updated != 0 || out.Unchanged != 0 || !strings.Contains(out.Details, wantPath) {
-				t.Fatalf("pull big attachment = %+v", out)
+			if out.New != 1 || out.Updated != 0 || out.Unchanged != 0 || !strings.Contains(out.Details, wantPath) {
+				t.Fatalf("copy big attachment = %+v", out)
 			}
 			if !bytes.Equal(w.fs.files[wantPath], bigBytes) {
 				t.Fatalf("written bytes mismatch: got %d, want %d", len(w.fs.files[wantPath]), len(bigBytes))
 			}
-			if _, polluted := w.fs.files["/cloud/policy.png"]; polluted {
-				t.Fatal("attachment leaked into /cloud")
-			}
 
-			// 2. Identical re-pull skips via SHA-256 (Unchanged=1) with ZERO extra Images.Open call.
+			// 2. Identical re-copy skips via SHA-256 (Unchanged=1) with ZERO extra Images.Open call.
 			opensBefore := blobs.openCount["k/big"]
-			out2 := decodeOut[app.PullOutput](t, call(`{"path":"attachment:/n1/0"}`))
+			out2 := decodeOut[app.CopyOutput](t, call(`{"source":"attachment:/n1/0","dest":"/attachments/n1/"}`))
 			if out2.Unchanged != 1 || out2.New != 0 || out2.Updated != 0 {
-				t.Fatalf("identical re-pull = %+v, want Unchanged=1", out2)
+				t.Fatalf("identical re-copy = %+v, want Unchanged=1", out2)
 			}
 			if blobs.openCount["k/big"] != opensBefore {
-				t.Fatalf("identical re-pull called Open (got %d, want %d)", blobs.openCount["k/big"], opensBefore)
+				t.Fatalf("identical re-copy called Open (got %d, want %d)", blobs.openCount["k/big"], opensBefore)
 			}
 
 			// 3. Same-size different content on disk must NOT falsely skip: overwrites with Updated=1.
 			corrupted := bytes.Clone(bigBytes)
 			corrupted[0] ^= 0xff
 			w.fs.files[wantPath] = corrupted
-			out3 := decodeOut[app.PullOutput](t, call(`{"path":"attachment:/n1/0"}`))
+			out3 := decodeOut[app.CopyOutput](t, call(`{"source":"attachment:/n1/0","dest":"/attachments/n1/"}`))
 			if out3.Updated != 1 || out3.Unchanged != 0 || !bytes.Equal(w.fs.files[wantPath], bigBytes) {
-				t.Fatalf("same-size different content re-pull = %+v, want Updated=1 and restored bytes", out3)
+				t.Fatalf("same-size different content re-copy = %+v, want Updated=1 and restored bytes", out3)
 			}
 
 			// 4. File attachment with Windows reserved name is sanitized safely.
-			outPDF := decodeOut[app.PullOutput](t, call(`{"path":"attachment:/n1/1"}`))
+			outPDF := decodeOut[app.CopyOutput](t, call(`{"source":"attachment:/n1/1","dest":"/attachments/n1/"}`))
 			wantPDF := "/attachments/n1/1-_CON.pdf"
 			if outPDF.New != 1 || !bytes.Equal(w.fs.files[wantPDF], pdfBytes) {
-				t.Fatalf("pull file attachment = %+v, files=%v", outPDF, w.fs.files[wantPDF])
+				t.Fatalf("copy file attachment = %+v, files=%v", outPDF, w.fs.files[wantPDF])
 			}
 
-			// 5. Legacy key without hash never skips on re-pull.
-			_ = decodeOut[app.PullOutput](t, call(`{"path":"attachment:/n2/0"}`))
-			outLegacy2 := decodeOut[app.PullOutput](t, call(`{"path":"attachment:/n2/0"}`))
+			// 5. Legacy key without hash never skips on re-copy.
+			_ = decodeOut[app.CopyOutput](t, call(`{"source":"attachment:/n2/0","dest":"/attachments/n2/"}`))
+			outLegacy2 := decodeOut[app.CopyOutput](t, call(`{"source":"attachment:/n2/0","dest":"/attachments/n2/"}`))
 			if outLegacy2.Updated != 1 || outLegacy2.Unchanged != 0 {
-				t.Fatalf("legacy zero-hash re-pull = %+v, want Updated=1", outLegacy2)
+				t.Fatalf("legacy zero-hash re-copy = %+v, want Updated=1", outLegacy2)
 			}
 
-			// 6. Existing regular file as dest is refused cleanly.
-			w.fs.files["/existing-file"] = []byte("x")
-			badDest := call(`{"path":"attachment:/n1/1","dest":"/existing-file"}`)
-			if !badDest.IsError || !strings.Contains(text(badDest), "directory") {
-				t.Fatalf("file dest = %+v, want directory error", badDest)
+			// 6. Explicit file dest writes directly to the named file.
+			outDirect := decodeOut[app.CopyOutput](t, call(`{"source":"attachment:/n1/1","dest":"/work/report.pdf"}`))
+			if outDirect.New != 1 || !bytes.Equal(w.fs.files["/work/report.pdf"], pdfBytes) {
+				t.Fatalf("direct file dest = %+v", outDirect)
 			}
 
-			// 7. Cloud filename containing a colon ("report:2026.pdf") still pulls from cloud space.
-			cloudColon := decodeOut[app.PullOutput](t, call(`{"path":"report:2026.pdf"}`))
+			// 7. Cloud filename containing a colon ("space:/report:2026.pdf") copies cleanly.
+			cloudColon := decodeOut[app.CopyOutput](t, call(`{"source":"space:/report:2026.pdf","dest":"/cloud/"}`))
 			if cloudColon.New != 1 || string(w.fs.files["/cloud/report:2026.pdf"]) != "cloud-colon-file" {
 				t.Fatalf("colon cloud file = %+v", cloudColon)
 			}
 
 			// 8. Long multi-byte UTF-8 filename is truncated within 200 UTF-8 bytes on a valid rune boundary,
-			//    and traversal names are sanitized strictly within /attachments/<node_id>/.
-			outUTF8 := decodeOut[app.PullOutput](t, call(`{"path":"attachment:/n3/0"}`))
+			//    and traversal names are sanitized strictly within dest directory.
+			outUTF8 := decodeOut[app.CopyOutput](t, call(`{"source":"attachment:/n3/0","dest":"/attachments/n3/"}`))
 			if outUTF8.New != 1 {
-				t.Fatalf("pull long UTF-8 = %+v", outUTF8)
+				t.Fatalf("copy long UTF-8 = %+v", outUTF8)
 			}
 			foundUTF8 := ""
 			for p := range w.fs.files {
@@ -231,9 +227,9 @@ func TestCloudPullAttachmentStreamingDedupeAndIsolation(t *testing.T) {
 			if foundUTF8 == "" || len(baseUTF8) > 200 || !utf8.ValidString(baseUTF8) || !strings.HasSuffix(baseUTF8, ".png") {
 				t.Fatalf("long UTF-8 target = %q (len=%d valid=%v)", foundUTF8, len(baseUTF8), utf8.ValidString(baseUTF8))
 			}
-			outTrav := decodeOut[app.PullOutput](t, call(`{"path":"attachment:/n3/1"}`))
+			outTrav := decodeOut[app.CopyOutput](t, call(`{"source":"attachment:/n3/1","dest":"/attachments/n3/"}`))
 			if outTrav.New != 1 || !bytes.Equal(w.fs.files["/attachments/n3/1-passwd.txt"], travBytes) {
-				t.Fatalf("traversal filename pull = %+v, files=%v", outTrav, w.fs.files["/attachments/n3/1-passwd.txt"])
+				t.Fatalf("traversal filename copy = %+v, files=%v", outTrav, w.fs.files["/attachments/n3/1-passwd.txt"])
 			}
 		})
 	}
@@ -270,14 +266,14 @@ func TestCloudPullAttachmentStreamErrorsAndPanicRecovery(t *testing.T) {
 		string(owner) + "|b1|n1|2": {Key: "k/ok", Mime: "image/png"},
 		string(owner) + "|b1|n1|3": {Key: "k/too_big", Mime: "image/png"},
 	}}
-	cat, err := app.RegisterTools(t.Context(), app.Deps{}, app.CloudTools(app.CloudDeps{
-		Space: newMemSpace(), Images: blobs, Conversation: conv, Clock: fixedClock{}, MaxFileSize: 1 << 20,
+	cat, err := app.RegisterTools(t.Context(), app.Deps{}, app.GeneralTools(app.GeneralDeps{
+		CloudSpace: newMemSpace(), Images: blobs, Conversation: conv, Clock: fixedClock{}, MaxFileSize: 1 << 20,
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	runWith := func(w execenv.World, uri string) toolrt.Outcome {
-		inv := cloudCall(domain.ToolCloudPull, fmt.Sprintf(`{"path":%q}`, uri), w, nil, nil)
+		inv := cloudCall(domain.ToolCopy, fmt.Sprintf(`{"source":%q,"dest":"/attachments/"}`, uri), w, nil, nil)
 		inv.Scope.Branch = "b1"
 		o, err := cat.Execute(t.Context(), inv)
 		if err != nil {
@@ -330,7 +326,7 @@ func TestReadAttachmentSuggestsCloudPullOnlyWhenAvailable(t *testing.T) {
 	conv := &fakeConvImages{entries: map[string]fakeConvEntry{
 		"o1|b1|n1|0": {key: "k/huge", mime: "image/png"},
 	}}
-	// With cloud space enabled and GroupFS selected -> Read mentions cloud_pull.
+	// With cloud space enabled and GroupFS selected -> Read mentions Copy.
 	sp := newMemSpace()
 	catWithCloud, err := app.RegisterTools(t.Context(), app.Deps{}, app.GeneralTools(app.GeneralDeps{
 		Images: blobs, CloudSpace: sp, Conversation: conv,
@@ -340,18 +336,18 @@ func TestReadAttachmentSuggestsCloudPullOnlyWhenAvailable(t *testing.T) {
 	}
 	fsSel := tool.Selection{Mode: "agent", Groups: []string{domain.GroupFS}, MainAcceptsImages: true}
 	oWith, err := catWithCloud.Execute(t.Context(), readCall("o1", "b1", fsSel, resourceuri.FormatAttachment("n1", 0)))
-	if err != nil || !oWith.IsError || !strings.Contains(text(oWith), domain.ToolCloudPull) {
-		t.Fatalf("Read with cloud_pull active = (%+v, %v), want cloud_pull hint", oWith, err)
+	if err != nil || !oWith.IsError || !strings.Contains(text(oWith), domain.ToolCopy) {
+		t.Fatalf("Read with Copy active = (%+v, %v), want Copy hint", oWith, err)
 	}
 
-	// Without GroupFS (Read brought by AgentReadsAttachments only) -> must NOT leak cloud_pull.
+	// Without GroupFS (Read brought by AgentReadsAttachments only) -> must NOT leak Copy.
 	noFSSel := tool.Selection{Mode: "agent", MainAcceptsImages: true}
 	oNoFS, err := catWithCloud.Execute(t.Context(), readCall("o1", "b1", noFSSel, resourceuri.FormatAttachment("n1", 0)))
-	if err != nil || !oNoFS.IsError || strings.Contains(text(oNoFS), domain.ToolCloudPull) {
-		t.Fatalf("Read without GroupFS = (%+v, %v), must not mention cloud_pull", oNoFS, err)
+	if err != nil || !oNoFS.IsError || strings.Contains(text(oNoFS), domain.ToolCopy) {
+		t.Fatalf("Read without GroupFS = (%+v, %v), must not mention Copy", oNoFS, err)
 	}
 
-	// With cloud space disabled (Desktop) -> must NOT leak cloud_pull even with GroupFS.
+	// With cloud space disabled (Desktop) AND GroupFS -> Copy STILL works for attachments into native FS!
 	catNoCloud, err := app.RegisterTools(t.Context(), app.Deps{}, app.GeneralTools(app.GeneralDeps{
 		Images: blobs, CloudSpace: nil, Conversation: conv,
 	}))
@@ -359,12 +355,12 @@ func TestReadAttachmentSuggestsCloudPullOnlyWhenAvailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	oDesk, err := catNoCloud.Execute(t.Context(), readCall("o1", "b1", fsSel, resourceuri.FormatAttachment("n1", 0)))
-	if err != nil || !oDesk.IsError || strings.Contains(text(oDesk), domain.ToolCloudPull) {
-		t.Fatalf("Read on Desktop (no cloud space) = (%+v, %v), must not mention cloud_pull", oDesk, err)
+	if err != nil || !oDesk.IsError || !strings.Contains(text(oDesk), domain.ToolCopy) {
+		t.Fatalf("Read on Desktop with GroupFS = (%+v, %v), want Copy hint", oDesk, err)
 	}
 
-	// Verify PullOutput JSON remains valid compact JSON.
-	if b, err := json.Marshal(app.PullOutput{Dest: domain.AttachmentsDir, New: 1}); err != nil || len(b) == 0 {
-		t.Fatalf("marshal PullOutput: %v", err)
+	// Verify CopyOutput JSON remains valid compact JSON.
+	if b, err := json.Marshal(app.CopyOutput{Source: "attachment:/n1/0", Dest: "/attachments/", New: 1}); err != nil || len(b) == 0 {
+		t.Fatalf("marshal CopyOutput: %v", err)
 	}
 }

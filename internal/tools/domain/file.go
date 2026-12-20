@@ -9,10 +9,16 @@ import (
 
 // Names of the file tools that take a space reference besides Read.
 const (
-	ToolWrite  = "Write"
-	ToolDelete = "Delete"
-	ToolEdit   = "Edit"
-	ToolGlob   = "Glob"
+	ToolWrite            = "Write"
+	ToolDelete           = "Delete"
+	ToolEdit             = "Edit"
+	ToolGlob             = "Glob"
+	ToolTree             = "Tree"
+	ToolGrep             = "Grep"
+	ToolCopy             = "Copy"
+	ToolMove             = "Move"
+	ToolFileInfo         = "FileInfo"
+	ToolFileDownloadLink = "FileDownloadLink"
 )
 
 // fileCallArgs are the path arguments of Read, Write, Edit and Glob.
@@ -22,13 +28,19 @@ type fileCallArgs struct {
 	Path     string `json:"path"`
 }
 
+// transferCallArgs are the path arguments of Copy and Move.
+type transferCallArgs struct {
+	Source string `json:"source"`
+	Dest   string `json:"dest"`
+}
+
 // CallNeedsWorld reports whether a call of tool name with JSON arguments
-// args reaches the environment's World: Read, Write and Edit by a native
-// file_path, Glob by a native pattern and path, and Monitor by a non-blank
-// command. A space or attachment reference does not, a Monitor without a
-// command does not, and neither does a call the tool refuses before
-// reaching the World. Any other tool reports false; malformed JSON reports
-// true (fail-closed).
+// args reaches the environment's World: Read, Write, Delete and Edit by a
+// native file_path, Glob by a native pattern and path, Copy and Move when
+// source or dest is a native path, and Monitor by a non-blank command. A
+// space or attachment reference does not, a Monitor without a command does
+// not, and neither does a call the tool refuses before reaching the World.
+// Any other tool reports false; malformed JSON reports true (fail-closed).
 func CallNeedsWorld(name, args string) bool {
 	if name == ToolMonitor {
 		var a struct {
@@ -38,6 +50,38 @@ func CallNeedsWorld(name, args string) bool {
 			return true
 		}
 		return strings.TrimSpace(a.Command) != ""
+	}
+	if name == ToolCopy || name == ToolMove {
+		var a transferCallArgs
+		if err := json.Unmarshal([]byte(CallArgs(args)), &a); err != nil {
+			return true
+		}
+		if a.Source == "" || a.Dest == "" {
+			return false
+		}
+		src, err := resourceuri.Parse(a.Source)
+		if err != nil {
+			return false
+		}
+		dst, err := resourceuri.Parse(a.Dest)
+		if err != nil {
+			return false
+		}
+		return src.Kind == resourceuri.KindPath || dst.Kind == resourceuri.KindPath
+	}
+	if name == ToolGrep || name == ToolTree {
+		var a fileCallArgs
+		if err := json.Unmarshal([]byte(CallArgs(args)), &a); err != nil {
+			return true
+		}
+		if a.Path == "" {
+			return true
+		}
+		p, err := resourceuri.Parse(a.Path)
+		if err != nil {
+			return false
+		}
+		return p.Kind == resourceuri.KindPath
 	}
 	if name != ToolRead && name != ToolWrite && name != ToolDelete && name != ToolEdit && name != ToolGlob {
 		return false

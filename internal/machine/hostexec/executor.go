@@ -58,14 +58,15 @@ type Sender func(proto.Chunk)
 // Executor runs calls for one host. A call is deduped on its ID; its body is
 // kept until acked and resent to the next attached connection.
 type Executor struct {
-	dir   string
-	boot  string
-	root  string
-	shell string
-	env   []string
-	log   *slog.Logger
-	http  http.RoundTripper
-	clock kernel.Clock
+	previews previewSockets
+	dir      string
+	boot     string
+	root     string
+	shell    string
+	env      []string
+	log      *slog.Logger
+	http     http.RoundTripper
+	clock    kernel.Clock
 	// logCalls is Config.LogCalls.
 	logCalls bool
 	ctx      context.Context
@@ -145,6 +146,7 @@ func New(cfg Config) (*Executor, error) {
 // an Executor opened later on the same directory reports those that end
 // unsupervised as Lost.
 func (e *Executor) Close() {
+	defer e.previews.closeAll(true)
 	e.mu.Lock()
 	e.closed, e.send = true, nil
 	e.stop()
@@ -178,6 +180,7 @@ func (e *Executor) Detach(epoch int64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.epoch == epoch {
+		e.previews.closeAll(false)
 		e.send = nil
 	}
 }

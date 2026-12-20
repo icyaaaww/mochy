@@ -112,6 +112,8 @@ func TestOverridesPreserveAllNonWhitelistSpecFields(t *testing.T) {
 		ToolGroups:     []string{"fs", "web"},
 		Skills:         []SkillName{"pdf"},
 		MemorySections: []string{"work"},
+		EnvPolicy:      EnvPolicyIsolated,
+		DefaultLockEnv: true,
 	}
 	// Ensure every field of Spec is populated so future Spec additions cannot
 	// silently compare zero == zero.

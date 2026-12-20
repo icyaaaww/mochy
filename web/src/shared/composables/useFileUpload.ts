@@ -1,21 +1,34 @@
 import { normalizeApiError, type ApiClientError } from '../api/errors'
 import {
+  commitUploadedFile,
   requestPresignedUrl,
   uploadToPresignedUrl,
   uploadViaBackendProxy,
   type UploadOptions,
 } from '../api/fileUploadApi'
+import { sha256File } from '../lib/sha256'
+import { randomUUID } from '../utils/randomUUID'
 
 export interface UploadResult {
   s3Key: string
+  objectId?: string
   method: 'direct' | 'proxy'
 }
 
-function canUseProxy({ kind, status, code, cause }: ApiClientError, stage: 'presign' | 'put') {
+export interface UploadFileOptions extends UploadOptions {
+  /** Compute and declare size + sha256 + idem_key for single-entity attachment uploads. */
+  measured?: boolean
+}
+
+function canUseProxy(
+  { kind, status, code, cause }: ApiClientError,
+  stage: 'presign' | 'put' | 'commit'
+) {
   if (kind === 'abort' || kind === 'unauthorized' || kind === 'forbidden') return false
   if (code === 'file_too_large' || code === 'quota_exceeded') return false
-  if (!status) return true
+  if (!status) return stage !== 'commit' || kind === 'network'
   if ([402, 413, 429, 507].includes(status)) return false
+  if (stage === 'commit') return status >= 500
   // S3 reports an oversized PUT as HTTP 400 with an XML error body.
   if (stage === 'put' && status === 400 && typeof cause === 'string') {
     const xml = new DOMParser().parseFromString(cause, 'application/xml')
@@ -30,17 +43,50 @@ export async function uploadFileToS3(
   file: File,
   path?: string,
   filename?: string,
-  options: UploadOptions = {}
+  options: UploadFileOptions = {}
 ): Promise<UploadResult> {
   const name = filename || file.name
-  let stage: 'presign' | 'put' = 'presign'
+  const contentType = file.type || 'application/octet-stream'
+  const idemKey = options.idemKey ?? (options.measured ? randomUUID() : undefined)
+  let stage: 'presign' | 'put' | 'commit' = 'presign'
   options.onProgress?.(0)
   try {
-    const signed = await requestPresignedUrl(name, file.type, path, options.signal)
-    if (signed?.upload_url && signed.s3_key) {
+    options.signal?.throwIfAborted()
+    const meta = options.measured
+      ? {
+          size: file.size,
+          sha256: await sha256File(file),
+          idemKey,
+        }
+      : idemKey
+        ? { idemKey }
+        : undefined
+    options.signal?.throwIfAborted()
+    const signed = await requestPresignedUrl(name, contentType, path, options.signal, meta)
+    const uploadUrl = signed?.upload_url || signed?.signed_url
+    const targetKey = signed?.s3_key || signed?.object_id || ''
+    if (uploadUrl && (targetKey || signed?.upload_id)) {
       stage = 'put'
-      await uploadToPresignedUrl(signed.upload_url, file, file.type, { ...options, staged: true })
-      return { s3Key: signed.s3_key, method: 'direct' }
+      await uploadToPresignedUrl(uploadUrl, file, contentType, {
+        ...options,
+        headers: signed.headers,
+        staged: true,
+      })
+      if (signed.upload_id || signed.object_id) {
+        stage = 'commit'
+        const committed = await commitUploadedFile(
+          {
+            ...(signed.upload_id ? { upload_id: signed.upload_id } : {}),
+            ...(signed.object_id ? { object_id: signed.object_id } : {}),
+          },
+          options.signal
+        )
+        const s3Key =
+          committed.s3_key || signed.s3_key || committed.object_id || signed.object_id || ''
+        const objectId = committed.object_id || signed.object_id
+        return { s3Key, ...(objectId ? { objectId } : {}), method: 'direct' }
+      }
+      return { s3Key: targetKey, method: 'direct' }
     }
   } catch (e) {
     const error = normalizeApiError(e)
@@ -52,6 +98,7 @@ export async function uploadFileToS3(
   // PUT response was lost, only return the proxy key and let the stage expire.
   options.onProgress?.(0)
   options.signal?.throwIfAborted()
-  const { s3_key } = await uploadViaBackendProxy(file, path, name, options)
-  return { s3Key: s3_key, method: 'proxy' }
+  const res = await uploadViaBackendProxy(file, path, name, { ...options, idemKey })
+  const s3Key = res.s3_key || res.object_id || ''
+  return { s3Key, ...(res.object_id ? { objectId: res.object_id } : {}), method: 'proxy' }
 }

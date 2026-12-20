@@ -265,12 +265,18 @@ type userMedia struct {
 
 // Only the outgoing copy receives the projection. Record its kind so a
 // refusal can switch representations without losing other attachments.
-func (u *userMedia) link(ctx context.Context, p *schema.MessagePartCommon, key string, kind linkKinds) error {
+func (u *userMedia) link(ctx context.Context, p *schema.MessagePartCommon, key, fileID string, kind linkKinds) error {
+	if err := u.c.checkAttachmentLive(ctx, fileID, key); err != nil {
+		return err
+	}
 	var (
 		url string
 		err error
 	)
-	if kind == imageLinks && !u.pureImage {
+	fitImage := kind == imageLinks && !u.pureImage
+	if sURL, handled, serr := u.linkScoped(ctx, key, fileID, fitImage); handled {
+		url, err = sURL, serr
+	} else if fitImage {
 		url, err = u.c.r.images.ModelImageURL(ctx, u.c.spec.Owner, key)
 	} else {
 		url, err = u.c.r.images.ModelURL(ctx, u.c.spec.Owner, key)
@@ -310,7 +316,12 @@ func resizedImageNote(v inlined, pullHint string) string {
 // also returns an optional resize note or degrades fit-limit failures into an
 // explanatory omission note when pullHint is set or a historical image
 // exceeds source byte or pixel limits, so it cannot lock a branch.
-func (u *userMedia) resolveImage(ctx context.Context, p *schema.MessagePartCommon, key string, index int, allowUserNotes bool) (note string, omitted bool, err error) {
+func (u *userMedia) resolveImage(ctx context.Context, p *schema.MessagePartCommon, key, fileID string, index int, allowUserNotes bool) (note string, omitted bool, err error) {
+	if err := u.c.checkAttachmentLive(ctx, fileID, key); errors.Is(err, filesdomain.ErrObjectDeleted) {
+		return deletedAttachmentNote("image"), true, nil
+	} else if err != nil {
+		return "", false, err
+	}
 	handleFitErr := func(rerr error) (string, bool, error) {
 		if u.tryInlineFiles && !u.historical && filesdomain.IsFitLimitError(rerr) {
 			return "", false, rerr
@@ -340,12 +351,12 @@ func (u *userMedia) resolveImage(ctx context.Context, p *schema.MessagePartCommo
 		// Channel merely preferred InlineImages on a link-capable route and
 		// inline delivery hit a size/fit limit or transient read error: fall
 		// back to signing a URL before giving up.
-		if serr := u.link(ctx, p, key, imageLinks); serr == nil {
+		if serr := u.link(ctx, p, key, fileID, imageLinks); serr == nil {
 			return "", false, nil
 		}
 		return handleFitErr(rerr)
 	}
-	if err := u.link(ctx, p, key, imageLinks); err == nil {
+	if err := u.link(ctx, p, key, fileID, imageLinks); err == nil {
 		return "", false, nil
 	}
 	var v inlined
@@ -490,16 +501,41 @@ func (u *userMedia) filePart(ctx context.Context, role schema.RoleType, p schema
 		return p, ErrFileUndeliverable
 	}
 	key, stored := msg.InputBlobKey(p)
+	fileID := msg.InputFileID(p)
+	fileSize := msg.InputFileSize(p)
 	if !stored && (p.File.Base64Data == nil || *p.File.Base64Data == "") && (p.File.URL == nil || *p.File.URL == "") {
 		return p, ErrFileUndeliverable
 	}
+	if stored {
+		if err := u.c.checkAttachmentLive(ctx, fileID, key); errors.Is(err, filesdomain.ErrObjectDeleted) {
+			return schema.MessageInputPart{
+				Type: schema.ChatMessagePartTypeText,
+				Text: deletedAttachmentNote(p.File.Name),
+			}, nil
+		} else if err != nil {
+			return p, err
+		}
+	}
 	if !traits.FileData {
+		if u.pullHint != "" && stored {
+			return schema.MessageInputPart{
+				Type: schema.ChatMessagePartTypeText,
+				Text: degradedFileNote(p.File.Name, fileSize, p.File.MIMEType, u.pullHint),
+			}, nil
+		}
 		return p, errFileUnsupported
 	}
 	if stored {
 		msg.ClearInputBlobKey(&p)
+		clearInputFileMeta(&p)
 		file := *p.File
-		if err := u.resolveFile(ctx, &file.MessagePartCommon, key); err != nil {
+		if err := u.resolveFile(ctx, &file.MessagePartCommon, key, fileID); err != nil {
+			if u.pullHint != "" && errors.Is(err, ErrFileUndeliverable) {
+				return schema.MessageInputPart{
+					Type: schema.ChatMessagePartTypeText,
+					Text: degradedFileNote(file.Name, fileSize, file.MIMEType, u.pullHint),
+				}, nil
+			}
 			return p, err
 		}
 		p.File = &file
@@ -509,9 +545,9 @@ func (u *userMedia) filePart(ctx context.Context, role schema.RoleType, p schema
 
 // File delivery is independent of image preferences and fitting. Use the
 // original bytes when a file link is unavailable or was refused.
-func (u *userMedia) resolveFile(ctx context.Context, p *schema.MessagePartCommon, key string) error {
+func (u *userMedia) resolveFile(ctx context.Context, p *schema.MessagePartCommon, key, fileID string) error {
 	if u.fileURL {
-		if err := u.link(ctx, p, key, fileLinks); err == nil {
+		if err := u.link(ctx, p, key, fileID, fileLinks); err == nil {
 			return nil
 		}
 	}
@@ -584,6 +620,11 @@ func (c *call) toolShape(ctx context.Context, m *schema.Message, maxBytes int64)
 				images = append(images, p)
 				continue
 			}
+			fileID := msg.InputFileID(p)
+			if err := c.checkAttachmentLive(ctx, fileID, key); errors.Is(err, filesdomain.ErrObjectDeleted) {
+				fmt.Fprintf(&text, "\n%s", deletedAttachmentNote("image"))
+				continue
+			}
 			v, err := c.readImage(ctx, key, maxBytes, false)
 			if err != nil {
 				fmt.Fprintf(&text, "\n[image omitted: %s]", classifyImage(0, maxBytes, err).omitted())
@@ -650,10 +691,12 @@ func rewrite(ctx context.Context, m *schema.Message, u *userMedia) (*schema.Mess
 			}
 			key, hasKey := msg.InputBlobKey(p)
 			if hasKey {
+				fileID := msg.InputFileID(p)
 				msg.ClearInputBlobKey(&p)
+				clearInputFileMeta(&p)
 				if p.Image != nil {
 					img := *p.Image
-					note, omitted, err := u.resolveImage(ctx, &img.MessagePartCommon, key, imgIdx, allowUserNotes)
+					note, omitted, err := u.resolveImage(ctx, &img.MessagePartCommon, key, fileID, imgIdx, allowUserNotes)
 					if err != nil {
 						return nil, err
 					}
@@ -698,11 +741,18 @@ func rewrite(ctx context.Context, m *schema.Message, u *userMedia) (*schema.Mess
 			}
 			key, hasKey := msg.OutputBlobKey(*p)
 			if hasKey {
+				fileID := msg.OutputFileID(*p)
 				msg.ClearOutputBlobKey(p)
+				clearOutputFileMeta(p)
 				if p.Image != nil {
 					img := *p.Image
-					if _, _, err := u.resolveImage(ctx, &img.MessagePartCommon, key, imgIdx, false); err != nil {
+					note, omitted, err := u.resolveImage(ctx, &img.MessagePartCommon, key, fileID, imgIdx, false)
+					if err != nil {
 						return nil, err
+					}
+					if omitted {
+						*p = schema.MessageOutputPart{Type: schema.ChatMessagePartTypeText, Text: note}
+						continue
 					}
 					p.Image = &img
 				}

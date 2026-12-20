@@ -221,7 +221,7 @@ func (c *client) handshake(ws *websocket.Conn) (proto.Welcome, error) {
 	}
 	hello := proto.Hello{
 		MachineID: c.cfg.MachineID, Version: proto.Version(v),
-		Capabilities: proto.Capabilities{Exec: true, FS: true, Process: true, HTTPRelay: true, OS: runtime.GOOS, Arch: runtime.GOARCH},
+		Capabilities: proto.Capabilities{Exec: true, FS: true, Process: true, HTTPRelay: true, Preview: true, OS: runtime.GOOS, Arch: runtime.GOARCH},
 		Meta: proto.Meta{Hostname: c.hostname, OS: runtime.GOOS, Arch: runtime.GOARCH, DaemonVersion: version,
 			WorkDir: filepath.ToSlash(c.workDir), Shell: c.shell},
 		Open: c.exec.Open(),

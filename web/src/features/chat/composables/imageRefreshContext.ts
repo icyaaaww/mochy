@@ -10,12 +10,18 @@ export const IMAGE_BATCH_MS = 24
 
 interface Preview {
   item?: MessageImageItem
+  deleted?: boolean
   pending?: Promise<Resolved>
   content?: Promise<Blob | undefined>
   loadingContent?: boolean
   proxy?: { url: string; blob: Blob; original: string }
   // A fresh history URL for this ref stays independent of earlier failures.
   sources: Map<string, Source>
+}
+
+const isDeletedAttachmentError = (error: unknown): boolean => {
+  const { status, code } = normalizeApiError(error)
+  return status === 410 || code === 'attachment_deleted'
 }
 
 interface Source {
@@ -105,6 +111,19 @@ export function createSessionImageRefresh(
           const data = (await entry.pending)[ref]
           if (data) result[ref] = data
           if (!owner) return
+          if (data?.deleted) {
+            entry.deleted = true
+            entry.item = {
+              src: '',
+              ref,
+              deleted: true,
+              ...(data.name ? { name: data.name } : {}),
+              ...(data.mime ? { mimeType: data.mime } : {}),
+              ...(data.size !== undefined ? { size: data.size } : {}),
+              ...(data.file_id ? { fileId: data.file_id } : {}),
+            }
+            return
+          }
           const image = parseImageItem(data)
           if (image?.src) {
             entry.item = { ...image, ref }
@@ -133,15 +152,22 @@ export function createSessionImageRefresh(
     const branch = branchOf(id)
     const entry = preview(id, ref)
     const source = entry?.sources.get(src)
-    if (!read || !branch || !entry || !source || entry.pending) return
+    if (!read || !branch || !entry || !source || entry.pending || entry.deleted) return
     if (source.replacement && source.replacement.src !== src) return
     const { signal } = path.value.controller
     entry.loadingContent = true
     try {
-      entry.content ??= read(branch, ref, signal).catch(() => undefined)
+      entry.content ??= read(branch, ref, signal).catch((error) => {
+        if (isDeletedAttachmentError(error)) {
+          entry.deleted = true
+          entry.item = { ...(entry.item ?? { src: '', ref }), src: '', ref, deleted: true }
+        }
+        return undefined
+      })
       const blob = await entry.content
       if (
         !blob ||
+        entry.deleted ||
         signal.aborted ||
         source.retryAfter !== Infinity ||
         entry.sources.get(src) !== source
@@ -160,6 +186,7 @@ export function createSessionImageRefresh(
 
   async function renew(id: Entry, ref: string, src: string, manual = false) {
     const current = preview(id, ref)
+    if (current?.deleted) return
     if (manual && current?.proxy?.url === src) {
       // The response itself failed to decode. Forget it for every copy before
       // retrying so even an unchanged signature can lead to a new read.
@@ -181,13 +208,23 @@ export function createSessionImageRefresh(
     try {
       await resolveAttachments(id, [ref], src, manual)
     } catch (error) {
+      if (isDeletedAttachmentError(error)) {
+        const entry = preview(id, ref)
+        if (entry) {
+          entry.deleted = true
+          entry.item = { ...(entry.item ?? { src: '', ref }), src: '', ref, deleted: true }
+        }
+        return
+      }
       const { kind, status } = normalizeApiError(error)
       if (kind === 'abort' || kind === 'forbidden' || kind === 'unauthorized' || status === 404)
         return
       console.warn('[chat] renewing attachment failed')
     }
     if (owner !== path.value || owner.controller.signal.aborted) return
-    const source = preview(id, ref)?.sources.get(src)
+    const latest = preview(id, ref)
+    if (latest?.deleted) return
+    const source = latest?.sources.get(src)
     if (!source || source.replacement) return
     // A manual retry still remounts the original when signing failed.
     if (manual && src) {

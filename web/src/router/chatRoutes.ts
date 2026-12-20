@@ -36,6 +36,26 @@ export const chatRoutes: RouteRecordRaw[] = [
     meta: { requiresAuth: true },
   },
   {
+    // Full-canvas Environments destination (user machines, virtual workspaces, ephemeral sandboxes).
+    path: '/chat/environments/:id?',
+    name: 'environments',
+    component: () => import('@/layout/ChatLayout.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
+    // Full-canvas File Space destination (space:/ directory tree + inspector).
+    path: '/chat/files/:path*',
+    name: 'files',
+    component: () => import('@/layout/ChatLayout.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
+    // Legacy pairing & devices URL moved into the top-level Environments destination;
+    // preserve ?pair= and any other query parameters across the redirect.
+    path: '/chat/settings/devices',
+    redirect: (to) => ({ name: 'environments', query: to.query }),
+  },
+  {
     // Settings reuses ChatLayout so the chat state/instance is preserved;
     // the layout swaps the content area to SettingsView based on route name.
     //

@@ -15,6 +15,8 @@ function setup() {
     history: createMemoryHistory(),
     routes: [
       { path: '/chat', name: 'chat', component: Noop },
+      { path: '/chat/files/:path*', name: 'files', component: Noop },
+      { path: '/chat/environments/:id?', name: 'environments', component: Noop },
       { path: '/chat/c/:id', name: 'conversation', component: Noop },
       { path: '/chat/draft/:key', name: 'draft', component: Noop },
       {
@@ -45,6 +47,56 @@ async function mountAt(s: ReturnType<typeof setup>, path: string) {
 }
 
 describe('useDestinationNav', () => {
+  it('resumes each destination independently and honors explicit navigation and back', async () => {
+    const s = setup()
+    await mountAt(s, '/chat/settings/channels/p-1/models')
+    const nav = s.getApi()
+    await nav.goToFiles('文档/项目 A')
+    await s.router.push('/chat/environments/env-1?pair=once')
+    await nav.leaveDestination()
+    await nav.toggleSettings()
+    expect(s.router.currentRoute.value.path).toBe('/chat/settings/channels/p-1/models')
+    await nav.goToFiles()
+    expect(nav.filesPath.value).toBe('文档/项目 A')
+    await nav.goToEnvironments()
+    expect(s.router.currentRoute.value.fullPath).toBe('/chat/environments/env-1')
+    await nav.goToFiles('', { openMobile: true })
+    await nav.goToFiles('other')
+    s.router.back()
+    await flushPromises()
+    await nav.toggleSettings()
+    await nav.goToFiles()
+    expect(s.router.currentRoute.value.fullPath).toBe('/chat/files?open=1')
+    await nav.goToSettings('display')
+    expect(s.router.currentRoute.value.path).toBe('/chat/settings/display')
+  })
+
+  it.each([
+    ['/chat/files/a/b', 'leaveFilesDetail', '/chat/files'],
+    ['/chat/environments/env-1', 'leaveEnvironmentDetail', '/chat/environments'],
+    ['/chat/settings/display', 'leaveSettingsSection', '/chat/settings'],
+  ] as const)(
+    'returns from %s to its own list after switching destinations',
+    async (path, leave, root) => {
+      const s = setup()
+      await mountAt(s, path)
+      s.router.options.history.replace(path, { back: '/chat/c/other' })
+      s.getApi()[leave]()
+      await flushPromises()
+      expect(s.router.currentRoute.value.fullPath).toBe(root)
+    }
+  )
+
+  it('does not remember a cancelled navigation', async () => {
+    const s = setup()
+    await mountAt(s, '/chat/files/a/b')
+    s.router.beforeEach((to) => to.path !== '/chat/files/blocked')
+    await s.getApi().goToFiles('blocked')
+    await s.getApi().toggleSettings()
+    await s.getApi().goToFiles()
+    expect(s.router.currentRoute.value.path).toBe('/chat/files/a/b')
+  })
+
   it('derives destination flags from the route name', async () => {
     const s = setup()
     await mountAt(s, '/chat/settings')

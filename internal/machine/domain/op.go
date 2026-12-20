@@ -16,6 +16,8 @@ const (
 	OpFSWalk       OpKind = "fs.walk"
 	OpFSPut        OpKind = "fs.put"
 	OpFSGet        OpKind = "fs.get"
+	OpFSRename     OpKind = "fs.rename"
+	OpPreview      OpKind = "preview.loopback"
 )
 
 // ProtoWalk is the minimum negotiated protocol version that supports fs.walk.
@@ -32,10 +34,18 @@ var ProtoGet = ProtocolVersion{Major: 1, Minor: 3}
 // request has been written.
 var ProtoRelayWrote = ProtocolVersion{Major: 1, Minor: 4}
 
+// ProtoRename is the minimum negotiated protocol version that supports fs.rename.
+var ProtoRename = ProtocolVersion{Major: 1, Minor: 5}
+
+// ProtoPreview supports connections to a paired computer's own loopback ports.
+var ProtoPreview = ProtocolVersion{Major: 1, Minor: 6}
+
 var minProto = map[OpKind]ProtocolVersion{
-	OpFSWalk: ProtoWalk,
-	OpFSPut:  ProtoPut,
-	OpFSGet:  ProtoGet,
+	OpPreview:  ProtoPreview,
+	OpFSWalk:   ProtoWalk,
+	OpFSPut:    ProtoPut,
+	OpFSGet:    ProtoGet,
+	OpFSRename: ProtoRename,
 }
 
 // Op is one bounded primitive: a kind plus a payload only the daemon reads.
@@ -68,6 +78,8 @@ func (c Capabilities) Supports(kind OpKind) error {
 		have = c.FS
 	case "process":
 		have = c.Process
+	case "preview":
+		have = kind == OpPreview && c.Preview
 	case "httprelay":
 		have = c.HTTPRelay
 	default:
@@ -77,4 +89,9 @@ func (c Capabilities) Supports(kind OpKind) error {
 		return fmt.Errorf("%w: %s", ErrCapabilityMissing, kind)
 	}
 	return nil
+}
+
+// SupportsPreview keeps the built-in desktop path available to older clients.
+func SupportsPreview(origin Origin, version ProtocolVersion, caps Capabilities) bool {
+	return origin == OriginLocal || (origin == OriginPaired && version.AtLeast(ProtoPreview) && caps.Supports(OpPreview) == nil)
 }

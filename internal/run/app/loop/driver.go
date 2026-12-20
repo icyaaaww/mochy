@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"time"
 
+	envapp "github.com/mochyai/mochy/internal/environment/app"
 	"github.com/mochyai/mochy/internal/inject"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
@@ -62,8 +63,15 @@ type AttemptSpec struct {
 	// CompactOnly marks a manual compaction run that summarizes history up to
 	// PrevCut and finishes without claiming inbox inputs or calling the model.
 	CompactOnly bool
-	RootRun     kernel.RunID
-	ParentRun   kernel.RunID
+	// Isolated marks runs started inside a locked/isolated boundary so
+	// resolvePathPolicy falls back to read-only space:/ when live branch repos
+	// are not wired.
+	Isolated bool
+	// PathPolicy optionally pins a per-run PathPolicy directly on every tool
+	// Scope built by this attempt, overriding Options.PathPolicy when non-nil.
+	PathPolicy *toolrt.PathPolicy
+	RootRun    kernel.RunID
+	ParentRun  kernel.RunID
 	// RootBranch is the lineage root's branch; AdmitKey names the run's own
 	// first message in the inbox.
 	RootBranch kernel.BranchID
@@ -139,7 +147,10 @@ type Ports struct {
 	CloudSpace CloudSpace
 	// Usage reads the run's request records when an image-output run is
 	// taken over; nil disables that double-billing guard.
-	Usage RunRequests
+	Usage       RunRequests
+	EnvBranches envapp.BranchEnvRepo
+	EnvBinder   envapp.Binder
+	EnvResolver *envapp.ResolveWorld
 }
 
 // PrefixDrift reports an unexpected Layer-1 prefix change detected between

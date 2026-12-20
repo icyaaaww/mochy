@@ -417,6 +417,228 @@ func (e *Executor) removeFile(ctx context.Context, r FSRemoveReq) error {
 	return fsErr(os.Remove(full))
 }
 
+// renameFile moves or renames src to dst under both source and destination
+// guards. Missing parent directories of dst are created after guards pass.
+// When os.Rename reports EXDEV for a regular file, it copies through a synced
+// temporary file in dst's directory, publishes atomically, and removes src.
+func (e *Executor) renameFile(ctx context.Context, r FSRenameReq) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, srcFull, err := e.target(r.World, r.Src)
+	if err != nil {
+		return err
+	}
+	_, dstFull, err := e.target(r.World, r.Dst)
+	if err != nil {
+		return err
+	}
+	e.fmu.Lock()
+	defer e.fmu.Unlock()
+
+	srcInfo, err := os.Lstat(srcFull)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) && r.SrcGuard.Kind == GuardVersion {
+			return refuse(CodeConflict, "version changed")
+		}
+		return fsErr(err)
+	}
+	if srcInfo.IsDir() {
+		if r.SrcGuard.Kind != GuardAny {
+			return refuse(CodeConflict, "a directory has no version")
+		}
+	} else if err := checkGuard(ctx, srcFull, r.Src, r.SrcGuard); err != nil {
+		return err
+	}
+
+	if filepath.Clean(srcFull) == filepath.Clean(dstFull) {
+		if srcInfo.IsDir() {
+			if r.DstGuard.Kind != GuardAny {
+				return refuse(CodeConflict, "a directory has no version")
+			}
+			return nil
+		}
+		return checkGuard(ctx, dstFull, r.Dst, r.DstGuard)
+	}
+	if srcInfo.IsDir() {
+		if rel, rerr := filepath.Rel(srcFull, dstFull); rerr == nil && rel != "." && filepath.IsLocal(rel) {
+			return refuse(CodeInvalid, "cannot rename directory %s into itself", r.Src)
+		}
+	}
+
+	dstInfo, err := os.Lstat(dstFull)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if r.DstGuard.Kind == GuardVersion {
+			return refuse(CodeConflict, "version changed")
+		}
+	case err != nil:
+		return err
+	case dstInfo.IsDir():
+		if r.DstGuard.Kind != GuardAny {
+			return refuse(CodeConflict, "a directory has no version")
+		}
+		if !srcInfo.IsDir() {
+			return refuse(CodeInvalid, "%s is a directory", r.Dst)
+		}
+	default:
+		if srcInfo.IsDir() {
+			if r.DstGuard.Kind != GuardAny {
+				return refuse(CodeConflict, "destination exists")
+			}
+			return refuse(CodeInvalid, "%s is not a directory", r.Dst)
+		}
+		if err := checkGuard(ctx, dstFull, r.Dst, r.DstGuard); err != nil {
+			return err
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dstFull), 0o755); err != nil {
+		return err
+	}
+	if r.DstGuard.Kind == GuardAbsent && srcInfo.Mode().IsRegular() {
+		linkErr := os.Link(srcFull, dstFull)
+		switch {
+		case linkErr == nil:
+			return fsErr(os.Remove(srcFull))
+		case errors.Is(linkErr, fs.ErrExist):
+			return refuse(CodeConflict, "file exists")
+		case errors.Is(linkErr, syscall.EXDEV):
+			return renameCrossDevice(ctx, srcFull, r.Src, dstFull, r.SrcGuard, true)
+		}
+	}
+	err = os.Rename(srcFull, dstFull)
+	if err != nil && errors.Is(err, syscall.EXDEV) && srcInfo.Mode().IsRegular() {
+		return renameCrossDevice(ctx, srcFull, r.Src, dstFull, r.SrcGuard, r.DstGuard.Kind == GuardAbsent)
+	}
+	return fsErr(err)
+}
+
+func renameCrossDevice(ctx context.Context, srcFull, srcName, dstFull string, srcGuard Guard, noClobber bool) error {
+	// Atomically claim srcFull into an exclusive sibling temp file on the source
+	// filesystem first so concurrent saves at srcFull create a separate inode
+	// and can never be unlinked after the copy finishes.
+	srcTmp, err := os.CreateTemp(filepath.Dir(srcFull), ".mochy-rename-src-*")
+	if err != nil {
+		return err
+	}
+	srcTmpName := srcTmp.Name()
+	if err := srcTmp.Close(); err != nil {
+		_ = os.Remove(srcTmpName) // best-effort cleanup of unused source temp placeholder
+		return err
+	}
+	if err := os.Rename(srcFull, srcTmpName); err != nil {
+		_ = os.Remove(srcTmpName) // best-effort cleanup of unused source temp placeholder
+		return fsErr(err)
+	}
+
+	// Restore srcTmpName back to srcFull without clobbering any newer file saved
+	// at srcFull while this cross-device move was in flight.
+	restoreSrc := func() {
+		if err := os.Link(srcTmpName, srcFull); err == nil {
+			_ = os.Remove(srcTmpName) // best-effort cleanup after non-clobbering hard-link restore
+			return
+		}
+		if _, serr := os.Lstat(srcFull); errors.Is(serr, fs.ErrNotExist) {
+			_ = os.Rename(srcTmpName, srcFull) // fallback when hard links unsupported and src is absent
+		}
+	}
+
+	if err := checkGuard(ctx, srcTmpName, srcName, srcGuard); err != nil {
+		restoreSrc()
+		return err
+	}
+	srcFile, srcFI, err := openRegular(srcTmpName, srcName)
+	if err != nil {
+		restoreSrc()
+		return fsErr(err)
+	}
+	perm := srcFI.Mode().Perm()
+
+	tmp, err := os.CreateTemp(filepath.Dir(dstFull), ".mochy-rename-*")
+	if err != nil {
+		_ = srcFile.Close() // best-effort close before restoring source
+		restoreSrc()
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpName) // best-effort cleanup of failed cross-device temp file
+		}
+	}()
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()     // best-effort close on chmod failure
+		_ = srcFile.Close() // best-effort close before restoring source
+		restoreSrc()
+		return err
+	}
+	buf := make([]byte, 64<<10)
+	for {
+		if err := ctx.Err(); err != nil {
+			_ = tmp.Close()     // best-effort close on cancel
+			_ = srcFile.Close() // best-effort close before restoring source
+			restoreSrc()
+			return err
+		}
+		n, rerr := srcFile.Read(buf)
+		if n > 0 {
+			if _, werr := tmp.Write(buf[:n]); werr != nil {
+				_ = tmp.Close()     // best-effort close on write failure
+				_ = srcFile.Close() // best-effort close before restoring source
+				restoreSrc()
+				return werr
+			}
+		}
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			_ = tmp.Close()     // best-effort close on read failure
+			_ = srcFile.Close() // best-effort close before restoring source
+			restoreSrc()
+			return rerr
+		}
+	}
+	_ = srcFile.Close() // best-effort close after EOF read
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close() // best-effort close on sync failure
+		restoreSrc()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		restoreSrc()
+		return err
+	}
+	if noClobber {
+		if err := os.Link(tmpName, dstFull); err != nil {
+			restoreSrc()
+			if errors.Is(err, fs.ErrExist) {
+				return refuse(CodeConflict, "file exists")
+			}
+			return err
+		}
+		_ = os.Remove(tmpName) // temp file published via hard link
+		cleanupTmp = false
+	} else {
+		if err := os.Rename(tmpName, dstFull); err != nil {
+			restoreSrc()
+			return err
+		}
+		cleanupTmp = false
+	}
+	// Destination is durably published; unlink ONLY the exclusive source temp
+	// file so any newer file created at srcFull is preserved.
+	if err := os.Remove(srcTmpName); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fsErr(err)
+	}
+	return nil
+}
+
 func (e *Executor) readDir(r PathReq) (ReadDirRes, error) {
 	_, full, err := e.target(r.World, r.Path)
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	activityapp "github.com/mochyai/mochy/internal/activity/app"
 	"github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/httpkit"
@@ -43,6 +44,7 @@ const (
 // Config wires concrete files use cases and deployment bounds into Register and
 // SignedHandler.
 type Config struct {
+	Activity    *activityapp.GetList
 	Keys        *app.Keys
 	Space       *app.Space
 	UploadLimit int64
@@ -51,11 +53,12 @@ type Config struct {
 }
 
 type deps struct {
-	keys    *app.Keys
-	space   *app.Space
-	maxSize int64
-	clock   kernel.Clock
-	log     *slog.Logger
+	activity *activityapp.GetList
+	keys     *app.Keys
+	space    *app.Space
+	maxSize  int64
+	clock    kernel.Clock
+	log      *slog.Logger
 }
 
 func newDeps(cfg Config) *deps {
@@ -68,11 +71,12 @@ func newDeps(cfg Config) *deps {
 		limit = DefaultUploadLimit
 	}
 	return &deps{
-		keys:    cfg.Keys,
-		space:   cfg.Space,
-		maxSize: limit,
-		clock:   cfg.Clock,
-		log:     log,
+		activity: cfg.Activity,
+		keys:     cfg.Keys,
+		space:    cfg.Space,
+		maxSize:  limit,
+		clock:    cfg.Clock,
+		log:      log,
 	}
 }
 
@@ -83,6 +87,7 @@ func Register(mux *http.ServeMux, cfg Config) {
 	d := newDeps(cfg)
 	if d.keys != nil {
 		mux.HandleFunc("POST /files/presign-upload", d.presign)
+		mux.HandleFunc("POST /files/commit", d.commit)
 		mux.HandleFunc("POST /files/upload", d.upload)
 		mux.HandleFunc("GET /files/download-url", d.downloadURL)
 	}
@@ -90,10 +95,15 @@ func Register(mux *http.ServeMux, cfg Config) {
 		mux.HandleFunc("GET /cloud-space/files", d.listFiles)
 		mux.HandleFunc("POST /cloud-space/files", d.uploadFile)
 		mux.HandleFunc("DELETE /cloud-space/files/{id}", d.deleteFile)
+		mux.HandleFunc("DELETE /cloud-space/entries/{id}", d.deleteFile)
+		mux.HandleFunc("POST /cloud-space/entries/{id}/move", d.moveEntry)
+		mux.HandleFunc("GET /cloud-space/entries/{id}/delete-impact", d.entryDeleteImpact)
 		mux.HandleFunc("GET /cloud-space/files/{id}/download-url", d.spaceDownloadURL)
 		mux.HandleFunc("GET /cloud-space/files/{id}/content", d.fileContent)
 		mux.HandleFunc("POST /cloud-space/upload-plan", d.uploadPlan)
 		mux.HandleFunc("POST /cloud-space/folders", d.createFolder)
+		mux.HandleFunc("POST /cloud-space/folders/{id}/move", d.moveFolder)
+		mux.HandleFunc("GET /cloud-space/folders/{id}/delete-impact", d.folderDeleteImpact)
 		mux.HandleFunc("DELETE /cloud-space/folders/{id}", d.deleteFolder)
 	}
 }

@@ -11,8 +11,8 @@ import (
 )
 
 // ReclaimObject runs one files.reclaim item: CAS the object to Expired if
-// it just expired, delete its blob, then its row. Every step is safe to
-// repeat, so a crashed run is simply run again.
+// it just expired, sweep abandoned drafts past DraftOrphanTTL, delete its
+// blob, then its row. Every step is safe to repeat.
 type ReclaimObject struct {
 	tx    txRepos
 	blobs Blobs
@@ -30,6 +30,12 @@ func (u *ReclaimObject) Do(ctx context.Context, owner kernel.OwnerID, id domain.
 	var v Version
 	var act domain.ReclaimAction
 	err := u.tx.do(ctx, func(s Store) (err error) {
+		o, v, act = domain.Object{}, 0, domain.ReclaimAction{}
+		if stage == StageDraft || stage == StageReleased {
+			if err := s.LockOwnerNamespace(engineOf(u.tx.t), owner); err != nil {
+				return err
+			}
+		}
 		o, v, err = s.Object(owner, id)
 		if errors.Is(err, domain.ErrNotFound) {
 			act = domain.ReclaimAction{Kind: domain.Keep}
@@ -38,11 +44,29 @@ func (u *ReclaimObject) Do(ctx context.Context, owner kernel.OwnerID, id domain.
 		if err != nil {
 			return err
 		}
+		if stage == StageDraft {
+			return u.reclaimDraft(s, owner, &o, &v, &act)
+		}
 		// A released object belongs to its released item, which waits out
 		// ReadGrace; the pending item leaves it alone.
 		if stage == StagePending && o.State() == domain.Released {
 			act = domain.ReclaimAction{Kind: domain.Keep}
 			return nil
+		}
+		// Guard against racing references before deleting a released blob.
+		if stage == StageReleased && o.State() == domain.Released {
+			entries, err := s.CountEntriesByObject(owner, id)
+			if err != nil {
+				return err
+			}
+			refs, err := s.CountActiveRefsByObject(owner, id)
+			if err != nil {
+				return err
+			}
+			if entries > 0 || refs > 0 {
+				act = domain.ReclaimAction{Kind: domain.Keep}
+				return nil
+			}
 		}
 		act = o.ReclaimStep(u.clock.Now())
 		if act.Kind != domain.PersistExpired {
@@ -81,4 +105,48 @@ func (u *ReclaimObject) Do(ctx context.Context, owner kernel.OwnerID, id domain.
 		return s.Apply(Changes{DropObjects: []ObjectRef{{Owner: owner, ID: id, Expected: v}}})
 	})
 	return time.Time{}, err
+}
+
+func (u *ReclaimObject) reclaimDraft(s Store, owner kernel.OwnerID, o *domain.Object, v *Version, act *domain.ReclaimAction) error {
+	if o.State() != domain.Committed || o.Use() != domain.UseAttachment {
+		*act = domain.ReclaimAction{Kind: domain.Keep}
+		return nil
+	}
+	if !o.ExpiresAt().IsZero() && u.clock.Now().Before(o.ExpiresAt()) {
+		*act = domain.ReclaimAction{Kind: domain.RetryAt, At: o.ExpiresAt()}
+		return nil
+	}
+	entries, err := s.CountEntriesByObject(owner, o.ID())
+	if err != nil {
+		return err
+	}
+	if entries > 0 {
+		*act = domain.ReclaimAction{Kind: domain.Keep}
+		return nil
+	}
+	refs, err := s.CountActiveRefsByObject(owner, o.ID())
+	if err != nil {
+		return err
+	}
+	if refs > 0 {
+		*act = domain.ReclaimAction{Kind: domain.Keep}
+		return nil
+	}
+	revoked, err := s.HasRevokedRefForObject(owner, o.ID())
+	if err != nil {
+		return err
+	}
+	if revoked {
+		*act = domain.ReclaimAction{Kind: domain.Keep}
+		return nil
+	}
+	o.Release()
+	if err := s.Apply(Changes{
+		Objects: []ObjectWrite{{Obj: *o, Expected: *v}},
+		Reclaim: []ReclaimAt{{Owner: owner, ID: o.ID(), Stage: StageReleased, At: u.clock.Now().Add(u.cfg.policy.ReadGrace)}},
+	}); err != nil {
+		return err
+	}
+	*act = domain.ReclaimAction{Kind: domain.Keep}
+	return nil
 }

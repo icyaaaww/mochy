@@ -58,6 +58,19 @@ func subject(t *testing.T, givenRoot bool) execenvtest.Subject {
 	}
 }
 
+func TestOptionalCapabilities(t *testing.T) {
+	execenvtest.TestSuspender(t, func(t *testing.T) execenvtest.Subject { return subject(t, false) })
+	execenvtest.TestDialer(t, func(t *testing.T) execenvtest.Subject { return subject(t, false) })
+	execenvtest.TestRenamer(t, func(t *testing.T) execenvtest.Subject { return subject(t, false) })
+
+	b := fake.NewBackend(t.TempDir())
+	p := b.New()
+	st, err := p.DaemonStatus(t.Context())
+	if err != nil || st.ID == "" || !st.IsolationVerified {
+		t.Fatalf("DaemonStatus = %+v, %v", st, err)
+	}
+}
+
 func randHex() string {
 	b := make([]byte, 6)
 	rand.Read(b)

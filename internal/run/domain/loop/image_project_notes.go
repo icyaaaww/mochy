@@ -106,7 +106,7 @@ func (r imageNote) text(readHint bool) string {
 // MaxFitSourceBytes (32 MiB) when the model cannot take it as a link.
 func (r imageNote) oversized(pullHint bool) string {
 	if pullHint && r.img.Key != "" {
-		return fmt.Sprintf("%s | omitted: exceeds 32 MiB inline size limit; use %s(path=%q) to pull the original file]", r.head(), toolsdomain.ToolCloudPull, r.ref())
+		return fmt.Sprintf("%s | omitted: exceeds 32 MiB inline size limit; use %s(source=%q, dest=...) to copy the original file]", r.head(), toolsdomain.ToolCopy, r.ref())
 	}
 	return r.head() + " | omitted: exceeds 32 MiB size limit and cannot be sent inline]"
 }
@@ -116,11 +116,53 @@ func (r imageNote) missing() string {
 	return r.head() + " | omitted: image file is no longer available]"
 }
 
+// deleted is the note of a user-deleted attachment whose reference was revoked.
+func deletedNote(name string) string {
+	if name == "" {
+		name = "image"
+	}
+	return fmt.Sprintf("[attachment deleted by user: %s]", name)
+}
+
+func fileAttachedNote(n wire.Node, attachIdx int, f wire.File, pullHint bool) string {
+	name := f.Name
+	if name == "" {
+		name = "file"
+	}
+	mime := f.Mime
+	if mime == "" {
+		mime = "application/octet-stream"
+	}
+	meta := mime
+	if f.Size > 0 {
+		meta = fmt.Sprintf("%s, %s", humanSize(f.Size), mime)
+	}
+	ref := unaddressableImage
+	if f.Key != "" && n.ID != "" {
+		ref = resourceuri.FormatAttachment(n.ID, attachIdx)
+	}
+	if pullHint && ref != unaddressableImage {
+		return fmt.Sprintf("[Attached file: %s (%s), ref: %s; use Read(%q) or Grep(path=%q) for text, or Copy(source=%q, dest=...) for binary or shell tools]", name, meta, ref, ref, ref, ref)
+	}
+	return fmt.Sprintf("[Attached file: %s (%s), ref: %s]", name, meta, ref)
+}
+
+func humanSize(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
 // quotedOversized is the note of a quoted image in Agent mode whose original
 // exceeds MaxFitSourceBytes (32 MiB) and cannot be read with Read.
 func (r imageNote) quotedOversized(pullHint bool) string {
 	if pullHint && r.img.Key != "" {
-		return fmt.Sprintf("%s | omitted: exceeds 32 MiB size limit and cannot be read with Read; use %s(path=%q) to pull the original file]", r.head(), toolsdomain.ToolCloudPull, r.ref())
+		return fmt.Sprintf("%s | omitted: exceeds 32 MiB size limit and cannot be read with Read; use %s(source=%q, dest=...) to copy the original file]", r.head(), toolsdomain.ToolCopy, r.ref())
 	}
 	return r.head() + " | omitted: exceeds 32 MiB size limit and cannot be read]"
 }
@@ -204,6 +246,25 @@ func applyImageActions(n wire.Node, plans map[int]partPlan, readHint, pullHint b
 	ordinals := imageOrdinals(n)
 	parts := make(wire.Parts, 0, len(n.Parts)+len(plans))
 	for pIdx, p := range n.Parts {
+		if f, isFile := p.(wire.File); isFile {
+			plan, hasPlan := plans[pIdx]
+			if !hasPlan || plan.action == imgKeep {
+				parts = append(parts, f)
+				continue
+			}
+			switch plan.action {
+			case imgDegradeDeleted:
+				name := f.Name
+				if name == "" {
+					name = "file"
+				}
+				parts = append(parts, wire.Text{Text: deletedNote(name)})
+			case fileDegradeNote:
+				parts = append(parts, wire.Text{Text: fileAttachedNote(n, attach[pIdx], f, pullHint)})
+			case imgDropDisplayOnly:
+			}
+			continue
+		}
 		img, ok := p.(wire.Image)
 		if !ok {
 			parts = append(parts, p)
@@ -226,6 +287,8 @@ func applyImageActions(n wire.Node, plans map[int]partPlan, readHint, pullHint b
 			parts = append(parts, wire.Text{Text: note.oversized(pullHint)})
 		case imgDegradeMissing, imgQuotedMissing:
 			parts = append(parts, wire.Text{Text: note.missing()})
+		case imgDegradeDeleted:
+			parts = append(parts, wire.Text{Text: deletedNote("image")})
 		case imgQuotedOversized:
 			parts = append(parts, wire.Text{Text: note.quotedOversized(pullHint)})
 		case imgDropDisplayOnly:
@@ -250,6 +313,19 @@ func applyToolImageActions(n wire.Node, plans map[int]partPlan, pullHint bool) w
 	attach := wire.AttachmentIndices(n.Parts)
 	for pIdx := 1; pIdx < len(n.Parts); pIdx++ {
 		p := n.Parts[pIdx]
+		if f, isFile := p.(wire.File); isFile {
+			// Tool file attachments (such as spilled large results) stay out of
+			// upstream model context; res.Content already carries their
+			// attachment:/<node_id>/<n> reference for on-demand Read/Grep/Copy.
+			if plans[pIdx].action == imgDegradeDeleted {
+				name := f.Name
+				if name == "" {
+					name = "file"
+				}
+				notes = append(notes, deletedNote(name))
+			}
+			continue
+		}
 		img, isImg := p.(wire.Image)
 		if !isImg {
 			parts = append(parts, p)
@@ -269,6 +345,8 @@ func applyToolImageActions(n wire.Node, plans map[int]partPlan, pullHint bool) w
 			notes = append(notes, note.oversized(pullHint))
 		case imgDegradeMissing, imgQuotedMissing:
 			notes = append(notes, note.missing())
+		case imgDegradeDeleted:
+			notes = append(notes, deletedNote("image"))
 		case imgQuotedOversized:
 			notes = append(notes, note.quotedOversized(pullHint))
 		case imgDropDisplayOnly:

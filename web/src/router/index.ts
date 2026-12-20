@@ -126,10 +126,11 @@ router.beforeEach(
     }
 
     // 配对页挂载即消费链接，须等身份检查结束。登录返回时配对参数已从 URL 移入内存。
-    const pairing =
-      to.name === 'settings' && to.params.section === 'devices' && (to.query.pair || hasLoginPair())
+    const isPairingDestination =
+      to.name === 'environments' || (to.name === 'settings' && to.params.section === 'devices')
+    const pairing = isPairingDestination && (to.query.pair || hasLoginPair())
     if (isLoading.value || pairing) {
-      const pending = initAuth()
+      const pending = initAuth(router.resolve(to.fullPath).href)
       if (isLoading.value || pairing) await pending
     }
 

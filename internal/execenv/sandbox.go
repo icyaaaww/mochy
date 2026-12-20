@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -27,11 +28,14 @@ type Description struct {
 	Key   WorldKey
 	Image string
 	// State is the provider's raw state word (running, exited, created).
-	State   string
-	Status  string
-	WorkDir string
-	Network string
-	Created time.Time
+	State       string
+	Status      string
+	NanoCPUs    int64
+	MemoryBytes int64
+	WorkDir     string
+	Network     string
+	Runtime     string
+	Created     time.Time
 }
 
 // Inventory lists and describes the worlds a provider holds. Describe
@@ -82,4 +86,44 @@ var (
 // returned io.EOF.
 type TerminalWaiter interface {
 	Wait(ctx context.Context) (int, error)
+}
+
+// Suspender stops a running world gracefully without destroying it or its
+// persistent volume, so Ensure can wake it again.
+type Suspender interface {
+	Stop(ctx context.Context, ref Ref, grace time.Duration) error
+}
+
+// VolumeCleaner deletes a persistent named volume once its world is
+// permanently reclaimed. Destroy removes only the container so spec upgrades
+// and crash recovery preserve the volume across container recreation.
+type VolumeCleaner interface {
+	DeleteVolume(ctx context.Context, name string) error
+}
+
+// Dialer connects to a TCP loopback service inside a world (127.0.0.1,
+// falling back to [::1] on connection refused).
+type Dialer interface {
+	DialLoopback(ctx context.Context, ref Ref, port uint16) (net.Conn, error)
+}
+
+// DaemonStatus reports raw facts about a sandbox provider's backing daemon
+// so higher layers can bind daemon identity and enforce isolation policy.
+type DaemonStatus struct {
+	ID                string
+	BootTime          time.Time
+	Runtimes          []string
+	ActiveRuntime     string
+	IsolationVerified bool
+	StrongIsolation   bool
+	IsolationError    string
+	// UsesNamedVolumes reports whether persistent worlds rely on named volume
+	// mounts (true for Docker) versus native rootfs snapshots (false for E2B).
+	UsesNamedVolumes bool
+}
+
+// DaemonInfo reports daemon identity, runtimes, and network/runtime isolation
+// verification status without touching any database.
+type DaemonInfo interface {
+	DaemonStatus(ctx context.Context) (DaemonStatus, error)
 }

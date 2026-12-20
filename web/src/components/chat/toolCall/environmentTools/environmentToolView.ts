@@ -1,4 +1,11 @@
 import { getStringField, isPlainObject } from '../toolCallFormat'
+import { buildPreviewToolView, type FriendlyPreviewView } from './previewToolView'
+export { buildPreviewToolView, type FriendlyPreviewView } from './previewToolView'
+
+export type EnvironmentToolView =
+  | FriendlyEnvironmentView
+  | FriendlyEnvironmentListView
+  | FriendlyPreviewView
 
 // '' when the backend states nothing (containers, or a machine seen through use_environment).
 export type FriendlyEnvironmentState = 'offline' | 'mounted' | 'unmounted' | ''
@@ -15,7 +22,7 @@ export interface FriendlyEnvironmentInfo {
 
 export interface FriendlyEnvironmentView {
   kind: 'environment'
-  displayName: '切换环境'
+  displayName: '切换环境' | '新建临时环境'
   // A switch names its target; a create learns its id from the result.
   environmentId: string
   isMachine: boolean
@@ -26,6 +33,7 @@ export interface FriendlyEnvironmentListView {
   kind: 'environment-list'
   displayName: '查看环境'
   environmentId: string
+  currentId?: string
   allSessions: boolean
   environments: FriendlyEnvironmentInfo[]
   hasResult: boolean
@@ -36,23 +44,26 @@ export const ENVIRONMENT_TOOL_NAME = 'use_environment'
 // The backend's MachineIDPrefix: tells a machine from a container before the result.
 const MACHINE_ID_PREFIX = 'm-'
 
-// One EnvironmentInfo {ID, Kind, WorkDir, Meta} (Go field names). A machine's Meta
-// carries status ("online"/"offline") and mounted ("true"/"false") when listed.
+// One EnvironmentInfo {id, type, work_dir, meta} (or legacy {ID, Kind, WorkDir, Meta}).
+// A machine's meta carries status ("online"/"offline") and mounted ("true"/"false") when listed.
 function buildEnvironmentInfo(info: Record<string, unknown>): FriendlyEnvironmentInfo {
-  const meta = isPlainObject(info.Meta) ? info.Meta : {}
-  const isMachine = getStringField(info, ['Kind']) === 'user_machine'
-  const mounted = getStringField(meta, ['mounted'])
+  const rawMeta = isPlainObject(info.meta) ? info.meta : isPlainObject(info.Meta) ? info.Meta : {}
+  const envType = getStringField(info, ['type', 'Type', 'Kind'])
+  const isMachine = envType === 'user_machine'
+  const mounted = getStringField(rawMeta, ['mounted'])
   let state: FriendlyEnvironmentState = ''
-  if (isMachine && getStringField(meta, ['status']) === 'offline') state = 'offline'
+  if (isMachine && getStringField(rawMeta, ['status']) === 'offline') state = 'offline'
   else if (isMachine && mounted) state = mounted === 'true' ? 'mounted' : 'unmounted'
   return {
-    id: getStringField(info, ['ID']),
+    id: getStringField(info, ['id', 'ID']),
     isMachine,
-    name: getStringField(meta, ['name']),
+    name: getStringField(rawMeta, ['name']),
     platform: isMachine
-      ? [getStringField(meta, ['os']), getStringField(meta, ['arch'])].filter(Boolean).join('/')
-      : getStringField(meta, ['image']),
-    workDir: getStringField(info, ['WorkDir']),
+      ? [getStringField(rawMeta, ['os']), getStringField(rawMeta, ['arch'])]
+          .filter(Boolean)
+          .join('/')
+      : getStringField(rawMeta, ['image']),
+    workDir: getStringField(info, ['work_dir', 'WorkDir']),
     state,
   }
 }
@@ -69,7 +80,7 @@ export function buildEnvironmentView(
     getStringField(result, ['environment_id']) || getStringField(args, ['environment_id'])
   return {
     kind: 'environment',
-    displayName: '切换环境',
+    displayName: args.action === 'create' ? '新建临时环境' : '切换环境',
     environmentId,
     isMachine: info ? info.isMachine : environmentId.startsWith(MACHINE_ID_PREFIX),
     info,
@@ -90,8 +101,32 @@ export function buildEnvironmentListView(
     kind: 'environment-list',
     displayName: '查看环境',
     environmentId: getStringField(args, ['environment_id']),
+    ...(isPlainObject(parsedResult) && isPlainObject(parsedResult.current)
+      ? { currentId: getStringField(parsedResult.current, ['id', 'ID']) }
+      : {}),
     allSessions: getStringField(args, ['scope']) === 'all',
     environments: (list ?? []).filter(isPlainObject).map(buildEnvironmentInfo),
     hasResult: list !== null,
   }
+}
+
+export function buildEnvironmentToolView(
+  toolName: string,
+  parsedArgs: unknown,
+  parsedResult: unknown,
+  options: { settled: boolean; gated?: boolean }
+): EnvironmentToolView | null {
+  const normalized = toolName.trim().replace(/\s+/g, '').toLowerCase()
+  const action =
+    normalized === 'environment' && isPlainObject(parsedArgs) ? parsedArgs.action : undefined
+  if (normalized === ENVIRONMENT_TOOL_NAME || action === 'switch' || action === 'create') {
+    const view = buildEnvironmentView(parsedArgs, parsedResult)
+    const answered = options.gated === true && typeof parsedResult === 'string'
+    return options.settled && !view.info && !answered ? null : view
+  }
+  if (normalized === ENVIRONMENT_LIST_TOOL_NAME || action === 'list') {
+    const view = buildEnvironmentListView(parsedArgs, parsedResult)
+    return options.settled && !view.hasResult ? null : view
+  }
+  return buildPreviewToolView(toolName, parsedArgs, parsedResult, options.settled)
 }

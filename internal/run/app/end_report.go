@@ -6,6 +6,7 @@ import (
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
@@ -18,6 +19,20 @@ import (
 // how it ended, its branch, tree and environment, the environment
 // parentBranch works in, and its last non-blank answer.
 func (s Stores) subagentReport(ctx context.Context, l *actapp.Listing, r domain.Record, parentBranch kernel.BranchID, o execdomain.Outcome) (string, error) {
+	if s.Env != nil && parentBranch != "" {
+		repo := s.Env(l.Tx()).Branches
+		childB, err := branchBoundary(ctx, repo, r.Branch)
+		if err != nil {
+			return "", err
+		}
+		parentB, err := branchBoundary(ctx, repo, parentBranch)
+		if err != nil {
+			return "", err
+		}
+		if !childB.Equal(parentB) {
+			return "", envdomain.ErrIsolatedBoundaryRefused
+		}
+	}
 	v, err := convapp.NewFoldBranch(s.conv(l).Branches()).Do(ctx, r.Branch)
 	if err != nil {
 		return "", err

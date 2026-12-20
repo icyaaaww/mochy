@@ -8,6 +8,7 @@ import (
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	envapp "github.com/mochyai/mochy/internal/environment/app"
+	environmentdata "github.com/mochyai/mochy/internal/environment/data"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	hostdomain "github.com/mochyai/mochy/internal/host/domain"
 	"github.com/mochyai/mochy/internal/host/netguard"
@@ -35,7 +36,7 @@ import (
 // (opt.Web as the deployment default, the direct fetcher behind the dial
 // guard last), the inbox ask tool, the environment tools and the monitor
 // tools, whose stopper TaskStop also reaches.
-func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, opt Options, env toolsapp.EnvDeps) error {
+func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, opt Options, env toolsapp.EnvDeps, world *envapp.ResolveWorld) error {
 	allow := opt.WebAllowPrivate || plan.Cfg.WebFetchAllowPrivate
 	direct, err := httpfetch.New(httpfetch.Config{Dial: envDialer(netguard.Policy{AllowPrivate: allow}),
 		MaxRedirects: toolsdomain.FetchRedirects, Timeout: toolsdomain.FetchTimeout})
@@ -53,17 +54,11 @@ func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, 
 	if !opt.DisableCloudSpace {
 		cloudSpace = s.Files.Space
 	}
-	tools := toolsapp.GeneralTools(toolsapp.GeneralDeps{Images: s.Files.Keys, CloudSpace: cloudSpace, Conversation: s.Conv,
-		Sessions: bg, Reads: bg, Notices: inboxapp.NewPendingNotice(s.Inbox), Worlds: s.Worlds, Clock: s.Clock, TaskStopper: monitortool.Stopper{Svc: s.Monitor}})
-	if !opt.DisableCloudSpace {
-		tools = append(tools, toolsapp.CloudTools(toolsapp.CloudDeps{
-			Space:        s.Files.Space,
-			Images:       s.Files.Keys,
-			Conversation: s.Conv,
-			Clock:        s.Clock,
-			MaxFileSize:  plan.Cfg.MaxFileSize,
-		})...)
-	}
+	tools := toolsapp.GeneralTools(toolsapp.GeneralDeps{
+		Images: s.Files.Keys, CloudSpace: cloudSpace, Conversation: s.Conv,
+		Sessions: bg, Reads: bg, Notices: inboxapp.NewPendingNotice(s.Inbox), Worlds: s.Worlds, Resolve: world, Clock: s.Clock,
+		TaskStopper: monitortool.Stopper{Svc: s.Monitor}, MaxFileSize: plan.Cfg.MaxFileSize,
+	})
 	tools = append(tools, toolsapp.NewWebTools(s.Web)...)
 	reads := s.sessionReads()
 	tools = append(tools, delegatetool.ListSessions{Reads: reads}, delegatetool.ReadSession{Reads: reads}, inboxtool.AskUser{Policy: askPolicy(plan.Timings())}, s.AgentCfg.skillTool(),
@@ -80,7 +75,7 @@ func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, 
 	})...)
 	tools = append(tools, monitortool.Tools(s.Monitor)...)
 	tools = append(tools, titlestool.New(s.Titles))
-	s.Tools, err = toolsapp.RegisterTools(ctx, toolsapp.Deps{Clock: s.Clock, Worlds: s.Worlds, YieldAfter: toolsdomain.ExecYieldDefault}, tools)
+	s.Tools, err = toolsapp.RegisterTools(ctx, toolsapp.Deps{Clock: s.Clock, Worlds: s.Worlds, Resolve: world, Images: s.Files.Keys, YieldAfter: toolsdomain.ExecYieldDefault}, tools)
 	return err
 }
 
@@ -91,6 +86,7 @@ func (s *stack) sessionReads() runapp.SessionReads {
 		Inbox:        s.InboxSvc,
 		Activity:     actapp.NewGetSessions(s.Activity.SessionEntries),
 		Conversation: s.Conv,
+		EnvBranches:  s.Env.Branches,
 	}
 }
 
@@ -116,6 +112,9 @@ func (s *stack) buildDriver(tx runapp.Stores, world *envapp.ResolveWorld) *loopa
 		ImageModels: s.Model.Models,
 		CloudSpace:  cloudSpace,
 		Usage:       usageapp.NewRunUsage(s.Model.Usage),
+		EnvBranches: s.Env.Branches,
+		EnvBinder:   environmentdata.Binder(s.DB),
+		EnvResolver: world,
 	}
 	opts := loopapp.Options{
 		Registry:          s.Registry,

@@ -105,6 +105,6 @@ func Resolve(base PresetView, draft *Draft, ov RunOverrides, caps ModelCaps, cat
 		Source: src, Name: name, Instructions: s.Instructions, Model: s.Model, ModelFacts: caps.Facts,
 		ImageModel: s.ImageModel, ImageParams: imgParams,
 		Thinking: s.Thinking, Mode: s.Mode, ToolGroups: s.ToolGroups, SkillNames: names,
-		MemorySections: s.MemorySections,
+		MemorySections: s.MemorySections, EnvPolicy: s.EnvPolicy, DefaultLockEnv: s.EffectiveDefaultLockEnv(),
 	}, nil
 }

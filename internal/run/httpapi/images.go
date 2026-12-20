@@ -23,7 +23,7 @@ import (
 // fails, its normalized base64 kept inline. Without an inline image to
 // store the two are one message. A part other than text or an image is
 // refused here, before any image is stored.
-func (h *handler) inputMessage(ctx context.Context, owner kernel.OwnerID, m messageJSON) (sent, stored *msg.Message, err error) {
+func (h *handler) inputMessage(ctx context.Context, owner kernel.OwnerID, m messageJSON, allowFiles bool) (sent, stored *msg.Message, err error) {
 	parts := m.Parts
 	switch {
 	case len(parts) == 0:
@@ -31,7 +31,7 @@ func (h *handler) inputMessage(ctx context.Context, owner kernel.OwnerID, m mess
 	case m.Content != "":
 		return nil, nil, fmt.Errorf("%w: message: give content or parts, not both", errBadRequest)
 	}
-	parts, inputs, inline, err := checkParts(parts)
+	parts, inputs, inline, err := checkParts(parts, allowFiles)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -60,13 +60,14 @@ func (h *handler) inputMessage(ctx context.Context, owner kernel.OwnerID, m mess
 // returns parts with each key trimmed, the key admission checks access to
 // and so the one history keeps, the images for the admission limits, and
 // whether any is inline.
-func checkParts(parts wire.Parts) (checked wire.Parts, inputs []domain.ImageInput, inline bool, err error) {
+func checkParts(parts wire.Parts, allowFiles bool) (checked wire.Parts, inputs []domain.ImageInput, inline bool, err error) {
 	checked = slices.Clone(parts)
 	for i, p := range checked {
 		switch p := p.(type) {
 		case wire.Text:
 		case wire.Image:
 			p.Key = strings.TrimSpace(p.Key)
+			p.FileID = strings.TrimSpace(p.FileID)
 			checked[i] = p
 			in, err := imageInput(p)
 			if err != nil {
@@ -74,8 +75,20 @@ func checkParts(parts wire.Parts) (checked wire.Parts, inputs []domain.ImageInpu
 			}
 			inline = inline || in.Source == domain.ImageBinary
 			inputs = append(inputs, in)
+		case wire.File:
+			if !allowFiles {
+				return nil, nil, false, fmt.Errorf("%w: file attachments require agent mode", app.ErrUnsupportedContent)
+			}
+			p.Key = strings.TrimSpace(p.Key)
+			p.Name = strings.TrimSpace(p.Name)
+			p.Mime = strings.TrimSpace(p.Mime)
+			p.FileID = strings.TrimSpace(p.FileID)
+			if p.Key == "" {
+				return nil, nil, false, fmt.Errorf("%w: file part without key", app.ErrUnsupportedContent)
+			}
+			checked[i] = p
 		default:
-			return nil, nil, false, fmt.Errorf("%w: only text and image parts", app.ErrUnsupportedContent)
+			return nil, nil, false, fmt.Errorf("%w: only text, image, and file parts", app.ErrUnsupportedContent)
 		}
 	}
 	return checked, inputs, inline, nil

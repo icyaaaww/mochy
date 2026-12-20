@@ -12,18 +12,30 @@ const cloud: DeploymentCapabilities = {
   form: 'cloud',
   identity: 'oidc',
   sandboxes: ['docker'],
+  sandboxTiers: ['standard'],
+  sandboxProfiles: ['default', 'heavy'],
+  previewMode: 'isolated_proxy',
+  isolationAvailable: true,
+  strongIsolation: true,
   webSearch: true,
   blobPublicUrl: true,
   cloudSpace: true,
+  machinesEnabled: true,
   memory: true,
 }
 const desktop: DeploymentCapabilities = {
   form: 'desktop',
   identity: 'local',
   sandboxes: [],
+  sandboxTiers: [],
+  sandboxProfiles: [],
+  previewMode: 'disabled',
+  isolationAvailable: false,
+  strongIsolation: false,
   webSearch: false,
   blobPublicUrl: false,
   cloudSpace: false,
+  machinesEnabled: true,
   memory: false,
 }
 
@@ -44,45 +56,47 @@ describe('useCapabilitiesStore', () => {
     const store = useCapabilitiesStore()
     expect(store.cloudSpace).toBe(false)
     expect(store.sandboxes).toEqual([])
+    expect(store.machinesEnabled).toBe(false)
+    expect(store.sandboxTiers).toEqual([])
+    expect(store.sandboxProfiles).toEqual([])
+    expect(store.previewMode).toBe('disabled')
+    expect(store.isolationAvailable).toBe(false)
+    expect(store.strongIsolation).toBe(false)
     expect(store.memory).toBe(false)
     expect(store.loaded).toBe(false)
   })
 
   it('populates capabilities from GET /capabilities and deduplicates subsequent loads', async () => {
-    fetchCapabilities.mockResolvedValue({
-      form: 'cloud',
-      identity: 'oidc',
-      sandboxes: ['docker'],
-      webSearch: true,
-      blobPublicUrl: true,
-      cloudSpace: true,
-      memory: true,
-    })
+    fetchCapabilities.mockResolvedValue({ ...cloud })
 
     const store = useCapabilitiesStore()
     await Promise.all([store.load(), store.load()])
     expect(fetchCapabilities).toHaveBeenCalledTimes(1)
     expect(store.cloudSpace).toBe(true)
     expect(store.sandboxes).toEqual(['docker'])
+    expect(store.machinesEnabled).toBe(true)
+    expect(store.sandboxTiers).toEqual(['standard'])
+    expect(store.sandboxProfiles).toEqual(['default', 'heavy'])
+    expect(store.previewMode).toBe('isolated_proxy')
+    expect(store.isolationAvailable).toBe(true)
+    expect(store.strongIsolation).toBe(true)
     expect(store.memory).toBe(true)
     expect(store.loaded).toBe(true)
 
     await store.load()
     expect(fetchCapabilities).toHaveBeenCalledTimes(1)
 
-    fetchCapabilities.mockResolvedValue({
-      form: 'desktop',
-      identity: 'local',
-      sandboxes: [],
-      webSearch: false,
-      blobPublicUrl: false,
-      cloudSpace: false,
-      memory: false,
-    })
+    fetchCapabilities.mockResolvedValue({ ...desktop })
     await store.load(true)
     expect(fetchCapabilities).toHaveBeenCalledTimes(2)
     expect(store.cloudSpace).toBe(false)
     expect(store.sandboxes).toEqual([])
+    expect(store.machinesEnabled).toBe(true)
+    expect(store.sandboxTiers).toEqual([])
+    expect(store.sandboxProfiles).toEqual([])
+    expect(store.previewMode).toBe('disabled')
+    expect(store.isolationAvailable).toBe(false)
+    expect(store.strongIsolation).toBe(false)
     expect(store.memory).toBe(false)
   })
 
@@ -95,19 +109,12 @@ describe('useCapabilitiesStore', () => {
     expect(store.sandboxes).toEqual([])
     expect(store.loaded).toBe(false)
 
-    fetchCapabilities.mockResolvedValueOnce({
-      form: 'cloud',
-      identity: 'oidc',
-      sandboxes: ['docker'],
-      webSearch: true,
-      blobPublicUrl: true,
-      cloudSpace: true,
-      memory: true,
-    })
+    fetchCapabilities.mockResolvedValueOnce({ ...cloud })
     await store.load()
     expect(fetchCapabilities).toHaveBeenCalledTimes(2)
     expect(store.cloudSpace).toBe(true)
     expect(store.sandboxes).toEqual(['docker'])
+    expect(store.isolationAvailable).toBe(true)
     expect(store.loaded).toBe(true)
   })
 

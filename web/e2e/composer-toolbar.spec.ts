@@ -36,7 +36,7 @@ const geometry = (page: Page, extraSelectors: string[] = []) =>
       '[data-testid=responder]',
       '[data-testid=thinking]',
       ...extra,
-      '[aria-label=上传图片]',
+      '[aria-label=上传图片],[aria-label=上传文件或图片]',
       '[aria-label=发送消息]',
     ].map((s) => document.querySelector(s)!.getBoundingClientRect())
     let overlaps = 0
@@ -97,7 +97,7 @@ test('the hints step out as the chat window narrows; the model pill keeps its ch
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 800 })
     await expect(page.getByTestId('thinking')).toBeVisible()
-    await expect(page.getByRole('button', { name: '上传图片', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: /^上传(文件或)?图片$/ })).toBeVisible()
     await expect(chevron).toBeVisible()
   }
   await expect(page.getByTestId('capabilities')).toHaveCount(0)

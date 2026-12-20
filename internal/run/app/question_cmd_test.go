@@ -87,7 +87,7 @@ func TestAnswerTwiceReturnsSettled(t *testing.T) {
 }
 
 // Granting an approval ends its question, wakes the run and queues no work
-// of its own: the old system mounted only inside the use_environment call,
+// of its own: the old system mounted only inside the Environment call,
 // once the run resumed, so a run stopped right after the approval mounted
 // nothing. The approval stays readable as granted for that call.
 func TestApprovalAnswerOnlyWakesTheRun(t *testing.T) {

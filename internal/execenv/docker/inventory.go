@@ -35,6 +35,12 @@ func (p *Provider) Describe(ctx context.Context, ref execenv.Ref) (execenv.Descr
 	}
 	if c.HostConfig != nil {
 		d.Network = string(c.HostConfig.NetworkMode)
+		d.Runtime = c.HostConfig.Runtime
+		d.NanoCPUs = c.HostConfig.NanoCPUs
+		d.MemoryBytes = c.HostConfig.Memory
+		if d.NanoCPUs == 0 && c.HostConfig.CPUQuota > 0 && c.HostConfig.CPUPeriod > 0 {
+			d.NanoCPUs = int64(float64(c.HostConfig.CPUQuota) / float64(c.HostConfig.CPUPeriod) * 1e9)
+		}
 	}
 	return d, nil
 }

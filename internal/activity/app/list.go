@@ -42,3 +42,35 @@ func NewSearch(v ListView) *Search { return &Search{view: v} }
 func (q *Search) Do(ctx context.Context, p kernel.Principal, query string, limit int) ([]domain.ListItem, error) {
 	return q.view.Search(ctx, p.Owner, query, limit)
 }
+
+type TreeTitle struct {
+	Title   string
+	Version kernel.Seq
+}
+
+// TreeTitles resolves a page of folder labels, including conversations outside
+// the sidebar window. Within a tree use the first primary line in list order.
+func (q *GetList) TreeTitles(ctx context.Context, owner kernel.OwnerID, ids []kernel.TreeID) (map[kernel.TreeID]TreeTitle, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	trees, err := q.view.Trees(ctx, owner, ids)
+	if err != nil {
+		return nil, err
+	}
+	titles := make(map[kernel.TreeID]TreeTitle, len(trees))
+	for _, tree := range trees {
+		if tree.Deleted || len(tree.Items) == 0 {
+			continue
+		}
+		entry := tree.Items[0].Entry
+		for _, item := range tree.Items {
+			if item.Primary {
+				entry = item.Entry
+				break
+			}
+		}
+		titles[tree.Tree] = TreeTitle{Title: domain.DisplayTitle(entry), Version: tree.Version}
+	}
+	return titles, nil
+}

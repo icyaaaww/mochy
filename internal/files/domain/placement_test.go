@@ -31,7 +31,7 @@ func TestPlaceEntryCreateAndReplace(t *testing.T) {
 	g := testGrants(t)
 	user := Actor{Owner: "u1"}
 	cur, curObj := placed(t, "a.txt", "v1")
-	if curObj.State() != Bound || cur.Token() != EntryToken(curObj.ID()) || cur.View().Size != 2 {
+	if curObj.State() != Bound || cur.Token() != FormatEntryToken(curObj.ID(), 1) || cur.FileID() == "" || cur.View().Size != 2 {
 		t.Fatalf("created entry %+v object %s", cur.View(), curObj.State())
 	}
 	next := pendingEntry(t, "u1", "a.txt", "v2!")
@@ -39,12 +39,12 @@ func TestPlaceEntryCreateAndReplace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pl.Noop || pl.DeleteEntry || pl.Expected != cur.Token() || pl.Entry.Token() != EntryToken(next.ID()) {
+	if pl.Noop || pl.DeleteEntry || pl.Expected != cur.Token() || pl.Entry.Token() != FormatEntryToken(next.ID(), 2) || pl.Entry.FileID() != cur.FileID() {
 		t.Fatalf("placement %+v", pl)
 	}
-	if !slices.Equal(pl.Released, []ObjectID{curObj.ID()}) || len(pl.Objects) != 2 ||
-		pl.Objects[0].State() != Bound || pl.Objects[1].State() != Released {
-		t.Fatalf("objects %+v released %v", pl.Objects, pl.Released)
+	if !slices.Equal(pl.CandidateRelease, []ObjectID{curObj.ID()}) || len(pl.Objects) != 1 ||
+		pl.Objects[0].State() != Bound || curObj.State() != Bound {
+		t.Fatalf("objects %+v candidates %v curObj %s", pl.Objects, pl.CandidateRelease, curObj.State())
 	}
 	if pl.Entry.View().Hash != HashOf([]byte("v2!")) {
 		t.Fatal("entry did not take the new object's hash")
@@ -121,8 +121,8 @@ func TestRemoveEntry(t *testing.T) {
 			t.Errorf("%s: err = %v, want %v", tt.name, err, tt.want)
 			continue
 		}
-		if err == nil && (!pl.DeleteEntry || pl.Path != cur.Path() || pl.Objects[0].State() != Released ||
-			!slices.Equal(pl.Released, []ObjectID{curObj.ID()})) {
+		if err == nil && (!pl.DeleteEntry || pl.Path != cur.Path() || len(pl.Objects) != 0 ||
+			!slices.Equal(pl.CandidateRelease, []ObjectID{curObj.ID()}) || curObj.State() != Bound) {
 			t.Errorf("%s: placement %+v", tt.name, pl)
 		}
 	}

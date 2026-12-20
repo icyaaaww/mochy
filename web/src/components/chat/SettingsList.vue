@@ -144,7 +144,6 @@ import {
   Palette,
   Boxes,
   BarChart3,
-  Laptop,
   RotateCw,
   Globe,
 } from '@/shared/icons'
@@ -222,7 +221,6 @@ const sectionItems = computed<SectionItem[]>(() => {
     { section: 'models', label: '模型', icon: Boxes },
     { section: 'agents', label: 'Agent', icon: AgentSymbol },
     { section: 'search', label: '网页搜索', icon: Globe },
-    { section: 'devices', label: '我的设备', icon: Laptop },
   ]
   // Usage statistics is admin-only (backend enforces 403; this just hides the entry).
   if (isAdmin.value) {

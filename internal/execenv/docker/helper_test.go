@@ -106,14 +106,21 @@ func TestWithTaskTimeout(t *testing.T) {
 	}
 }
 
-// The defaults are the old runner's (option.go defaultConfig).
+// Neutral defaults and named profile ceilings.
 func TestDefaults(t *testing.T) {
 	c := Config{}.withDefaults()
-	want := Config{Provider: "docker", LabelPrefix: "devops", Image: "ghcr.io/vickko/alpine-toolbox:latest",
-		MemoryBytes: 512 << 20, NanoCPUs: 500_000_000, PidsLimit: 512, TaskTimeout: 60 * time.Second,
-		MaxOutputBytes: 16 << 20, PullPolicy: PullIfNotPresent}
+	want := Defaults
 	if c != want {
 		t.Fatalf("defaults = %+v, want %+v", c, want)
+	}
+	if c.Image != "debian:bookworm-slim" || c.MemoryBytes != 2<<30 || c.NanoCPUs != 2_000_000_000 || c.ShmSize != 256<<20 || c.PidsLimit != 1024 || c.DisableInit {
+		t.Fatalf("unexpected neutral defaults: %+v", c)
+	}
+	if res, err := c.resolveResources(execenv.Spec{Profile: ProfileHeavy}); err != nil || res != HeavyProfileSpec {
+		t.Fatalf("heavy profile = %+v, %v", res, err)
+	}
+	if _, err := c.resolveResources(execenv.Spec{MemoryBytes: c.MaxResources.MemoryBytes + 1}); err == nil {
+		t.Fatal("override above ceiling should fail")
 	}
 	if err := (Config{PullPolicy: "sometimes"}).Validate(); err == nil {
 		t.Fatal("an unknown pull policy validated")

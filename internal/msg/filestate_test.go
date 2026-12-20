@@ -118,3 +118,35 @@ func TestFileNoticesPersistOnInjections(t *testing.T) {
 		t.Fatalf("notices on a user node: err = %v", err)
 	}
 }
+
+func TestInternalFileRoundTrip(t *testing.T) {
+	r := newRegistry(t)
+	w := wire.Node{
+		ID:   "t_spill",
+		Role: wire.RoleTool,
+		Parts: wire.Parts{
+			wire.ToolResult{CallID: "c1", Name: "WebFetch", Status: wire.ToolOK, Content: "saved to attachment:/t_spill/0"},
+			wire.File{Key: "u/o1/spill", Name: "e1.txt", Mime: "text/plain; charset=utf-8", Size: 40000, Internal: true},
+		},
+	}
+	raw, err := wire.Encode(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up, err := wire.Upcast(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := FromWire(r, up.(wire.Node))
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := ToWire(r, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := back.Parts[1].(wire.File)
+	if !ok || !got.Internal || got.Key != "u/o1/spill" || got.Size != 40000 {
+		t.Fatalf("round-trip internal file = %#v, want Internal=true", back.Parts[1])
+	}
+}

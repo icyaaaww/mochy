@@ -122,6 +122,8 @@ const props = defineProps<{
   // Target immersive (mobile) state. Unlike fullBleed it is NOT held during the
   // sidebar slide, so the chat frame (border/radius/shadow) can morph in sync with it.
   immersive?: boolean
+  /** Hosted inside an outer `.detail-plate` glass shell (desktop single-plate layout). */
+  hostedInPlate?: boolean
   /** Summarized context usage for the footnote above the composer. */
   usage?: ConversationUsage
   /** Where the next request goes, said where its bubble will land; given only while there is a draft. */
@@ -1496,10 +1498,17 @@ const chooseMenuAction = (action: MessageMenuAction) => {
   <!-- The shared material paints the edge without a native border. Radius and
        shadow morph between desktop and immersive mode with the sidebar slide. -->
   <div
-    class="workspace-material workspace-material-under chat-frame h-full min-h-0 flex flex-col overflow-hidden relative border"
+    class="chat-frame h-full min-h-0 flex flex-col overflow-hidden relative"
     :class="[
+      hostedInPlate && !showSharePreview
+        ? 'chat-frame--hosted'
+        : 'workspace-material workspace-material-under border',
       { 'chat-frame--dragover': isDragOverCard },
-      immersive ? 'chat-frame--immersive' : 'chat-frame--panel',
+      hostedInPlate && !showSharePreview
+        ? ''
+        : immersive
+          ? 'chat-frame--immersive'
+          : 'chat-frame--panel',
       showSharePreview ? 'chat-frame--sharing' : '',
       showSharePreview ? shareExportThemeClass : '',
     ]"
@@ -2252,6 +2261,12 @@ const chooseMenuAction = (action: MessageMenuAction) => {
 }
 .chat-frame--panel {
   border-radius: var(--radius-2xl);
+}
+.chat-frame--hosted {
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+  box-shadow: none;
 }
 .chat-frame--immersive {
   border-color: transparent;

@@ -11,11 +11,13 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types/container"
 
 	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/execenv/sandboxhelper"
 )
 
 // maxSymlinkHops bounds the links one browser path resolves through.
@@ -26,7 +28,7 @@ var _ execenv.Browser = (*world)(nil)
 // ListFiles lists path's direct children, directories and regular files
 // only, links resolved; at most scanLimit are read.
 func (w *world) ListFiles(ctx context.Context, requested string, scanLimit int) ([]execenv.BrowseEntry, bool, error) {
-	clean, err := normalizeBrowserPath(requested)
+	clean, err := sandboxhelper.NormalizeBrowserPath(requested)
 	if err != nil {
 		return nil, false, err
 	}
@@ -40,12 +42,105 @@ func (w *world) ListFiles(ctx context.Context, requested string, scanLimit int) 
 	if scanLimit <= 0 {
 		scanLimit = 10000
 	}
-	r, err := w.p.helper(ctx, w.id, directoryListCommand(resolved, scanLimit+1), nil)
+	if lsEntries, truncated, usedHelper, err := w.listHelperEntries(ctx, resolved, scanLimit); err != nil {
+		return nil, false, fmt.Errorf("docker: list directory %s: %w", clean, err)
+	} else if usedHelper {
+		return collectHelperBrowserEntries(lsEntries, clean, resolved, func(listed string) (container.PathStat, error) {
+			_, st, err := w.resolveBrowserPath(ctx, listed)
+			return st, err
+		}), truncated, nil
+	}
+	raw, truncated, err := w.listPOSIXChildNames(ctx, resolved, scanLimit)
 	if err != nil {
 		return nil, false, fmt.Errorf("docker: list directory %s: %w", clean, err)
 	}
+	return collectBrowserEntries(raw, clean, func(listed string) (container.PathStat, error) {
+		_, st, err := w.resolveBrowserPath(ctx, listed)
+		return st, err
+	}), truncated, nil
+}
+
+// listHelperEntries uses mochy-helper ls when installed, returning full entry
+// metadata so non-symlink children require zero extra ContainerStatPath RPCs.
+func (w *world) listHelperEntries(ctx context.Context, resolved string, scanLimit int) ([]sandboxhelper.LSEntry, bool, bool, error) {
+	hasHelper, err := w.p.ensureHelper(ctx, w.id)
+	if err != nil || !hasHelper {
+		return nil, false, false, nil
+	}
+	r, err := w.p.helper(ctx, w.id, []string{sandboxhelper.HelperBinPath, "ls", resolved, strconv.Itoa(scanLimit)}, nil)
+	if err != nil {
+		return nil, false, false, err
+	}
 	if r.code != 0 {
-		return nil, false, fmt.Errorf("docker: list directory %s: exit %d: %s", clean, r.code, bytes.TrimSpace(r.stderr))
+		return nil, false, false, nil
+	}
+	entries, truncated, derr := sandboxhelper.DecodeLSEntries(r.stdout)
+	if derr != nil {
+		return nil, false, false, nil
+	}
+	return entries, truncated, true, nil
+}
+
+// collectHelperBrowserEntries converts mochy-helper ls entries into BrowseEntry
+// values without extra stat RPCs for non-symlinks, while still resolving
+// symlinks and unconditionally filtering virtual filesystems (/proc, /sys, /dev).
+func collectHelperBrowserEntries(lsEntries []sandboxhelper.LSEntry, clean, resolved string, resolveSymlink func(string) (container.PathStat, error)) []execenv.BrowseEntry {
+	entries := make([]execenv.BrowseEntry, 0, len(lsEntries))
+	for _, e := range lsEntries {
+		if e.Name == "" || e.Name == "." || e.Name == ".." {
+			continue
+		}
+		entryPath := sandboxhelper.JoinChild(clean, e.Name)
+		listed := sandboxhelper.JoinChild(resolved, e.Name)
+		if _, err := sandboxhelper.NormalizeBrowserPath(entryPath); err != nil {
+			continue
+		}
+		if _, err := sandboxhelper.NormalizeBrowserPath(listed); err != nil {
+			continue
+		}
+		if e.IsSymlink {
+			st, err := resolveSymlink(listed)
+			if err != nil || (!st.Mode.IsDir() && !st.Mode.IsRegular()) {
+				continue
+			}
+			entries = append(entries, execenv.BrowseEntry{
+				Name:      e.Name,
+				Path:      entryPath,
+				IsDir:     st.Mode.IsDir(),
+				IsRegular: st.Mode.IsRegular(),
+				Size:      st.Size,
+				ModTime:   st.Mtime,
+			})
+			continue
+		}
+		if !e.IsDir && !e.IsRegular {
+			continue
+		}
+		var modTime time.Time
+		if e.ModUnix > 0 {
+			modTime = time.Unix(e.ModUnix, 0).UTC()
+		}
+		entries = append(entries, execenv.BrowseEntry{
+			Name:      e.Name,
+			Path:      entryPath,
+			IsDir:     e.IsDir,
+			IsRegular: e.IsRegular,
+			Size:      e.Size,
+			ModTime:   modTime,
+		})
+	}
+	return entries
+}
+
+// listPOSIXChildNames lists at most scanLimit child paths under resolved using
+// a POSIX sh listing that works identically on Debian dash, Alpine ash, and bash.
+func (w *world) listPOSIXChildNames(ctx context.Context, resolved string, scanLimit int) ([][]byte, bool, error) {
+	r, err := w.p.helper(ctx, w.id, posixBrowserListCommand(resolved, scanLimit+1), nil)
+	if err != nil {
+		return nil, false, err
+	}
+	if r.code != 0 {
+		return nil, false, fmt.Errorf("exit %d: %s", r.code, bytes.TrimSpace(r.stderr))
 	}
 	raw := bytes.Split(r.stdout, []byte{0})
 	if len(raw) > 0 && len(raw[len(raw)-1]) == 0 {
@@ -57,61 +152,81 @@ func (w *world) ListFiles(ctx context.Context, requested string, scanLimit int) 
 	if len(raw) > scanLimit {
 		raw = raw[:scanLimit]
 	}
-	return collectBrowserEntries(raw, clean, func(listed string) (container.PathStat, error) {
-		_, st, err := w.resolveBrowserPath(ctx, listed)
-		return st, err
-	}), truncated, nil
+	return raw, truncated, nil
 }
 
-const directoryListScript = `fifo="/tmp/devops-file-preview-list-$$"
-cleanup() { rm -f "$fifo"; }
-trap cleanup EXIT INT TERM
-mkfifo "$fifo" || exit 1
-find "$1" -mindepth 1 -maxdepth 1 -print0 >"$fifo" &
-finder=$!
+// posixBrowserListScript lists direct children of $1 up to $2 entries using
+// pure POSIX sh globs and NUL-delimited printf so it runs on Debian dash,
+// Alpine ash, and bash alike without non-POSIX `read -d`.
+const posixBrowserListScript = `dir=$1 limit=$2
+cd -- "$dir" || exit 1
 count=0
-limited=0
-while IFS= read -r -d "" item; do
-  printf '%s\0' "$item"
-  count=$((count + 1))
-  if [ "$count" -ge "$2" ]; then
-    limited=1
-    break
+for f in * .[!.]* ..?*; do
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  if [ "$dir" = "/" ]; then
+    printf '/%s\0' "$f"
+  else
+    printf '%s/%s\0' "${dir%/}" "$f"
   fi
-done <"$fifo"
-if [ "$limited" -eq 1 ]; then
-  kill "$finder" 2>/dev/null || true
-  wait "$finder" 2>/dev/null || true
-  exit 0
-fi
-wait "$finder"`
+  count=$((count + 1))
+  [ "$count" -ge "$limit" ] && break
+done
+exit 0`
 
-// directoryListCommand passes the path as an argument, never in the
-// script.
-func directoryListCommand(resolved string, limit int) []string {
-	return []string{"sh", "-c", directoryListScript, "file-preview-list", resolved, strconv.Itoa(limit)}
+// posixBrowserListCommand passes the path and limit as arguments, never
+// interpolated into the script.
+func posixBrowserListCommand(resolved string, limit int) []string {
+	return []string{"sh", "-c", posixBrowserListScript, "file-preview-list", resolved, strconv.Itoa(limit)}
 }
 
+// collectBrowserEntries builds BrowseEntry values from listed child paths.
+// Every child entry is always checked with normalizeBrowserPath so virtual
+// filesystems (/proc, /sys, /dev) are excluded for both direct children and
+// symlinks regardless of how the listing was produced.
 func collectBrowserEntries(raw [][]byte, clean string, resolve func(string) (container.PathStat, error)) []execenv.BrowseEntry {
 	entries := make([]execenv.BrowseEntry, 0, len(raw))
 	for _, item := range raw {
 		listed := string(item)
-		entryPath := path.Join(clean, path.Base(listed))
+		name := childBase(listed)
+		if name == "" || name == "." || name == ".." {
+			continue
+		}
+		entryPath := sandboxhelper.JoinChild(clean, name)
+		if _, err := sandboxhelper.NormalizeBrowserPath(entryPath); err != nil {
+			continue
+		}
+		if _, err := sandboxhelper.NormalizeBrowserPath(listed); err != nil {
+			continue
+		}
 		st, err := resolve(listed)
 		if err != nil || !st.Mode.IsDir() && !st.Mode.IsRegular() {
 			continue
 		}
 		entries = append(entries, execenv.BrowseEntry{
-			Name: path.Base(entryPath), Path: entryPath, IsDir: st.Mode.IsDir(), IsRegular: st.Mode.IsRegular(),
-			Size: st.Size, ModTime: st.Mtime,
+			Name:      name,
+			Path:      entryPath,
+			IsDir:     st.Mode.IsDir(),
+			IsRegular: st.Mode.IsRegular(),
+			Size:      st.Size,
+			ModTime:   st.Mtime,
 		})
 	}
 	return entries
 }
 
+// childBase returns the final path segment of a listed child without path.Clean
+// collapsing trailing whitespace or newlines in unusual filenames.
+func childBase(p string) string {
+	idx := strings.LastIndexByte(p, '/')
+	if idx < 0 {
+		return p
+	}
+	return p[idx+1:]
+}
+
 // OpenFile streams a regular file out of the container.
 func (w *world) OpenFile(ctx context.Context, requested string) (execenv.BrowseFile, error) {
-	clean, err := normalizeBrowserPath(requested)
+	clean, err := sandboxhelper.NormalizeBrowserPath(requested)
 	if err != nil {
 		return execenv.BrowseFile{}, err
 	}
@@ -157,21 +272,6 @@ type tarEntry struct {
 	io.Closer
 }
 
-// normalizeBrowserPath refuses a path that is not absolute or that lies
-// under /proc, /sys or /dev, judged by whole path segments.
-func normalizeBrowserPath(value string) (string, error) {
-	if value == "" || strings.ContainsRune(value, 0) || !strings.HasPrefix(value, "/") {
-		return "", fmt.Errorf("%w: path must be absolute", execenv.ErrPathRefused)
-	}
-	clean := path.Clean(value)
-	for _, root := range []string{"/proc", "/sys", "/dev"} {
-		if clean == root || strings.HasPrefix(clean, root+"/") {
-			return "", fmt.Errorf("%w: path %s is not browsable", execenv.ErrPathRefused, clean)
-		}
-	}
-	return clean, nil
-}
-
 func (w *world) resolveBrowserPath(ctx context.Context, requested string) (string, container.PathStat, error) {
 	return resolveBrowserPathWithStat(requested, func(value string) (container.PathStat, error) {
 		return w.p.cli.ContainerStatPath(ctx, w.id, value)
@@ -182,7 +282,7 @@ func (w *world) resolveBrowserPath(ctx context.Context, requested string) (strin
 // time, at most maxSymlinkHops of them, and checks every rewritten path
 // again, so a link cannot lead into a refused file system.
 func resolveBrowserPathWithStat(requested string, statPath func(string) (container.PathStat, error)) (string, container.PathStat, error) {
-	current, err := normalizeBrowserPath(requested)
+	current, err := sandboxhelper.NormalizeBrowserPath(requested)
 	if err != nil {
 		return "", container.PathStat{}, err
 	}
@@ -217,7 +317,7 @@ func resolveBrowserPathWithStat(requested string, statPath func(string) (contain
 			if i+1 < len(parts) {
 				target = path.Join(target, path.Join(parts[i+1:]...))
 			}
-			if current, err = normalizeBrowserPath(target); err != nil {
+			if current, err = sandboxhelper.NormalizeBrowserPath(target); err != nil {
 				return "", container.PathStat{}, err
 			}
 			rewritten = true

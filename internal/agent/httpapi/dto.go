@@ -29,12 +29,15 @@ type specJSON struct {
 	// leaves the stored ones as they are (a client that predates the
 	// field), and [] clears them.
 	MemorySections *[]string `json:"memory_sections"`
+	EnvPolicy      string    `json:"env_policy,omitempty"`
+	DefaultLockEnv bool      `json:"default_lock_env,omitempty"`
 }
 
 func specOut(s domain.Spec, entries []modelapp.ModelEntry, clientGroups []string) specJSON {
 	out := specJSON{Name: s.Name, Description: s.Description, Instructions: s.Instructions,
 		Model: string(s.Model), ImageModel: string(s.ImageModel), Thinking: string(s.Thinking), Mode: string(s.Mode),
-		ToolGroups: toolsdomain.SwitchableGroups(s.ToolGroups, clientGroups), Skills: []string{}}
+		ToolGroups: toolsdomain.SwitchableGroups(s.ToolGroups, clientGroups), Skills: []string{},
+		EnvPolicy: s.EnvPolicy, DefaultLockEnv: s.EffectiveDefaultLockEnv()}
 	if s.Model != "" {
 		if e := modelapp.FindModel(entries, string(s.Model)); e != nil {
 			out.ModelKey = e.Key
@@ -57,7 +60,8 @@ func (j specJSON) spec(entries []modelapp.ModelEntry) domain.Spec {
 	s := domain.Spec{Name: j.Name, Description: j.Description, Instructions: j.Instructions,
 		Model: resolveModelID(entries, j.Model), ImageModel: resolveModelID(entries, j.ImageModel),
 		Thinking: kernel.ThinkingLevel(j.Thinking),
-		Mode:     domain.Mode(j.Mode), ToolGroups: j.ToolGroups}
+		Mode:     domain.Mode(j.Mode), ToolGroups: j.ToolGroups, EnvPolicy: j.EnvPolicy,
+		DefaultLockEnv: j.DefaultLockEnv || j.EnvPolicy == domain.EnvPolicyIsolated}
 	for _, n := range j.Skills {
 		s.Skills = append(s.Skills, domain.SkillName(n))
 	}

@@ -1,6 +1,16 @@
 <script setup lang="ts">
-import { ChevronLeft, ChevronRight, Image, Quote, RefreshCw, X } from '@/shared/icons'
+import {
+  ChevronLeft,
+  ChevronRight,
+  File,
+  FileText,
+  Image,
+  Quote,
+  RefreshCw,
+  X,
+} from '@/shared/icons'
 import { useImageSources } from './useImageSources'
+import { isChatImageAttachment } from '@/features/chat/utils/chatImages'
 import type { ComposerImageAttachment } from '@/features/chat/types'
 import { injectImageLightbox } from './imageLightboxContext'
 import { formatImageSize, uploadLabel } from './useComposerAttachments'
@@ -20,16 +30,31 @@ const emit = defineEmits<{
 
 const lightbox = injectImageLightbox()
 
+const isImageItem = (image: ComposerImageAttachment) => isChatImageAttachment(image)
+
+const fileIconOf = (image: ComposerImageAttachment) => {
+  const mime = image.mimeType.toLowerCase()
+  if (mime.startsWith('text/') || mime === 'application/pdf' || mime === 'application/json') {
+    return FileText
+  }
+  return File
+}
+
 const srcOf = (image: ComposerImageAttachment) =>
-  image.previewUrl || (image.data ? `data:${image.mimeType};base64,${image.data}` : '')
+  isImageItem(image)
+    ? image.previewUrl || (image.data ? `data:${image.mimeType};base64,${image.data}` : '')
+    : ''
 
 const nameOf = (image: ComposerImageAttachment) =>
-  image.name || (image.quotedRef ? '引用的图片' : '图片')
+  image.name || (image.quotedRef ? '引用的图片' : isImageItem(image) ? '图片' : '文件')
 
 const titleOf = (image: ComposerImageAttachment) =>
   image.quotedRef
     ? '引用的图片'
-    : [image.name || '待发送图片', image.size ? formatImageSize(image.size) : '']
+    : [
+        image.name || (isImageItem(image) ? '待发送图片' : '待发送文件'),
+        image.size ? formatImageSize(image.size) : '',
+      ]
         .filter(Boolean)
         .join(' · ')
 
@@ -55,6 +80,8 @@ function imageEvent(image: ComposerImageAttachment, event: Event) {
   else onError(item)
 }
 function preview(index: number) {
+  const entry = props.images[index]
+  if (!entry || !isImageItem(entry)) return
   // Keep the selection stable, but let the lightbox resolve a replacement
   // when retrying a quote revokes the tray's temporary preview URL.
   const pictures = originals()
@@ -73,9 +100,29 @@ function preview(index: number) {
         :key="image.id"
         data-testid="composer-image"
         class="composer-tile"
-        :class="{ 'is-quote': image.quotedRef }"
+        :class="{ 'is-quote': image.quotedRef, 'is-file': !isImageItem(image) }"
       >
+        <div
+          v-if="!isImageItem(image)"
+          data-testid="composer-file-card"
+          class="composer-file-inner"
+          :title="titleOf(image)"
+        >
+          <component
+            :is="fileIconOf(image)"
+            :size="18"
+            class="shrink-0 text-ink-2"
+            aria-hidden="true"
+          />
+          <div class="min-w-0 flex-1">
+            <p class="truncate text-xs font-medium text-ink">{{ nameOf(image) }}</p>
+            <p v-if="image.size" class="truncate text-meta tabular-nums text-ink-3">
+              {{ formatImageSize(image.size) }}
+            </p>
+          </div>
+        </div>
         <button
+          v-else
           type="button"
           class="composer-tile-open"
           :title="titleOf(image)"
@@ -211,6 +258,23 @@ function preview(index: number) {
 .composer-tile.is-quote {
   border-color: color-mix(in oklab, var(--accent-color) 52%, var(--line-strong));
   background: var(--accent-fill-1);
+}
+.composer-tile.is-file {
+  width: auto;
+  min-width: 144px;
+  max-width: 220px;
+  height: 64px;
+}
+.is-editing .composer-tile.is-file {
+  height: 54px;
+}
+.composer-file-inner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  padding: 0 24px 0 12px;
 }
 .composer-tile-open {
   display: grid;

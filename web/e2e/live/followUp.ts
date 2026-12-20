@@ -13,7 +13,7 @@ const answer = `${head} ${tail}`
 async function uploadImage(page: Page) {
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.getByRole('button', { name: '上传图片', exact: true }).click(),
+    page.getByRole('button', { name: /^上传(文件或)?图片$/ }).click(),
   ])
   const presign = page.waitForResponse(
     (res) =>
@@ -60,11 +60,13 @@ export async function sendImageFollowUp(
   await page.getByRole('button', { name: '发送消息' }).click()
   const admission = await admitted
   expect(admission.status()).toBe(202)
-  expect(admission.request().postDataJSON().message.parts).toContainEqual({
-    t: 'image',
-    key: imageKey,
-    mime: 'image/png',
-  })
+  expect(admission.request().postDataJSON().message.parts).toContainEqual(
+    expect.objectContaining({
+      t: 'image',
+      key: imageKey,
+      mime: 'image/png',
+    })
+  )
   await handle.reached
 
   const requests = stack.upstream.requests()

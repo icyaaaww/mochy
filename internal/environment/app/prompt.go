@@ -29,13 +29,13 @@ func machineLabel(m machinedomain.StatusView) string {
 
 // mountPrompt is the fixed card asking to mount m. Only m's and current's
 // stored names and hostnames are filled in, never anything from the model.
-// When another machine is mounted (current), approval replaces it, as a
-// branch mounts one at a time, and refusal keeps it.
+// A branch may mount multiple machines; approving adds m while keeping any
+// currently mounted machine available, and refusal keeps current.
 func mountPrompt(m machinedomain.StatusView, current *machinedomain.StatusView) inboxdomain.ApprovalPrompt {
-	allow := "Agent 可以在这台电脑上以你的身份运行命令、读写文件，直到你在输入框里卸载它"
-	deny := "Agent 会继续在容器里工作"
+	allow := "Agent 可以在这台电脑上以你的身份运行命令、读写文件，直到你在面板里卸载它"
+	deny := "Agent 会继续在当前环境里工作"
 	if current != nil && current.ID != m.ID {
-		allow += "；本会话将不再能使用「" + machineLabel(*current) + "」"
+		allow += "；已挂载的「" + machineLabel(*current) + "」也会保留"
 		deny = "本会话仍使用「" + machineLabel(*current) + "」"
 	}
 	return inboxdomain.ApprovalPrompt{

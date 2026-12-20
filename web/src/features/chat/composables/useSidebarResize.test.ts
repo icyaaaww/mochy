@@ -7,13 +7,13 @@ let wrapper: VueWrapper | undefined
 afterEach(() => wrapper?.unmount())
 
 // The header hide button only shows on the expanded list.
-const setupHidden = (collapsedWidth?: () => number) => {
+const setupHidden = (collapsedWidth?: () => number, split?: () => boolean) => {
   const showChatSidebar = ref(true)
   let api!: ReturnType<typeof useSidebarResize>
   wrapper = mount(
     defineComponent({
       setup() {
-        api = useSidebarResize(showChatSidebar, collapsedWidth)
+        api = useSidebarResize(showChatSidebar, collapsedWidth, split)
         return () => null
       },
     })
@@ -136,4 +136,47 @@ describe('useSidebarResize grip press and drag', () => {
     expect(api.sidebarWidth.value).toBe(170)
     window.dispatchEvent(pointer('pointerup', 170))
   })
+})
+
+it('reserves the working panes before shrinking the list and restores the dragged width', () => {
+  const split = ref(false)
+  const { api, showChatSidebar } = setupHidden(undefined, () => split.value)
+  const resize = (clientWidth: number) => api.setContainer({ clientWidth } as HTMLElement)
+  resize(1400)
+  grip(api, 48, 360)
+  expect(api.sidebarWidth.value).toBe(360)
+  split.value = true
+  resize(1160)
+  expect(api.sidebarWidth.value).toBe(300)
+  resize(1060)
+  expect(api.autoHidden.value).toBe(false)
+  resize(1059)
+  expect(api.autoHidden.value).toBe(true)
+  expect(showChatSidebar.value).toBe(true)
+  split.value = false
+  expect(api.autoHidden.value).toBe(false)
+  expect(api.sidebarWidth.value).toBe(360)
+  resize(800)
+  expect(api.autoHidden.value).toBe(true)
+  resize(1400)
+  split.value = true
+  expect(api.autoHidden.value).toBe(false)
+  expect(api.sidebarWidth.value).toBe(360)
+})
+
+it('keeps the list usable after leaving a large monitor and restores its width on return', () => {
+  const split = ref(true)
+  const { api } = setupHidden(undefined, () => split.value)
+  const resize = (clientWidth: number) => api.setContainer({ clientWidth } as HTMLElement)
+  resize(1920)
+  grip(api, 48, 620)
+  resize(1280)
+  expect(api.autoHidden.value).toBe(false)
+  expect(api.sidebarWidth.value).toBe(420)
+  resize(960)
+  expect(api.autoHidden.value).toBe(true)
+  split.value = false
+  expect(api.autoHidden.value).toBe(false)
+  resize(1920)
+  expect(api.sidebarWidth.value).toBe(620)
 })

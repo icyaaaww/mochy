@@ -153,7 +153,7 @@ func (s Stores) endIn(ctx context.Context, l *actapp.Listing, p RunEndPlan) erro
 		if reader != origin.ParentBranch {
 			text = func() (string, error) { return s.subagentReport(ctx, l, r, origin.ParentBranch, o) }
 		}
-		if err := s.queueBackgroundReport(ctx, l, root, origin.ParentBranch, o, key, text); err != nil {
+		if err := s.queueBackgroundReport(ctx, l, root, origin.ParentBranch, o, key, nil, text); err != nil {
 			return err
 		}
 	}
@@ -286,7 +286,7 @@ func (s Stores) deliver(ctx context.Context, l *actapp.Listing, es execapp.Unit,
 	if err != nil {
 		return err
 	}
-	return s.deliverBackground(ctx, l, root, parent.Placement().Branch, o, func() (string, error) { return report, nil })
+	return s.deliverBackground(ctx, l, root, parent.Placement().Branch, o, nil, func() (string, error) { return report, nil })
 }
 
 // lockRun locks r's tree root first, then r's root execution,

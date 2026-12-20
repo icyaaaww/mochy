@@ -1,8 +1,10 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"testing"
 
@@ -47,9 +49,34 @@ func TestSnapshotGolden(t *testing.T) {
 	if string(b) != want {
 		t.Fatalf("snapshot =\n%s\nwant\n%s", b, want)
 	}
-	got, err := DecodeRunConfig([]byte(want))
-	if err != nil || !reflect.DeepEqual(got, c) {
+	if got, err := DecodeRunConfig([]byte(want)); err != nil || !reflect.DeepEqual(got, c) {
 		t.Fatalf("decode golden = %+v %v, want %+v", got, err, c)
+	}
+	// Isolated env_policy round-trips cleanly while default stays omitted from golden wire bytes.
+	iso := c
+	iso.EnvPolicy = domain.EnvPolicyIsolated
+	isoBytes, err := EncodeRunConfig(iso, catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotIso, err := DecodeRunConfig(isoBytes)
+	if err != nil || !reflect.DeepEqual(gotIso, iso) {
+		t.Fatalf("decode isolated snapshot = %+v %v, want %+v", gotIso, err, iso)
+	}
+	// WithEnvPolicy freezes EnvPolicyIsolated while preserving legacy skill pins and all other fields.
+	patched, err := WithEnvPolicy(b, domain.EnvPolicyIsolated)
+	if err != nil {
+		t.Fatalf("WithEnvPolicy: %v", err)
+	}
+	if !bytes.Equal(patched, isoBytes) {
+		t.Fatalf("WithEnvPolicy =\n%s\nwant\n%s", patched, isoBytes)
+	}
+	same, err := WithEnvPolicy(patched, domain.EnvPolicyIsolated)
+	if err != nil || !bytes.Equal(same, patched) {
+		t.Fatalf("WithEnvPolicy idempotent = %s, %v", same, err)
+	}
+	if _, err := WithEnvPolicy(b, "bogus"); !errors.Is(err, domain.ErrInvalidSpec) {
+		t.Fatalf("WithEnvPolicy invalid = %v, want ErrInvalidSpec", err)
 	}
 
 	const legacy = `{"v":1,"source":{"kind":"draft","id":"p1","version":3},"instructions":"i","model":"m1",` +

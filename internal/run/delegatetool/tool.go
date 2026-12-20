@@ -47,7 +47,7 @@ Options:
 - fork: true continues this conversation on a new branch, up to the turn that delegates, with your configuration (cannot be combined with agent_id). Use it when the task needs context that is costly to restate.
 - run_in_background: true returns at once with a task id and lets you keep working; the sub-agent's result arrives as a notification when it finishes. Without it, a sub-agent still running after 2 minutes moves to the background the same way.
 
-The result reports the sub-agent's status (completed, max_iterations, cancelled or error), its session_id, its environment_id, and, once both it and you work in an environment, whether they are the same one (same_environment). If same_environment is false and you need its files, find its environment with query_environments scope=all and switch to it with use_environment. Sub-agents nest at most 3 levels deep.
+The result reports the sub-agent's status (completed, max_iterations, cancelled or error), its session_id, its environment_id, and, once both it and you work in an environment, whether they are the same one (same_environment). Sub-agents nest at most 3 levels deep.
 
 Foreground waits only for this call's first run: its result is returned once through the tool. Later runs, including automatic wakes and user continuations, report to the original parent session when they stop. Starting a later run updates task status without sending a notification. Use session_id to recognize the same sub-agent across runs; run_id identifies one run. Status describes that run only. When background_work_pending is true, the result may be interim and later reports will follow. Background work continues after a run stops.
 

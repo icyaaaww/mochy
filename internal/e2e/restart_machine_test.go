@@ -74,7 +74,7 @@ func (r *machineRig) startOnA(later []fakeoai.Reply, cmds ...string) (string, []
 		}
 		calls = append(calls, fakeoai.ToolCall{ID: "call_" + string(rune('a'+i)), Name: "exec_command", Arguments: jsonArgs(args)})
 	}
-	r.up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_use", Name: "use_environment", Arguments: useOnce(r.pc.id)}}, Hold: gate},
+	r.up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_use", Name: "Environment", Arguments: useOnce(r.pc.id)}}, Hold: gate},
 		fakeoai.Reply{ToolCalls: calls}, fakeoai.Text("started"))
 	r.up.Enqueue(later...)
 	adm := r.a.newTree(r.preset, "go")
@@ -326,7 +326,7 @@ func TestPlannedRestartKeepsTheUnconsumedReceipt(t *testing.T) {
 	const fg = `echo x >> starts; echo $$ > fg.pid; echo out-$((40+1))
 while [ ! -e go ]; do sleep 0.05; done; echo out-$((40+2))`
 	gate := fakeoai.NewGate()
-	r.up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_use", Name: "use_environment", Arguments: useOnce(r.pc.id)}}, Hold: gate},
+	r.up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_use", Name: "Environment", Arguments: useOnce(r.pc.id)}}, Hold: gate},
 		fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_fg", Name: "exec_command",
 			Arguments: jsonArgs(map[string]any{"cmd": fg, "shell": "/bin/sh", "yield_time_ms": 30000})}}})
 	for range 6 {

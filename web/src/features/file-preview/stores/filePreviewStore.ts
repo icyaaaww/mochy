@@ -37,7 +37,26 @@ const extractError = (error: unknown): { code: string; message: string } => {
   return { code: 'preview_failed', message: message || 'Preview failed.' }
 }
 
-export const useFilePreviewStore = defineStore('filePreview', () => {
+export const downloadPreviewFile = async (file: PreviewFile): Promise<void> => {
+  if (file.source === 'cloud-space') {
+    return downloadCloudContent(file.id, file.name, () => fetchCloudDownloadUrl(file))
+  }
+  const blob = await fetchPreviewBlob(file, true)
+  if (hostUi.available) {
+    await saveOnHost(file.name, blob)
+    return
+  }
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = file.name
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 0)
+}
+
+function createFilePreview() {
   const currentFile = ref<PreviewFile | null>(null)
   const isLoading = ref(false)
   const errorCode = ref('')
@@ -202,25 +221,10 @@ export const useFilePreviewStore = defineStore('filePreview', () => {
     await loadCurrent()
   }
 
-  const download = async () => {
-    const file = currentFile.value
+  const download = async (target?: PreviewFile) => {
+    const file = target ?? currentFile.value
     if (!file) return
-    if (file.source === 'cloud-space') {
-      return downloadCloudContent(file.id, file.name, () => fetchCloudDownloadUrl(file))
-    }
-    const blob = await fetchPreviewBlob(file, true)
-    if (hostUi.available) {
-      await saveOnHost(file.name, blob)
-      return
-    }
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = file.name
-    document.body.appendChild(anchor)
-    anchor.click()
-    anchor.remove()
-    setTimeout(() => URL.revokeObjectURL(url), 0)
+    await downloadPreviewFile(file)
   }
 
   return {
@@ -243,4 +247,7 @@ export const useFilePreviewStore = defineStore('filePreview', () => {
     loadMore: loadTextChunk,
     download,
   }
-})
+}
+
+export const useFilePreviewStore = defineStore('filePreview', createFilePreview)
+export const useInspectorPreviewStore = defineStore('inspectorPreview', createFilePreview)

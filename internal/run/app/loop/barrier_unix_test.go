@@ -35,6 +35,13 @@ func (b *loopBranchesMem) Get(_ context.Context, _ kernel.BranchID) (*envdomain.
 	defer b.mu.Unlock()
 	return envdomain.RestoreBranchEnv(b.snap), b.ver, nil
 }
+func (b *loopBranchesMem) GetIn(_ store.Snapshot, id kernel.BranchID) (*envdomain.BranchEnv, int64, error) {
+	return b.Get(context.Background(), id)
+}
+func (b *loopBranchesMem) LockShared(ctx context.Context, id kernel.BranchID) (*envdomain.BranchEnv, error) {
+	e, _, err := b.Get(ctx, id)
+	return e, err
+}
 func (b *loopBranchesMem) Save(_ context.Context, e *envdomain.BranchEnv, expected int64) (int64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -101,7 +108,7 @@ func (c *countingResolve) Do(ctx context.Context, b kernel.BranchID) (execenv.Wo
 	return c.ResolveWorld.Do(ctx, b)
 }
 
-// TestBarrierRealResolveWorldEnvSwitch verifies A -> use_environment(B) -> Read
+// TestBarrierRealResolveWorldEnvSwitch verifies A -> Environment(B) -> Read
 // opens B directly via CallWorld with only 1 ResolveWorld.Do call.
 func TestBarrierRealResolveWorldEnvSwitch(t *testing.T) {
 	t.Parallel()
@@ -145,13 +152,13 @@ func TestBarrierRealResolveWorldEnvSwitch(t *testing.T) {
 	crw := &countingResolve{ResolveWorld: rw}
 	h := newMemHarness(t,
 		turn{calls: []schema.ToolCall{
-			call("sw", toolsdomain.ToolUseEnvironment, `{"environment_id":"mB"}`),
+			call("sw", toolsdomain.ToolEnvironment, `{"action":"switch","environment_id":"mB"}`),
 			call("rd", toolsdomain.ToolRead, `{"file_path":"hello.txt"}`),
 		}, stop: "tool_calls"},
 		turn{text: "done", stop: "stop"})
 	h.ports = func(p *app.Ports) { p.Worlds = crw }
 
-	h.tool(toolsdomain.ToolUseEnvironment, serialEnv, func(_ context.Context, _ toolrt.Invocation) (toolrt.Outcome, error) {
+	h.tool(toolsdomain.ToolEnvironment, serialEnv, func(_ context.Context, _ toolrt.Invocation) (toolrt.Outcome, error) {
 		branches.mu.Lock()
 		cur := envdomain.RestoreBranchEnv(branches.snap)
 		if err := cur.ApplyApproval(envdomain.MachineInfo{Machine: "mB", Owner: "o1"}, time.Unix(1001, 0)); err != nil {
@@ -231,7 +238,7 @@ func (p *inventoryProvisioner) Describe(_ context.Context, ref execenv.Ref) (exe
 	return d, nil
 }
 
-// TestBarrierSandboxCreateCrashIdempotent verifies that use_environment({})
+// TestBarrierSandboxCreateCrashIdempotent verifies that Environment(action=create)
 // derives a deterministic WorldKey from sc.Exec so crashing after Ensure+focus
 // and before RecordResults reuses the same sandbox container on replay.
 func TestBarrierSandboxCreateCrashIdempotent(t *testing.T) {
@@ -248,10 +255,10 @@ func TestBarrierSandboxCreateCrashIdempotent(t *testing.T) {
 	}
 
 	h := newMemHarness(t,
-		turn{calls: []schema.ToolCall{call("mk", toolsdomain.ToolUseEnvironment, `{}`)}, stop: "tool_calls"},
+		turn{calls: []schema.ToolCall{call("mk", toolsdomain.ToolEnvironment, `{"action":"create"}`)}, stop: "tool_calls"},
 		turn{text: "done", stop: "stop"})
 	var runs atomic.Int32
-	h.tool(toolsdomain.ToolUseEnvironment, serialEnv, func(ctx context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+	h.tool(toolsdomain.ToolEnvironment, serialEnv, func(ctx context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 		v, err := sb.Create(ctx, kernel.Principal{Owner: inv.Owner}, inv.Branch, inv.Exec)
 		if err != nil {
 			return toolrt.Outcome{}, err

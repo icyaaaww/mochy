@@ -20,7 +20,11 @@ COPY . .
 ARG VERSION=dev
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
     -ldflags="-s -w -X main.version=${VERSION}" \
-    -o /build/server ./cmd/server
+    -o /build/server ./cmd/server && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+    -ldflags="-s -w" -o /build/sandbox-helper.amd64 ./cmd/sandbox-helper && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
+    -ldflags="-s -w" -o /build/sandbox-helper.arm64 ./cmd/sandbox-helper
 
 FROM alpine:3.21
 
@@ -36,8 +40,10 @@ WORKDIR /app
 RUN mkdir -p /app/configs /app/logs /app/data/state && chown -R appuser:appuser /app
 
 COPY --from=builder --chown=appuser:appuser /build/server /app/server
+COPY --from=builder --chown=root:root /build/sandbox-helper.amd64 /usr/local/libexec/mochy/sandbox-helper.amd64
+COPY --from=builder --chown=root:root /build/sandbox-helper.arm64 /usr/local/libexec/mochy/sandbox-helper.arm64
 COPY --chown=root:root scripts/docker-entrypoint.sh /app/docker-entrypoint.sh
-RUN chmod 755 /app/docker-entrypoint.sh
+RUN chmod 755 /app/docker-entrypoint.sh /usr/local/libexec/mochy/sandbox-helper.amd64 /usr/local/libexec/mochy/sandbox-helper.arm64
 
 # Inside a container the server is reached through a port mapping, so it
 # listens on every address; that is the cloud form's.

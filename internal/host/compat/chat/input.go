@@ -28,6 +28,8 @@ type runAgentInput struct {
 	SwitchChannel         bool               `json:"switchChannel"`
 	Channel               string             `json:"channel"`
 	MachineID             *string            `json:"machineId"`
+	EnvPolicy             string             `json:"env_policy"`
+	LockEnv               *bool              `json:"lock_env,omitempty"`
 }
 
 // request is a decoded chat body. switchChannel and channel say where a
@@ -54,6 +56,8 @@ type request struct {
 	images      *kit.Content
 	clientID    string
 	mount       *kernel.MachineID
+	envPolicy   string
+	lockEnv     *bool
 	agent, mode string
 	model       string
 	imageModel  string
@@ -83,7 +87,7 @@ func parseRequest(body []byte, owner kernel.OwnerID) (request, error) {
 	}
 	rq := request{thread: strings.TrimSpace(in.ThreadID), session: strings.TrimSpace(in.SessionID), cont: in.Continue,
 		switchChannel: in.SwitchChannel, channel: strings.TrimSpace(in.Channel), mount: trimmedMachine(in.MachineID),
-		regenerate: in.Regenerate, parent: in.BranchParentMessageID, fromRoot: in.BranchFromRoot}
+		envPolicy: strings.TrimSpace(in.EnvPolicy), lockEnv: in.LockEnv, regenerate: in.Regenerate, parent: in.BranchParentMessageID, fromRoot: in.BranchFromRoot}
 	switch {
 	case in.Continue && (in.Regenerate || in.BranchFromRoot || in.BranchParentMessageID != nil):
 		return request{}, kit.BadInput("", "continue cannot be combined with regenerate or branching")
@@ -101,7 +105,7 @@ func parseRequest(body []byte, owner kernel.OwnerID) (request, error) {
 			return request{}, err
 		}
 		rq.clientID = last.ID
-		if c.Role == "user" && c.HasImage() {
+		if c.Role == "user" && (c.HasImage() || c.HasFile()) {
 			rq.images = c
 		} else {
 			rq.message = &msg.Message{Role: c.Role, Content: c.Text}
@@ -135,6 +139,11 @@ func (rq *request) props(p map[string]any) error {
 		rq.imageModel = s
 	}
 	rq.systemPrompt, _ = p["system_prompt"].(string)
+	if rq.envPolicy == "" {
+		if ep, ok := p["env_policy"].(string); ok {
+			rq.envPolicy = strings.TrimSpace(ep)
+		}
+	}
 	cfg, err := parseAgentConfig(p)
 	if err != nil {
 		return err

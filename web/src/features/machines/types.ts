@@ -47,10 +47,29 @@ export interface BranchEnvironmentMount {
   attached_at: string
 }
 
+export interface BranchWorldMount {
+  world_id: string
+  name?: string
+  lifecycle?: 'persistent_workspace' | 'ephemeral_sandbox'
+}
+
+export interface BranchEnvironmentFocus {
+  kind?: 'none' | 'machine' | 'sandbox'
+  machine_id?: string
+  environment_id?: string
+  world_id?: string
+  name?: string
+}
+
 export interface BranchEnvironmentResponse {
   branch_id: string
   tree_id: string
+  trust?: 'personal' | 'isolated'
+  env_locked?: boolean
+  focus?: BranchEnvironmentFocus | null
   mounts: BranchEnvironmentMount[]
+  mounted_worlds?: Array<string | BranchWorldMount>
+  unmounted_machines?: string[]
 }
 
 // The owner's default machine and this server's own host, "" for none, and

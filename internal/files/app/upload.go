@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/mochyai/mochy/internal/blob"
 	"github.com/mochyai/mochy/internal/files/domain"
@@ -23,6 +24,7 @@ type BeginRequest struct {
 	Use      domain.Use
 	Declared domain.Declared
 	Target   domain.Path
+	IdemKey  string
 }
 
 // BeginUpload creates a pending object and signs its PUT.
@@ -44,11 +46,17 @@ func (u *BeginUpload) Do(ctx context.Context, r BeginRequest) (Upload, error) {
 			return Upload{}, err
 		}
 	}
-	o, err := domain.NewPending(r.Actor.Owner, r.Use, r.Declared, r.Target, now, u.cfg.limits)
-	if err != nil {
-		return Upload{}, err
+	var o domain.Object
+	var err error
+	if r.IdemKey != "" {
+		o, err = u.findOrCreateIdem(ctx, r, r.IdemKey, now)
+	} else {
+		o, err = domain.NewPending(r.Actor.Owner, r.Use, r.Declared, r.Target, now, u.cfg.limits)
+		if err == nil {
+			err = u.tx.do(ctx, func(s Store) error { return u.cfg.newPending(s, o, "") })
+		}
 	}
-	if err := u.tx.do(ctx, func(s Store) error { return u.cfg.newPending(s, o, "") }); err != nil {
+	if err != nil {
 		return Upload{}, err
 	}
 	signed, err := signPut(ctx, u.blobs, o, u.cfg.policy.SignTTL, now)
@@ -56,6 +64,39 @@ func (u *BeginUpload) Do(ctx context.Context, r BeginRequest) (Upload, error) {
 		return Upload{}, err
 	}
 	return Upload{ID: o.ID(), Signed: signed}, nil
+}
+
+func (u *BeginUpload) findOrCreateIdem(ctx context.Context, r BeginRequest, idemKey string, now time.Time) (domain.Object, error) {
+	for attempt := 0; ; attempt++ {
+		var o domain.Object
+		err := u.tx.do(ctx, func(s Store) error {
+			o = domain.Object{}
+			got, _, err := s.ObjectByIdem(r.Actor.Owner, idemKey)
+			if err == nil {
+				o = got
+				return nil
+			}
+			if !errors.Is(err, domain.ErrNotFound) {
+				return err
+			}
+			created, err := domain.NewPending(r.Actor.Owner, r.Use, r.Declared, r.Target, now, u.cfg.limits)
+			if err != nil {
+				return err
+			}
+			o = created
+			return u.cfg.newPending(s, created, idemKey)
+		})
+		if errors.Is(err, domain.ErrVersionConflict) && attempt == 0 {
+			continue
+		}
+		if err != nil {
+			return domain.Object{}, err
+		}
+		if got := o.Declared(); got.Hash != r.Declared.Hash || got.Size != r.Declared.Size {
+			return domain.Object{}, domain.ErrContentMismatch
+		}
+		return o, nil
+	}
 }
 
 // PlanResult is the decision for one manifest item; Upload is set when
@@ -152,5 +193,5 @@ func (u *BeginUpload) Named(ctx context.Context, owner kernel.OwnerID, dir, name
 		return Presigned{}, err
 	}
 	signed, err := signPut(ctx, u.blobs, o, u.cfg.policy.SignTTL, now)
-	return Presigned{Key: o.Key(), Signed: signed}, err
+	return Presigned{ObjectID: o.ID(), Key: o.Key(), Signed: signed}, err
 }

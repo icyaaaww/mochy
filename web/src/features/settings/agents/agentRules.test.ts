@@ -91,6 +91,7 @@ describe('a new agent', () => {
       tools: ['web', 'runner'],
       skills: [],
       memory_sections: [],
+      envPolicy: 'default',
     })
   })
 
@@ -123,6 +124,7 @@ describe('an existing agent', () => {
       tools: ['runner'],
       skills: ['review'],
       memory_sections: [],
+      envPolicy: 'default',
     })
   })
 
@@ -161,6 +163,7 @@ describe('saving', () => {
       tools: d.tools,
       skills: d.skills,
       memory_sections: [],
+      envPolicy: 'default',
     })
   })
 

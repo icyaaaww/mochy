@@ -36,7 +36,7 @@ func StreamEntryContinues(it domain.Item, continues bool) runevent.InboxEntry {
 		Role    string         `json:"role"`
 		Content string         `json:"content"`
 		Extra   map[string]any `json:"extra,omitempty"`
-	}{id, "user", c.Text, extra})
+	}{id, "user", resolvedNoticeText(it), extra})
 	return runevent.InboxEntry{Item: string(it.ID()), Seq: int64(it.Seq()), Kind: kind, Key: string(it.Key()),
 		MessageID: id, Message: m, Files: slices.Clone(c.Files), Quoted: slices.Clone(c.Quoted)}
 }
@@ -77,13 +77,21 @@ func NoticeDisplay(it domain.Item) json.RawMessage {
 	}
 	display := map[string]any{
 		"type": "background_task", "task_id": n.TaskID, "status": n.Status,
-		"output": it.Content().Text,
+		"output": resolvedNoticeText(it),
 	}
 	if n.OutputRef != nil {
 		display["output_ref"] = n.OutputRef
 	}
 	b, _ := json.Marshal(map[string]any{"system_reminder": display})
 	return b
+}
+
+func resolvedNoticeText(it domain.Item) string {
+	text := it.Content().Text
+	if it.Kind() == domain.TaskNotice && len(it.Content().Attachments) > 0 {
+		return wire.ResolvePendingAttachmentRefs(text, wire.InboxNodeID(string(it.ID())))
+	}
+	return text
 }
 
 // monitorDisplay identifies a monitor's notice: output is the check

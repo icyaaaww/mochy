@@ -24,6 +24,10 @@ type releaseBlockingWorld struct {
 	unblock   chan struct{}
 }
 
+func (w *releaseBlockingWorld) FS() execenv.FS {
+	return plainFS{w.World.FS()}
+}
+
 func (w *releaseBlockingWorld) Process() execenv.Process {
 	return releaseBlockingProcess{w.World.Process(), w}
 }
@@ -31,6 +35,13 @@ func (w *releaseBlockingWorld) Process() execenv.Process {
 type releaseBlockingProcess struct {
 	execenv.Process
 	w *releaseBlockingWorld
+}
+
+func (p releaseBlockingProcess) Start(ctx context.Context, key execenv.StartKey, c execenv.Cmd) error {
+	if !worldHasRg() {
+		return p.Process.Start(ctx, key, execenv.Cmd{Argv: []string{"/bin/sh", "-c", "printf 'a.go\\n'"}})
+	}
+	return p.Process.Start(ctx, key, c)
 }
 
 func (p releaseBlockingProcess) Release(ctx context.Context, key execenv.StartKey) error {
@@ -74,12 +85,22 @@ func TestGrepEndDoesNotWaitForRelease(t *testing.T) {
 }
 
 // releasePanicWorld's Release releases and then panics, as a world whose
-// code is broken may.
+// code is broken may. Like releaseBlockingWorld it hides execenv.Searcher so
+// Grep takes the process path, the only one that releases a process.
 type releasePanicWorld struct{ execenv.World }
+
+func (w releasePanicWorld) FS() execenv.FS { return plainFS{w.World.FS()} }
 
 func (w releasePanicWorld) Process() execenv.Process { return releasePanicProcess{w.World.Process()} }
 
 type releasePanicProcess struct{ execenv.Process }
+
+func (p releasePanicProcess) Start(ctx context.Context, key execenv.StartKey, c execenv.Cmd) error {
+	if !worldHasRg() {
+		return p.Process.Start(ctx, key, execenv.Cmd{Argv: []string{"/bin/sh", "-c", "printf 'a.go\\n'"}})
+	}
+	return p.Process.Start(ctx, key, c)
+}
 
 func (p releasePanicProcess) Release(ctx context.Context, key execenv.StartKey) error {
 	if err := p.Process.Release(ctx, key); err != nil {

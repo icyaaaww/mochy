@@ -398,10 +398,7 @@ type memSpace struct {
 	read func(ctx context.Context) error
 }
 
-var (
-	_ app.Space      = (*memSpace)(nil)
-	_ app.CloudSpace = (*memSpace)(nil)
-)
+var _ app.CloudSpace = (*memSpace)(nil)
 
 func newMemSpace() *memSpace {
 	return &memSpace{
@@ -649,11 +646,11 @@ type fixedClock struct{}
 func (fixedClock) Now() time.Time                        { return fixedNow }
 func (fixedClock) NewTimer(d time.Duration) kernel.Timer { return wallTimer{time.NewTimer(d)} }
 
-// cloudCatalog registers the cloud tools on space with the given file limit.
-func cloudCatalog(t *testing.T, space app.Space, maxFile int64, del bool) *app.Catalog {
+// cloudCatalog registers the general (unified FS) tools on space with the given file limit.
+func cloudCatalog(t *testing.T, space app.CloudSpace, maxFile int64) *app.Catalog {
 	t.Helper()
 	cat, err := app.RegisterTools(t.Context(), app.Deps{Clock: wallClock{}},
-		app.CloudTools(app.CloudDeps{Space: space, Clock: wallClock{}, MaxFileSize: maxFile, Delete: del}))
+		app.GeneralTools(app.GeneralDeps{CloudSpace: space, Clock: wallClock{}, MaxFileSize: maxFile}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -715,3 +712,11 @@ func (p *progressLog) monotonic(t *testing.T) {
 var errUnavailable = errors.New("503")
 
 type toolProgress = tool.Progress
+
+func (*memSpace) MoveEntryWithOptions(context.Context, kernel.OwnerID, filesdomain.Path, filesdomain.Path, filesapp.MoveOptions, func(context.Context, store.Tx) error) (filesdomain.EntryView, error) {
+	return filesdomain.EntryView{}, errors.New("space does not support moves")
+}
+
+func (*memSpace) MoveTree(context.Context, kernel.OwnerID, filesdomain.Path, filesdomain.Path, func(context.Context, store.Tx) error) (int, error) {
+	return 0, errors.New("space does not support moves")
+}

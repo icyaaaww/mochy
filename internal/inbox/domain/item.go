@@ -44,12 +44,26 @@ type PeerSource struct {
 	Run     kernel.RunID    `json:"from_run_id"`
 }
 
-// Content holds text and images: Files are stored images "<mime>;<key>",
-// and an image whose store failed is its bytes inline (InlineImage). A
-// TaskNotice carries the outcome of its execution as Text and which task
-// ended how as Notice. Model, ImageParams, and Isolated carry frozen turn
-// metadata when a queued turn targets an isolated single-turn model (such
-// as pure image generation).
+// Attachment is a non-image file part carried by a Turn: its stored blob key,
+// optional logical file ID, display name, MIME type, and byte size. Stored
+// separately from Files so older readers that treat every Files entry as an
+// image stay compatible on rollback.
+type Attachment struct {
+	Key      string `json:"key"`
+	FileID   string `json:"file_id,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Mime     string `json:"mime,omitempty"`
+	Size     int64  `json:"size,omitzero"`
+	Internal bool   `json:"internal,omitempty"`
+}
+
+// Content holds text, images, and file attachments: Files are stored images
+// "<mime>;<key>", and an image whose store failed is its bytes inline
+// (InlineImage). Attachments holds non-image stored files. A TaskNotice
+// carries the outcome of its execution as Text and which task ended how as
+// Notice. Model, ImageParams, and Isolated carry frozen turn metadata when a
+// queued turn targets an isolated single-turn model (such as pure image
+// generation).
 //
 // Quoted lines up with Files: Quoted[i], when set, is the attachment
 // Files[i] quotes, the image already in the conversation it names, and is
@@ -60,6 +74,7 @@ type Content struct {
 	Peer        *PeerSource         `json:"peer,omitempty"`
 	Text        string              `json:"text,omitempty"`
 	Files       []string            `json:"files,omitempty"`
+	Attachments []Attachment        `json:"attachments,omitempty"`
 	Quoted      Quotes              `json:"quoted,omitempty"`
 	Notice      Notice              `json:"notice,omitzero"`
 	Model       string              `json:"model,omitempty"`

@@ -2,9 +2,12 @@ package app
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/mochyai/mochy/internal/conversation/domain"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
+	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 )
@@ -24,6 +27,16 @@ func (AppendEntries) Do(ctx context.Context, r Repos, b kernel.BranchID, expecte
 		return nil, 0, err
 	}
 	return appendTo(ctx, r, v, expected, lease, entries, nil, nil, true)
+}
+
+// DoAtHead appends entries at the branch's current head with a single
+// WriteView lock inside the caller's Tx.
+func (AppendEntries) DoAtHead(ctx context.Context, r Repos, b kernel.BranchID, lease *kernel.LeaseRef, entries []wire.Entry) ([]wire.Committed, kernel.Seq, error) {
+	v, err := r.Branches().WriteView(ctx, b)
+	if err != nil {
+		return nil, 0, err
+	}
+	return appendTo(ctx, r, v, v.Head, lease, entries, nil, nil, true)
 }
 
 // appendTo appends entries to v; at, when given, is the time each entry
@@ -54,6 +67,9 @@ func appendTo(ctx context.Context, r Repos, v domain.WriteView, expected kernel.
 	}
 	for i := range at {
 		committed[i].At = at[i]
+	}
+	if err := bindCommittedUploads(ctx, r, v, committed); err != nil {
+		return nil, 0, err
 	}
 	if err := br.Append(ctx, v.Branch, expected, lease, next, committed); err != nil {
 		return nil, 0, err
@@ -90,4 +106,106 @@ func AppendSegment(ctx context.Context, r Repos, b kernel.BranchID, expected ker
 	}
 	_, head, err := NewAppendEntries().Do(ctx, r, b, expected, lease, []wire.Entry{seg})
 	return head, kept.No, err
+}
+
+// bindCommittedUploads is the sole caller of files/app.BindConversationUploadsInTx.
+// It is a zero-SQL no-op when committed contains no keyed image or file parts.
+func bindCommittedUploads(ctx context.Context, r Repos, v domain.WriteView, committed []wire.Committed) error {
+	ub, ok := r.(interface {
+		bindUploads(ctx context.Context, req filesapp.BindUploadsRequest) ([]filesapp.BoundUpload, error)
+	})
+	if !ok {
+		return nil
+	}
+	type partSlot struct {
+		commitIdx int
+		partIdx   int
+	}
+	var items []filesapp.UploadBindItem
+	var slots []partSlot
+	for ci, c := range committed {
+		n, isNode := c.Entry.(wire.Node)
+		if !isNode {
+			continue
+		}
+		attach := wire.AttachmentIndices(n.Parts)
+		for pi, p := range n.Parts {
+			switch pt := p.(type) {
+			case wire.Image:
+				if pt.Key == "" || !pt.SourceRef.IsZero() {
+					continue
+				}
+				items = append(items, filesapp.UploadBindItem{
+					Key:       pt.Key,
+					FileID:    filesdomain.FileID(pt.FileID),
+					MediaType: pt.Mime,
+					Size:      pt.Size,
+					RefID:     filesdomain.FormatConvRefID(v.Branch, n.ID, attach[pi]),
+					NodeID:    n.ID,
+					PartIndex: len(slots),
+				})
+				slots = append(slots, partSlot{commitIdx: ci, partIdx: pi})
+			case wire.File:
+				if pt.Key == "" {
+					continue
+				}
+				items = append(items, filesapp.UploadBindItem{
+					Key:       pt.Key,
+					FileID:    filesdomain.FileID(pt.FileID),
+					Name:      pt.Name,
+					MediaType: pt.Mime,
+					Size:      pt.Size,
+					RefID:     filesdomain.FormatConvRefID(v.Branch, n.ID, attach[pi]),
+					NodeID:    n.ID,
+					PartIndex: len(slots),
+					Internal:  pt.Internal,
+				})
+				slots = append(slots, partSlot{commitIdx: ci, partIdx: pi})
+			}
+		}
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	bound, err := ub.bindUploads(ctx, filesapp.BindUploadsRequest{
+		Owner:    v.Owner,
+		TreeID:   v.Tree,
+		BranchID: v.Branch,
+		Items:    items,
+	})
+	if err != nil {
+		return err
+	}
+	for _, b := range bound {
+		if b.PartIndex < 0 || b.PartIndex >= len(slots) {
+			continue
+		}
+		sl := slots[b.PartIndex]
+		n, isNode := committed[sl.commitIdx].Entry.(wire.Node)
+		if !isNode {
+			continue
+		}
+		parts := slices.Clone(n.Parts)
+		switch pt := parts[sl.partIdx].(type) {
+		case wire.Image:
+			if b.FileID != "" && pt.FileID == "" {
+				pt.FileID = string(b.FileID)
+			}
+			if b.Size > 0 && pt.Size == 0 {
+				pt.Size = b.Size
+			}
+			parts[sl.partIdx] = pt
+		case wire.File:
+			if b.FileID != "" && pt.FileID == "" {
+				pt.FileID = string(b.FileID)
+			}
+			if b.Size > 0 && pt.Size == 0 {
+				pt.Size = b.Size
+			}
+			parts[sl.partIdx] = pt
+		}
+		n.Parts = parts
+		committed[sl.commitIdx].Entry = n
+	}
+	return nil
 }

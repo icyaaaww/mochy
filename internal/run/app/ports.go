@@ -9,6 +9,7 @@ import (
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	envapp "github.com/mochyai/mochy/internal/environment/app"
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
@@ -40,6 +41,9 @@ var (
 	// ErrTurnQueued: StopByKey found no execution under a key's derived
 	// root, because the admission under the key queued its message.
 	ErrTurnQueued = errors.New("run: admission under the key queued its turn")
+	// ErrEnvPolicyMismatch: an isolated preset was selected on an existing
+	// personal conversation; boundaries are fixed at tree creation.
+	ErrEnvPolicyMismatch = errors.New("run: isolated agent preset cannot run in an existing personal conversation; start a new conversation")
 )
 
 // RunStore reads committed runs: execution's run rows. Get
@@ -126,6 +130,13 @@ type AdmissionPlan struct {
 	// Mount is the mount change the request carries onto the run's
 	// branch, checked before the Tx; nil keeps the mount.
 	Mount *envapp.SendMount
+	// Boundary is the explicit trust boundary to initialize on a new tree or
+	// propagate into a delegated child branch. Zero inherits the parent branch's
+	// boundary (or defaults to personal for a new tree).
+	Boundary envdomain.Boundary
+	// RequireIsolated rejects admission when the resolved branch is not isolated
+	// (e.g. selecting an isolated preset on an existing personal conversation).
+	RequireIsolated bool
 	// Delegate is a delegated run's sub-agent: its title, origin and the
 	// hidden note it starts with. Nil for any other run.
 	Delegate *SubagentPlan

@@ -790,14 +790,14 @@ func TestProjectVisionChatOversizedSingleImage(t *testing.T) {
 	if pullRes.OversizedCount != 0 {
 		t.Fatalf("pullable OversizedCount = %d, want 0", pullRes.OversizedCount)
 	}
-	if !strings.Contains(textOf(pullRes.Entries[0].Node), `cloud_pull(path="attachment:/u_big/0")`) {
-		t.Fatalf("historical oversized note = %q, want cloud_pull hint", textOf(pullRes.Entries[0].Node))
+	if !strings.Contains(textOf(pullRes.Entries[0].Node), `Copy(source="attachment:/u_big/0", dest=...)`) {
+		t.Fatalf("historical oversized note = %q, want Copy hint", textOf(pullRes.Entries[0].Node))
 	}
-	if tr, _ := pullRes.Entries[1].Node.Result(); !strings.Contains(tr.Content, `cloud_pull(path="attachment:/t_big/0")`) {
-		t.Fatalf("tool oversized note = %q, want cloud_pull hint", tr.Content)
+	if tr, _ := pullRes.Entries[1].Node.Result(); !strings.Contains(tr.Content, `Copy(source="attachment:/t_big/0", dest=...)`) {
+		t.Fatalf("tool oversized note = %q, want Copy hint", tr.Content)
 	}
-	if !strings.Contains(textOf(pullRes.Entries[2].Node), `cloud_pull(path="attachment:/u_big/0")`) {
-		t.Fatalf("quoted oversized note = %q, want cloud_pull hint naming root ref", textOf(pullRes.Entries[2].Node))
+	if !strings.Contains(textOf(pullRes.Entries[2].Node), `Copy(source="attachment:/u_big/0", dest=...)`) {
+		t.Fatalf("quoted oversized note = %q, want Copy hint naming root ref", textOf(pullRes.Entries[2].Node))
 	}
 
 	for _, disabled := range []bool{true, false} {
@@ -809,7 +809,7 @@ func TestProjectVisionChatOversizedSingleImage(t *testing.T) {
 		if disabled {
 			wantCount = 2
 		}
-		if vision.OversizedCount != wantCount || strings.Contains(textOf(vision.Entries[0].Node), `cloud_pull(path="attachment:/u_big/0")`) == disabled {
+		if vision.OversizedCount != wantCount || strings.Contains(textOf(vision.Entries[0].Node), `Copy(source="attachment:/u_big/0", dest=...)`) == disabled {
 			t.Fatalf("vision hints suppressed=%v count=%d note=%q", disabled, vision.OversizedCount, textOf(vision.Entries[0].Node))
 		}
 	}
@@ -822,9 +822,9 @@ func TestProjectVisionChatOversizedSingleImage(t *testing.T) {
 		Body:            shownOf(agentNodes),
 		ImageSizes:      map[string]int64{"u/o1/huge40.png": 40 << 20, "u/o1/huge40_tool.png": 40 << 20},
 	})
-	if strings.Contains(textOf(compactPullRes.Entries[0].Node), "cloud_pull") ||
-		strings.Contains(textOf(compactPullRes.Entries[2].Node), "cloud_pull") {
-		t.Fatalf("compaction must suppress cloud_pull hints: e0=%q e2=%q",
+	if strings.Contains(textOf(compactPullRes.Entries[0].Node), "Copy(") ||
+		strings.Contains(textOf(compactPullRes.Entries[2].Node), "Copy(") {
+		t.Fatalf("compaction must suppress Copy hints: e0=%q e2=%q",
 			textOf(compactPullRes.Entries[0].Node), textOf(compactPullRes.Entries[2].Node))
 	}
 }

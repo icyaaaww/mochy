@@ -91,7 +91,7 @@ func newWorld(t *testing.T, db store.DB) *world {
 	runs := app.NewRuns(exec)
 	return &world{DB: db, Stores: app.Stores{Tx: db, Leases: db.Leases(), Process: db.Process(), Hints: db.Hints(), Clock: clk, Conversation: convapp.NewService(conv.Bind, conv),
 		Runs: runs, BindRuns: runs.Bind, Exec: exec, Inbox: inboxapp.NewService(inbox.Bind, inbox),
-		Work: q, Env: environmentdata.Bind, Activity: activitydata.New(db).Bind},
+		Work: q, Env: environmentdata.Binder(db), Activity: activitydata.New(db).Bind},
 		runs: runs, conv: conv, inbox: inbox, work: ws, claimed: map[domain.AdmitKey]bool{}}
 }
 

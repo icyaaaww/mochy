@@ -14,7 +14,7 @@ import (
 
 // InputNodeID is the id of the user node an inbox item becomes, so the
 // node names the item it came from.
-func InputNodeID(id inboxdomain.ItemID) kernel.NodeID { return kernel.NodeID("in-" + string(id)) }
+func InputNodeID(id inboxdomain.ItemID) kernel.NodeID { return wire.InboxNodeID(string(id)) }
 
 // itemOf is the inbox item a delivered input node came from: a user node
 // with a ClientID and an InputNodeID.
@@ -95,7 +95,11 @@ func DeliveredNodes(run kernel.RunID, model string, items []inboxdomain.Item, mo
 		} else {
 			text = it.ModelText()
 		}
-		n, err := OwnNode(InputNodeID(it.ID()), run, text, it.Content())
+		id := InputNodeID(it.ID())
+		if it.Kind() == inboxdomain.TaskNotice && len(it.Content().Attachments) > 0 {
+			text = wire.ResolvePendingAttachmentRefs(text, id)
+		}
+		n, err := OwnNode(id, run, text, it.Content())
 		if err != nil {
 			return nil, err
 		}
@@ -160,6 +164,9 @@ func turnParts(text string, c inboxdomain.Content) (wire.Parts, error) {
 			return nil, fmt.Errorf("loop: inbox file %q is not an image", f)
 		}
 		parts = append(parts, wire.Image{Key: key, Mime: mime, Data: data, QuotedRef: c.Quoted.At(i)})
+	}
+	for _, a := range c.Attachments {
+		parts = append(parts, wire.File{Key: a.Key, FileID: a.FileID, Name: a.Name, Mime: a.Mime, Size: a.Size, Internal: a.Internal})
 	}
 	return parts, nil
 }

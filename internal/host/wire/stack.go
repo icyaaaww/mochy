@@ -7,6 +7,8 @@ import (
 	titlesapp "github.com/mochyai/mochy/internal/titles/app"
 	"io"
 	"log/slog"
+	"net"
+	"strconv"
 	"sync"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
@@ -17,6 +19,8 @@ import (
 	conversationdata "github.com/mochyai/mochy/internal/conversation/data"
 	envapp "github.com/mochyai/mochy/internal/environment/app"
 	environmentdata "github.com/mochyai/mochy/internal/environment/data"
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
+	"github.com/mochyai/mochy/internal/environment/previewproxy"
 	"github.com/mochyai/mochy/internal/execenv"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	executiondata "github.com/mochyai/mochy/internal/execution/data"
@@ -78,15 +82,22 @@ type stack struct {
 	InboxSvc *inboxapp.Service
 	// convTx and inboxTx are what conversation's and inbox's standalone
 	// commands open their own Tx with: each Tx folds its list changes last.
-	convTx   convapp.Deps
-	inboxTx  inboxapp.Deps
-	Env      envapp.Repos
-	Agents   *agentsql.Store
-	AgentCfg agentStack
-	Model    *modelStack
-	Machine  *machineStack
-	Worlds   execenv.Registry
-	Tools    *toolsapp.Catalog
+	convTx             convapp.Deps
+	inboxTx            inboxapp.Deps
+	Env                envapp.Repos
+	ResolveWorld       *envapp.ResolveWorld
+	Lifecycle          *envapp.Lifecycle
+	sandboxReconcileMu sync.Mutex
+	sandboxReconciled  bool
+	Previews           *envapp.Previews
+	PreviewOrigin      *previewproxy.OriginResolver
+	PreviewHandler     *previewproxy.Handler
+	Agents             *agentsql.Store
+	AgentCfg           agentStack
+	Model              *modelStack
+	Machine            *machineStack
+	Worlds             execenv.Registry
+	Tools              *toolsapp.Catalog
 	// Web is the web settings use cases and each call's resolution of who
 	// searches and fetches; web stores the settings it reads.
 	Web *toolsapp.Web
@@ -190,6 +201,7 @@ func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.Dep
 		return nil, err
 	}
 	s.Files = fs
+	s.Conv.WithFiles(s.Files.Keys.Refs(), opt.DisableCloudSpace)
 	s.Profiles = identityapp.NewProfiles(identitydata.NewAccounts(db), identitydata.Avatars{Space: fs.Space}, slog.Default())
 	s.Capture = buildCapture(db, plan, cat, s.Clock, s.Conv)
 	defer func() {
@@ -213,13 +225,17 @@ func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.Dep
 	if s.Worlds, err = newExecRegistry(s.Machine.Provider, cat, plan); err != nil {
 		return nil, err
 	}
+	if err = s.buildEnvironment(db, plan, opt); err != nil {
+		return nil, err
+	}
 	if s.web, err = toolsdata.New(db, keys.KeyID, keys.WebCred); err != nil {
 		return nil, err
 	}
 	tx := runapp.Stores{Tx: db, Leases: db.Leases(), Process: db.Process(), Hints: db.Hints(), Clock: s.Clock,
-		Away: askPolicy(plan.Timings()), Conversation: s.Conv,
+		Away: askPolicy(plan.Timings()), Conversation: s.Conv, FileRefs: s.Files.Keys.Refs(),
 		Runs: s.Runs, BindRuns: s.Runs.Bind, Exec: s.Exec, Inbox: s.InboxSvc, Work: s.Queue, Models: s.Model.Router,
-		Claim: s.localClaim(), Env: environmentdata.Bind, Agent: s.Agents.Bind, Activity: s.Activity.Bind}
+		Claim: s.localClaim(), Env: environmentdata.Binder(db), Agent: s.Agents.Bind,
+		EnvBranches: s.Env.Branches, HasSandbox: s.sandbox.Runs(), WorldHolds: s.Lifecycle.Bind, Activity: s.Activity.Bind}
 	s.deleteBranch = BranchDelete{Tx: runapp.NewDeleteBranch(tx.DeleteDeps())}
 	s.memoryDir = plan.Cfg.MemoryDir
 	if err = s.buildMemory(opt.Memory, plan.Cfg.MemoryDir, install, terminal); err != nil {
@@ -263,4 +279,78 @@ func (s *stack) closers() []io.Closer {
 // askPolicy is the away policy questions are asked with.
 func askPolicy(t hostdomain.Timings) inboxdomain.AwayPolicy {
 	return inboxdomain.AwayPolicy{AwayTimeout: t.AskAwayOrDefault(), EngagedTimeout: t.AskEngaged}
+}
+
+// buildEnvironment wires Lifecycle, Previews, and OriginResolver on db and the
+// plan's sandbox/preview policy.
+func (s *stack) buildEnvironment(db store.DB, plan hostdomain.DeploymentPlan, opt Options) error {
+	worldsRepo := environmentdata.NewWorldsRepo(db)
+	providerStateRepo := environmentdata.NewProviderStateRepo(db)
+	previewsRepo := environmentdata.NewPreviewsRepo(db)
+
+	var sandboxProv execenv.Provisioner
+	if plan.Sandbox != "" {
+		sandboxProv = s.Worlds[string(plan.Sandbox)]
+	}
+	profiles := make([]envdomain.Profile, 0, len(plan.SandboxPolicy.AllowedProfiles))
+	for _, p := range plan.SandboxPolicy.AllowedProfiles {
+		profiles = append(profiles, envdomain.Profile(p))
+	}
+	tiers := make([]envdomain.CapabilityTier, 0, len(plan.SandboxPolicy.AllowedTiers))
+	for _, t := range plan.SandboxPolicy.AllowedTiers {
+		tiers = append(tiers, envdomain.CapabilityTier(t))
+	}
+	s.sandbox = envapp.SandboxPlan{Provider: string(plan.Sandbox), Auth: plan.Authenticates()}
+	s.Lifecycle = envapp.NewLifecycle(envapp.LifecycleConfig{
+		Plan:                       s.sandbox,
+		DB:                         db,
+		Worlds:                     worldsRepo,
+		ProviderState:              providerStateRepo,
+		Previews:                   previewsRepo,
+		BranchAccess:               s.branchAccess(),
+		BackfillBranch:             environmentdata.BackfillBranchFocusWorldID,
+		Provider:                   sandboxProv,
+		Clock:                      s.Clock,
+		Log:                        slog.Default(),
+		AllowedProfiles:            profiles,
+		AllowedTiers:               tiers,
+		RequireFirewallForIsolated: plan.SandboxPolicy.RequireFirewall,
+		IdleSleepAfter:             plan.SandboxPolicy.IdleSleepAfter,
+		IsolatedIdleSleepAfter:     plan.SandboxPolicy.IsolatedIdleSleepAfter,
+		IsolatedReclaimAfter:       plan.SandboxPolicy.IsolatedReclaimAfter,
+	})
+
+	listenPort := parseListenPort(plan.Cfg.Listen)
+	originRes, err := previewproxy.NewOriginResolver(previewproxy.OriginConfig{
+		PreviewDomain: plan.SandboxPolicy.PreviewDomain,
+		SiteURLs:      []string{opt.SiteURL, opt.BaseURL},
+		LoopbackOnly:  plan.Listen == hostdomain.ListenLoopback,
+		ListenPort:    listenPort,
+	})
+	if err != nil {
+		return err
+	}
+	s.PreviewOrigin = originRes
+	s.Previews = envapp.NewPreviews(envapp.PreviewsConfig{
+		DB:             db,
+		Store:          previewsRepo,
+		Lifecycle:      s.Lifecycle,
+		Machines:       s.Machine.Service,
+		SelfListenPort: listenPort,
+		OriginFor:      originRes.OriginFor,
+		Clock:          s.Clock,
+	})
+	return nil
+}
+
+func parseListenPort(addr string) uint16 {
+	_, p, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.ParseUint(p, 10, 16)
+	if err != nil {
+		return 0
+	}
+	return uint16(n)
 }

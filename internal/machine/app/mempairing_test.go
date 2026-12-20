@@ -8,6 +8,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/machine/app"
 	"github.com/mochyai/mochy/internal/machine/domain"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 // pairingRow is a stored pairing; reads counts the lookups by any name.
@@ -15,6 +16,10 @@ type pairingRow struct {
 	snap domain.PairingSnapshot
 	ver  int64
 }
+
+func (s *state) At(store.Snapshot) app.Reader { return s }
+
+func (r lockedReader) At(store.Snapshot) app.Reader { return r }
 
 func (s *state) GetPairing(_ context.Context, id domain.PairingID) (*domain.Pairing, int64, error) {
 	s.pairingReads++

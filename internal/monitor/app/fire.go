@@ -9,6 +9,7 @@ import (
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	envapp "github.com/mochyai/mochy/internal/environment/app"
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
 	"github.com/mochyai/mochy/internal/execenv"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -207,6 +208,11 @@ func (s *Service) commit(ctx context.Context, lease kernel.LeaseRef, m domain.Mo
 			l.Add(actdomain.TaskChanged{Branch: m.RootBranch})
 		}
 		row = step.Row
+		if !row.Active() && (row.Source() != domain.SourceStream || row.EndReason == domain.EndEnvironmentGone) {
+			if err := s.releaseHoldIn(tx, row); err != nil {
+				return err
+			}
+		}
 		if row.Active() && !c.ends {
 			if c.progress {
 				return s.d.Work.ProgressTx(ctx, tx, lease)
@@ -251,7 +257,15 @@ func (s *Service) deliverable(ctx context.Context, l *actapp.Listing, m domain.M
 func (s *Service) markClosed(ctx context.Context, lease kernel.LeaseRef, id domain.ID) workdomain.Outcome {
 	out := workdomain.Outcome{Kind: workdomain.OutcomeSucceeded, Recorded: true}
 	err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-		if err := s.d.Bind(tx).MarkClosed(id); err != nil {
+		repo := s.d.Bind(tx)
+		if s.d.WorldHolds != nil {
+			if m, gerr := repo.Get(id); gerr == nil {
+				if err := s.releaseHoldIn(tx, m); err != nil {
+					return err
+				}
+			}
+		}
+		if err := repo.MarkClosed(id); err != nil {
 			return err
 		}
 		return s.d.Work.EndTx(ctx, tx, lease, out)
@@ -264,7 +278,8 @@ func (s *Service) markClosed(ctx context.Context, lease kernel.LeaseRef, id doma
 
 // close lets go of an ended monitor's process records: the tick it last
 // committed and its next_at tick, which a stop, or the item going Dead,
-// may have cut off while its check ran. Both releases are idempotent; the
+// may have cut off while its check ran. Both releases are idempotent and
+// use NoWake so sleeping sandboxes defer cleanup rather than waking; the
 // error is what kept either from being done.
 func (s *Service) close(ctx context.Context, m domain.Monitor) error {
 	if !m.HasCommand() {
@@ -274,7 +289,7 @@ func (s *Service) close(ctx context.Context, m domain.Monitor) error {
 	if !m.LastTickAt.IsZero() && !m.LastTickAt.Equal(m.NextAt) {
 		keys = append(keys, execenv.StartKey(domain.TickKey(m.ID, m.LastTickAt)))
 	}
-	return s.letGo(ctx, m, keys, func(w execenv.World) error {
+	return s.letGo(ctx, m, true, keys, func(w execenv.World) error {
 		var errs []error
 		for _, k := range keys {
 			errs = append(errs, s.release(ctx, w, k))
@@ -284,13 +299,14 @@ func (s *Service) close(ctx context.Context, m domain.Monitor) error {
 }
 
 // letGo lets go of m's process records under keys: act runs on m's world
-// when it opens. A machine that is offline, or that the user unmounted
-// from the branch, keeps a release of each key for its connection: the
-// output goes with it, as nobody can read it meanwhile. A sandbox that is
-// gone holds nothing, nor does a revoked machine. The error is what kept
-// it from either.
-func (s *Service) letGo(ctx context.Context, m domain.Monitor, keys []execenv.StartKey, act func(w execenv.World) error) error {
-	w, err := s.d.Targets.OpenTarget(ctx, m.Branch, target(m))
+// when it opens. A machine that is offline or unmounted, or a sleeping sandbox
+// when noWake is true, keeps a release of each key for its provider via
+// Deferrer without waking the sandbox. A sandbox that is gone holds nothing,
+// nor does a revoked machine.
+func (s *Service) letGo(ctx context.Context, m domain.Monitor, noWake bool, keys []execenv.StartKey, act func(w execenv.World) error) error {
+	t := target(m)
+	t.NoWake = noWake
+	w, err := s.d.Targets.OpenTarget(ctx, m.Branch, t)
 	switch {
 	case err == nil:
 		if err = act(w); !errors.Is(err, execenv.ErrOffline) {
@@ -298,12 +314,15 @@ func (s *Service) letGo(ctx context.Context, m domain.Monitor, keys []execenv.St
 		}
 	case errors.Is(err, envapp.ErrTargetGone) && m.Machine == "":
 		return nil
-	case !errors.Is(err, envapp.ErrTargetGone) && !errors.Is(err, execenv.ErrOffline):
+	case !errors.Is(err, envapp.ErrTargetGone) && !errors.Is(err, execenv.ErrOffline) && !errors.Is(err, envdomain.ErrWorldSleeping):
 		return err
+	}
+	if s.d.Deferrer == nil {
+		return nil
 	}
 	var errs []error
 	for _, k := range keys {
-		if err := s.d.Deferrer.DeferRelease(ctx, m.World, k); err != nil && !errors.Is(err, execenv.ErrNotFound) {
+		if err := s.d.Deferrer.DeferRelease(ctx, m.World, k); err != nil && !errors.Is(err, execenv.ErrNotFound) && !errors.Is(err, execenv.ErrUnsupported) {
 			errs = append(errs, err)
 		}
 	}
@@ -314,7 +333,9 @@ func (s *Service) letGo(ctx context.Context, m domain.Monitor, keys []execenv.St
 // Tx that ends the item without a close: Dead, after its retry budget, or
 // Cancelled, by a stop's void of an item that never started. Dead ends
 // an active monitor as failed. Even if a stop already ended it, a command
-// may still be running and no further claim will release it.
+// may still be running and no further claim will release it (releasing its
+// hold after stopDead finishes). Either way the row is closed and any
+// non-command or voided hold is released in tx.
 func (s *Service) Terminated(ctx context.Context, tx store.Tx, id domain.ID, dead bool) error {
 	repo := s.d.Bind(tx)
 	if dead {
@@ -331,6 +352,16 @@ func (s *Service) Terminated(ctx context.Context, tx store.Tx, id domain.ID, dea
 		}
 		if m.HasCommand() {
 			tx.OnCommit(func() { s.stopDead(m) })
+		} else {
+			if err := s.releaseHoldIn(tx, m); err != nil {
+				return err
+			}
+		}
+	} else if s.d.WorldHolds != nil {
+		if m, err := repo.Get(id); err == nil {
+			if err := s.releaseHoldIn(tx, m); err != nil {
+				return err
+			}
 		}
 	}
 	return repo.MarkClosed(id)
@@ -351,9 +382,10 @@ func (s *Service) stopDead(m domain.Monitor) {
 	if err != nil {
 		s.d.Log.WarnContext(ctx, "monitor: release a dead monitor's processes", "monitor", m.ID, "err", err)
 	}
+	s.releaseHold(ctx, m)
 }
 
 // target is where m's command was pinned at its creation.
 func target(m domain.Monitor) envapp.CallTarget {
-	return envapp.CallTarget{Ref: m.World, Machine: m.Machine, WorldKey: m.WorldKey}
+	return envapp.CallTarget{Ref: m.World, Machine: m.Machine, WorldKey: m.WorldKey, WorldID: m.WorldID}
 }

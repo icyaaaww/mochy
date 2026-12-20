@@ -8,6 +8,7 @@ import (
 	"path"
 
 	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -24,7 +25,15 @@ const (
 
 // errNotNativePath refuses a resource reference where a tool takes only a
 // native path of the environment.
-var errNotNativePath = errors.New("this takes a native path of the environment, not a space:/ or attachment:/ reference")
+var (
+	errNotNativePath  = errors.New("this takes a native path of the environment, not a space:/ or attachment:/ reference")
+	errNativeFSDenied = errors.New("this run does not have access to native environment paths; only space:/ or attachment:/ references are allowed")
+	errSpaceFSDenied  = errors.New("this run does not have access to space:/ files")
+)
+
+func fsPerms(sc toolrt.Scope, space CloudSpace) domain.FSPerms {
+	return domain.FSPermissions(sc.Selection, space != nil)
+}
 
 // worldPath is path as a native path of the World.
 func worldPath(path string) (string, error) {
@@ -144,4 +153,49 @@ func (f worldFile) notExist(ctx context.Context) error {
 		}
 	}
 	return domain.FileNotExistError(cwd, suggestion)
+}
+
+const attachmentWorldKey = "attachment"
+
+// carryWitness propagates an existing read/write witness from src to dst after
+// a single-file Move or Copy when the source still matches the witnessed
+// version, enabling immediate Edit or Delete on dst without a redundant
+// re-read. Unread or externally modified sources return nil without invoking
+// resolveDst.
+func carryWitness(files *tool.FileContext, srcWorld, srcPath, srcVersion, dstPath string, resolveDst func() (world, version string)) *tool.FileState {
+	if files == nil || srcWorld == "" || srcVersion == "" || resolveDst == nil {
+		return nil
+	}
+	prev, err := domain.Witness(files, srcWorld, srcPath)
+	if err != nil || prev.Version != srcVersion {
+		return nil
+	}
+	dstWorld, dstVersion := resolveDst()
+	if dstWorld == "" || dstVersion == "" {
+		return nil
+	}
+	cleanSrc := domain.CleanPath(srcPath)
+	cleanDst := domain.CleanPath(dstPath)
+	if seen := lookupSeen(srcWorld, cleanSrc, prev.Version); seen != nil {
+		recordSeen(dstWorld, cleanDst, dstVersion, seen.Text)
+	}
+	return &tool.FileState{
+		World:      dstWorld,
+		Path:       cleanDst,
+		Version:    dstVersion,
+		ReadOffset: prev.ReadOffset,
+		ReadLimit:  prev.ReadLimit,
+		Truncated:  prev.Truncated,
+	}
+}
+
+func spaceWorldKey(ctx context.Context, space CloudSpace, owner kernel.OwnerID) string {
+	if space == nil {
+		return ""
+	}
+	id, err := space.SpaceID(ctx, owner)
+	if err != nil || id == "" {
+		return ""
+	}
+	return cloudWorldKey(id)
 }

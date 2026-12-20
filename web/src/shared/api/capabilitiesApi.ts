@@ -1,12 +1,20 @@
 import { chatApiClient } from '@/shared/api/base'
 
+export type PreviewMode = 'isolated_proxy' | 'disabled'
+
 export interface DeploymentCapabilities {
   form: string
   identity: string
   sandboxes: string[]
+  sandboxTiers: string[]
+  sandboxProfiles: string[]
+  previewMode: PreviewMode
+  isolationAvailable: boolean
+  strongIsolation: boolean
   webSearch: boolean
   blobPublicUrl: boolean
   cloudSpace: boolean
+  machinesEnabled: boolean
   /** The memory service runs: its sections are served. */
   memory: boolean
 }
@@ -15,11 +23,20 @@ interface RawCapabilitiesResponse {
   form?: unknown
   identity?: unknown
   sandboxes?: unknown
+  sandbox_tiers?: unknown
+  sandbox_profiles?: unknown
+  preview_mode?: unknown
+  isolation_available?: unknown
+  strong_isolation?: unknown
   web_search?: unknown
   blob_public_url?: unknown
   cloud_space?: unknown
+  machines_enabled?: unknown
   memory?: unknown
 }
+
+const stringArray = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
 
 export const fetchCapabilities = async (signal?: AbortSignal): Promise<DeploymentCapabilities> => {
   // /api/capabilities is unauthenticated public metadata; omit credentials so
@@ -32,13 +49,17 @@ export const fetchCapabilities = async (signal?: AbortSignal): Promise<Deploymen
   return {
     form: typeof data.form === 'string' ? data.form : '',
     identity: typeof data.identity === 'string' ? data.identity : '',
-    sandboxes: Array.isArray(data.sandboxes)
-      ? data.sandboxes.filter((item): item is string => typeof item === 'string')
-      : [],
+    sandboxes: stringArray(data.sandboxes),
+    sandboxTiers: stringArray(data.sandbox_tiers),
+    sandboxProfiles: stringArray(data.sandbox_profiles),
+    previewMode: data.preview_mode === 'isolated_proxy' ? 'isolated_proxy' : 'disabled',
+    isolationAvailable: data.isolation_available === true,
+    strongIsolation: data.strong_isolation === true,
     webSearch: data.web_search === true,
     blobPublicUrl: data.blob_public_url === true,
     // Older servers that pre-date the cloud_space flag always exposed cloud space.
     cloudSpace: typeof data.cloud_space === 'boolean' ? data.cloud_space : true,
+    machinesEnabled: data.machines_enabled === true,
     memory: data.memory === true,
   }
 }

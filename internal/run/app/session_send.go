@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,10 +11,13 @@ import (
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
+	envapp "github.com/mochyai/mochy/internal/environment/app"
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 )
@@ -63,6 +67,17 @@ func (u *Attempts) messagePlan(ctx context.Context, parent domain.Record, call D
 		if !ok {
 			return AdmissionPlan{}, convdomain.ErrBranchNotFound
 		}
+	}
+	parentB, err := branchBoundary(ctx, u.stores.EnvBranches, parent.Branch)
+	if err != nil {
+		return AdmissionPlan{}, err
+	}
+	targetB, err := branchBoundary(ctx, u.stores.EnvBranches, in.To)
+	if err != nil {
+		return AdmissionPlan{}, err
+	}
+	if !parentB.Equal(targetB) {
+		return AdmissionPlan{}, envdomain.ErrIsolatedBoundaryRefused
 	}
 	last, err := u.runs.Last(ctx, in.To)
 	if err != nil {
@@ -122,7 +137,57 @@ func (u *Attempts) commitStep(ctx context.Context, l *actapp.Listing, p Admissio
 			return AdmitCommitted{}, convdomain.ErrBranchNotFound
 		}
 	}
+	// Re-verify caller/target boundary inside the commit Tx for cross-session
+	// SendMessage and Agent(session_id) follow-ups.
+	if u.stores.Env != nil && p.Target.Kind == domain.TargetExisting {
+		var caller kernel.BranchID
+		switch {
+		case p.Peer != nil:
+			caller = p.Peer.Session
+		case p.Delegate != nil:
+			caller = p.Delegate.ParentBranch
+		}
+		if caller != "" {
+			// Fence BOTH caller and target branches via LockShared (FOR SHARE on PG)
+			// in deterministic ascending branch_id order (Step 2 of global lock order)
+			// so concurrent SetEnvLocked toggles serialize cleanly against cross-
+			// session messages and follow-ups.
+			repo := u.stores.Env(l.Tx()).Branches
+			first, second := caller, p.Branch
+			if second < first {
+				first, second = second, first
+			}
+			firstB, err := lockBranchBoundaryShared(ctx, repo, first)
+			if err != nil {
+				return AdmitCommitted{}, err
+			}
+			secondB := firstB
+			if second != first {
+				secondB, err = lockBranchBoundaryShared(ctx, repo, second)
+				if err != nil {
+					return AdmitCommitted{}, err
+				}
+			}
+			if !firstB.Equal(secondB) {
+				return AdmitCommitted{}, envdomain.ErrIsolatedBoundaryRefused
+			}
+		}
+	}
 	return u.stores.admitIn(ctx, l, p)
+}
+
+func lockBranchBoundaryShared(ctx context.Context, repo envapp.BranchEnvRepo, b kernel.BranchID) (envdomain.Boundary, error) {
+	if repo == nil || b == "" {
+		return envdomain.PersonalBoundary(), nil
+	}
+	e, err := repo.LockShared(ctx, b)
+	if errors.Is(err, store.ErrNotFound) {
+		return envdomain.PersonalBoundary(), nil
+	}
+	if err != nil {
+		return envdomain.Boundary{}, err
+	}
+	return e.Boundary(), nil
 }
 
 func (c DelegationCall) label() (string, string) {

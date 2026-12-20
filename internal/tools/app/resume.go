@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	envapp "github.com/mochyai/mochy/internal/environment/app"
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -205,7 +206,19 @@ func (c *Catalog) background(ctx context.Context, t toolrt.Resumable, inv toolrt
 		_ = t.Stop(context.WithoutCancel(ctx), inv.Scope, key)
 		return errorOutcome(errors.New("tools: this environment cannot be reopened, so the call cannot go to the background")), nil
 	}
-	h := domain.AwaitHandle{Tool: inv.Name, Provider: ref.Provider, RefHandle: ref.Handle, StartKey: string(key), Args: inv.Args}
+	h := domain.AwaitHandle{
+		Tool:      inv.Name,
+		Provider:  ref.Provider,
+		RefHandle: ref.Handle,
+		StartKey:  string(key),
+		Branch:    inv.Branch,
+		Args:      inv.Args,
+	}
+	if ct, err := envapp.ResolveCallTarget(ctx, inv.World); err == nil {
+		h.WorldID = ct.WorldID
+		h.Machine = string(ct.Machine)
+		h.WorldKey = string(ct.WorldKey)
+	}
 	d, receipt := domain.BackgroundDeferred(inv.Exec, inv.Pos, h, how)
 	if o.Result != nil {
 		receipt = resultText(o.Result)

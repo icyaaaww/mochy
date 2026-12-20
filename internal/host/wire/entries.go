@@ -15,6 +15,7 @@ import (
 	envhttp "github.com/mochyai/mochy/internal/environment/httpapi"
 	envwsterm "github.com/mochyai/mochy/internal/environment/wsterm"
 	exechttp "github.com/mochyai/mochy/internal/execution/httpapi"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	fileshttp "github.com/mochyai/mochy/internal/files/httpapi"
 	hostuihttp "github.com/mochyai/mochy/internal/hostui/httpapi"
 	identityapp "github.com/mochyai/mochy/internal/identity/app"
@@ -114,8 +115,13 @@ func (s *stack) registerRunEvents(mux *http.ServeMux) {
 }
 
 func (s *stack) registerConversation(mux *http.ServeMux) {
+	var space *filesapp.Space
+	if !s.disableCloudSpace {
+		space = s.Files.Space
+	}
 	convhttp.Register(mux, s.Conv, s.convTx, convhttp.Config{
 		Files:    s.Files.Keys,
+		Space:    space,
 		Imports:  s.Imports,
 		Registry: s.Registry,
 		Branches: s.branchAccess(),
@@ -127,15 +133,19 @@ func (s *stack) registerConversation(mux *http.ServeMux) {
 func (s *stack) registerEnvironment(mux *http.ServeMux) {
 	machines, access := s.Machine.Service, s.branchAccess()
 	envhttp.Register(mux, envhttp.UseCases{
-		GetBranchEnv: envapp.NewGetBranchEnv(s.Env, access, machines),
-		SetFocus:     envapp.NewSetFocus(s.Env, access),
-		MountMachine: envapp.NewMountMachine(s.Env, access, machines, s.Clock),
-		DetachMount:  envapp.NewDetachMount(s.Env, access),
-		Default:      envapp.NewOwnerDefault(s.Env, machines, s.sandbox, s.Clock),
-		NotFound:     store.ErrNotFound,
-		Environments: s.Environments,
-		UploadLimit:  s.upload,
-		Log:          slog.Default(),
+		GetBranchEnv:  envapp.NewGetBranchEnv(s.Env, access, machines),
+		SetFocus:      envapp.NewSetFocus(s.Env, access).WithLifecycle(s.Lifecycle),
+		MountMachine:  envapp.NewMountMachine(s.Env, access, machines, s.Clock),
+		MountWorld:    envapp.NewMountWorld(s.Env, access, s.Lifecycle),
+		DetachMount:   envapp.NewDetachMount(s.Env, access).WithSandbox(s.sandbox),
+		DetachWorld:   envapp.NewDetachWorld(s.Env, access, s.Lifecycle),
+		SetBranchLock: envapp.NewSetBranchLock(s.Env, access),
+		Default:       envapp.NewOwnerDefault(s.Env, machines, s.sandbox, s.Clock),
+		NotFound:      store.ErrNotFound,
+		Environments:  s.Environments,
+		Previews:      s.Previews,
+		UploadLimit:   s.upload,
+		Log:           slog.Default(),
 	})
 }
 
@@ -174,6 +184,7 @@ func (s *stack) filesConfig() fileshttp.Config {
 	}
 	if !s.disableCloudSpace {
 		cfg.Space = s.Files.Space
+		cfg.Activity = actapp.NewGetList(s.Activity)
 	}
 	return cfg
 }

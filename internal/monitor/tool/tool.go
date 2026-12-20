@@ -34,13 +34,13 @@ func Tools(svc *app.Service) []toolrt.Tool {
 // monitorTool creates a monitor. It needs no environment by its traits: a
 // monitor without a command runs nowhere, so only one with a command asks
 // for the call's world, which the create resolves and pins. Its
-// CompatVersion moved to 2 when a command alone became a stream, and to 3
-// when cron came.
+// CompatVersion moved to 2 when a command alone became a stream, to 3 when
+// cron came, and to 4 when recurring became schedule-only.
 type monitorTool struct{ svc *app.Service }
 
 func (monitorTool) Traits() tool.Traits {
 	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes,
-		Group: toolsapp.GroupShell, NoSpill: true, CompatVersion: 3}
+		Group: toolsapp.GroupShell, NoSpill: true, CompatVersion: 4}
 }
 
 func (monitorTool) Info(context.Context) (*schema.ToolInfo, error) {
@@ -51,19 +51,19 @@ func (monitorTool) Info(context.Context) (*schema.ToolInfo, error) {
 			"prompt": {Type: schema.String, Required: true,
 				Desc: "Self-contained task for when the monitor fires (may arrive days later after compaction). Keep brief: reference active skills by name instead of copying full instructions."},
 			"interval_ms": {Type: schema.Integer,
-				Desc: "Repeat interval in ms: at least 600000 when repeating without command; otherwise at least 60000."},
+				Desc: "Interval in ms: at least 60000 (600000 if recurring without command)."},
 			"at": {Type: schema.String,
-				Desc: "One-time RFC 3339 time with UTC offset, e.g. 2026-12-04T15:30:00+08:00."},
+				Desc: "One-time future RFC 3339 time with UTC offset, e.g. 2026-12-04T15:30:00+08:00."},
 			"cron": {Type: schema.String,
-				Desc: "5-field wall-clock cron (min hour dom mon dow, e.g. \"0 9 * * 1-5\"; no seconds or @daily)."},
+				Desc: "5-field wall-clock cron (minute hour day-of-month month day-of-week, e.g. \"0 9 * * 1-5\"; no seconds or @daily)."},
 			"timezone": {Type: schema.String,
 				Desc: "IANA time zone for cron only (e.g. Asia/Shanghai). Omit unless the user names another zone; defaults to the user's zone, else UTC."},
 			"command": {Type: schema.String,
-				Desc: "Shell command in the current environment (check with a schedule; stream alone)."},
+				Desc: "Shell command in the current environment: with interval_ms, at, or cron, runs once per tick as a check; alone, starts once as a stream and wakes you on each line until exit."},
 			"recurring": {Type: schema.Boolean,
-				Desc: "Default true. false ends after the first delivered notice (interval/cron keeps checking until one delivers; stream ends after its first batch). Invalid with at (at ends after its first completed check)."},
+				Desc: "For interval_ms and cron only (default true). false stops after the first delivered notice (with a check command, keeps checking until one delivers). Omit for at and streams (command alone), which already run once."},
 			"expires_in_ms": {Type: schema.Integer,
-				Desc: "Lifetime in ms (at most 2592000000 = 30d). Default 604800000 (7d) for clock monitors — pass a larger value if the first at/cron fire is >7d out — and none for streams. Ends quietly on expiry."},
+				Desc: "Lifetime in ms (max 2592000000 = 30d). Default 604800000 (7d) for scheduled monitors (pass larger if first fire is >7d out), none for streams. Ends quietly on expiry."},
 		})}, nil
 }
 

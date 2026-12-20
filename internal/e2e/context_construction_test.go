@@ -396,7 +396,7 @@ func TestToolSetMonotonicAcrossModeAndPresetSwitches(t *testing.T) {
 				t.Fatalf("added tools did not append cleanly: base=%v more=%v", baseTools, moreTools)
 			}
 			tail := moreTools[len(baseTools):]
-			if !slices.Contains(tail, "get_download_url") || !slices.Contains(tail, "get_object_info") {
+			if !slices.Contains(tail, "FileDownloadLink") || !slices.Contains(tail, "FileInfo") {
 				t.Fatalf("appended tools %v missing s3 tools", tail)
 			}
 		})
@@ -559,10 +559,10 @@ func TestCompactionRebakeAndCrashRecovery(t *testing.T) {
 			}
 			oldTools := wireToolNames(t, reqs[0].Body)
 			newTools := wireToolNames(t, reqs[4].Body)
-			if !slices.Contains(oldTools, "WebSearch") || !slices.Contains(oldTools, "get_download_url") {
+			if !slices.Contains(oldTools, "WebSearch") || !slices.Contains(oldTools, "FileDownloadLink") {
 				t.Fatalf("old epoch tools %v missing web/s3 tools", oldTools)
 			}
-			for _, zombie := range []string{"WebSearch", "WebFetch", "get_download_url", "get_object_info"} {
+			for _, zombie := range []string{"WebSearch", "WebFetch", "FileDownloadLink", "FileInfo"} {
 				if slices.Contains(newTools, zombie) {
 					t.Fatalf("post-compaction epoch kept disabled zombie tool %q: %v", zombie, newTools)
 				}
@@ -612,7 +612,7 @@ func TestDesktopNoCloudSpaceLiveSkillsAndContextState(t *testing.T) {
 	d.call(http.MethodGet, "/api/tools", nil, http.StatusOK, &toolsResp)
 	for _, tl := range toolsResp.Tools {
 		switch tl.Name {
-		case "cloud_pull", "cloud_push", "cloud_tree", "get_download_url", "get_object_info":
+		case "cloud_pull", "cloud_push", "cloud_tree", "FileDownloadLink", "FileInfo":
 			t.Fatalf("desktop registered cloud tool %q", tl.Name)
 		}
 	}

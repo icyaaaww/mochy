@@ -2,9 +2,16 @@ package wire
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"time"
 
+	envapp "github.com/mochyai/mochy/internal/environment/app"
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
+	"github.com/mochyai/mochy/internal/environment/previewproxy"
+	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/host/app"
 	hostdomain "github.com/mochyai/mochy/internal/host/domain"
 	"github.com/mochyai/mochy/internal/host/httpapi"
@@ -83,22 +90,32 @@ func (a *Assembler) Assemble(ctx context.Context, plan hostdomain.DeploymentPlan
 		Clock:    s.Clock,
 		Admins:   idp.Admins,
 	})
+	s.PreviewHandler = buildPreviewHandler(s, plan, keys, idp, ids, db)
 	l := &loops{work: s.worker(db), stack: s, watch: ids.WatchRevocations}
-	caps := hostdomain.DeriveCapabilities(plan, hostdomain.Optional{
-		WebSearch:  a.opt.Web.Search != nil,
-		CloudSpace: !a.opt.DisableCloudSpace,
-		Memory:     s.Memory != nil,
-		Pairing:    s.Machine.Daemon != nil,
-	})
+	deriveCaps := func() hostdomain.Capabilities {
+		return s.capabilities(plan, a.opt)
+	}
+	caps := deriveCaps()
 	// A starting process restarts the pending questions' away clocks
 	// before it serves when no other process was serving: that gap is not
-	// the user's time.
-	steps := []func(context.Context) error{s.Questions.RestartAwayClocks}
+	// the user's time. Historical attachment reference backfill runs
+	// idempotently before serving so delete-impact checks see accurate counts.
+	// Sandbox daemon binding and legacy monitor backfill run before workers
+	// start so env.sweep never sees unpinned legacy monitors.
+	steps := []func(context.Context) error{s.Questions.RestartAwayClocks, s.Conv.BackfillRefs}
+	if plan.Sandbox != "" {
+		steps = append(steps, s.startupSandbox)
+	}
 	if desktop {
 		steps = append(steps, a.localMachineStep(l, s, ids, *idp.Local, install))
 	}
 	rt := NewRuntime(plan.Cfg.Listen, nil, l, steps...)
 	rt.caps = caps
+	rt.onListen = func(port uint16) {
+		s.PreviewOrigin.SetListenPort(port)
+		s.Previews.SetSelfListenPort(port)
+		rt.caps = deriveCaps()
+	}
 	rt.release = append(rt.release, s.closers()...)
 	if desktop {
 		rt.activeRuns = localRuns(s, ids, *idp.Local)
@@ -106,7 +123,7 @@ func (a *Assembler) Assemble(ctx context.Context, plan hostdomain.DeploymentPlan
 	rest, stream := s.nativeMuxes()
 	rt.handler = httpapi.New(httpapi.Config{
 		Ready:        ready,
-		Caps:         func() hostdomain.Capabilities { return caps },
+		Caps:         deriveCaps,
 		Identity:     idp.Provider,
 		Rest:         httpmw.Middleware(idp.Provider, ids),
 		Stream:       httpmw.StreamMiddleware(idp.Provider, ids),
@@ -118,11 +135,110 @@ func (a *Assembler) Assemble(ctx context.Context, plan hostdomain.DeploymentPlan
 		Daemon:       s.Machine.Daemon,
 		Blob:         s.Files.Blob.Handler,
 		Signed:       s.filesSigned(),
+		Preview:      s.PreviewHandler,
+		PreviewHost:  s.PreviewHandler.MatchesHost,
 		Version:      a.opt.Version,
 		Frontend:     a.opt.Frontend,
 		Drain:        rt.DrainSignal(),
 	})
 	return rt, nil
+}
+
+func buildPreviewHandler(s *stack, plan hostdomain.DeploymentPlan, keys Keys, idp identityStack, ids *identityapp.Service, db store.DB) *previewproxy.Handler {
+	var (
+		sandboxDialer execenv.Dialer
+		localDialer   execenv.Dialer
+		localBootID   string
+		watchSession  func(ctx context.Context, sessionID string, expires time.Time) <-chan struct{}
+		sessionAlive  func(ctx context.Context, sessionID string) (bool, error)
+	)
+	if plan.Sandbox != "" {
+		sandboxDialer, _ = s.Worlds[string(plan.Sandbox)].(execenv.Dialer)
+	}
+	localDialer, _ = s.Worlds[envapp.MachineProvider].(execenv.Dialer)
+	if plan.Identity == hostdomain.IdentityLocal {
+		localBootID = idp.BootID
+	} else {
+		watchSession = ids.WatchSession
+		if idp.Sessions != nil {
+			sessionAlive = idp.Sessions.SessionAlive
+		}
+	}
+	return previewproxy.NewHandler(previewproxy.Config{
+		Resolver:         s.PreviewOrigin,
+		Previews:         s.Previews,
+		SandboxDialer:    sandboxDialer,
+		LocalDialer:      localDialer,
+		LocalProvisioner: s.Worlds[envapp.MachineProvider],
+		SigningKey:       keys.PreviewCookie,
+		LocalBootID:      localBootID,
+		WatchSession:     watchSession,
+		SessionAlive:     sessionAlive,
+		Hints:            db.Hints(),
+		Process:          db.Process(),
+		Clock:            s.Clock,
+		Log:              slog.Default(),
+	})
+}
+
+func (s *stack) startupSandbox(ctx context.Context) error {
+	if _, err := s.Lifecycle.EnsureDaemonBound(ctx); err != nil {
+		if errors.Is(err, envdomain.ErrProviderDaemonMismatch) {
+			return err
+		}
+		slog.WarnContext(ctx, "wire: sandbox daemon check skipped at startup; non-sandbox chat remains available", "err", err)
+	}
+	if err := s.reconcileSandbox(ctx); err != nil {
+		slog.WarnContext(ctx, "wire: sandbox startup reconciliation deferred to env.sweep", "err", err)
+	}
+	return nil
+}
+
+func (s *stack) reconcileSandbox(ctx context.Context) error {
+	if s.Lifecycle == nil {
+		return nil
+	}
+	s.sandboxReconcileMu.Lock()
+	defer s.sandboxReconcileMu.Unlock()
+	if s.sandboxReconciled {
+		return nil
+	}
+	if _, err := s.Lifecycle.AdoptLegacyAll(ctx); err != nil {
+		return fmt.Errorf("adopt legacy sandboxes: %w", err)
+	}
+	if s.Monitor != nil {
+		if err := s.Monitor.BackfillWorldIDs(ctx); err != nil {
+			return fmt.Errorf("backfill monitor world_ids: %w", err)
+		}
+	}
+	s.sandboxReconciled = true
+	return nil
+}
+
+func (s *stack) capabilities(plan hostdomain.DeploymentPlan, opt Options) hostdomain.Capabilities {
+	var isoAvail, strongIso bool
+	if plan.Sandbox != "" {
+		if di, ok := s.Worlds[string(plan.Sandbox)].(execenv.DaemonInfo); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			ds, err := di.DaemonStatus(ctx)
+			cancel()
+			if err == nil {
+				isoAvail = !plan.SandboxPolicy.RequireFirewall || ds.IsolationVerified
+				strongIso = ds.StrongIsolation
+			}
+		} else {
+			isoAvail = true
+		}
+	}
+	return hostdomain.DeriveCapabilities(plan, hostdomain.Optional{
+		WebSearch:          opt.Web.Search != nil,
+		CloudSpace:         !opt.DisableCloudSpace,
+		Memory:             s.Memory != nil,
+		Pairing:            s.Machine.Daemon != nil,
+		MachinesEnabled:    s.Machine.Daemon != nil || s.ownHost,
+		IsolationAvailable: isoAvail,
+		StrongIsolation:    strongIso,
+	})
 }
 
 // localMachineStep resolves desktop's owner and opens the local machine

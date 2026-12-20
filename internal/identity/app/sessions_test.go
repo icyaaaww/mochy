@@ -266,3 +266,50 @@ func TestSessionStartFillEdges(t *testing.T) {
 		t.Fatalf("a failed avatar put must still fill the name: %+v", got.Snapshot())
 	}
 }
+
+func TestSessionAliveReadOnlyAndNonRenewing(t *testing.T) {
+	e := newSessionEnv()
+	ctx := context.Background()
+	tok := e.start(t, login("u1", "Ann"))
+	sid := SessionID(sha256.Sum256([]byte(tok)))
+
+	// Advance past SessionRenewEvery: SessionAlive must report alive WITHOUT renewing.
+	e.advance(domain.SessionRenewEvery + time.Hour)
+	alive, err := e.s.SessionAlive(ctx, sid)
+	if err != nil || !alive {
+		t.Fatalf("SessionAlive = %v, %v; want true, nil", alive, err)
+	}
+	if e.store.renews != 0 {
+		t.Fatalf("SessionAlive triggered %d renewals, want 0", e.store.renews)
+	}
+
+	// Malformed or unknown session IDs report false cleanly.
+	for _, bad := range []string{"", "not-hex", "abcd"} {
+		if ok, err := e.s.SessionAlive(ctx, bad); err != nil || ok {
+			t.Fatalf("SessionAlive(%q) = %v, %v; want false, nil", bad, ok, err)
+		}
+	}
+
+	// Store failure surfaces as ErrUndetermined.
+	e.store.fail = errDown
+	if _, err := e.s.SessionAlive(ctx, sid); !errors.Is(err, identity.ErrUndetermined) {
+		t.Fatalf("store down err = %v, want ErrUndetermined", err)
+	}
+	e.store.fail = nil
+
+	// Revoked session reports false.
+	if err := e.s.End(ctx, tok); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := e.s.SessionAlive(ctx, sid); err != nil || ok {
+		t.Fatalf("after End SessionAlive = %v, %v; want false, nil", ok, err)
+	}
+
+	// Expired session reports false.
+	tok2 := e.start(t, login("u2", "Bob"))
+	sid2 := SessionID(sha256.Sum256([]byte(tok2)))
+	e.advance(domain.SessionIdle + time.Minute)
+	if ok, err := e.s.SessionAlive(ctx, sid2); err != nil || ok {
+		t.Fatalf("after idle expiry SessionAlive = %v, %v; want false, nil", ok, err)
+	}
+}

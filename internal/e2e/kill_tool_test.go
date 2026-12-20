@@ -27,7 +27,7 @@ func TestKillAtToolBoundary(t *testing.T) {
 	const fg = `echo x >> starts; echo $$ > fg.pid; echo out-$((40+1))
 while [ ! -e go ]; do sleep 0.05; done; echo out-$((40+2))`
 	gate := fakeoai.NewGate()
-	r.up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_use", Name: "use_environment", Arguments: useOnce(r.pc.id)}}, Hold: gate},
+	r.up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_use", Name: "Environment", Arguments: useOnce(r.pc.id)}}, Hold: gate},
 		fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_fg", Name: "exec_command",
 			Arguments: jsonArgs(map[string]any{"cmd": fg, "shell": "/bin/sh", "yield_time_ms": 600000})}}},
 		fakeoai.Text("done"))

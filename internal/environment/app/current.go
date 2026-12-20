@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 
@@ -22,8 +23,15 @@ const (
 // machine, or the sandbox world's short ID; it is "" for a sandbox world
 // its first operation makes.
 type Current struct {
-	Kind CurrentKind
-	ID   string
+	Kind            CurrentKind
+	ID              string
+	WorldID         string
+	Lifecycle       string
+	Predicted       bool
+	Boundary        domain.Boundary
+	EnvLocked       bool
+	MountedMachines []kernel.MachineID
+	MountedWorlds   []string
 }
 
 // Current is where caller p's branch b runs its next operation, read
@@ -33,15 +41,56 @@ func (u *ResolveWorld) Current(ctx context.Context, p kernel.Principal, b kernel
 	if err != nil {
 		return Current{}, err
 	}
+	ms := e.Mounts()
+	mountedMachines := make([]kernel.MachineID, 0, len(ms))
+	for _, m := range ms {
+		mountedMachines = append(mountedMachines, m.Machine)
+	}
+	base := Current{
+		Boundary:        e.Boundary(),
+		EnvLocked:       e.EnvLocked(),
+		MountedMachines: mountedMachines,
+		MountedWorlds:   e.MountedWorlds(),
+	}
 	n, err := u.next(ctx, e)
 	var unmounted *domain.ErrMachineUnmounted
 	switch {
-	case errors.Is(err, domain.ErrNoFocus), errors.As(err, &unmounted):
-		return Current{}, nil
+	case errors.Is(err, domain.ErrNoFocus), errors.Is(err, domain.ErrIsolationRequiresSandbox), errors.As(err, &unmounted):
+		return base, nil
 	case err != nil:
 		return Current{}, err
 	case n.sandbox:
-		return Current{Kind: CurrentSandbox, ID: ShortID(e.Focus().Sandbox.Handle)}, nil
+		target, createKind, predicted, err := u.describeSandboxTarget(ctx, e)
+		if err != nil {
+			return Current{}, err
+		}
+		if target.ID == "" && target.Kind == "" && createKind == "" {
+			return base, nil
+		}
+		base.Kind = CurrentSandbox
+		base.Lifecycle = cmp.Or(target.Kind, createKind)
+		base.Predicted = predicted
+		if u.lifecycle != nil {
+			base.WorldID = target.ID
+			if base.WorldID == "" {
+				base.ID = ShortID(e.Focus().Sandbox.Handle)
+			}
+		} else {
+			base.ID = target.ID
+		}
+		return base, nil
 	}
-	return Current{Kind: CurrentMachine, ID: string(n.machine)}, nil
+	base.Kind = CurrentMachine
+	base.ID = string(n.machine)
+	base.Predicted = n.pin != nil && !e.Mounted(n.machine)
+	return base, nil
+}
+
+// SandboxID keeps the agent's target stable across container replacements.
+// Older environments only have a short handle.
+func SandboxID(worldID, shortHandle string) string {
+	if worldID != "" {
+		return worldID
+	}
+	return shortHandle
 }

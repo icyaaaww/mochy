@@ -121,7 +121,7 @@ func newLibFx(t *testing.T, db store.DB) *libFx {
 			Exec:         execSvc,
 			Inbox:        inbSvc,
 			Work:         d.Work,
-			Env:          environmentdata.Bind,
+			Env:          environmentdata.Binder(db),
 			Activity:     act.Bind,
 		}
 		adm := runapp.NewAdmission(runs, cs, nil, stores, nil, nil)
@@ -986,7 +986,7 @@ func TestLibrarian10KPersonaVerbatimAcrossBaselineAndInline(t *testing.T) {
 			stores := runapp.Stores{
 				Tx: db, Leases: db.Leases(), Process: db.Process(), Hints: db.Hints(),
 				Clock: d.Clock, Conversation: cs, Runs: runs, BindRuns: runs.Bind,
-				Exec: execSvc, Inbox: inbSvc, Work: d.Work, Env: environmentdata.Bind, Activity: act.Bind,
+				Exec: execSvc, Inbox: inbSvc, Work: d.Work, Env: environmentdata.Binder(db), Activity: act.Bind,
 			}
 			d.Conv = cs
 			d.Sessions = sessions

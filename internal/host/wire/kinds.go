@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	captureworker "github.com/mochyai/mochy/internal/capture/worker"
+	envworker "github.com/mochyai/mochy/internal/environment/worker"
 	"github.com/mochyai/mochy/internal/execution/job"
 	execworker "github.com/mochyai/mochy/internal/execution/worker"
 	filesworker "github.com/mochyai/mochy/internal/files/worker"
@@ -53,6 +54,11 @@ type Jobs struct {
 	Titles *titlesapp.Service
 	// Machine is machine.sweep, when user machines are on.
 	Machine []workapp.KindReg
+	// EnvSweep runs env.sweep for world holds, fences, idle sleep, reclaim, and preview purge.
+	EnvSweep envworker.Sweeper
+	// EnvPreSweep optionally runs startup sandbox reconciliation before each
+	// env.sweep pass until it succeeds.
+	EnvPreSweep func(context.Context) error
 }
 
 // kinds collects every context's registration; reg is the registry
@@ -66,7 +72,11 @@ func (j Jobs) kinds(reg *workapp.Registry) []workapp.KindReg {
 	if j.Titles != nil {
 		titles = titlesworker.Kinds(j.Titles)
 	}
-	return slices.Concat(memory, titles, j.Machine,
+	var envSweep []workapp.KindReg
+	if j.EnvSweep != nil {
+		envSweep = envworker.Kinds(j.EnvSweep, j.Clock, j.EnvPreSweep)
+	}
+	return slices.Concat(memory, titles, j.Machine, envSweep,
 		runworker.Kinds(j.Attempts, j.Wakes, j.Await, j.Clock),
 		runworker.PurgeKinds(j.Purge, j.Clock),
 		inboxworker.Kinds(j.Questions),
@@ -121,6 +131,11 @@ func (s *stack) JoinPurges(ctx context.Context) {
 		}
 		if err := s.Machine.joinSweep(ctx, tx, s.Queue); err != nil {
 			return err
+		}
+		if s.Lifecycle != nil {
+			if err := envworker.JoinSweep(ctx, tx, s.Queue); err != nil {
+				return err
+			}
 		}
 		return execworker.JoinPurge(ctx, tx, s.Queue, s.Clock.Now())
 	})

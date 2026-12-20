@@ -18,6 +18,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/mochyai/mochy/internal/environment/app"
+	"github.com/mochyai/mochy/internal/environment/domain"
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -181,10 +182,14 @@ func (h *handler) terminalError(w http.ResponseWriter, r *http.Request, err erro
 		apiError(w, http.StatusForbidden, "forbidden", "access denied")
 	case errors.Is(err, app.ErrSandboxNotRunning):
 		apiError(w, http.StatusConflict, "container_not_running", "container is not running")
+	case errors.Is(err, domain.ErrWorldBusy):
+		apiError(w, http.StatusConflict, "world_busy", "environment is busy")
 	case errors.Is(err, app.ErrTerminalLimit):
 		apiError(w, http.StatusTooManyRequests, "terminal_limit_reached", "too many active terminal sessions")
 	case errors.Is(err, execenv.ErrNoShell):
 		apiError(w, http.StatusUnprocessableEntity, "shell_not_found", "container has no supported interactive shell")
+	case errors.Is(err, execenv.ErrOffline):
+		apiError(w, http.StatusConflict, "machine_offline", "machine is offline")
 	case errors.Is(err, execenv.ErrUnsupported):
 		apiError(w, http.StatusNotImplemented, "terminal_unavailable", "interactive terminal is unavailable")
 	default:

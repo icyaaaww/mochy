@@ -1,0 +1,145 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ArrowUpRight, Globe, Loader2, Trash2 } from '@/shared/icons'
+import { useContainerInspectorStore } from '@/features/container-inspector/stores/containerInspectorStore'
+import type { FriendlyPreviewView } from './previewToolView'
+
+const props = defineProps<{
+  preview: FriendlyPreviewView
+}>()
+
+const store = useContainerInspectorStore()
+watch(
+  () => props.preview.closedId,
+  (id) => {
+    if (id) store.removePreviewFromState(id)
+  },
+  { immediate: true }
+)
+const actionError = ref('')
+const now = ref(Date.now())
+let ticker: ReturnType<typeof setInterval> | undefined
+
+onMounted(() => {
+  if (!props.preview.previewId) return
+  ticker = setInterval(() => {
+    now.value = Date.now()
+  }, 30000)
+})
+onBeforeUnmount(() => clearInterval(ticker))
+
+const revoked = computed(() => Boolean(store.revokedPreviewIds[props.preview.previewId]))
+const expired = computed(() => {
+  if (!props.preview.expiresAt) return false
+  const ts = Date.parse(props.preview.expiresAt)
+  return Number.isFinite(ts) && ts <= now.value
+})
+const cardState = computed(() => (revoked.value ? 'revoked' : expired.value ? 'expired' : 'active'))
+const opening = computed(() => store.openingPreviewId === props.preview.previewId)
+const revoking = computed(() => store.revokingPreviewId === props.preview.previewId)
+
+const titleText = computed(
+  () => props.preview.title || (props.preview.port ? `端口 :${props.preview.port}` : '应用预览')
+)
+
+const portLabel = computed(() => {
+  if (!props.preview.port) return ''
+  const path =
+    props.preview.initialPath && props.preview.initialPath !== '/' ? props.preview.initialPath : ''
+  return `:${props.preview.port}${path}`
+})
+
+const expiryLabel = computed(() => {
+  if (!props.preview.expiresAt) return ''
+  const ts = Date.parse(props.preview.expiresAt)
+  if (!Number.isFinite(ts)) return ''
+  const diffMs = ts - now.value
+  if (diffMs <= 0) return '已过期'
+  const diffMin = Math.ceil(diffMs / 60000)
+  if (diffMin < 60) return `${diffMin} 分钟后过期`
+  const hours = Math.floor(diffMin / 60)
+  const mins = diffMin % 60
+  return mins ? `${hours} 小时 ${mins} 分后过期` : `${hours} 小时后过期`
+})
+
+const openTitle = computed(() => {
+  if (revoked.value) return '预览已吊销'
+  if (expired.value) return '预览已过期'
+  return '打开应用预览'
+})
+
+const handleOpen = async () => {
+  if (revoked.value || expired.value) return
+  actionError.value = ''
+  const res = await store.openPreview(props.preview.previewId)
+  if (!res.ok && res.error) actionError.value = res.error
+}
+
+const handleRevoke = async () => {
+  if (revoked.value) return
+  actionError.value = ''
+  const res = await store.revokePreviewById(props.preview.previewId)
+  if (!res.ok && res.error) actionError.value = res.error
+}
+</script>
+
+<template>
+  <ToolCallPreviewView v-for="item in preview.previews" :key="item.previewId" :preview="item" />
+  <div
+    v-if="preview.previewId"
+    class="mt-2 space-y-1"
+    data-testid="tool-preview-card"
+    :data-state="cardState"
+    :data-preview-id="preview.previewId"
+  >
+    <div class="flex flex-wrap items-center gap-2 rounded-lg bg-fill-1 px-3 py-2 text-xs">
+      <Globe class="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+      <span class="min-w-0 flex-1 truncate font-medium text-ink">{{ titleText }}</span>
+      <span v-if="portLabel" class="shrink-0 font-mono text-meta text-ink-2">{{ portLabel }}</span>
+      <span
+        v-if="revoked"
+        data-testid="preview-revoked-badge"
+        data-state="revoked"
+        class="shrink-0 rounded-sm bg-fill-2 px-2 py-1 text-meta text-ink-3"
+        >已吊销</span
+      >
+      <span
+        v-else-if="expired"
+        data-testid="preview-expired-badge"
+        data-state="expired"
+        class="shrink-0 rounded-sm bg-warn-soft px-2 py-1 text-meta font-medium text-warn-ink"
+        >已过期</span
+      >
+      <span v-else-if="expiryLabel" class="shrink-0 text-meta text-ink-3">{{ expiryLabel }}</span>
+      <div class="flex shrink-0 items-center gap-1">
+        <button
+          type="button"
+          data-testid="preview-open-btn"
+          :disabled="revoked || expired || opening || revoking"
+          :title="openTitle"
+          class="inline-flex items-center gap-1 rounded-md bg-accent-fill-1 px-2 py-1 text-xs font-medium text-accent-ink hover:opacity-90 disabled:opacity-50"
+          @click.stop="handleOpen"
+        >
+          <Loader2 v-if="opening" class="h-3 w-3 animate-spin" aria-hidden="true" />
+          <ArrowUpRight v-else class="h-3 w-3" aria-hidden="true" />
+          <span>打开预览</span>
+        </button>
+        <button
+          type="button"
+          data-testid="preview-revoke-btn"
+          :disabled="revoked || opening || revoking"
+          :title="revoked ? '预览已吊销' : '吊销此预览'"
+          class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-2 hover:bg-danger-soft hover:text-danger-ink disabled:opacity-50"
+          @click.stop="handleRevoke"
+        >
+          <Loader2 v-if="revoking" class="h-3 w-3 animate-spin" aria-hidden="true" />
+          <Trash2 v-else class="h-3 w-3" aria-hidden="true" />
+          <span>吊销</span>
+        </button>
+      </div>
+    </div>
+    <p v-if="actionError" role="alert" class="px-1 text-xs text-danger-ink">
+      {{ actionError }}
+    </p>
+  </div>
+</template>

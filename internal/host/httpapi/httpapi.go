@@ -53,6 +53,11 @@ type Config struct {
 	// /api/machine/ with /api stripped and without Rest: a daemon has no
 	// account, it signs with its key. nil serves none.
 	Daemon http.Handler
+	// Preview serves isolated web preview origins when PreviewHost(r.Host) is
+	// true. Dispatched before cors(), /api/, and the SPA frontend so preview
+	// hosts never fall through to the main app.
+	Preview     http.Handler
+	PreviewHost func(host string) bool
 	// Version is the build version /api/health reports.
 	Version string
 	// Frontend holds the built frontend; nil answers 404 outside the routes.
@@ -91,17 +96,35 @@ func New(c Config) http.Handler {
 	mux.Handle("/auth/", http.NotFoundHandler())
 	mux.Handle("/auth", http.NotFoundHandler())
 	mux.Handle("/api/", cors(drained(c.Drain, apiMux(c))))
-	return withFrontend(mux, frontend(c.Frontend, c.Identity))
+	root := withFrontend(mux, frontend(c.Frontend, c.Identity))
+	if c.Preview != nil && c.PreviewHost != nil {
+		preview := drainedAt(c.Drain, c.Preview)
+		mainRoot := root
+		root = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if c.PreviewHost(r.Host) {
+				preview.ServeHTTP(w, r)
+				return
+			}
+			mainRoot.ServeHTTP(w, r)
+		})
+	}
+	return root
 }
 
 type caps struct {
-	Form          string   `json:"form"`
-	Identity      string   `json:"identity"`
-	Sandboxes     []string `json:"sandboxes"`
-	WebSearch     bool     `json:"web_search"`
-	BlobPublicURL bool     `json:"blob_public_url"`
-	CloudSpace    bool     `json:"cloud_space"`
-	Memory        bool     `json:"memory"`
+	Form               string   `json:"form"`
+	Identity           string   `json:"identity"`
+	Sandboxes          []string `json:"sandboxes"`
+	SandboxTiers       []string `json:"sandbox_tiers"`
+	SandboxProfiles    []string `json:"sandbox_profiles"`
+	PreviewMode        string   `json:"preview_mode"`
+	IsolationAvailable bool     `json:"isolation_available"`
+	StrongIsolation    bool     `json:"strong_isolation"`
+	WebSearch          bool     `json:"web_search"`
+	BlobPublicURL      bool     `json:"blob_public_url"`
+	CloudSpace         bool     `json:"cloud_space"`
+	Memory             bool     `json:"memory"`
+	MachinesEnabled    bool     `json:"machines_enabled"`
 }
 
 // capabilities answers GET /capabilities and GET /api/capabilities.
@@ -116,8 +139,29 @@ func capsView(c domain.Capabilities) caps {
 	for _, s := range c.Sandboxes {
 		sb = append(sb, string(s))
 	}
-	return caps{Form: string(c.Form), Identity: c.Identity, Sandboxes: sb,
-		WebSearch: c.WebSearch, BlobPublicURL: c.BlobPublicURL, CloudSpace: c.CloudSpace, Memory: c.Memory}
+	tiers := make([]string, 0, len(c.SandboxTiers))
+	tiers = append(tiers, c.SandboxTiers...)
+	profiles := make([]string, 0, len(c.SandboxProfiles))
+	profiles = append(profiles, c.SandboxProfiles...)
+	previewMode := c.PreviewMode
+	if previewMode == "" {
+		previewMode = domain.PreviewModeDisabled
+	}
+	return caps{
+		Form:               string(c.Form),
+		Identity:           c.Identity,
+		Sandboxes:          sb,
+		SandboxTiers:       tiers,
+		SandboxProfiles:    profiles,
+		PreviewMode:        previewMode,
+		IsolationAvailable: c.IsolationAvailable,
+		StrongIsolation:    c.StrongIsolation,
+		WebSearch:          c.WebSearch,
+		BlobPublicURL:      c.BlobPublicURL,
+		CloudSpace:         c.CloudSpace,
+		Memory:             c.Memory,
+		MachinesEnabled:    c.MachinesEnabled,
+	}
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

@@ -679,7 +679,7 @@ test('blocked send retains an uploaded attachment and releases it only after suc
   await choosePreset(page, 'preset-invalid')
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.getByRole('button', { name: '上传图片', exact: true }).click(),
+    page.getByRole('button', { name: /^上传(文件或)?图片$/ }).click(),
   ])
   await chooser.setFiles({
     name: 'pixel.png',

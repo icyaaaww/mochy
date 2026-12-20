@@ -6,6 +6,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/machine/domain"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 // RegisterLocal registers the desktop's own host as a machine of owner. It
@@ -44,6 +45,17 @@ func (s *Service) Machine(ctx context.Context, id kernel.MachineID) (*domain.Mac
 // id order.
 func (s *Service) OwnedMachines(ctx context.Context, o kernel.OwnerID) ([]*domain.Machine, error) {
 	return s.read.ListMachines(ctx, o)
+}
+
+// MachineAt reads machine id on snapshot sn (or outside a Tx when sn is nil).
+func (s *Service) MachineAt(ctx context.Context, sn store.Snapshot, id kernel.MachineID) (*domain.Machine, error) {
+	m, _, err := s.read.At(sn).GetMachine(ctx, id)
+	return m, err
+}
+
+// OwnedMachinesAt reads o's machines on snapshot sn (or outside a Tx when sn is nil).
+func (s *Service) OwnedMachinesAt(ctx context.Context, sn store.Snapshot, o kernel.OwnerID) ([]*domain.Machine, error) {
+	return s.read.At(sn).ListMachines(ctx, o)
 }
 
 // ListMachines returns the status of every machine p owns.

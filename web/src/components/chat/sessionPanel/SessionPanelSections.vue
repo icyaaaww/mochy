@@ -12,15 +12,26 @@ import {
   Globe2,
   Image,
   Info,
+  Laptop,
   Loader2,
+  Lock,
+  Plus,
+  Server,
   Square,
   TerminalSquare,
+  X,
 } from '@/shared/icons'
 import AgentSymbol from '../AgentSymbol.vue'
 import ModelAvatar from '../ModelAvatar.vue'
 import UsageDetails from '../UsageDetails.vue'
 import Collapse from '@/shared/ui/Collapse.vue'
 import { useMachineStore } from '@/features/machines/stores/machineStore'
+import {
+  environmentDisplayName,
+  environmentTargetId,
+  useContainerInspectorStore,
+} from '@/features/container-inspector'
+import { useCapabilitiesStore } from '@/shared/stores/capabilitiesStore'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { useModelWorld } from '@/features/settings/models/useModelWorld'
 import { sendProblem } from '@/features/settings/models/modelRules'
@@ -31,6 +42,8 @@ import type { DraftConfig, ToolOption } from '@/features/agent/sessionTypes'
 import type { ConversationUsage } from '@/features/chat/usage'
 import type { SessionResource } from './sessionResources'
 import type { MonitorRow } from './sessionMonitors'
+import type { SessionFileRow } from './sessionFiles'
+import SessionFilesSection from './SessionFilesSection.vue'
 
 export type PanelSection =
   | 'machine'
@@ -38,6 +51,7 @@ export type PanelSection =
   | 'imageModel'
   | 'skills'
   | 'running'
+  | 'files'
   | 'monitor'
   | 'usage'
 
@@ -53,10 +67,16 @@ const props = defineProps<{
   running: SessionResource[]
   ended: SessionResource[]
   monitors: { active: MonitorRow[]; ended: MonitorRow[] }
+  files?: SessionFileRow[]
+  filesLoading?: boolean
+  filesError?: string
+  envLocked?: boolean
 }>()
 const emit = defineEmits<{
   stop: [item: SessionResource]
   open: [item: SessionResource]
+  'open-file': [file: SessionFileRow]
+  'retry-files': []
   'cancel-monitor': [row: MonitorRow]
   'update-tools': [tools: string[]]
   'update-skills': [skills: string[]]
@@ -65,22 +85,190 @@ const emit = defineEmits<{
 }>()
 
 const machines = useMachineStore()
+const capabilities = useCapabilitiesStore()
+const containerStore = useContainerInspectorStore()
 const {
   isNew,
-  mountedId: mounted,
+  envLocked,
+  mountedMachineIds,
+  mountedWorlds,
+  focusMachineId,
+  focusWorldId,
   error: mountError,
-  choose,
-} = useConversationMount(() => props.conversationId)
-const mounting = ref(false)
-async function mount(id: string) {
-  if (mounting.value) return
-  mounting.value = true
+  mountMachine,
+  unmountMachine,
+  mountWorld,
+  unmountWorld,
+  switchFocus,
+} = useConversationMount(
+  () => props.conversationId,
+  () => Boolean(props.envLocked)
+)
+
+watch(
+  [() => props.section, isNew, () => capabilities.sandboxes.length],
+  ([section, fresh, sandboxCount]) => {
+    if (
+      section === 'machine' &&
+      !fresh &&
+      sandboxCount > 0 &&
+      !containerStore.containers.length &&
+      !containerStore.isLoading
+    ) {
+      void containerStore.loadContainers()
+    }
+  },
+  { immediate: true }
+)
+
+const busy = ref(false)
+
+interface MountedEnvRow {
+  key: string
+  kind: 'machine' | 'world' | 'base_sandbox'
+  id: string
+  name: string
+  subtitle: string
+  online?: boolean
+  focused: boolean
+  removable: boolean
+}
+
+interface AddableEnvRow {
+  key: string
+  kind: 'machine' | 'world'
+  id: string
+  name: string
+  subtitle: string
+  online: boolean
+}
+
+const mountedRows = computed<MountedEnvRow[]>(() => {
+  const rows: MountedEnvRow[] = []
+  // Mounted physical machines (including host machine if mounted)
+  for (const id of mountedMachineIds.value) {
+    const view = machines.machineView(id)
+    const isHost = id === machines.hostId
+    const machineRecord = machines.machines.find((m) => m.id === id)
+    rows.push({
+      key: `machine:${id}`,
+      kind: 'machine',
+      id,
+      name: view?.name ?? id,
+      subtitle: isHost
+        ? '本机'
+        : machineRecord
+          ? `${machineRecord.online ? '在线' : '离线'} · ${machineRecord.os}/${machineRecord.arch}`
+          : '个人电脑',
+      online: view?.online ?? true,
+      focused: focusMachineId.value === id,
+      removable: true,
+    })
+  }
+  // Explicit mounted worlds reported by backend
+  for (const world of mountedWorlds.value) {
+    rows.push({
+      key: `world:${world.world_id}`,
+      kind: 'world',
+      id: world.world_id,
+      name: world.name || (world.lifecycle === 'ephemeral_sandbox' ? '独立沙箱' : '工作区'),
+      subtitle: world.lifecycle === 'ephemeral_sandbox' ? '临时环境' : '虚拟环境',
+      focused: !focusMachineId.value && focusWorldId.value === world.world_id,
+      removable: !isNew.value,
+    })
+  }
+  // Base sandbox row whenever deployment has a sandbox and no explicit worlds were returned
+  if (machines.sandbox && mountedWorlds.value.length === 0) {
+    rows.push({
+      key: 'base_sandbox',
+      kind: 'base_sandbox',
+      id: '',
+      name: envLocked.value ? '独立沙箱' : '工作区',
+      subtitle: envLocked.value ? '临时环境' : '云端虚拟环境',
+      focused: !focusMachineId.value && !focusWorldId.value,
+      removable: false,
+    })
+  }
+  return rows
+})
+
+const addableRows = computed<AddableEnvRow[]>(() => {
+  const mountedSet = new Set(mountedMachineIds.value)
+  const mountedWorldSet = new Set(mountedWorlds.value.map((w) => w.world_id))
+  const rows: AddableEnvRow[] = []
+  if (machines.hostId && !mountedSet.has(machines.hostId)) {
+    rows.push({
+      key: `add:${machines.hostId}`,
+      kind: 'machine',
+      id: machines.hostId,
+      name: machines.machineView(machines.hostId)?.name ?? '本机',
+      subtitle: '运行 Mochy 的这台电脑',
+      online: true,
+    })
+  }
+  for (const m of machines.machines) {
+    if (mountedSet.has(m.id)) continue
+    rows.push({
+      key: `add:${m.id}`,
+      kind: 'machine',
+      id: m.id,
+      name: m.name || m.hostname,
+      subtitle: `${m.online ? '在线' : '离线'} · ${m.os}/${m.arch}`,
+      online: m.online,
+    })
+  }
+  if (!isNew.value) {
+    for (const env of containerStore.persistentWorkspaces) {
+      const worldId = environmentTargetId(env)
+      if (!worldId || mountedWorldSet.has(worldId)) continue
+      rows.push({
+        key: `add:world:${worldId}`,
+        kind: 'world',
+        id: worldId,
+        name: environmentDisplayName(env),
+        subtitle: env.is_default ? '默认虚拟环境' : '虚拟环境',
+        online: true,
+      })
+    }
+  }
+  return rows
+})
+
+async function handleFocusRow(row: MountedEnvRow) {
+  if (busy.value || row.focused) return
+  if (row.kind === 'machine' && row.online === false) return
+  busy.value = true
   try {
-    await choose(id)
+    if (row.kind === 'machine') await switchFocus({ machine_id: row.id })
+    else if (row.kind === 'world') await switchFocus({ world_id: row.id })
+    else await switchFocus({})
   } finally {
-    mounting.value = false
+    busy.value = false
   }
 }
+
+async function handleRemoveRow(row: MountedEnvRow) {
+  if (busy.value || !row.removable) return
+  busy.value = true
+  try {
+    if (row.kind === 'machine') await unmountMachine(row.id)
+    else if (row.kind === 'world') await unmountWorld(row.id)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function handleMountAddable(row: AddableEnvRow) {
+  if (busy.value || !row.online) return
+  busy.value = true
+  try {
+    if (row.kind === 'world') await mountWorld(row.id)
+    else await mountMachine(row.id)
+  } finally {
+    busy.value = false
+  }
+}
+
 function toggleTool(id: string) {
   const nextTools = props.draft.tools.includes(id)
     ? props.draft.tools.filter((t) => t !== id)
@@ -148,64 +336,105 @@ const toolIcon = (id: string) =>
 </script>
 
 <template>
-  <!-- Computer -->
+  <!-- Execution Environments: 2-section mounted / addable list + calm lock note -->
   <div
     v-if="section === 'machine'"
     class="section-list"
-    role="menu"
-    aria-label="挂载的电脑"
-    :aria-busy="mounting"
+    aria-label="环境与电脑"
+    :aria-busy="busy || undefined"
   >
-    <!-- No machine is somewhere to work only where a sandbox runs. -->
-    <button
-      v-if="machines.sandbox"
-      type="button"
-      role="menuitemradio"
-      class="row"
-      :aria-checked="!mounted"
-      @click="mount('')"
-    >
-      <span class="row-main"><strong>不使用电脑</strong></span>
-      <Check v-if="!mounted" :size="14" class="row-check" />
-    </button>
-    <button
-      v-if="machines.hostId"
-      type="button"
-      role="menuitemradio"
-      class="row"
-      :aria-checked="mounted === machines.hostId"
-      @click="mount(machines.hostId)"
-    >
-      <span class="ms-lamp ms-lamp-ok" aria-hidden="true" />
-      <span class="row-main"
-        ><strong>{{ machines.machineView(machines.hostId)?.name }}</strong
-        ><small>运行 Mochy 的这台电脑</small></span
+    <div v-if="envLocked" class="lock-note" data-testid="env-lock-note" data-state="locked">
+      <Lock :size="14" class="lock-note-icon" aria-hidden="true" />
+      <span
+        >已锁定环境：Agent
+        仅可在已挂载环境间切换或新建临时沙箱，不可申请外部环境，文件空间只读；你仍可在此手动挂载或移除。</span
       >
-      <Check v-if="mounted === machines.hostId" :size="14" class="row-check" />
-    </button>
-    <button
-      v-for="m in machines.machines"
-      :key="m.id"
-      type="button"
-      role="menuitemradio"
-      class="row"
-      :aria-checked="mounted === m.id"
-      :disabled="!m.online"
-      @click="mount(m.id)"
+    </div>
+
+    <div class="env-subhead">
+      <span class="env-subhead-title">本会话已挂载</span>
+      <span class="env-subhead-count">{{ mountedRows.length }}</span>
+    </div>
+
+    <p v-if="!mountedRows.length" class="note">暂未挂载环境，可从下方添加。</p>
+
+    <div
+      v-for="row in mountedRows"
+      :key="row.key"
+      class="row row--split"
+      :class="{ 'is-focused': row.focused }"
+      :data-mounted-env="row.key"
+      :data-focused="row.focused ? 'true' : 'false'"
     >
-      <span class="ms-lamp" :class="m.online ? 'ms-lamp-ok' : 'ms-lamp-off'" aria-hidden="true" />
-      <span class="row-main"
-        ><strong>{{ m.name || m.hostname }}</strong
-        ><small>{{ m.online ? '在线' : '离线' }} · {{ m.os }}/{{ m.arch }}</small></span
+      <button
+        type="button"
+        class="row-hit"
+        :aria-current="row.focused ? 'true' : undefined"
+        :disabled="busy || (row.kind === 'machine' && row.online === false)"
+        @click="handleFocusRow(row)"
       >
-      <Check v-if="mounted === m.id" :size="14" class="row-check" />
-    </button>
+        <span
+          v-if="row.kind === 'machine'"
+          class="ms-lamp"
+          :class="row.online ? 'ms-lamp-ok' : 'ms-lamp-off'"
+          aria-hidden="true"
+        />
+        <Server v-else :size="14" class="row-icon" aria-hidden="true" />
+        <span class="row-main">
+          <strong>{{ row.name }}</strong>
+          <small>{{ row.focused ? `当前焦点 · ${row.subtitle}` : row.subtitle }}</small>
+        </span>
+        <Check v-if="row.focused" :size="14" class="row-check" aria-hidden="true" />
+      </button>
+      <button
+        v-if="row.removable"
+        type="button"
+        class="row-action is-stop"
+        :disabled="busy"
+        :aria-label="`移除 ${row.name}`"
+        title="移出本会话"
+        @click="handleRemoveRow(row)"
+      >
+        <X :size="12" aria-hidden="true" />
+      </button>
+    </div>
+
+    <template v-if="addableRows.length">
+      <div class="env-group-sep" aria-hidden="true" />
+      <div class="env-subhead">
+        <span class="env-subhead-title">可添加到本会话</span>
+      </div>
+      <div
+        v-for="row in addableRows"
+        :key="row.key"
+        class="row is-static"
+        :data-addable-env="row.id"
+      >
+        <Server v-if="row.kind === 'world'" :size="14" class="row-icon" aria-hidden="true" />
+        <Laptop v-else :size="14" class="row-icon" aria-hidden="true" />
+        <span class="row-main">
+          <strong>{{ row.name }}</strong>
+          <small>{{ row.subtitle }}</small>
+        </span>
+        <button
+          type="button"
+          class="row-action is-add"
+          :disabled="busy || !row.online"
+          :aria-label="`挂载 ${row.name}`"
+          @click="handleMountAddable(row)"
+        >
+          <Plus :size="12" aria-hidden="true" />
+          <span>挂载</span>
+        </button>
+      </div>
+    </template>
+
     <p v-if="mountError" role="alert" class="note is-error">{{ mountError }}</p>
     <p class="note">
       {{
         isNew
           ? '新会话的选择会保存为默认电脑，以后的新会话也会挂上它。'
-          : '挂载后 Agent 可在这台电脑上读写文件、运行命令，仅当前会话。'
+          : '在已挂载环境间点击即可切换焦点；移出后 Agent 立即失去访问权。'
       }}
     </p>
   </div>
@@ -352,7 +581,6 @@ const toolIcon = (id: string) =>
       >
         打开
       </button>
-      <!-- Nothing to stop it through until its branch is listed or it went to the background. -->
       <button
         v-if="item.taskId || item.sessionId"
         type="button"
@@ -453,6 +681,15 @@ const toolIcon = (id: string) =>
       </div>
     </Collapse>
   </div>
+
+  <SessionFilesSection
+    v-else-if="section === 'files'"
+    :files="files ?? []"
+    :loading="filesLoading"
+    :error="filesError"
+    @open-file="emit('open-file', $event)"
+    @retry="emit('retry-files')"
+  />
 
   <div v-else-if="section === 'usage'" class="usage-box">
     <UsageDetails

@@ -72,7 +72,8 @@ describe('router 首次导航的认证守卫', () => {
   it.each([
     ['/', '/chat'],
     ['/chat/c/abc', '/chat/c/abc'],
-    ['/chat/settings/devices?pair=fixture', '/chat/settings/devices'],
+    ['/chat/settings/devices?pair=fixture', '/chat/environments'],
+    ['/chat/environments?pair=fixture', '/chat/environments'],
   ])('无缓存且 401，浏览器登录保留目标 %s', async (link, path) => {
     const { router, ApiClientError } = await loadRouter()
     fetchUserInfo.mockRejectedValue(
@@ -109,19 +110,19 @@ describe('router 首次导航的认证守卫', () => {
     const login = new URL(replaceSpy.mock.calls[0]?.[0], window.location.origin)
     window.history.replaceState(null, '', login.searchParams.get('return_to'))
     restoreLoginReturn()
-    expect(window.location.href).toBe(window.location.origin + '/chat/settings/devices')
+    expect(window.location.href).toBe(window.location.origin + '/chat/environments')
     expect(takeLoginPair()).toBe('fixture')
     expect(takeLoginPair()).toBe('')
   })
 
   it('登录返回后即使 URL 已无配对参数，也等身份检查结束再放行设备页', async () => {
     const { browserLoginPath } = await import('@/shared/lib/loginReturn')
-    const path = browserLoginPath('/chat/settings/devices?pair=fixture')
+    const path = browserLoginPath('/chat/environments?pair=fixture')
     const login = new URL(path, window.location.origin)
     window.history.replaceState(null, '', login.searchParams.get('return_to'))
     const { router, writeJsonCache } = await loadRouter()
     const { hasLoginPair, takeLoginPair } = await import('@/shared/lib/loginReturn')
-    expect(window.location.href).toBe(window.location.origin + '/chat/settings/devices')
+    expect(window.location.href).toBe(window.location.origin + '/chat/environments')
     writeJsonCache('authUser', { sub: 'u1' })
     let resolve!: (v: unknown) => void
     fetchUserInfo.mockReturnValue(new Promise((r) => (resolve = r)))
@@ -135,7 +136,7 @@ describe('router 首次导航的认证守卫', () => {
 
     resolve({ sub: 'u1' })
     await nav
-    expect(router.currentRoute.value.params.section).toBe('devices')
+    expect(router.currentRoute.value.name).toBe('environments')
     expect(nextGuard).toHaveBeenCalledTimes(1)
     expect(takeLoginPair()).toBe('fixture')
     expect(hasLoginPair()).toBe(false)

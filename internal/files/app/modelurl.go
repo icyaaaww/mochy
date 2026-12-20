@@ -20,6 +20,11 @@ import (
 // ModelAttachmentPath keeps the bearer grant out of the request path.
 const ModelAttachmentPath = "/api/signed/model-attachment"
 
+const (
+	reprRaw = "raw"
+	reprFit = "fit"
+)
+
 type modelURLs struct {
 	base string
 	key  kernel.Secret
@@ -70,7 +75,7 @@ func (k *Keys) canGrant(m ObjectMeta) bool {
 // ModelURL signs only committed attachments for permanent reads. Old keys
 // without an immutable object ID keep using a public presign or inline data.
 func (k *Keys) ModelURL(ctx context.Context, owner kernel.OwnerID, key string) (string, error) {
-	return k.modelURL(ctx, owner, key, false)
+	return k.ModelReadURL(ctx, owner, key, "", false)
 }
 
 // ModelImageURL signs a permanent deterministic URL for conversational model
@@ -79,17 +84,28 @@ func (k *Keys) ModelURL(ctx context.Context, owner kernel.OwnerID, key string) (
 // MaxInlineSide / MaxInlineFitBytes); oversized (>32 MiB) attachments stream
 // raw so large images on link-capable routes never blow RAM.
 func (k *Keys) ModelImageURL(ctx context.Context, owner kernel.OwnerID, key string) (string, error) {
-	return k.modelURL(ctx, owner, key, true)
+	return k.ModelReadURL(ctx, owner, key, "", true)
 }
 
-func (k *Keys) modelURL(ctx context.Context, owner kernel.OwnerID, key string, fitImage bool) (string, error) {
+// ModelReadURL returns a deterministic stateless /api/signed/model-attachment
+// URL signed with HMAC (scoped to fileID when non-empty) when StableModelURLs
+// is enabled, falling back to public presign when appropriate.
+func (k *Keys) ModelReadURL(ctx context.Context, owner kernel.OwnerID, key string, fileID domain.FileID, fitImage bool) (string, error) {
+	if strings.ContainsRune(string(fileID), 0) {
+		return "", domain.ErrForbiddenKey
+	}
+	if fileID != "" {
+		if err := k.Refs().CheckRefLive(ctx, owner, "", fileID, key); err != nil {
+			return "", err
+		}
+	}
 	if fitImage || k.StableModelURLs() || !k.public {
 		m, err := k.access(ctx, owner, key)
 		if err != nil {
 			return "", forbidden(err)
 		}
 		if k.canGrant(m) {
-			return k.signModelGrant(owner, m.ID, fitImage && m.Size <= domain.MaxFitSourceBytes), nil
+			return k.signModelGrant(owner, m.ID, fileID, fitImage && m.Size <= domain.MaxFitSourceBytes), nil
 		}
 		if fitImage || !k.public {
 			return "", errors.New("files: no public model URL for this attachment")
@@ -99,10 +115,19 @@ func (k *Keys) modelURL(ctx context.Context, owner kernel.OwnerID, key string, f
 	return s.URL, err
 }
 
-func (k *Keys) signModelGrant(owner kernel.OwnerID, id domain.ObjectID, fit bool) string {
-	payload := string(owner) + "\x00" + string(id)
-	if fit {
-		payload += "\x00fit"
+func (k *Keys) signModelGrant(owner kernel.OwnerID, id domain.ObjectID, fileID domain.FileID, fit bool) string {
+	var payload string
+	if fileID == "" {
+		payload = string(owner) + "\x00" + string(id)
+		if fit {
+			payload += "\x00" + reprFit
+		}
+	} else {
+		repr := reprRaw
+		if fit {
+			repr = reprFit
+		}
+		payload = string(owner) + "\x00" + string(id) + "\x00" + repr + "\x00" + string(fileID)
 	}
 	body := base64.RawURLEncoding.EncodeToString([]byte(payload))
 	return k.cfg.model.base + ModelAttachmentPath + "?token=" + body + "." + k.cfg.model.signature(body)
@@ -114,9 +139,12 @@ func (m modelURLs) signature(body string) string {
 	return base64.RawURLEncoding.EncodeToString(h.Sum(nil))
 }
 
-// parseModelGrant verifies the grant signature and committed attachment row
-// before accessing storage. A grant never accepts a caller-supplied blob key
-// and cannot commit a pending upload.
+// parseModelGrant verifies the grant signature, object liveness, and reference
+// revocation state BEFORE accessing storage or any image-fit cache.
+// File-scoped tokens (4 parts) check revocation for that logical file_id only;
+// unscoped legacy tokens (2 or 3 parts, including tokens minted during a
+// downgrade) are rejected if !object.Live() OR any revoked files_references row
+// exists for (owner, object_id).
 func (k *Keys) parseModelGrant(ctx context.Context, grant string) (ObjectMeta, bool, error) {
 	body, sig, ok := strings.Cut(grant, ".")
 	if !k.StableModelURLs() || !ok || !hmac.Equal([]byte(sig), []byte(k.cfg.model.signature(body))) {
@@ -127,33 +155,107 @@ func (k *Keys) parseModelGrant(ctx context.Context, grant string) (ObjectMeta, b
 		return ObjectMeta{}, false, domain.ErrNotFound
 	}
 	parts := strings.Split(string(raw), "\x00")
-	var owner, id string
-	var fit bool
+	var (
+		owner  kernel.OwnerID
+		id     domain.ObjectID
+		fileID domain.FileID
+		fit    bool
+	)
 	switch len(parts) {
 	case 2:
-		owner, id = parts[0], parts[1]
+		owner, id = kernel.OwnerID(parts[0]), domain.ObjectID(parts[1])
 	case 3:
-		if parts[2] != "fit" {
+		if parts[2] != reprFit {
 			return ObjectMeta{}, false, domain.ErrNotFound
 		}
-		owner, id, fit = parts[0], parts[1], true
+		owner, id, fit = kernel.OwnerID(parts[0]), domain.ObjectID(parts[1]), true
+	case 4:
+		if (parts[2] != reprRaw && parts[2] != reprFit) || parts[3] == "" {
+			return ObjectMeta{}, false, domain.ErrNotFound
+		}
+		owner, id, fit, fileID = kernel.OwnerID(parts[0]), domain.ObjectID(parts[1]), parts[2] == reprFit, domain.FileID(parts[3])
 	default:
 		return ObjectMeta{}, false, domain.ErrNotFound
 	}
-	ms, err := NewCheckAttachments(k.tx, k.bind).Do(ctx, kernel.OwnerID(owner), []domain.ObjectID{domain.ObjectID(id)})
-	if refused(err) {
+	if owner == "" || id == "" {
 		return ObjectMeta{}, false, domain.ErrNotFound
 	}
+	var obj domain.Object
+	var deleted bool
+	var notFound bool
+	tr := txRepos{k.tx, k.bind}
+	err = tr.do(ctx, func(s Store) error {
+		obj, deleted, notFound = domain.Object{}, false, false
+		got, _, err := s.Object(owner, id)
+		if errors.Is(err, domain.ErrNotFound) {
+			notFound = true
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if got.Owner() != owner || got.Use() != domain.UseAttachment {
+			notFound = true
+			return nil
+		}
+		if got.State() == domain.Pending {
+			notFound = true
+			return nil
+		}
+		if !got.Live() {
+			deleted = true
+			return nil
+		}
+		if fileID != "" {
+			found, revoked, err := s.CheckRefState(owner, "", fileID)
+			if err != nil {
+				return err
+			}
+			if revoked {
+				deleted = true
+				return nil
+			}
+			if !found {
+				ent, err := s.EntryByFileID(owner, fileID)
+				if errors.Is(err, domain.ErrNotFound) {
+					deleted = true
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if ent.Object() != id {
+					notFound = true
+					return nil
+				}
+			}
+		} else {
+			revoked, err := s.HasRevokedRefForObject(owner, id)
+			if err != nil {
+				return err
+			}
+			if revoked {
+				deleted = true
+				return nil
+			}
+		}
+		obj = got
+		return nil
+	})
 	if err != nil {
 		return ObjectMeta{}, false, err
 	}
-	return ms[0], fit, nil
+	if notFound {
+		return ObjectMeta{}, false, domain.ErrNotFound
+	}
+	if deleted {
+		return ObjectMeta{}, false, domain.ErrObjectDeleted
+	}
+	return metaOf(obj), fit, nil
 }
 
-// OpenModelAttachment validates grant once and opens the attachment (or its
-// fitted 2000px representation for "\x00fit" grants). It returns metadata even
-// on an unsatisfiable range. HEAD and empty files check existence without
-// opening a response stream.
+// OpenModelAttachment validates grant once (including revocation before cache
+// access) and opens the attachment (or its fitted 2000px representation).
 func (k *Keys) OpenModelAttachment(ctx context.Context, grant, span string, head bool) (ObjectMeta, domain.ByteRange, io.ReadCloser, error) {
 	m, fit, err := k.parseModelGrant(ctx, grant)
 	if err != nil {
@@ -187,7 +289,6 @@ func (k *Keys) OpenModelAttachment(ctx context.Context, grant, span string, head
 		}
 		return m, rg, nil, err
 	}
-	// Whole allows the blob store to skip a preliminary size request.
 	length := rg.Length
 	if span == "" {
 		length = blob.Whole.Length

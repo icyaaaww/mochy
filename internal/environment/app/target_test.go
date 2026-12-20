@@ -329,8 +329,15 @@ func TestOpenTargetMachineGone(t *testing.T) {
 	if err := h.apply.Do(ctx, h.settle(root, "m2")); err != nil {
 		t.Fatal(err)
 	}
+	// Multi-mount keeps m1 mounted even when m2 is also mounted; detaching m1 makes it gone.
+	if _, err := h.resolve.OpenTarget(ctx, root, tg); err != nil {
+		t.Fatalf("still-mounted m1 after mounting m2: %v", err)
+	}
+	if err := NewDetachMount(h.repos(), allowAllAccess()).Do(ctx, me, root, laptop); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := h.resolve.OpenTarget(ctx, root, tg); !errors.Is(err, ErrTargetGone) {
-		t.Fatalf("another machine mounted: %v", err)
+		t.Fatalf("detached m1: %v, want ErrTargetGone", err)
 	}
 
 	h = newHarness(t)

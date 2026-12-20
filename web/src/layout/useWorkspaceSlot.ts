@@ -38,6 +38,8 @@ export function useWorkspaceSlot(options: {
   isDesktop: ComputedRef<boolean>
   conversationId?: Readonly<Ref<string | null>>
   draftKey?: Readonly<Ref<string | null>>
+  active?: Readonly<Ref<boolean>>
+  historyKey?: 'workspace-chat' | 'workspace-files' | 'workspace-env'
 }) {
   const filePreviewStore = useFilePreviewStore()
   const { currentFile: previewFile } = storeToRefs(filePreviewStore)
@@ -193,7 +195,7 @@ export function useWorkspaceSlot(options: {
     const terminal = terminalStore.activeContainerId
     if (previewClosing.value || !terminal) return
     const close = () => terminalStore.close(terminal)
-    if (hasBelow('terminal') || terminalStore.tabs.length > 1) close()
+    if (hasBelow('terminal') || terminalStore.chatTabs.length > 1) close()
     else holdUntilHidden({ kind: 'terminal', close, terminal })
   }
 
@@ -204,9 +206,12 @@ export function useWorkspaceSlot(options: {
   }
 
   // On mobile the workspace covers the whole screen, so back closes whichever pane is on top.
+  // Scoped per destination so files/env/chat layers never collide.
   useHistoryLayer(
-    'workspace',
-    computed(() => options.isMobile.value && workspaceOpen.value),
+    options.historyKey ?? 'workspace-chat',
+    computed(
+      () => options.isMobile.value && workspaceOpen.value && (options.active?.value ?? true)
+    ),
     () => {
       if (activeWorkspace.value === 'file') closeFile()
       else if (activeWorkspace.value === 'tool') closeToolSource()

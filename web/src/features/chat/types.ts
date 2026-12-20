@@ -18,16 +18,21 @@ export interface User {
 }
 
 export interface ImageAttachment {
+  kind?: 'image' | 'file'
   mimeType: string
   data: string
   url?: string
   name?: string
+  size?: number
+  fileId?: string
+  objectId?: string
   s3Key?: string
   ref?: string
   // An explicit quote of an image already in the conversation: the attachment it quotes,
   // as its canonical attachment:/ reference (quoteOf). It is sent by that reference
   // instead of by key or bytes; an image with it is a quote, one without is not.
   quotedRef?: string
+  deleted?: boolean
 }
 
 /** A send from the composer: its text and images, and the typed agent selection it goes with. */
@@ -35,6 +40,8 @@ export interface ChatSend {
   text: string
   attachments?: ImageAttachment[]
   selection?: NativeAgentSelection
+  envPolicy?: 'default' | 'isolated'
+  lockEnv?: boolean
 }
 
 /** What the composer, and one open on a message being edited, admit under the chosen model. */
@@ -42,6 +49,8 @@ export interface ComposerLimits {
   /** A pure-image model draws from the text: images alone cannot be sent. */
   requireText: boolean
   maxImages: number | undefined
+  /** Whether the composer accepts arbitrary non-image file formats (Agent mode). */
+  allowAnyFile?: boolean
 }
 
 /** Local composer state; original Files stay in memory, outside persisted message payloads. */

@@ -95,7 +95,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	if got := RestoreObject(o.Snapshot()); got != o {
 		t.Fatalf("restore = %+v, want %+v", got, o)
 	}
-	e := SpaceEntry{owner: "u1", path: mustPath(t, "d/a"), object: o.ID(), decl: decl("x")}
+	e := SpaceEntry{owner: "u1", path: mustPath(t, "d/a"), fileID: NewFileID(), object: o.ID(), version: 1, decl: decl("x")}
 	if got := RestoreEntry(e.View()); got != e {
 		t.Fatalf("restore entry = %+v, want %+v", got, e)
 	}

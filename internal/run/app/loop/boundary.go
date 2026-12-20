@@ -9,6 +9,8 @@ import (
 	"slices"
 	"sync"
 
+	envapp "github.com/mochyai/mochy/internal/environment/app"
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/inject"
 	"github.com/mochyai/mochy/internal/msg/wire"
@@ -45,7 +47,7 @@ func (a *attempt) boundary(ctx context.Context) (domain.Step, *domain.CompiledPl
 		a.activeTraits = activeTraits
 		a.mu.Unlock()
 
-		pending, presets, activeContrib, gateErr, err := a.readBoundary(ctx, desiredSnaps)
+		pending, presets, activeContrib, execEnv, gateErr, err := a.readBoundary(ctx, desiredSnaps)
 		if err != nil {
 			return domain.Step{}, nil, err
 		}
@@ -68,7 +70,7 @@ func (a *attempt) boundary(ctx context.Context) (domain.Step, *domain.CompiledPl
 		case s.Kind == domain.StepClaim:
 			err = a.claim(ctx, s.Claim)
 		case s.Kind == domain.StepCall:
-			plan, rerr := a.prepareCall(ctx, desiredSnaps, presets, activeContrib, gateErr)
+			plan, rerr := a.prepareCall(ctx, desiredSnaps, presets, activeContrib, execEnv, gateErr)
 			if rerr == nil {
 				return s, &plan, nil
 			}
@@ -116,47 +118,58 @@ func (a *attempt) nextStep(pending []domain.InputItem) domain.Step {
 
 // readBoundary reads claimable inbox items and, on the same read-only DB
 // snapshot when pending is empty and NextStep is StepCall, live saved-agent
-// presets (when Agent is active) and active EpochContributors (zero extra
-// transactions). gateErr is non-fatal when gate evaluation fails transiently.
-func (a *attempt) readBoundary(ctx context.Context, desiredSnaps []wire.ToolSnapshot) ([]domain.InputItem, []wire.PresetSummary, []inject.EpochContributor, error, error) {
+// presets (when Agent is active), active EpochContributors, and the branch
+// execution environment. gateErr is non-fatal when gate evaluation fails transiently.
+func (a *attempt) readBoundary(ctx context.Context, desiredSnaps []wire.ToolSnapshot) ([]domain.InputItem, []wire.PresetSummary, []inject.EpochContributor, *wire.ExecEnvState, error, error) {
 	if a.isPureImage() {
-		return nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil
 	}
 	needPresets := a.d.p.Catalog != nil && hasToolSnapshot(desiredSnaps, domain.ToolAgent)
 	needEpochGate := len(a.d.epochContrib) > 0
+	allowNativeFS := toolsdomain.FSPermissions(a.spec.Config.Selection, a.d.p.CloudSpace != nil).AllowNativeFS
+	needExecEnv := !a.spec.Hidden && hasExecEnvSurface(desiredSnaps, allowNativeFS) && a.d.p.EnvBranches != nil && a.d.p.EnvResolver != nil && a.spec.Branch != ""
 	if a.d.p.DB == nil {
 		pending, err := a.pending(ctx)
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("pending inputs: %w", err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("pending inputs: %w", err)
 		}
 		var (
 			active  []inject.EpochContributor
+			execEnv *wire.ExecEnvState
 			gateErr error
 		)
-		if len(pending) == 0 && needEpochGate {
+		if len(pending) == 0 && (needEpochGate || needExecEnv) {
 			a.mu.Lock()
 			step := a.nextStep(pending)
 			a.mu.Unlock()
 			if step.Kind == domain.StepCall {
-				active, gateErr = a.activeEpochContributors(ctx, nil)
+				if needEpochGate {
+					active, gateErr = a.activeEpochContributors(ctx, nil)
+				}
+				if needExecEnv {
+					e, _, err := a.d.p.EnvBranches.Get(ctx, a.spec.Branch)
+					execEnv = a.describeExecEnv(ctx, e, err)
+				}
 			}
 		}
-		return pending, nil, active, gateErr, nil
+		return pending, nil, active, execEnv, gateErr, nil
 	}
 	var (
 		pending []domain.InputItem
 		presets []wire.PresetSummary
 		active  []inject.EpochContributor
+		execEnv *wire.ExecEnvState
+		envErr  error
 		gateErr error
 	)
 	err := a.d.p.DB.Read(ctx, func(ctx context.Context, sn store.Snapshot) error {
-		pending, presets, active, gateErr = nil, nil, nil, nil
+		pending, presets, active, execEnv, envErr, gateErr = nil, nil, nil, nil, nil, nil
 		items, err := a.d.p.Inputs.ClaimableAt(sn, a.spec.Branch, inboxdomain.RoundBoundary)
 		if err != nil {
 			return fmt.Errorf("pending inputs: %w", err)
 		}
 		pending = inputItemsOf(items)
-		if len(pending) > 0 || (!needPresets && !needEpochGate) {
+		if len(pending) > 0 || (!needPresets && !needEpochGate && !needExecEnv) {
 			return nil
 		}
 		a.mu.Lock()
@@ -175,19 +188,30 @@ func (a *attempt) readBoundary(ctx context.Context, desiredSnaps []wire.ToolSnap
 		if needEpochGate {
 			active, gateErr = a.activeEpochContributors(ctx, sn)
 		}
+		if needExecEnv {
+			var branchEnv *envdomain.BranchEnv
+			branchEnv, _, envErr = a.d.p.EnvBranches.GetIn(sn, a.spec.Branch)
+			if envErr == nil && branchEnv != nil {
+				var view envapp.ExecutionContext
+				view, envErr = a.d.p.EnvResolver.ExecutionContextAt(ctx, sn, branchEnv)
+				if envErr == nil {
+					execEnv = execEnvStateOf(view, branchEnv.EnvLocked())
+				}
+			}
+		}
 		return nil
 	})
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
-	return pending, presets, active, gateErr, nil
+	return pending, presets, active, a.recordExecEnv(ctx, execEnv, envErr), gateErr, nil
 }
 
 // prepareCall runs the Reconciler against live runtime state, batches any
 // Epoch/Delta, FileNotice, and run-start contributor (TodoReminder) nodes plus
 // new CAS tool snapshots into one fenced boundary Tx, then compiles the pure
 // model request plan from committed history alone.
-func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnapshot, presets []wire.PresetSummary, activeContrib []inject.EpochContributor, gateErr error) (domain.CompiledPlan, error) {
+func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnapshot, presets []wire.PresetSummary, activeContrib []inject.EpochContributor, execEnv *wire.ExecEnvState, gateErr error) (domain.CompiledPlan, error) {
 	if a.isPureImage() {
 		a.mu.Lock()
 		path := a.path(len(a.entries))
@@ -251,11 +275,17 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 			a.spec.Config.Mode, folded, len(activeContrib) > 0, a.spec.Config.MemorySections, readOnly,
 		)
 	}
+	fsPerms := toolsdomain.FSPermissions(a.spec.Config.Selection, a.d.p.CloudSpace != nil)
+	var callExecEnv *wire.ExecEnvState
+	if !a.spec.Hidden && hasExecEnvSurface(desiredSnaps, fsPerms.AllowNativeFS) {
+		callExecEnv = execEnv
+	}
 	env := wire.EnvState{
 		Skills:      skills,
 		SavedAgents: presets,
 		ImageModels: imageModels,
 		CloudSpace:  cloudSpace,
+		ExecEnv:     callExecEnv,
 		WebMonth:    webMonth,
 	}
 	memScope.ApplyTo(&env)
@@ -268,7 +298,7 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 		Instructions:      a.spec.Config.Instructions,
 		ModelInstructions: a.spec.Config.ModelInstructions,
 		Env:               env,
-		ReadCloudOff:      !toolsdomain.HasGroup(a.spec.Config.Selection, toolsdomain.GroupFS),
+		ReadCloudOff:      !fsPerms.AllowSpaceFS,
 		Policy:            a.d.rebake,
 	}
 	reason, open := domain.NeedsEpoch(folded, recIn)
@@ -374,6 +404,72 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 	}
 	a.warmImageSizes(ctx, &plan)
 	return plan, nil
+}
+
+func hasExecEnvSurface(snaps []wire.ToolSnapshot, allowNativeFS bool) bool {
+	for _, s := range snaps {
+		switch s.Name {
+		case toolsdomain.ToolExecCommand, toolsdomain.ToolEnvironment, toolsdomain.ToolPreview, toolsdomain.ToolMonitor:
+			return true
+		case toolsdomain.ToolRead, toolsdomain.ToolWrite, toolsdomain.ToolEdit, toolsdomain.ToolDelete,
+			toolsdomain.ToolGlob, toolsdomain.ToolGrep, toolsdomain.ToolTree, toolsdomain.ToolCopy, toolsdomain.ToolMove:
+			if allowNativeFS {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (a *attempt) describeExecEnv(ctx context.Context, e *envdomain.BranchEnv, err error) *wire.ExecEnvState {
+	if e == nil && err == nil {
+		return nil
+	}
+	var next *wire.ExecEnvState
+	if err == nil {
+		next, err = a.execEnvState(ctx, e)
+	}
+	return a.recordExecEnv(ctx, next, err)
+}
+
+func (a *attempt) recordExecEnv(ctx context.Context, next *wire.ExecEnvState, err error) *wire.ExecEnvState {
+	if next == nil && err == nil {
+		return nil
+	}
+	if err == nil {
+		a.mu.Lock()
+		a.execEnv = next.Clone()
+		a.mu.Unlock()
+		return next
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		a.d.log.WarnContext(ctx, "loop: read execution environment failed; keeping previous state",
+			"branch", a.spec.Branch, "err", err)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.execEnv.Clone()
+}
+
+func (a *attempt) execEnvState(ctx context.Context, e *envdomain.BranchEnv) (*wire.ExecEnvState, error) {
+	view, err := a.d.p.EnvResolver.ExecutionContext(ctx, e)
+	if err != nil {
+		return nil, err
+	}
+	return execEnvStateOf(view, e.EnvLocked()), nil
+}
+
+func execEnvStateOf(view envapp.ExecutionContext, locked bool) *wire.ExecEnvState {
+	target := view.Target
+	out := &wire.ExecEnvState{
+		FocusID: target.ID, FocusName: target.Name, FocusKind: target.Kind, Predicted: view.Predicted,
+		OS: target.OS, Arch: target.Arch, Shell: target.Shell, WorkDir: target.WorkDir, Image: target.Image,
+		CreateKind: view.CreateKind, EnvLocked: locked, NoSandbox: view.NoSandbox,
+	}
+	for _, ref := range view.Approved {
+		out.Mounted = append(out.Mounted, wire.MountedEnv{Kind: ref.Kind, ID: ref.ID, Name: ref.Name})
+	}
+	return out
 }
 
 func mergeUnresolvedSkills(resolved, folded []wire.SkillSummary, unresolved []string) []wire.SkillSummary {

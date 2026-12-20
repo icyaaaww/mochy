@@ -172,8 +172,12 @@ func TestCompatPresignedImageReachesModelInline(t *testing.T) {
 				if !strings.HasPrefix(pre.UploadURL, "/api/blob/") || pre.ExpiresIn <= 0 {
 					t.Fatalf("presign = %+v, want a signed PUT under /api/blob/", pre)
 				}
-				if !strings.HasPrefix(pre.S3Key, "u/"+ownerOf(t, pre.S3Key)+"/images/uploaded/") || !strings.HasSuffix(pre.S3Key, ".png") {
-					t.Fatalf("s3_key = %q, want the old chat image layout", pre.S3Key)
+				if measured {
+					if !strings.HasPrefix(pre.S3Key, "u/"+ownerOf(t, pre.S3Key)+"/o/") {
+						t.Fatalf("s3_key = %q, want unified object key layout", pre.S3Key)
+					}
+				} else if !strings.HasPrefix(pre.S3Key, "u/"+ownerOf(t, pre.S3Key)+"/images/uploaded/") || !strings.HasSuffix(pre.S3Key, ".png") {
+					t.Fatalf("s3_key = %q, want legacy chat image layout", pre.S3Key)
 				}
 				put, err := http.NewRequestWithContext(t.Context(), http.MethodPut, p.srv.URL+pre.UploadURL, bytes.NewReader(data))
 				if err != nil {

@@ -14,7 +14,7 @@ import (
 // TestNormalizeEmptyToolCallArguments). Arguments given are kept.
 func TestTrimStoresNoArgumentCallAsEmptyObject(t *testing.T) {
 	m := &schema.Message{Role: schema.Assistant, ToolCalls: []schema.ToolCall{
-		{ID: "tc_empty", Function: schema.FunctionCall{Name: "query_environments"}},
+		{ID: "tc_empty", Function: schema.FunctionCall{Name: "Environment"}},
 		{ID: "tc_args", Function: schema.FunctionCall{Name: "Bash", Arguments: `{"command":"pwd"}`}},
 	}}
 	f := domain.RoundFacts{Calls: []domain.CommittedCall{{WireID: "tc_empty"}, {WireID: "tc_args"}}}

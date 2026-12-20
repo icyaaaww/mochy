@@ -40,12 +40,12 @@ func TestAttachApproved(t *testing.T) {
 		info        MachineInfo
 		wantChanged bool
 		wantErr     error
-		wantMounted kernel.MachineID
+		wantMounts  []kernel.MachineID
 	}{
-		{"another machine replaces it", MachineInfo{Machine: "m2", Owner: "o1"}, true, nil, "m2"},
-		{"already mounted", MachineInfo{Machine: "m1", Owner: "o1"}, false, nil, "m1"},
-		{"foreign owner", MachineInfo{Machine: "m2", Owner: "o2"}, false, ErrForeignOwner, "m1"},
-		{"revoked", MachineInfo{Machine: "m2", Owner: "o1", Revoked: true}, false, ErrMachineRevoked, "m1"},
+		{"another machine is appended", MachineInfo{Machine: "m2", Owner: "o1"}, true, nil, []kernel.MachineID{"m1", "m2"}},
+		{"already mounted", MachineInfo{Machine: "m1", Owner: "o1"}, false, nil, []kernel.MachineID{"m1"}},
+		{"foreign owner", MachineInfo{Machine: "m2", Owner: "o2"}, false, ErrForeignOwner, []kernel.MachineID{"m1"}},
+		{"revoked", MachineInfo{Machine: "m2", Owner: "o1", Revoked: true}, false, ErrMachineRevoked, []kernel.MachineID{"m1"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -54,8 +54,14 @@ func TestAttachApproved(t *testing.T) {
 			if changed != tc.wantChanged || !errors.Is(err, tc.wantErr) {
 				t.Fatalf("AttachApproved = %v, %v; want %v, %v", changed, err, tc.wantChanged, tc.wantErr)
 			}
-			if ms := e.Mounts(); len(ms) != 1 || ms[0].Machine != tc.wantMounted {
-				t.Fatalf("mounts = %v, want only %s", ms, tc.wantMounted)
+			ms := e.Mounts()
+			if len(ms) != len(tc.wantMounts) {
+				t.Fatalf("mounts = %v, want %v", ms, tc.wantMounts)
+			}
+			for i, want := range tc.wantMounts {
+				if ms[i].Machine != want {
+					t.Fatalf("mounts[%d] = %s, want %s", i, ms[i].Machine, want)
+				}
 			}
 			if e.Focus().Machine != "m1" {
 				t.Fatalf("focus = %v, want m1 kept", e.Focus())
@@ -64,8 +70,7 @@ func TestAttachApproved(t *testing.T) {
 	}
 }
 
-// An agent-path approval mounts the machine, replacing the mounted one, and
-// focuses it.
+// An agent-path approval appends the machine (0..N mounts) and focuses it.
 func TestApplyApprovalReplacesAndFocuses(t *testing.T) {
 	e := NewBranchEnv("b1", "o1", "t1")
 	if err := e.ApplyApproval(mine("m1"), t0); err != nil {
@@ -77,8 +82,8 @@ func TestApplyApprovalReplacesAndFocuses(t *testing.T) {
 	if err := e.ApplyApproval(mine("m2"), t0); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := e.Target(); got != "m2" || err != nil || e.Mounted("m1") {
-		t.Fatalf("target = %q, %v, mounts %v; want m2 alone", got, err, e.Mounts())
+	if got, err := e.Target(); got != "m2" || err != nil || !e.Mounted("m1") || !e.Mounted("m2") {
+		t.Fatalf("target = %q, %v, mounts %v; want focus m2 with both m1 and m2 mounted", got, err, e.Mounts())
 	}
 	if err := e.ApplyApproval(MachineInfo{Machine: "m3", Owner: "o1", Revoked: true}, t0); !errors.Is(err, ErrMachineRevoked) {
 		t.Fatalf("revoked ApplyApproval = %v", err)
@@ -169,5 +174,62 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	s.Mounts[0].Machine = "changed"
 	if !e.Mounted("m1") {
 		t.Fatal("snapshot aliases the aggregate's mounts")
+	}
+}
+
+func TestIsolatedBranchRefusesPhysicalMachines(t *testing.T) {
+	if _, err := NewBranchEnvWithBoundary("b-bad", "o1", "t1", Boundary{Trust: TrustIsolated}); !errors.Is(err, ErrInvalidBoundary) {
+		t.Fatalf("isolated without ID err = %v, want ErrInvalidBoundary", err)
+	}
+	e, err := NewBranchEnvWithBoundary("b-iso", "o1", "t1", IsolatedBoundary("bound-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !e.IsIsolated() || e.Boundary() != IsolatedBoundary("bound-1") {
+		t.Fatalf("boundary = %+v", e.Boundary())
+	}
+	// Agent auto-approval and focusing unmounted machines are refused while locked.
+	if err := e.ApplyApproval(mine("m1"), t0); !errors.Is(err, ErrIsolatedBoundaryRefused) {
+		t.Fatalf("ApplyApproval = %v, want ErrIsolatedBoundaryRefused", err)
+	}
+	if err := e.FocusMachine("m1"); !errors.Is(err, ErrIsolatedBoundaryRefused) {
+		t.Fatalf("FocusMachine = %v, want ErrIsolatedBoundaryRefused", err)
+	}
+	if len(e.Mounts()) != 0 || !e.Focus().None() {
+		t.Fatalf("mutated isolated branch: mounts=%v focus=%+v", e.Mounts(), e.Focus())
+	}
+	// Explicit user manual mount (AttachApproved) is allowed while locked, and
+	// makes that mounted machine focusable without unlocking the branch.
+	if changed, err := e.AttachApproved(mine("m1"), t0); !changed || err != nil {
+		t.Fatalf("AttachApproved on locked branch = %v, %v; want true, nil", changed, err)
+	}
+	if err := e.FocusMachine("m1"); err != nil {
+		t.Fatalf("FocusMachine on mounted machine while locked = %v", err)
+	}
+	if got, err := e.Target(); err != nil || got != "m1" {
+		t.Fatalf("Target on mounted machine while locked = %q, %v", got, err)
+	}
+	if err := e.Detach("m1", true); err != nil {
+		t.Fatalf("Detach m1 = %v", err)
+	}
+
+	e.FocusWorld("w-iso-1", SandboxFocus{Key: "isolated/bound-1", Handle: "c1"})
+	if e.FocusWorldID() != "w-iso-1" || e.Focus().Sandbox.Handle != "c1" {
+		t.Fatalf("FocusWorld = %q %+v", e.FocusWorldID(), e.Focus())
+	}
+	child := Inherit(e, "b-iso-child")
+	if child.Boundary() != IsolatedBoundary("bound-1") || child.FocusWorldID() != "w-iso-1" {
+		t.Fatalf("child did not inherit boundary/world: %+v", child.Snapshot())
+	}
+
+	// A restored locked snapshot whose focused machine is NOT mounted fails closed with ErrMachineUnmounted.
+	corrupt := RestoreBranchEnv(BranchEnvSnapshot{
+		Branch: "b-corrupt", Owner: "o1", Tree: "t1",
+		Boundary: IsolatedBoundary("bound-1"),
+		Focus:    Focus{Machine: "m1"},
+	})
+	var unmounted *ErrMachineUnmounted
+	if _, err := corrupt.Target(); !errors.As(err, &unmounted) || unmounted.Machine != "m1" {
+		t.Fatalf("locked Target() with unmounted machine = %v, want *ErrMachineUnmounted(m1)", err)
 	}
 }

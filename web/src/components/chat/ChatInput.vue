@@ -39,6 +39,8 @@ const props = defineProps<{
   requireText?: boolean
   /** Dynamic per-model attachment cap (0..4). */
   maxImages?: number
+  /** Accept arbitrary file formats (documents, code, archives, audio, PDFs) in Agent mode. */
+  allowAnyFile?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -128,6 +130,7 @@ const imageInputRef = ref<HTMLInputElement | null>(null)
 const {
   selectedImages,
   selectionError,
+  unsupportedFileError,
   imageLimitError,
   imageError,
   canUploadImages,
@@ -138,7 +141,10 @@ const {
   addReferenceImage,
   moveImage,
   removeImage,
-} = useComposerAttachments({ maxImages: () => props.maxImages })
+} = useComposerAttachments({
+  maxImages: () => props.maxImages,
+  allowAnyFile: () => Boolean(props.allowAnyFile),
+})
 const isDragOver = ref(false)
 // 输入法组合态:由 compositionstart/end 维护,作为 keyCode 229 / isComposing 之外的兜底
 const isComposing = ref(false)
@@ -179,6 +185,7 @@ const canSend = computed(
   () =>
     (props.requireText ? hasText.value : hasContent.value) &&
     !props.sendDisabled &&
+    !unsupportedFileError.value &&
     !imageLimitError.value &&
     !selectedImages.value.some((image) => image.uploading || image.uploadError)
 )
@@ -280,7 +287,8 @@ const handleImageSelect = async (event: Event) => {
 }
 
 const handlePaste = (event: ClipboardEvent) => {
-  const files = Array.from(event.clipboardData?.files || []).filter(chatImages.pastedAsImage)
+  const rawFiles = Array.from(event.clipboardData?.files || [])
+  const files = props.allowAnyFile ? rawFiles : rawFiles.filter(chatImages.pastedAsImage)
   if (files.length === 0) return
   // Let the textarea paste accompanying text at the current selection as usual.
   if (!event.clipboardData?.getData('text/plain')) event.preventDefault()
@@ -413,7 +421,10 @@ useEventListener(window, 'keydown', handleStopKeydown)
 function setText(text: string, attachments?: ImageAttachment[]) {
   if (attachments) {
     abortUploads()
-    const [kept, refusal] = chatImages.admitChatImages(attachments)
+    const [kept, refusal] = chatImages.admitChatAttachments(
+      attachments,
+      Boolean(props.allowAnyFile)
+    )
     selectionError.value = refusal
     selectedImages.value.forEach(revokePreviewUrl)
     selectedImages.value = kept.map((image, i) => toSelectedImage(image, `fork-${i}`))
@@ -436,7 +447,10 @@ function restoreQueuedInput() {
   const texts = restores.map((item) => item.text.trim()).filter(Boolean)
   if (input.value.trim()) texts.push(input.value)
   input.value = texts.join('\n')
-  const [images, refusal] = chatImages.admitChatImages(restores.flatMap((r) => r.attachments ?? []))
+  const [images, refusal] = chatImages.admitChatAttachments(
+    restores.flatMap((r) => r.attachments ?? []),
+    Boolean(props.allowAnyFile)
+  )
   if (refusal) selectionError.value = refusal
   selectedImages.value.push(
     ...images.map((image) => toSelectedImage(image, `restored-${restoredImageSeq++}`))
@@ -462,7 +476,10 @@ watch(
     if (images) {
       selectedImages.value = images
     } else {
-      const [kept, refusal] = chatImages.admitChatImages(recovered?.attachments ?? [])
+      const [kept, refusal] = chatImages.admitChatAttachments(
+        recovered?.attachments ?? [],
+        Boolean(props.allowAnyFile)
+      )
       if (refusal) selectionError.value = refusal
       selectedImages.value = kept.map((image) =>
         toSelectedImage(image, `restored-${restoredImageSeq++}`)
@@ -477,6 +494,15 @@ watch(
 )
 
 watch([input, selectedImages], () => saveDraft(), { deep: true })
+watch(
+  () => (props.composerKey ? chatStore.drafts[props.composerKey] : undefined),
+  (draftText) => {
+    if (draftText !== undefined && draftText !== input.value) {
+      input.value = draftText
+      void nextTick(adjustHeight)
+    }
+  }
+)
 // Report after restoration, including switches between two conversations with drafts.
 watch([hasContent, () => props.composerKey], ([hasDraft]) => emit('draft', hasDraft), {
   immediate: true,
@@ -531,7 +557,7 @@ defineExpose({
     <input
       ref="imageInputRef"
       type="file"
-      :accept="chatImages.CHAT_IMAGE_TYPES.join(',')"
+      :accept="allowAnyFile ? undefined : chatImages.CHAT_IMAGE_TYPES.join(',')"
       multiple
       class="hidden"
       @change="handleImageSelect"
@@ -596,7 +622,7 @@ defineExpose({
               : 'bg-fill-1 text-ink-2 hover:bg-fill-2'
           )
         "
-        title="上传图片"
+        :title="allowAnyFile ? '上传文件或图片' : '上传图片'"
         @click="openImagePicker"
       >
         <ImagePlus class="w-4 h-4" />
@@ -705,7 +731,7 @@ defineExpose({
         <div
           class="mt-2 rounded-md border border-dashed border-primary/40 bg-accent-fill-1 px-2 py-1 text-center text-xs text-primary/80"
         >
-          松开即可上传图片
+          {{ allowAnyFile ? '松开即可上传文件' : '松开即可上传图片' }}
         </div>
       </div>
     </Transition>

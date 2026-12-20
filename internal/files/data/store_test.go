@@ -214,7 +214,17 @@ func view(t *testing.T, owner kernel.OwnerID, p string, o domain.Object) domain.
 		t.Fatal(err)
 	}
 	d := o.Declared()
-	return domain.EntryView{Owner: owner, Path: path, Token: domain.EntryToken(o.ID()), Size: d.Size, Hash: d.Hash, MediaType: d.MediaType}
+	return domain.EntryView{
+		Owner:     owner,
+		Path:      path,
+		FileID:    domain.NewFileID(),
+		ObjectID:  o.ID(),
+		Version:   1,
+		Token:     domain.FormatEntryToken(o.ID(), 1),
+		Size:      d.Size,
+		Hash:      d.Hash,
+		MediaType: d.MediaType,
+	}
 }
 
 func put(owner kernel.OwnerID, v domain.EntryView, expected domain.EntryToken) app.Changes {
@@ -228,6 +238,9 @@ func del(owner kernel.OwnerID, p domain.Path, expected domain.EntryToken) app.Ch
 func testEntryCAS(t *testing.T, db store.DB) {
 	o1, o2 := pending(t, "u1", domain.UseEntry, "e/a", "1"), pending(t, "u1", domain.UseEntry, "e/a", "22")
 	v1, v2 := view(t, "u1", "e/a", o1), view(t, "u1", "e/a", o2)
+	v2.FileID = v1.FileID
+	v2.Version = 2
+	v2.Token = domain.FormatEntryToken(o2.ID(), 2)
 	for _, tt := range []struct {
 		name string
 		ch   app.Changes

@@ -32,6 +32,8 @@ type memBranches struct {
 	applied   map[domain.ApprovalRef]bool
 	conflicts int
 	saves     int
+	gets      int
+	onSave    func(kernel.BranchID)
 }
 
 // memDefaults is DefaultsRepo in memory.
@@ -54,11 +56,21 @@ func newMemBranches() *memBranches {
 func (m *memBranches) Get(ctx context.Context, b kernel.BranchID) (*domain.BranchEnv, int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.gets++
 	r, ok := m.rows[b]
 	if !ok {
 		return nil, 0, fmt.Errorf("branch %s: %w", b, store.ErrNotFound)
 	}
 	return domain.RestoreBranchEnv(r.snap), r.version, nil
+}
+
+func (m *memBranches) GetIn(_ store.Snapshot, b kernel.BranchID) (*domain.BranchEnv, int64, error) {
+	return m.Get(context.Background(), b)
+}
+
+func (m *memBranches) LockShared(ctx context.Context, b kernel.BranchID) (*domain.BranchEnv, error) {
+	e, _, err := m.Get(ctx, b)
+	return e, err
 }
 
 func (m *memBranches) Save(ctx context.Context, e *domain.BranchEnv, expected int64) (int64, error) {
@@ -77,6 +89,9 @@ func (m *memBranches) save(e *domain.BranchEnv, expected int64) (int64, error) {
 	}
 	m.saves++
 	m.rows[e.Branch()] = row{snap: e.Snapshot(), version: expected + 1}
+	if m.onSave != nil {
+		m.onSave(e.Branch())
+	}
 	return expected + 1, nil
 }
 
@@ -242,7 +257,7 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := InheritFocus(context.Background(), h.branches, owner, tree, "", root); err != nil {
+	if _, err := InheritFocus(context.Background(), h.branches, owner, tree, "", root); err != nil {
 		t.Fatal(err)
 	}
 	return h
@@ -257,3 +272,182 @@ func (h *harness) settle(b kernel.BranchID, m kernel.MachineID) MountSettle {
 	ref := domain.ApprovalRef{Run: "r1", ToolCallID: "call-" + string(b) + "-" + string(m)}
 	return MountSettle{Ref: ref, Owner: owner, Branch: b, Machine: m}
 }
+
+// memProviderState is an in-memory ProviderStateStore for unit tests.
+type memProviderState struct {
+	mu   sync.Mutex
+	rows map[string]string
+}
+
+var _ ProviderStateStore = (*memProviderState)(nil)
+
+func (m *memProviderState) BindOrCheck(_ context.Context, provider, daemonID string, _ time.Time) (string, error) {
+	return m.BindOrCheckIn(nil, provider, daemonID, time.Time{})
+}
+
+func (m *memProviderState) BindOrCheckIn(_ store.Tx, provider, daemonID string, _ time.Time) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.rows == nil {
+		m.rows = map[string]string{}
+	}
+	if cur, ok := m.rows[provider]; ok {
+		if cur != daemonID {
+			return cur, domain.ErrProviderDaemonMismatch
+		}
+		return cur, nil
+	}
+	m.rows[provider] = daemonID
+	return daemonID, nil
+}
+
+func (m *memProviderState) Get(_ context.Context, provider string) (string, error) {
+	return m.GetIn(nil, provider)
+}
+
+func (m *memProviderState) GetIn(_ store.Snapshot, provider string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if v, ok := m.rows[provider]; ok {
+		return v, nil
+	}
+	return "", store.ErrNotFound
+}
+
+// memPreviews is an in-memory PreviewsStore for unit tests.
+type memPreviews struct {
+	mu      sync.Mutex
+	grants  map[string]domain.PreviewGrant
+	tickets map[string]domain.PreviewTicket
+}
+
+var _ PreviewsStore = (*memPreviews)(nil)
+
+func (m *memPreviews) Open(_ context.Context, g domain.PreviewGrant) (domain.PreviewGrant, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, old := range m.grants {
+		if old.Owner == g.Owner && old.TargetKind == g.TargetKind && old.WorldID == g.WorldID && old.MachineID == g.MachineID && old.Port == g.Port && old.InitialPath == g.InitialPath && old.Active(g.CreatedAt) {
+			return old, nil
+		}
+	}
+	if m.grants == nil {
+		m.grants = map[string]domain.PreviewGrant{}
+	}
+	m.grants[g.ID] = g
+	return g, nil
+}
+func (m *memPreviews) Create(_ context.Context, g domain.PreviewGrant) error {
+	return m.CreateIn(nil, g)
+}
+func (m *memPreviews) CreateIn(_ store.Tx, g domain.PreviewGrant) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.grants == nil {
+		m.grants = map[string]domain.PreviewGrant{}
+	}
+	m.grants[g.ID] = g
+	return nil
+}
+func (m *memPreviews) Get(_ context.Context, id string) (domain.PreviewGrant, error) {
+	return m.GetIn(nil, id)
+}
+func (m *memPreviews) GetIn(_ store.Snapshot, id string) (domain.PreviewGrant, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	g, ok := m.grants[id]
+	if !ok {
+		return domain.PreviewGrant{}, store.ErrNotFound
+	}
+	return g, nil
+}
+func (m *memPreviews) ListByWorld(_ context.Context, worldID string, now time.Time, includeInactive bool) ([]domain.PreviewGrant, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []domain.PreviewGrant
+	for _, g := range m.grants {
+		if g.WorldID == worldID && (includeInactive || g.Active(now)) {
+			out = append(out, g)
+		}
+	}
+	return out, nil
+}
+func (m *memPreviews) ListByMachine(_ context.Context, o kernel.OwnerID, id kernel.MachineID, now time.Time) ([]domain.PreviewGrant, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []domain.PreviewGrant
+	for _, g := range m.grants {
+		if g.Owner == o && g.TargetKind == domain.TargetLocalHost && g.MachineID == id && g.Active(now) {
+			out = append(out, g)
+		}
+	}
+	return out, nil
+}
+func (m *memPreviews) ListByOwner(_ context.Context, o kernel.OwnerID, now time.Time, includeInactive bool) ([]domain.PreviewGrant, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []domain.PreviewGrant
+	for _, g := range m.grants {
+		if g.Owner == o && (includeInactive || g.Active(now)) {
+			out = append(out, g)
+		}
+	}
+	return out, nil
+}
+func (m *memPreviews) Revoke(_ context.Context, id string, o kernel.OwnerID, now time.Time) (bool, error) {
+	return m.RevokeIn(nil, id, o, now)
+}
+func (m *memPreviews) RevokeIn(_ store.Tx, id string, o kernel.OwnerID, now time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	g, ok := m.grants[id]
+	if !ok || (o != "" && g.Owner != o) || !g.RevokedAt.IsZero() {
+		return false, nil
+	}
+	g.RevokedAt = now
+	m.grants[id] = g
+	return true, nil
+}
+func (m *memPreviews) RevokeByWorldIn(_ store.Tx, worldID string, now time.Time) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var n int64
+	for id, g := range m.grants {
+		if g.WorldID == worldID && g.RevokedAt.IsZero() {
+			g.RevokedAt = now
+			m.grants[id] = g
+			n++
+		}
+	}
+	return n, nil
+}
+func (m *memPreviews) CreateTicket(_ context.Context, t domain.PreviewTicket) error {
+	return m.CreateTicketIn(nil, t)
+}
+func (m *memPreviews) CreateTicketIn(_ store.Tx, t domain.PreviewTicket) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.tickets == nil {
+		m.tickets = map[string]domain.PreviewTicket{}
+	}
+	m.tickets[t.Nonce] = t
+	return nil
+}
+func (m *memPreviews) ConsumeTicket(_ context.Context, nonce, previewID string, now time.Time) (domain.PreviewTicket, error) {
+	return m.ConsumeTicketIn(nil, nonce, previewID, now)
+}
+func (m *memPreviews) ConsumeTicketIn(_ store.Tx, nonce, previewID string, now time.Time) (domain.PreviewTicket, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.tickets[nonce]
+	if !ok || t.PreviewID != previewID || !t.Consumable(now) {
+		return domain.PreviewTicket{}, domain.ErrTicketInvalid
+	}
+	t.UsedAt = now
+	m.tickets[nonce] = t
+	return t, nil
+}
+func (m *memPreviews) PurgeExpired(_ context.Context, before time.Time, limit int) (int64, error) {
+	return m.PurgeExpiredIn(nil, before, limit)
+}
+func (m *memPreviews) PurgeExpiredIn(_ store.Tx, _ time.Time, _ int) (int64, error) { return 0, nil }

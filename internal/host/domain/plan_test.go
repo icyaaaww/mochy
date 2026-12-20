@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -304,8 +305,10 @@ func TestPlanSandbox(t *testing.T) {
 	}{
 		{"single none", BinaryServer, FormSingle, "", nil},
 		{"single docker", BinaryServer, FormSingle, SandboxDocker, nil},
+		{"single e2b", BinaryServer, FormSingle, SandboxE2B, nil},
 		{"desktop none", BinaryDesktop, FormDesktop, "", nil},
 		{"desktop docker", BinaryDesktop, FormDesktop, SandboxDocker, ErrAxisProviderNotAllowed},
+		{"desktop e2b", BinaryDesktop, FormDesktop, SandboxE2B, ErrAxisProviderNotAllowed},
 		{"single unknown", BinaryServer, FormSingle, "vm", ErrAxisProviderNotAllowed},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -373,6 +376,7 @@ func TestPlanCloud(t *testing.T) {
 		{"pg s3 oidc on any address", ok, nil},
 		{"loopback still allowed", edit(func(c *RawConfig) { c.Listen = "127.0.0.1:0" }), nil},
 		{"docker sandbox", edit(func(c *RawConfig) { c.Sandbox = SandboxDocker }), nil},
+		{"e2b sandbox", edit(func(c *RawConfig) { c.Sandbox = SandboxE2B }), nil},
 		{"redis hint bus", edit(func(c *RawConfig) { c.HintBusURL = "redis://r:6379" }), nil},
 		{"recordings in a localfs root", edit(func(c *RawConfig) { c.ExperienceBlobDir = "/rec" }), nil},
 		{"recordings in s3", edit(func(c *RawConfig) { c.ExperienceBlobURL = "s3://rec" }), nil},
@@ -402,5 +406,122 @@ func TestPlanCloud(t *testing.T) {
 	}
 	if _, err := Plan(BinaryServer, edit(func(c *RawConfig) { c.Form = FormSingle })); !errors.Is(err, ErrAxisProviderNotAllowed) {
 		t.Fatalf("single on 0.0.0.0: %v, want the loopback refusal", err)
+	}
+}
+
+func TestPlanSandboxPolicyAndCapabilities(t *testing.T) {
+	boolPtr := func(v bool) *bool { return &v }
+
+	// Desktop: no sandbox tiers/profiles, loopback preview enabled, elevated refused.
+	deskPlan, err := Plan(BinaryDesktop, RawConfig{
+		Form: FormDesktop, DSN: "sqlite:/s/db", BlobDir: "/b", Listen: "127.0.0.1:0", Timings: DefaultTimings(),
+	})
+	if err != nil {
+		t.Fatalf("desktop Plan: %v", err)
+	}
+	if len(deskPlan.SandboxPolicy.AllowedTiers) != 0 || len(deskPlan.SandboxPolicy.AllowedProfiles) != 0 ||
+		deskPlan.SandboxPolicy.RequireFirewall || deskPlan.SandboxPolicy.PreviewMode != PreviewModeIsolatedProxy {
+		t.Fatalf("desktop SandboxPolicy = %+v", deskPlan.SandboxPolicy)
+	}
+	deskCaps := DeriveCapabilities(deskPlan, Optional{IsolationAvailable: true, StrongIsolation: true})
+	if deskCaps.IsolationAvailable || deskCaps.StrongIsolation || deskCaps.PreviewMode != PreviewModeIsolatedProxy || len(deskCaps.SandboxTiers) != 0 {
+		t.Fatalf("desktop Caps = %+v", deskCaps)
+	}
+	if _, err := Plan(BinaryDesktop, RawConfig{
+		Form: FormDesktop, DSN: "sqlite:/s/db", BlobDir: "/b", Listen: "127.0.0.1:0",
+		SandboxAllowElevated: true, Timings: DefaultTimings(),
+	}); !errors.Is(err, ErrAxisProviderNotAllowed) {
+		t.Fatalf("desktop elevated err = %v, want ErrAxisProviderNotAllowed", err)
+	}
+
+	// Single: standard + opt-in elevated, configurable firewall, default 30m/15m/7d.
+	singlePlan, err := Plan(BinaryServer, RawConfig{
+		Form: FormSingle, DSN: "sqlite:/s/db", BlobDir: "/b", Listen: "127.0.0.1:0",
+		Sandbox: SandboxDocker, SandboxAllowElevated: true, SandboxRequireFirewall: boolPtr(false),
+		Timings: DefaultTimings(),
+	})
+	if err != nil {
+		t.Fatalf("single Plan: %v", err)
+	}
+	sp := singlePlan.SandboxPolicy
+	if !slices.Equal(sp.AllowedTiers, []string{"standard", "elevated"}) ||
+		!slices.Equal(sp.AllowedProfiles, []string{"default", "heavy"}) ||
+		sp.RequireFirewall ||
+		sp.IdleSleepAfter != DefaultPrimaryIdleSleep ||
+		sp.IsolatedIdleSleepAfter != DefaultIsolatedIdleSleep ||
+		sp.IsolatedReclaimAfter != DefaultIsolatedReclaimWait ||
+		sp.PreviewMode != PreviewModeIsolatedProxy {
+		t.Fatalf("single SandboxPolicy = %+v", sp)
+	}
+	singleCaps := DeriveCapabilities(singlePlan, Optional{IsolationAvailable: true, StrongIsolation: true})
+	if !slices.Equal(singleCaps.SandboxTiers, []string{"standard", "elevated"}) ||
+		!slices.Equal(singleCaps.SandboxProfiles, []string{"default", "heavy"}) ||
+		!singleCaps.IsolationAvailable || !singleCaps.StrongIsolation ||
+		singleCaps.PreviewMode != PreviewModeIsolatedProxy {
+		t.Fatalf("single Caps = %+v", singleCaps)
+	}
+
+	// Cloud: standard only, non-overridable RequireFirewall=true, PreviewMode gated on PreviewDomain.
+	cloudBase := RawConfig{
+		Form: FormCloud, DSN: "postgres://h/db", BlobURL: "s3://bkt", Identity: IdentityOIDC,
+		Sandbox: SandboxDocker, Listen: "0.0.0.0:52538", Timings: DefaultTimings(),
+	}
+	cloudPlan, err := Plan(BinaryServer, cloudBase)
+	if err != nil {
+		t.Fatalf("cloud Plan: %v", err)
+	}
+	if !slices.Equal(cloudPlan.SandboxPolicy.AllowedTiers, []string{"standard"}) ||
+		!cloudPlan.SandboxPolicy.RequireFirewall ||
+		cloudPlan.SandboxPolicy.PreviewMode != PreviewModeDisabled {
+		t.Fatalf("cloud SandboxPolicy without preview domain = %+v", cloudPlan.SandboxPolicy)
+	}
+	cloudWithPreview := cloudBase
+	cloudWithPreview.PreviewDomain = "preview.example.net"
+	cloudWithPreview.SandboxIdleSleep = 45 * time.Minute
+	cloudWithPreview.SandboxReclaimAfter = 48 * time.Hour
+	cloudPlan2, err := Plan(BinaryServer, cloudWithPreview)
+	if err != nil {
+		t.Fatalf("cloud Plan with preview domain: %v", err)
+	}
+	if cloudPlan2.SandboxPolicy.PreviewMode != PreviewModeIsolatedProxy ||
+		cloudPlan2.SandboxPolicy.PreviewDomain != "preview.example.net" ||
+		cloudPlan2.SandboxPolicy.IdleSleepAfter != 45*time.Minute ||
+		cloudPlan2.SandboxPolicy.IsolatedReclaimAfter != 48*time.Hour {
+		t.Fatalf("cloud SandboxPolicy with preview domain = %+v", cloudPlan2.SandboxPolicy)
+	}
+
+	cloudNoFW := cloudBase
+	cloudNoFW.SandboxRequireFirewall = boolPtr(false)
+	if _, err := Plan(BinaryServer, cloudNoFW); !errors.Is(err, ErrAxisProviderNotAllowed) {
+		t.Fatalf("cloud disabling firewall err = %v, want ErrAxisProviderNotAllowed", err)
+	}
+	cloudElev := cloudBase
+	cloudElev.SandboxAllowElevated = true
+	if _, err := Plan(BinaryServer, cloudElev); !errors.Is(err, ErrAxisProviderNotAllowed) {
+		t.Fatalf("cloud elevated err = %v, want ErrAxisProviderNotAllowed", err)
+	}
+	cloudNeg := cloudBase
+	cloudNeg.SandboxIdleSleep = -time.Second
+	if _, err := Plan(BinaryServer, cloudNeg); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("negative idle sleep err = %v, want ErrInvalidConfig", err)
+	}
+
+	// E2B: standard tier only (elevated refused even on single), default + heavy profiles allowed.
+	e2bSingle, err := Plan(BinaryServer, RawConfig{
+		Form: FormSingle, DSN: "sqlite:/s/db", BlobDir: "/b", Listen: "127.0.0.1:0",
+		Sandbox: SandboxE2B, Timings: DefaultTimings(),
+	})
+	if err != nil {
+		t.Fatalf("single e2b Plan: %v", err)
+	}
+	if !slices.Equal(e2bSingle.SandboxPolicy.AllowedTiers, []string{"standard"}) ||
+		!slices.Equal(e2bSingle.SandboxPolicy.AllowedProfiles, []string{"default", "heavy"}) {
+		t.Fatalf("single e2b SandboxPolicy = %+v", e2bSingle.SandboxPolicy)
+	}
+	if _, err := Plan(BinaryServer, RawConfig{
+		Form: FormSingle, DSN: "sqlite:/s/db", BlobDir: "/b", Listen: "127.0.0.1:0",
+		Sandbox: SandboxE2B, SandboxAllowElevated: true, Timings: DefaultTimings(),
+	}); !errors.Is(err, ErrAxisProviderNotAllowed) {
+		t.Fatalf("single e2b elevated err = %v, want ErrAxisProviderNotAllowed", err)
 	}
 }

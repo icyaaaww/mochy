@@ -33,10 +33,12 @@ func TestRunToolOrder(t *testing.T) {
 	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		p, up := toolOrderRig(t, db, 11, memorydomain.Config{})
-		full := []string{"exec_command", "use_environment", "query_environments",
-			"Read", "Edit", "Write", "Delete", "Glob", "Grep", "update_plan", "cloud_pull", "cloud_push", "cloud_tree", "WebSearch", "WebFetch",
-			"activate_skill", "TaskStop", "write_stdin", "AskUserQuestion", "Monitor", "MonitorList", "MonitorOutput", "SetSessionTitle"}
-		withS3 := slices.Insert(slices.Clone(full), slices.Index(full, "WebSearch"), "get_download_url", "get_object_info")
+		full := []string{"exec_command", "Environment",
+			"Read", "Edit", "Write", "Delete", "Glob", "Tree", "Grep", "update_plan", "Copy", "Move", "FileInfo", "FileDownloadLink",
+			"WebSearch", "WebFetch",
+			"activate_skill", "TaskStop", "write_stdin", "AskUserQuestion", "Monitor", "MonitorList", "MonitorOutput", "Preview", "SetSessionTitle"}
+		s3Only := []string{"Read", "Edit", "Write", "Delete", "Glob", "Tree", "Copy", "Move", "FileInfo", "FileDownloadLink",
+			"TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "SetSessionTitle"}
 		everyAgent := []string{"Read", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "SetSessionTitle"}
 		pdf := []string{"pdf"}
 		for i, tc := range []struct {
@@ -46,16 +48,15 @@ func TestRunToolOrder(t *testing.T) {
 			{tool.Selection{Mode: "agent", Groups: []string{"runner", "web", "interaction"}, Skills: pdf}, full},
 			{tool.Selection{Mode: "agent", Groups: []string{"interaction", "web", "runner"}, Skills: pdf}, full},
 			{tool.Selection{Mode: "agent", Groups: []string{"runner", "web"}, Skills: pdf}, full},
-			{tool.Selection{Mode: "agent", Groups: []string{"web", "s3", "runner"}, Skills: pdf}, withS3},
-			{tool.Selection{Mode: "agent", Groups: []string{"s3"}},
-				[]string{"get_download_url", "get_object_info", "Read", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "SetSessionTitle"}},
+			{tool.Selection{Mode: "agent", Groups: []string{"web", "s3", "runner"}, Skills: pdf}, full},
+			{tool.Selection{Mode: "agent", Groups: []string{"s3"}}, s3Only},
 			{tool.Selection{Mode: "agent", Groups: []string{"web"}, Skills: pdf},
 				[]string{"WebSearch", "WebFetch", "Read", "Grep", "activate_skill", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "SetSessionTitle"}},
 			{tool.Selection{Mode: "agent", Groups: []string{"shell"}},
-				[]string{"exec_command", "use_environment", "query_environments", "Read", "TaskStop", "write_stdin", "AskUserQuestion",
-					"Monitor", "MonitorList", "MonitorOutput", "SetSessionTitle"}},
+				[]string{"exec_command", "Environment", "Read", "TaskStop", "write_stdin", "AskUserQuestion",
+					"Monitor", "MonitorList", "MonitorOutput", "Preview", "SetSessionTitle"}},
 			{tool.Selection{Mode: "agent", Groups: []string{"fs", "todo"}},
-				[]string{"Read", "Edit", "Write", "Delete", "Glob", "Grep", "update_plan", "cloud_pull", "cloud_push", "cloud_tree",
+				[]string{"Read", "Edit", "Write", "Delete", "Glob", "Tree", "Grep", "update_plan", "Copy", "Move", "FileInfo", "FileDownloadLink",
 					"TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "SetSessionTitle"}},
 			{tool.Selection{Mode: "agent", Groups: []string{"image"}},
 				[]string{"Read", "generate_image", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "SetSessionTitle"}},
@@ -189,6 +190,29 @@ func TestToolSchemasAreClosed(t *testing.T) {
 			if schema := tl.Function.Parameters; schema == nil || len(openObjects(schema, "$")) > 0 {
 				t.Errorf("%s: open schema %v", tl.Function.Name, schema)
 			}
+		}
+	})
+}
+
+// Desktop deployments disable cloud space: Copy and Move remain registered in
+// the fs group (for local/world and attachment transfers), while cloud-only
+// FileInfo and FileDownloadLink are omitted.
+func TestDesktopDisableCloudSpaceToolOrder(t *testing.T) {
+	t.Parallel()
+	matrix.One(t, wire.Migrations(), func(t *testing.T, db store.DB) {
+		up := fakeoai.New(t, fakeoai.Text("done"))
+		p := newCompatProcWith(t, db, wire.Options{Deploy: upDeploy(up), DisableCloudSpace: true})
+		p.start()
+
+		p.send(toolSelectionChat("desktop-fs", tool.Selection{Mode: "agent", Groups: []string{"fs"}}))
+		var got []string
+		for _, tl := range upRequests(t, up)[0].Tools {
+			got = append(got, tl.Function.Name)
+		}
+		want := []string{"Read", "Edit", "Write", "Delete", "Glob", "Tree", "Grep", "Copy", "Move",
+			"TaskStop", "write_stdin", "AskUserQuestion", "MonitorList", "SetSessionTitle"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("desktop fs tools = %v, want %v", got, want)
 		}
 	})
 }

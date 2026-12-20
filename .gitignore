@@ -1,7 +1,8 @@
-# Build output: `go build ./cmd/server` and `./cmd/desktop` in the module root.
+# Build output: `go build ./cmd/server`, `./cmd/desktop`, `./cmd/sandbox-helper` in the module root.
 /server
 /desktop
 /mochy
+/sandbox-helper
 # Deployment state on the host (docker-compose.yml, scripts/deploy.sh): secrets,
 # the production config, logs, the release pin and proxy snapshots.
 .env

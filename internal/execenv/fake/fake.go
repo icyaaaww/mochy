@@ -11,12 +11,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -34,21 +37,27 @@ var ErrCrashed = errors.New("fake: crashed after start")
 type Backend struct {
 	base string
 
-	mu       sync.Mutex
-	readWait chan struct{} // observer of the next blocked Process.Read
-	changed  chan struct{} // closed and replaced on every state change
-	seq      int
-	worlds   map[string]*world // by handle, destroyed ones included
-	live     map[execenv.WorldKey]*world
-	keyOwner map[execenv.WorldKey]kernel.OwnerID
+	mu             sync.Mutex
+	readWait       chan struct{} // observer of the next blocked Process.Read
+	changed        chan struct{} // closed and replaced on every state change
+	seq            int
+	worlds         map[string]*world // by handle, destroyed ones included
+	live           map[execenv.WorldKey]*world
+	keyOwner       map[execenv.WorldKey]kernel.OwnerID
+	daemonStatus   execenv.DaemonStatus
+	stopHook       func(ctx context.Context, ref execenv.Ref, grace time.Duration) error
+	dialHook       func(ctx context.Context, ref execenv.Ref, port uint16) (net.Conn, error)
+	deletedVolumes []string
 }
 
 type world struct {
 	handle    string
 	key       execenv.WorldKey
 	label     execenv.Label
+	spec      execenv.Spec
 	root      string
 	rootOwned bool
+	stopped   bool
 	destroyed bool
 	down      bool
 	procs     map[execenv.StartKey]*proc
@@ -64,6 +73,13 @@ func NewBackend(base string) *Backend {
 		worlds:   map[string]*world{},
 		live:     map[execenv.WorldKey]*world{},
 		keyOwner: map[execenv.WorldKey]kernel.OwnerID{},
+		daemonStatus: execenv.DaemonStatus{
+			ID:                "fake-daemon",
+			Runtimes:          []string{"fake"},
+			ActiveRuntime:     "fake",
+			IsolationVerified: true,
+			UsesNamedVolumes:  true,
+		},
 	}
 }
 
@@ -73,7 +89,13 @@ type Provisioner struct {
 	crash bool
 }
 
-var _ execenv.Provisioner = (*Provisioner)(nil)
+var (
+	_ execenv.Provisioner   = (*Provisioner)(nil)
+	_ execenv.Suspender     = (*Provisioner)(nil)
+	_ execenv.VolumeCleaner = (*Provisioner)(nil)
+	_ execenv.Dialer        = (*Provisioner)(nil)
+	_ execenv.DaemonInfo    = (*Provisioner)(nil)
+)
 
 // New returns a fresh instance on b.
 func (b *Backend) New() *Provisioner { return &Provisioner{b: b} }
@@ -88,8 +110,20 @@ func (b *Backend) broadcast() {
 	b.changed = make(chan struct{})
 }
 
-// lookup returns the world of ref; b.mu must be held.
+// lookup returns the running world of ref; b.mu must be held.
 func (b *Backend) lookup(ref execenv.Ref) (*world, error) {
+	w, ok := b.worlds[ref.Handle]
+	if ref.Provider != ProviderID || !ok || w.destroyed {
+		return nil, execenv.ErrNotFound
+	}
+	if w.down || w.stopped {
+		return nil, execenv.ErrUnavailable
+	}
+	return w, nil
+}
+
+// lookupExisting returns ref's world even when stopped; b.mu must be held.
+func (b *Backend) lookupExisting(ref execenv.Ref) (*world, error) {
 	w, ok := b.worlds[ref.Handle]
 	if ref.Provider != ProviderID || !ok || w.destroyed {
 		return nil, execenv.ErrNotFound
@@ -123,12 +157,13 @@ func (p *Provisioner) Ensure(ctx context.Context, key execenv.WorldKey, spec exe
 		if w.down {
 			return execenv.Ref{}, execenv.ErrUnavailable
 		}
+		w.stopped = false
 		return w.ref(), nil
 	}
 	b.seq++
 	w := &world{
 		handle: string(key) + "#" + strconv.Itoa(b.seq),
-		key:    key, label: spec.Label, root: spec.Root,
+		key:    key, label: spec.Label, spec: spec, root: spec.Root,
 		procs: map[execenv.StartKey]*proc{},
 		terms: map[*terminal]struct{}{},
 	}
@@ -153,11 +188,120 @@ func (p *Provisioner) Ensure(ctx context.Context, key execenv.WorldKey, spec exe
 func (p *Provisioner) Inspect(ctx context.Context, ref execenv.Ref) (execenv.Status, error) {
 	p.b.mu.Lock()
 	defer p.b.mu.Unlock()
-	w, err := p.b.lookup(ref)
+	w, err := p.b.lookupExisting(ref)
 	if err != nil {
 		return execenv.Status{}, err
 	}
-	return execenv.Status{Alive: true, RootOwned: w.rootOwned}, nil
+	return execenv.Status{Alive: !w.stopped, RootOwned: w.rootOwned}, nil
+}
+
+// Stop suspends ref without destroying its root or handle; Ensure wakes it.
+func (p *Provisioner) Stop(ctx context.Context, ref execenv.Ref, grace time.Duration) error {
+	p.b.mu.Lock()
+	hook := p.b.stopHook
+	p.b.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx, ref, grace); err != nil {
+			return err
+		}
+	}
+	p.b.mu.Lock()
+	w, err := p.b.lookupExisting(ref)
+	if err != nil {
+		p.b.mu.Unlock()
+		return err
+	}
+	if w.stopped {
+		p.b.mu.Unlock()
+		return nil
+	}
+	procs, terms := p.b.running(w, false)
+	w.stopped = true
+	p.b.mu.Unlock()
+	return endAll(ctx, procs, terms)
+}
+
+// DialLoopback dials 127.0.0.1:<port>, falling back to [::1]:<port> on
+// ECONNREFUSED when the world is running.
+func (p *Provisioner) DialLoopback(ctx context.Context, ref execenv.Ref, port uint16) (net.Conn, error) {
+	if port == 0 {
+		return nil, fmt.Errorf("fake: invalid port 0")
+	}
+	p.b.mu.Lock()
+	_, err := p.b.lookup(ref)
+	hook := p.b.dialHook
+	p.b.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if hook != nil {
+		return hook(ctx, ref, port)
+	}
+	var d net.Dialer
+	pstr := strconv.Itoa(int(port))
+	conn, err := d.DialContext(ctx, "tcp4", net.JoinHostPort("127.0.0.1", pstr))
+	if err == nil {
+		return conn, nil
+	}
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		return nil, err
+	}
+	return d.DialContext(ctx, "tcp6", net.JoinHostPort("::1", pstr))
+}
+
+// DaemonStatus reports the fake backend's configured daemon status.
+func (p *Provisioner) DaemonStatus(ctx context.Context) (execenv.DaemonStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return execenv.DaemonStatus{}, err
+	}
+	p.b.mu.Lock()
+	defer p.b.mu.Unlock()
+	st := p.b.daemonStatus
+	st.Runtimes = slices.Clone(st.Runtimes)
+	return st, nil
+}
+
+// SetDaemonStatus configures the DaemonStatus returned by DaemonInfo.
+func (b *Backend) SetDaemonStatus(st execenv.DaemonStatus) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.daemonStatus = st
+}
+
+// SetStopHook installs an optional hook invoked before Stop suspends a world.
+func (b *Backend) SetStopHook(fn func(ctx context.Context, ref execenv.Ref, grace time.Duration) error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stopHook = fn
+}
+
+// SetDialHook installs an optional hook overriding DialLoopback.
+func (b *Backend) SetDialHook(fn func(ctx context.Context, ref execenv.Ref, port uint16) (net.Conn, error)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.dialHook = fn
+}
+
+// DeleteVolume records deletion of a named persistent volume on permanent reclaim.
+func (p *Provisioner) DeleteVolume(ctx context.Context, name string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	p.b.mu.Lock()
+	p.b.deletedVolumes = append(p.b.deletedVolumes, name)
+	p.b.mu.Unlock()
+	return nil
+}
+
+// DeletedVolumes returns a copy of all volume names deleted via DeleteVolume.
+func (b *Backend) DeletedVolumes() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.deletedVolumes)
 }
 
 func (p *Provisioner) List(ctx context.Context, label execenv.Label) ([]execenv.Ref, error) {
@@ -165,7 +309,7 @@ func (p *Provisioner) List(ctx context.Context, label execenv.Label) ([]execenv.
 	defer p.b.mu.Unlock()
 	var refs []execenv.Ref
 	for _, w := range p.b.live {
-		if w.label == label {
+		if label == "" || w.label == label {
 			refs = append(refs, w.ref())
 		}
 	}

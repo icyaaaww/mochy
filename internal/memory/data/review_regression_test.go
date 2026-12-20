@@ -138,7 +138,7 @@ func TestMaintainResolvesBranchLastModelAndRecentVisibleModel(t *testing.T) {
 			stores := runapp.Stores{
 				Tx: db, Leases: db.Leases(), Process: db.Process(), Hints: db.Hints(),
 				Clock: d.Clock, Conversation: cs, Runs: runs, BindRuns: runs.Bind,
-				Exec: execSvc, Inbox: inbSvc, Work: d.Work, Env: environmentdata.Bind,
+				Exec: execSvc, Inbox: inbSvc, Work: d.Work, Env: environmentdata.Binder(db),
 				Activity: act.Bind,
 			}
 			d.Conv = cs

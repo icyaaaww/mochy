@@ -21,9 +21,9 @@ var _ app.PurgeRepo = purges{}
 func (r *repos) Purges() app.PurgeRepo { return purges{r} }
 
 func (r purges) Due(_ context.Context, now time.Time, limit int) ([]app.DueTree, error) {
-	rs, err := r.q.Query(`SELECT b.tree, t.deleted_at IS NOT NULL FROM conv_branches b
+	rs, err := r.q.Query(`SELECT b.tree, t.owner, t.deleted_at IS NOT NULL FROM conv_branches b
 		JOIN conv_trees t ON t.id = b.tree
-		WHERE b.purge_at IS NOT NULL AND b.purge_at <= ? GROUP BY b.tree, t.deleted_at LIMIT ?`, now, limit)
+		WHERE b.purge_at IS NOT NULL AND b.purge_at <= ? GROUP BY b.tree, t.owner, t.deleted_at LIMIT ?`, now, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -31,7 +31,7 @@ func (r purges) Due(_ context.Context, now time.Time, limit int) ([]app.DueTree,
 	var out []app.DueTree
 	for rs.Next() {
 		var d app.DueTree
-		if err := rs.Scan(&d.Tree, &d.Deleted); err != nil {
+		if err := rs.Scan(&d.Tree, &d.Owner, &d.Deleted); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
@@ -40,39 +40,56 @@ func (r purges) Due(_ context.Context, now time.Time, limit int) ([]app.DueTree,
 }
 
 // Cut deletes from the top, so what stays is always a prefix of the log
-// with the heads at its end.
-func (r purges) Cut(_ context.Context, b kernel.BranchID, keep kernel.Seq, n int) (int, kernel.Seq, error) {
+// with the heads at its end. It returns the exact purged nodes in the same Tx.
+func (r purges) Cut(_ context.Context, b kernel.BranchID, keep kernel.Seq, n int) (int, kernel.Seq, []app.PurgedNode, error) {
 	tx, err := r.writeTx()
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	q := query.Of(tx)
 	var head kernel.Seq
-	if err := q.QueryRow("SELECT head FROM conv_branches WHERE id = ?", b).Scan(&head); err != nil {
-		return 0, 0, err
+	var owner kernel.OwnerID
+	if err := q.QueryRow(`SELECT b.head, t.owner FROM conv_branches b JOIN conv_trees t ON t.id = b.tree WHERE b.id = ?`, b).Scan(&head, &owner); err != nil {
+		return 0, 0, nil, err
 	}
 	floor := max(keep, head-kernel.Seq(n))
 	if floor >= head {
-		return 0, head, nil
+		return 0, head, nil, nil
+	}
+	var purgedNodes []app.PurgedNode
+	rows, err := q.Query(`SELECT id FROM conv_nodes WHERE branch = ? AND seq > ?`, b, floor)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	for rows.Next() {
+		var nid kernel.NodeID
+		if err := rows.Scan(&nid); err != nil {
+			rows.Close()
+			return 0, 0, nil, err
+		}
+		purgedNodes = append(purgedNodes, app.PurgedNode{Owner: owner, BranchID: b, NodeID: nid})
+	}
+	if err := rows.Close(); err != nil {
+		return 0, 0, nil, err
 	}
 	res, err := q.Exec("DELETE FROM "+logTable+" WHERE key = ? AND seq > ?", b, floor)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	cut, err := res.RowsAffected()
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	if _, err := q.Exec("DELETE FROM conv_nodes WHERE branch = ? AND seq > ?", b, floor); err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	if _, err := q.Exec("UPDATE conv_branches SET head = ? WHERE id = ?", floor, b); err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	if _, err := q.Exec("UPDATE "+logTable+"_heads SET head = ? WHERE key = ?", floor, b); err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
-	return int(cut), floor, nil
+	return int(cut), floor, purgedNodes, nil
 }
 
 func (r purges) Drop(ctx context.Context, t kernel.TreeID, bs []kernel.BranchID) error {

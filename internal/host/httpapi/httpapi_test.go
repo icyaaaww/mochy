@@ -180,3 +180,76 @@ func TestReadyzReportsSchemaAhead(t *testing.T) {
 		}
 	}
 }
+
+func TestCapabilitiesIncludesSandboxAndPreviewFields(t *testing.T) {
+	h := New(Config{
+		Ready: func() app.Readiness { return app.Readiness{Ready: true, State: "serving"} },
+		Caps: func() domain.Capabilities {
+			return domain.Capabilities{
+				Form:               domain.FormCloud,
+				Identity:           "oidc",
+				Sandboxes:          []domain.SandboxProviderID{domain.SandboxE2B},
+				SandboxTiers:       []string{"standard"},
+				SandboxProfiles:    []string{"default", "heavy"},
+				PreviewMode:        domain.PreviewModeIsolatedProxy,
+				IsolationAvailable: true,
+				StrongIsolation:    true,
+			}
+		},
+		Identity: provider{}, Rest: tag("rest"), Stream: tag("stream"),
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/capabilities", nil))
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["preview_mode"] != "isolated_proxy" || got["isolation_available"] != true || got["strong_isolation"] != true {
+		t.Fatalf("capabilities = %v", got)
+	}
+	if tiers, _ := got["sandbox_tiers"].([]any); len(tiers) != 1 || tiers[0] != "standard" {
+		t.Fatalf("sandbox_tiers = %v", got["sandbox_tiers"])
+	}
+	if profs, _ := got["sandbox_profiles"].([]any); len(profs) != 2 || profs[0] != "default" || profs[1] != "heavy" {
+		t.Fatalf("sandbox_profiles = %v", got["sandbox_profiles"])
+	}
+}
+
+func TestPreviewHostDispatchedBeforeCorsAndAPI(t *testing.T) {
+	previewCalled := false
+	h := New(Config{
+		Ready:    func() app.Readiness { return app.Readiness{Ready: true, State: "serving"} },
+		Caps:     func() domain.Capabilities { return domain.Capabilities{} },
+		Identity: provider{},
+		Rest:     tag("rest"),
+		Stream:   tag("stream"),
+		Preview: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			previewCalled = true
+			w.WriteHeader(http.StatusTeapot)
+			_, _ = w.Write([]byte("preview:" + r.URL.Path))
+		}),
+		PreviewHost: func(host string) bool {
+			return host == "pv1.localhost:8080" || host == "unknown.preview.example"
+		},
+	})
+
+	// Preview host must bypass CORS, /api/capabilities, and SPA frontend completely.
+	req := httptest.NewRequest(http.MethodGet, "http://pv1.localhost:8080/api/capabilities", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if !previewCalled || rec.Code != http.StatusTeapot || rec.Body.String() != "preview:/api/capabilities" {
+		t.Fatalf("preview dispatch = called:%v code:%d body:%q", previewCalled, rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("preview response leaked main-app CORS header: %q", got)
+	}
+
+	// Main host still serves /api/capabilities normally.
+	previewCalled = false
+	mainReq := httptest.NewRequest(http.MethodGet, "http://localhost:8080/api/capabilities", nil)
+	mainRec := httptest.NewRecorder()
+	h.ServeHTTP(mainRec, mainReq)
+	if previewCalled || mainRec.Code != http.StatusOK {
+		t.Fatalf("main host = previewCalled:%v code:%d", previewCalled, mainRec.Code)
+	}
+}

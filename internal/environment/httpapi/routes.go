@@ -11,12 +11,12 @@ import (
 )
 
 // focusJSON is a focus: kind "none", kind "machine" with machine_id, or
-// kind "sandbox" with environment_id (output only: the agent switches to a
-// sandbox world).
+// kind "sandbox" with world_id / environment_id.
 type focusJSON struct {
 	Kind        string `json:"kind"`
 	Machine     string `json:"machine_id,omitempty"`
 	Environment string `json:"environment_id,omitempty"`
+	WorldID     string `json:"world_id,omitempty"`
 }
 
 const (
@@ -25,12 +25,12 @@ const (
 	focusSandbox = "sandbox"
 )
 
-func focusOut(f domain.Focus) focusJSON {
+func focusOut(f domain.Focus, worldID string) focusJSON {
 	switch {
 	case f.Machine != "":
 		return focusJSON{Kind: focusMachine, Machine: string(f.Machine)}
-	case f.OnSandbox():
-		return focusJSON{Kind: focusSandbox, Environment: app.ShortID(f.Sandbox.Handle)}
+	case f.OnSandbox() || worldID != "":
+		return focusJSON{Kind: focusSandbox, Environment: app.ShortID(f.Sandbox.Handle), WorldID: worldID}
 	}
 	return focusJSON{Kind: focusNone}
 }
@@ -38,7 +38,7 @@ func focusOut(f domain.Focus) focusJSON {
 func (j focusJSON) focus() (domain.Focus, error) {
 	switch j.Kind {
 	case focusNone:
-		if j.Machine == "" {
+		if j.Machine == "" && j.WorldID == "" {
 			return domain.Focus{}, nil
 		}
 	case focusMachine:
@@ -54,22 +54,45 @@ type mountJSON struct {
 }
 
 type branchEnvJSON struct {
-	Branch string      `json:"branch_id"`
-	Tree   string      `json:"tree_id"`
-	Focus  focusJSON   `json:"focus"`
-	Mounts []mountJSON `json:"mounts"`
+	Branch            string      `json:"branch_id"`
+	Tree              string      `json:"tree_id"`
+	Trust             string      `json:"trust,omitempty"`
+	EnvLocked         bool        `json:"env_locked"`
+	Focus             focusJSON   `json:"focus"`
+	Mounts            []mountJSON `json:"mounts"`
+	MountedWorlds     []string    `json:"mounted_worlds"`
+	UnmountedMachines []string    `json:"unmounted_machines,omitempty"`
 }
 
 func branchEnvOut(s domain.BranchEnvSnapshot) branchEnvJSON {
-	out := branchEnvJSON{Branch: string(s.Branch), Tree: string(s.Tree), Focus: focusOut(s.Focus), Mounts: []mountJSON{}}
+	out := branchEnvJSON{
+		Branch:        string(s.Branch),
+		Tree:          string(s.Tree),
+		Trust:         string(s.Boundary.EffectiveTrust()),
+		EnvLocked:     s.EnvLocked,
+		Focus:         focusOut(s.Focus, s.FocusWorldID),
+		Mounts:        []mountJSON{},
+		MountedWorlds: []string{},
+	}
 	for _, m := range s.Mounts {
 		out.Mounts = append(out.Mounts, mountJSON{Machine: string(m.Machine), AttachedAt: m.AttachedAt})
+	}
+	if len(s.MountedWorlds) > 0 {
+		out.MountedWorlds = append(out.MountedWorlds, s.MountedWorlds...)
+	}
+	for _, m := range s.UnmountedMachines {
+		out.UnmountedMachines = append(out.UnmountedMachines, string(m))
 	}
 	return out
 }
 
 type mountReq struct {
 	Machine string `json:"machine_id"`
+	WorldID string `json:"world_id"`
+}
+
+type lockReq struct {
+	Locked *bool `json:"locked"`
 }
 
 type defaultMachineReq struct {
@@ -118,11 +141,45 @@ func (h handler) setFocus(w http.ResponseWriter, r *http.Request) {
 	if !ok || !h.decode(w, r, &req) {
 		return
 	}
+	if req.Kind == focusSandbox {
+		if req.Machine != "" {
+			h.writeErr(w, r, errBadRequest, nil)
+			return
+		}
+		wid := strings.TrimSpace(req.WorldID)
+		if wid == "" {
+			wid = strings.TrimSpace(req.Environment)
+		}
+		h.done(w, r, h.u.SetFocus.DoWorld(r.Context(), p, b, wid))
+		return
+	}
 	f, err := req.focus()
 	if err == nil {
 		err = h.u.SetFocus.Do(r.Context(), p, b, f)
 	}
 	h.done(w, r, err)
+}
+
+func (h handler) setLock(w http.ResponseWriter, r *http.Request) {
+	p, b, ok := h.target(w, r)
+	var req lockReq
+	if !ok || !h.decodeStrict(w, r, &req) {
+		return
+	}
+	if req.Locked == nil {
+		h.writeErr(w, r, errBadRequest, nil)
+		return
+	}
+	if h.u.SetBranchLock == nil {
+		writeError(w, http.StatusNotImplemented, "not_configured", "environment lock is not configured")
+		return
+	}
+	snap, err := h.u.SetBranchLock.Do(r.Context(), p, b, *req.Locked)
+	if err != nil {
+		h.writeErr(w, r, err, h.u.NotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, branchEnvOut(snap))
 }
 
 func (h handler) mount(w http.ResponseWriter, r *http.Request) {
@@ -131,11 +188,42 @@ func (h handler) mount(w http.ResponseWriter, r *http.Request) {
 	if !ok || !h.decode(w, r, &req) {
 		return
 	}
+	hasMachine := strings.TrimSpace(req.Machine) != ""
+	hasWorld := strings.TrimSpace(req.WorldID) != ""
+	if hasMachine == hasWorld {
+		h.writeErr(w, r, errBadRequest, nil)
+		return
+	}
+	if hasWorld {
+		if h.u.MountWorld == nil {
+			writeError(w, http.StatusServiceUnavailable, "sandbox_unavailable", app.ErrNoSandbox.Error())
+			return
+		}
+		h.done(w, r, h.u.MountWorld.Do(r.Context(), p, b, strings.TrimSpace(req.WorldID)))
+		return
+	}
 	m, err := parseID[kernel.MachineID](req.Machine)
 	if err == nil {
 		err = h.u.MountMachine.Do(r.Context(), p, b, m)
 	}
 	h.done(w, r, err)
+}
+
+func (h handler) detachWorld(w http.ResponseWriter, r *http.Request) {
+	p, b, ok := h.target(w, r)
+	if !ok {
+		return
+	}
+	wid := strings.TrimSpace(r.PathValue("world"))
+	if wid == "" {
+		h.writeErr(w, r, errBadRequest, nil)
+		return
+	}
+	if h.u.DetachWorld == nil {
+		writeError(w, http.StatusNotImplemented, "not_configured", "world mounts are not configured")
+		return
+	}
+	h.done(w, r, h.u.DetachWorld.Do(r.Context(), p, b, wid))
 }
 
 func (h handler) detachAll(w http.ResponseWriter, r *http.Request) {

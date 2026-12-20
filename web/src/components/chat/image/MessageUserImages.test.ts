@@ -142,4 +142,28 @@ describe('MessageUserImages', () => {
     expect(w.findAll('[data-testid="chat-image"]')).toHaveLength(1)
     expect(w.find('[data-testid="sent-quote-strip"]').exists()).toBe(false)
   })
+
+  it('renders non-image attachments as file cards and calm placeholders when deleted', () => {
+    const { w } = setup([
+      {
+        kind: 'file',
+        name: 'budget.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        data: '',
+        size: 4096,
+        ref: 'attachment:/u2/0',
+      },
+      {
+        kind: 'file',
+        name: 'removed.pdf',
+        mimeType: 'application/pdf',
+        data: '',
+        deleted: true,
+      },
+    ])
+    const card = w.get('[data-testid="chat-file-card"]')
+    expect(card.text()).toContain('budget.xlsx')
+    expect(card.text()).toContain('4.0 KB')
+    expect(w.get('[data-testid="chat-file-deleted"]').text()).toContain('[附件已删除]')
+  })
 })

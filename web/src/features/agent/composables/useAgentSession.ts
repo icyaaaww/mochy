@@ -826,6 +826,7 @@ export function useAgentSession(
         baseDescription: saved.description,
         baseMode: saved.mode,
         ...(saved.memory_sections ? { baseMemorySections: [...saved.memory_sections] } : {}),
+        ...(saved.envPolicy ? { baseEnvPolicy: saved.envPolicy } : {}),
       }
     }
     const tempOv = store.defaultConfig
@@ -897,6 +898,7 @@ export function useAgentSession(
     const liveSaved = snap.targetId ? findSaved(snap.targetId) : undefined
     const baseImageModel = liveSaved ? liveSaved.image_model : snap.draftSnapshot.imageModel
     const baseSections = liveSaved ? liveSaved.memory_sections : snap.baseMemorySections
+    const baseEnvPolicy = liveSaved ? liveSaved.envPolicy : snap.baseEnvPolicy
     const baseReq: CreateAgentRequest = {
       name: trimmedName,
       ...(snap.targetId
@@ -912,6 +914,7 @@ export function useAgentSession(
       tools: [...(liveSaved?.tools ?? snap.draftSnapshot.tools)],
       skills: [...(liveSaved?.skills ?? snap.draftSnapshot.skills)],
       ...(baseSections ? { memory_sections: [...baseSections] } : {}),
+      ...(baseEnvPolicy ? { envPolicy: baseEnvPolicy } : {}),
     }
     const createReq = snap.targetId
       ? applyOverrideToCreateRequest(baseReq, snap.overrideSnapshot)

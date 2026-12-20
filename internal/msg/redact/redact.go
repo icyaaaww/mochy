@@ -42,8 +42,16 @@ var truncatedTailPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\bAIza[0-9A-Za-z_-]+$`),
 }
 
+var queryTokenPattern = regexp.MustCompile(`(?i)([?&]token=)[^&\s"'<>]+`)
+
+// URLTokens redacts ?token=... / &token=... query values in URLs and log lines.
+func URLTokens(text string) string {
+	return queryTokenPattern.ReplaceAllString(text, "${1}[REDACTED]")
+}
+
 // Secrets replaces every secret-shaped token in text with [REDACTED_SECRET].
 func Secrets(text string) string {
+	text = URLTokens(text)
 	for i, pattern := range secretPatterns {
 		replacement := "[REDACTED_SECRET]"
 		switch i {

@@ -29,6 +29,13 @@ type AwaitHandle struct {
 	RefHandle string `json:"ref,omitempty"`
 	StartKey  string `json:"start_key,omitempty"`
 	Local     bool   `json:"local,omitempty"`
+	// Branch, WorldID, Machine, and WorldKey pin the target environment so
+	// write_stdin and background await authorize against the caller's boundary
+	// before reopening the world.
+	Branch   kernel.BranchID `json:"branch,omitempty"`
+	WorldID  string          `json:"world_id,omitempty"`
+	Machine  string          `json:"machine,omitempty"`
+	WorldKey string          `json:"world_key,omitempty"`
 	// Args are the call's arguments, which its continuation and a read of
 	// the session (write_stdin) read again.
 	Args string `json:"args,omitempty"`
@@ -75,17 +82,6 @@ const (
 // AutoBackgroundAfter is how long a foreground call that can go to the
 // background runs before it moves there on its own.
 const AutoBackgroundAfter = 2 * time.Minute
-
-// TaskGuidance closes the description of every tool that can go to the
-// background (old toolmeta.BackgroundTaskGuidance).
-const TaskGuidance = "A task receipt means running, not success. Continue independent work, or end your turn when " +
-	"nothing else can be done; completion notifications will resume the conversation. " +
-	"Prefer those notifications over polling. Use " + ToolTaskStop + " to cancel."
-
-// AutoBackgroundNote ends the description of a tool whose slow calls go
-// to the background on their own (old tools/background.go Info).
-var AutoBackgroundNote = fmt.Sprintf("\n\nLong-running calls move to the background after %g minutes. ",
-	AutoBackgroundAfter.Minutes()) + TaskGuidance
 
 // receiptTail follows every receipt; it names the one tool that stops a
 // task, never one that takes input, which not every task does.

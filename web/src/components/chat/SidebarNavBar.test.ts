@@ -63,7 +63,7 @@ describe('SidebarNavBar selection', () => {
     })
     expect(desktop.findAll('button').map((b) => b.attributes('title'))).toEqual([
       '消息',
-      '容器',
+      '环境',
       '设置',
     ])
     // Containers is now index 1 (44px), not index 2 (88px).
@@ -90,7 +90,7 @@ describe('SidebarNavBar selection', () => {
         showContainers: false,
       },
     })
-    expect(mobile.findAll('button').map((b) => b.text())).toEqual(['消息', '云空间', '设置'])
+    expect(mobile.findAll('button').map((b) => b.text())).toEqual(['消息', '文件空间', '设置'])
 
     await mobile.setProps({ showCloudSpace: false, showContainers: false })
     expect(mobile.findAll('button').map((b) => b.text())).toEqual(['消息', '设置'])

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/mochyai/mochy/internal/files/domain"
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/store"
 )
 
@@ -16,12 +17,13 @@ type WriteRequest struct {
 	// Expected is the entry's present token; "" requires the path empty.
 	Expected domain.EntryToken
 	// Check, when set, runs in the transaction that publishes the entry,
-	// before it does; an error leaves the entry unpublished.
+	// before LockOwnerNamespace and before publication; an error leaves the
+	// entry unpublished.
 	Check func(context.Context, store.Tx) error
 }
 
 // WriteEntry writes bytes to a path: pending row first, then the blob,
-// then the bind that swaps the entry and releases the old object.
+// then the bind that swaps the entry and checks candidate object release.
 type WriteEntry struct {
 	tx    txRepos
 	blobs Blobs
@@ -36,17 +38,30 @@ func NewWriteEntry(t Transactor, bind Binder, b Blobs, c Clock, cfg Config) *Wri
 // PreparedEntry is a prepared blob and its conditional entry publication.
 // ApplyIn joins the caller's transaction; it performs no blob I/O.
 type PreparedEntry struct {
-	bind    Binder
-	changes Changes
-	view    domain.EntryView
+	bind       Binder
+	engine     store.Engine
+	owner      kernel.OwnerID
+	changes    Changes
+	candidates []domain.ObjectID
+	cfg        Config
+	clock      Clock
+	view       domain.EntryView
 }
 
 // View returns the EntryView that ApplyIn will publish.
 func (w *PreparedEntry) View() domain.EntryView { return w.view }
 
 func (w *PreparedEntry) ApplyIn(ctx context.Context, tx store.Tx) error {
-	return w.bind.Bind(ctx, tx).Apply(w.changes)
+	s := w.bind.Bind(ctx, tx)
+	if err := s.LockOwnerNamespace(w.engine, w.owner); err != nil {
+		return err
+	}
+	if err := s.Apply(w.changes); err != nil {
+		return err
+	}
+	return w.cfg.releaseCandidates(s, w.owner, w.candidates, w.clock.Now())
 }
+
 func (u *WriteEntry) Do(ctx context.Context, r WriteRequest) (domain.EntryView, error) {
 	w, err := u.Prepare(ctx, r)
 	if err != nil {
@@ -79,6 +94,7 @@ func (u *WriteEntry) Prepare(ctx context.Context, r WriteRequest) (*PreparedEntr
 	}
 	var cur slot
 	err = u.tx.do(ctx, func(s Store) (err error) {
+		cur = slot{}
 		if cur, err = readSlot(s, r.Actor.Owner, r.Path); err != nil {
 			return err
 		}
@@ -97,14 +113,20 @@ func (u *WriteEntry) Prepare(ctx context.Context, r WriteRequest) (*PreparedEntr
 		return nil, err
 	}
 	versions := map[domain.ObjectID]Version{o.ID(): firstVersion}
-	if cur.obj != nil {
-		versions[cur.obj.ID()] = cur.version
-	}
 	ch := u.cfg.placementChanges(pl, versions, now)
-	return &PreparedEntry{bind: u.tx.b, changes: ch, view: pl.Entry.View()}, nil
+	return &PreparedEntry{
+		bind:       u.tx.b,
+		engine:     engineOf(u.tx.t),
+		owner:      r.Actor.Owner,
+		changes:    ch,
+		candidates: pl.CandidateRelease,
+		cfg:        u.cfg,
+		clock:      u.clock,
+		view:       pl.Entry.View(),
+	}, nil
 }
 
-// DeleteEntry removes an entry and releases its object.
+// DeleteEntry removes an entry and releases its object when unreferenced.
 type DeleteEntry struct {
 	tx    txRepos
 	clock Clock
@@ -130,6 +152,9 @@ func (u *DeleteEntry) Do(ctx context.Context, a domain.Actor, p domain.Path, exp
 // transaction.
 func (u *DeleteEntry) DeleteIn(ctx context.Context, tx store.Tx, a domain.Actor, p domain.Path, expected domain.EntryToken) error {
 	s := u.tx.b.Bind(ctx, tx)
+	if err := s.LockOwnerNamespace(engineOf(u.tx.t), a.Owner); err != nil {
+		return err
+	}
 	cur, err := readSlot(s, a.Owner, p)
 	if err != nil {
 		return err
@@ -141,6 +166,14 @@ func (u *DeleteEntry) DeleteIn(ctx context.Context, tx store.Tx, a domain.Actor,
 	if err != nil {
 		return err
 	}
-	versions := map[domain.ObjectID]Version{cur.obj.ID(): cur.version}
-	return s.Apply(u.cfg.placementChanges(pl, versions, u.clock.Now()))
+	now := u.clock.Now()
+	if err := s.Apply(u.cfg.placementChanges(pl, nil, now)); err != nil {
+		return err
+	}
+	if fid := cur.entry.FileID(); fid != "" {
+		if err := s.RevokeReferencesByFiles(a.Owner, []domain.FileID{fid}, now); err != nil {
+			return err
+		}
+	}
+	return u.cfg.releaseCandidates(s, a.Owner, pl.CandidateRelease, now)
 }

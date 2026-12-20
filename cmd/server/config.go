@@ -15,6 +15,7 @@ import (
 
 	capturedomain "github.com/mochyai/mochy/internal/capture/domain"
 	"github.com/mochyai/mochy/internal/execenv/docker"
+	"github.com/mochyai/mochy/internal/execenv/e2b"
 	hostdata "github.com/mochyai/mochy/internal/host/data"
 	"github.com/mochyai/mochy/internal/host/data/logfile"
 	"github.com/mochyai/mochy/internal/host/domain"
@@ -100,6 +101,9 @@ type config struct {
 	// Sandbox is the Docker sandbox's settings, used when Raw.Sandbox
 	// names it.
 	Sandbox docker.Config
+	// E2B is the E2B microVM sandbox's settings, used when Raw.Sandbox
+	// names it.
+	E2B e2b.Config
 	// Machines is the old machines section when it is on; nil serves no
 	// user machines.
 	Machines *wire.Machines
@@ -163,6 +167,10 @@ var settings = []setting{
 	{"base-url", []string{"MOCHY_BASE_URL", "SERVER_BASE_URL"}, func(f *deployFile) string { return f.Server.BaseURL }, false},
 	{"model-catalog-url", []string{"MOCHY_MODEL_CATALOG_URL"}, func(f *deployFile) string { return f.Eino.ModelCatalogURL }, false},
 	{flag: "title-summary", env: []string{"MOCHY_TITLE_SUMMARY"}},
+	{"preview-domain", []string{"MOCHY_PREVIEW_DOMAIN"}, func(f *deployFile) string { return f.Server.PreviewDomain }, false},
+	{"sandbox-idle-sleep", []string{"MOCHY_SANDBOX_IDLE_SLEEP"}, func(f *deployFile) string { return f.Runner.IdleSleepAfter }, false},
+	{"sandbox-isolated-sleep", []string{"MOCHY_SANDBOX_ISOLATED_SLEEP"}, func(f *deployFile) string { return f.Runner.IsolatedIdleSleepAfter }, false},
+	{"sandbox-reclaim-after", []string{"MOCHY_SANDBOX_RECLAIM_AFTER"}, func(f *deployFile) string { return f.Runner.IsolatedReclaimAfter }, false},
 	{"search-backend", []string{"MOCHY_SEARCH_BACKEND", "WEB_PROVIDER"}, func(f *deployFile) string { return f.Web.Provider }, false},
 	{"search-base-url", []string{"MOCHY_SEARCH_BASE_URL", "WEB_BASE_URL"}, func(f *deployFile) string { return f.Web.BaseURL }, false},
 	// New in this server; the old one fetched with its search backend.
@@ -243,6 +251,10 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 		logMax, logBack, logAge int
 		maxFile                 int64
 		presignExpiry           time.Duration
+		previewDomain           string
+		sandboxIdleSleep        time.Duration
+		sandboxIsolatedSleep    time.Duration
+		sandboxReclaimAfter     time.Duration
 	)
 	set.StringVar(&form, "form", string(domain.FormSingle), "deployment form: single (one server on loopback) or cloud (PostgreSQL, S3 and OIDC; any listen address)")
 	set.StringVar(&dsn, "dsn", "", "store DSN: sqlite:<dir> or postgres://...")
@@ -267,6 +279,10 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	set.StringVar(&c.BaseURL, "base-url", DefaultBaseURL, "the backend's public address (the old server.base_url); the terminal accepts its origin")
 	set.StringVar(&c.ModelCatalogURL, "model-catalog-url", "", "remote models.json URL for live preset updates; empty uses the default URL, 'off' disables remote sync")
 	set.StringVar(&titleSummary, "title-summary", "", "background session title summarization: empty or 'on' enables, 'off' disables")
+	set.StringVar(&previewDomain, "preview-domain", "", "distinct registrable domain (eTLD+1) serving hosted sandbox previews")
+	set.DurationVar(&sandboxIdleSleep, "sandbox-idle-sleep", 0, "idle duration before sleeping primary/personal sandboxes; 0 is 30m")
+	set.DurationVar(&sandboxIsolatedSleep, "sandbox-isolated-sleep", 0, "idle duration before sleeping isolated sandboxes; 0 is 15m")
+	set.DurationVar(&sandboxReclaimAfter, "sandbox-reclaim-after", 0, "stopped duration before auto-reclaiming isolated sandboxes; 0 is 168h (7d)")
 	set.StringVar(&c.Search.Backend, "search-backend", "", "web search backend: brave, deepseek, exa, firecrawl or tavily (its key from web.api_key or MOCHY_SEARCH_API_KEY); empty is none")
 	set.StringVar(&c.Search.BaseURL, "search-base-url", "", "the search backend's API base URL; empty is its default")
 	set.StringVar(&c.Fetch.Backend, "fetch-backend", "", "web fetch backend: direct, deepseek, exa, firecrawl, jina or tavily (its key from web.fetch_api_key or MOCHY_FETCH_API_KEY); empty is the search backend when it fetches, else direct")
@@ -391,31 +407,54 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	if err != nil {
 		return config{}, err
 	}
-	if sb != "" {
-		c.Sandbox = sandboxConfig(file, getenv)
+	var (
+		requireFirewall *bool
+		allowElevated   bool
+	)
+	switch sb {
+	case domain.SandboxDocker:
+		c.Sandbox, requireFirewall, err = sandboxConfig(file, getenv)
+		if err != nil {
+			return config{}, fmt.Errorf("%w: %w", domain.ErrInvalidConfig, err)
+		}
 		if err := c.Sandbox.Validate(); err != nil {
+			return config{}, fmt.Errorf("%w: %w", domain.ErrInvalidConfig, err)
+		}
+		allowElevated = c.Sandbox.AllowElevated
+	case domain.SandboxE2B:
+		c.E2B, requireFirewall, allowElevated, err = e2bConfig(file, getenv)
+		if err != nil {
+			return config{}, fmt.Errorf("%w: %w", domain.ErrInvalidConfig, err)
+		}
+		if err := c.E2B.Validate(); err != nil {
 			return config{}, fmt.Errorf("%w: %w", domain.ErrInvalidConfig, err)
 		}
 	}
 	c.Raw = domain.RawConfig{
-		Form:                 domain.Form(form),
-		Identity:             identity,
-		Sandbox:              sb,
-		DSN:                  dsn,
-		BlobDir:              blobDir,
-		BlobURL:              blobURL,
-		HintBusURL:           hintBusURL,
-		PresignEndpoint:      presign,
-		PresignPublicOrigin:  presignPublicOrigin,
-		MaxFileSize:          maxFile,
-		PresignExpiry:        presignExpiry,
-		ExperienceBlobDir:    expDir,
-		ExperienceBlobURL:    expURL,
-		ExperienceRetention:  retention,
-		ImportsPerMinute:     importsPerMinute(file),
-		Listen:               listen,
-		WebFetchAllowPrivate: allowPrivate,
-		Timings:              t,
+		Form:                   domain.Form(form),
+		Identity:               identity,
+		Sandbox:                sb,
+		SandboxAllowElevated:   allowElevated,
+		SandboxRequireFirewall: requireFirewall,
+		SandboxIdleSleep:       sandboxIdleSleep,
+		SandboxIsolatedSleep:   sandboxIsolatedSleep,
+		SandboxReclaimAfter:    sandboxReclaimAfter,
+		PreviewDomain:          previewDomain,
+		DSN:                    dsn,
+		BlobDir:                blobDir,
+		BlobURL:                blobURL,
+		HintBusURL:             hintBusURL,
+		PresignEndpoint:        presign,
+		PresignPublicOrigin:    presignPublicOrigin,
+		MaxFileSize:            maxFile,
+		PresignExpiry:          presignExpiry,
+		ExperienceBlobDir:      expDir,
+		ExperienceBlobURL:      expURL,
+		ExperienceRetention:    retention,
+		ImportsPerMinute:       importsPerMinute(file),
+		Listen:                 listen,
+		WebFetchAllowPrivate:   allowPrivate,
+		Timings:                t,
 	}
 	// A form with more than one process (s3 on PG) keeps no root key in a
 	// state dir: every process must be given the same key.

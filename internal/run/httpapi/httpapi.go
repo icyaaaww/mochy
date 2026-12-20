@@ -213,6 +213,12 @@ func classifyError(err error) (status int, code, msg string) {
 		return http.StatusNotFound, "draft_not_found", err.Error()
 	case errors.Is(err, modelapp.ErrNotFound):
 		return http.StatusNotFound, "model_not_found", err.Error()
+	case errors.Is(err, app.ErrEnvPolicyMismatch):
+		return http.StatusBadRequest, "env_policy_mismatch", err.Error()
+	case errors.Is(err, envdomain.ErrIsolatedBoundaryRefused):
+		return http.StatusForbidden, "isolated_boundary_refused", err.Error()
+	case errors.Is(err, envdomain.ErrIsolationRequiresSandbox):
+		return http.StatusBadRequest, "isolation_requires_sandbox", err.Error()
 	case errors.Is(err, modeldomain.ErrUnknownChannel):
 		return http.StatusBadRequest, "unknown_channel", modeldomain.ErrUnknownChannel.Error()
 	case errors.Is(err, app.ErrUnsupportedContent):

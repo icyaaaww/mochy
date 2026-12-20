@@ -73,8 +73,38 @@ const (
 type SandboxProviderID string
 
 // SandboxDocker is the Docker container sandbox (execenv/docker), the old
-// runner.enabled.
-const SandboxDocker SandboxProviderID = "docker"
+// runner.enabled. SandboxE2B is the E2B Firecracker microVM sandbox
+// (execenv/e2b).
+const (
+	SandboxDocker SandboxProviderID = "docker"
+	SandboxE2B    SandboxProviderID = "e2b"
+)
+
+// PreviewMode values reported in Capabilities and SandboxPolicy.
+const (
+	PreviewModeIsolatedProxy = "isolated_proxy"
+	PreviewModeDisabled      = "disabled"
+)
+
+// Default sandbox lifecycle intervals.
+const (
+	DefaultPrimaryIdleSleep    = 30 * time.Minute
+	DefaultIsolatedIdleSleep   = 15 * time.Minute
+	DefaultIsolatedReclaimWait = 7 * 24 * time.Hour
+)
+
+// SandboxPolicy holds the form-derived sandbox and preview defaults resolved
+// once by Plan.
+type SandboxPolicy struct {
+	AllowedTiers           []string
+	AllowedProfiles        []string
+	RequireFirewall        bool
+	IdleSleepAfter         time.Duration
+	IsolatedIdleSleepAfter time.Duration
+	IsolatedReclaimAfter   time.Duration
+	PreviewDomain          string
+	PreviewMode            string
+}
 
 // HintTransport carries the store's wake-up Hints between processes. It
 // is the engine's own unless the config names a hint bus the forms table
@@ -177,6 +207,14 @@ type RawConfig struct {
 	// instead of cloud space. The directory has no owner in it, so only
 	// the local identity, the deployment's one user, may have it.
 	MemoryDir string
+
+	// Sandbox and preview policy overrides.
+	SandboxAllowElevated   bool
+	SandboxRequireFirewall *bool // nil uses form default (cloud always true)
+	SandboxIdleSleep       time.Duration
+	SandboxIsolatedSleep   time.Duration
+	SandboxReclaimAfter    time.Duration
+	PreviewDomain          string
 }
 
 // DeploymentPlan is the form plus the provider chosen on every axis. Only
@@ -192,6 +230,7 @@ type DeploymentPlan struct {
 	// Sandbox is the provider new environments are created on; empty is
 	// none.
 	Sandbox       SandboxProviderID
+	SandboxPolicy SandboxPolicy
 	Hints         HintTransport
 	Listen        ListenScope
 	Egress        EgressPolicy
@@ -257,9 +296,14 @@ type formRule struct {
 	// their own axis: recordings never share the application's object
 	// store, and a localfs root admits one process (its lock), so a second
 	// process on the same root fails at boot rather than splitting them.
-	recordings []BlobKind
-	listen     ListenScope
-	egress     EgressPolicy
+	recordings      []BlobKind
+	listen          ListenScope
+	egress          EgressPolicy
+	allowedTiers    []string
+	allowElevated   bool
+	allowedProfiles []string
+	requireFirewall bool
+	firewallFixed   bool
 }
 
 // forms is the only form and axis table. desktop and single listen on
@@ -275,15 +319,27 @@ var forms = map[Form]formRule{
 		recordings: []BlobKind{BlobLocalFS}, listen: ListenLoopback},
 	FormSingle: {binary: BinaryServer, engines: []EngineKind{EngineSQLite, EnginePG},
 		blobs: []BlobKind{BlobLocalFS, BlobS3}, identities: []IdentityKind{IdentityLocal, IdentityOIDC},
-		sandboxes:  []SandboxProviderID{SandboxDocker},
-		buses:      map[EngineKind][]HintTransport{EnginePG: {HintRedis}},
-		recordings: []BlobKind{BlobLocalFS, BlobS3}, listen: ListenLoopback},
+		sandboxes:       []SandboxProviderID{SandboxDocker, SandboxE2B},
+		buses:           map[EngineKind][]HintTransport{EnginePG: {HintRedis}},
+		recordings:      []BlobKind{BlobLocalFS, BlobS3},
+		listen:          ListenLoopback,
+		allowedTiers:    []string{"standard"},
+		allowElevated:   true,
+		allowedProfiles: []string{"default", "heavy"},
+		requireFirewall: true,
+	},
 	FormCloud: {binary: BinaryServer, engines: []EngineKind{EnginePG},
 		blobs: []BlobKind{BlobS3}, identities: []IdentityKind{IdentityOIDC},
-		sandboxes:  []SandboxProviderID{SandboxDocker},
-		buses:      map[EngineKind][]HintTransport{EnginePG: {HintRedis}},
-		recordings: []BlobKind{BlobLocalFS, BlobS3}, listen: ListenAny,
-		egress: EgressPolicy{BlockPrivateNetworks: true}},
+		sandboxes:       []SandboxProviderID{SandboxDocker, SandboxE2B},
+		buses:           map[EngineKind][]HintTransport{EnginePG: {HintRedis}},
+		recordings:      []BlobKind{BlobLocalFS, BlobS3},
+		listen:          ListenAny,
+		egress:          EgressPolicy{BlockPrivateNetworks: true},
+		allowedTiers:    []string{"standard"},
+		allowedProfiles: []string{"default", "heavy"},
+		requireFirewall: true,
+		firewallFixed:   true,
+	},
 }
 
 // Plan applies the form table to cfg for binary bin. The desktop binary
@@ -346,6 +402,10 @@ func Plan(bin Binary, cfg RawConfig) (DeploymentPlan, error) {
 	if err := cfg.Timings.Validate(); err != nil {
 		return DeploymentPlan{}, err
 	}
+	sbPolicy, err := planSandboxPolicy(cfg, rule)
+	if err != nil {
+		return DeploymentPlan{}, err
+	}
 	return DeploymentPlan{
 		Form:           cfg.Form,
 		Engine:         engine,
@@ -353,6 +413,7 @@ func Plan(bin Binary, cfg RawConfig) (DeploymentPlan, error) {
 		ExperienceBlob: expBlob,
 		Identity:       id,
 		Sandbox:        cfg.Sandbox,
+		SandboxPolicy:  sbPolicy,
 		Hints:          hints,
 		Listen:         rule.listen,
 		Egress:         rule.egress,
@@ -360,6 +421,70 @@ func Plan(bin Binary, cfg RawConfig) (DeploymentPlan, error) {
 		Flush:          streamFlush(engine),
 		Cfg:            cfg,
 		built:          true,
+	}, nil
+}
+
+func planSandboxPolicy(cfg RawConfig, rule formRule) (SandboxPolicy, error) {
+	if cfg.SandboxIdleSleep < 0 {
+		return SandboxPolicy{}, fmt.Errorf("%w: sandbox idle sleep %v cannot be negative", ErrInvalidConfig, cfg.SandboxIdleSleep)
+	}
+	if cfg.SandboxIsolatedSleep < 0 {
+		return SandboxPolicy{}, fmt.Errorf("%w: sandbox isolated idle sleep %v cannot be negative", ErrInvalidConfig, cfg.SandboxIsolatedSleep)
+	}
+	if cfg.SandboxReclaimAfter < 0 {
+		return SandboxPolicy{}, fmt.Errorf("%w: sandbox reclaim wait %v cannot be negative", ErrInvalidConfig, cfg.SandboxReclaimAfter)
+	}
+	allowElevated := rule.allowElevated && cfg.Sandbox != SandboxE2B
+	if cfg.SandboxAllowElevated && !allowElevated {
+		return SandboxPolicy{}, fmt.Errorf("%w: %s does not allow elevated sandbox tier", ErrAxisProviderNotAllowed, cfg.Form)
+	}
+	requireFirewall := rule.requireFirewall
+	if cfg.SandboxRequireFirewall != nil {
+		if rule.firewallFixed && !*cfg.SandboxRequireFirewall {
+			return SandboxPolicy{}, fmt.Errorf("%w: %s requires sandbox firewall (non-overridable)", ErrAxisProviderNotAllowed, cfg.Form)
+		}
+		requireFirewall = *cfg.SandboxRequireFirewall
+	}
+
+	tiers := slices.Clone(rule.allowedTiers)
+	if cfg.SandboxAllowElevated && allowElevated {
+		tiers = append(tiers, "elevated")
+	}
+	profiles := slices.Clone(rule.allowedProfiles)
+
+	idleSleep := cfg.SandboxIdleSleep
+	if idleSleep == 0 {
+		idleSleep = DefaultPrimaryIdleSleep
+	}
+	isolatedSleep := cfg.SandboxIsolatedSleep
+	if isolatedSleep == 0 {
+		isolatedSleep = DefaultIsolatedIdleSleep
+	}
+	reclaimAfter := cfg.SandboxReclaimAfter
+	if reclaimAfter == 0 {
+		reclaimAfter = DefaultIsolatedReclaimWait
+	}
+
+	previewDomain := strings.TrimSpace(cfg.PreviewDomain)
+	previewMode := PreviewModeDisabled
+	switch cfg.Form {
+	case FormDesktop, FormSingle:
+		previewMode = PreviewModeIsolatedProxy
+	case FormCloud:
+		if previewDomain != "" {
+			previewMode = PreviewModeIsolatedProxy
+		}
+	}
+
+	return SandboxPolicy{
+		AllowedTiers:           tiers,
+		AllowedProfiles:        profiles,
+		RequireFirewall:        requireFirewall,
+		IdleSleepAfter:         idleSleep,
+		IsolatedIdleSleepAfter: isolatedSleep,
+		IsolatedReclaimAfter:   reclaimAfter,
+		PreviewDomain:          previewDomain,
+		PreviewMode:            previewMode,
 	}, nil
 }
 

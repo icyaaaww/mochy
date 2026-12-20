@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"io"
 	"sync"
 	"time"
 
@@ -43,6 +44,7 @@ type opening struct {
 	world   execenv.World
 	machine kernel.MachineID
 	key     execenv.WorldKey
+	worldID string
 	created *Created
 }
 
@@ -63,21 +65,55 @@ func (b *branchOpener) openCreated(ctx context.Context) (opening, error) {
 // applied under CAS only if the branch still has no focus.
 func (b *branchOpener) openTarget(ctx context.Context, e *domain.BranchEnv, n nextOp, cache bool) (opening, error) {
 	if n.pin != nil {
-		if err := requireOnline(ctx, b.u.status, e.Owner(), n.pin.Machine); err != nil {
-			return opening{}, err
-		}
 		if err := retryCAS(func() error {
 			cur, v, err := b.u.branches.Get(ctx, b.branch)
-			if err != nil || !cur.Focus().None() {
+			if err != nil {
+				return err
+			}
+			if !cur.Mounted(n.pin.Machine) {
+				if cur.EnvLocked() {
+					return domain.ErrIsolatedBoundaryRefused
+				}
+				if !cur.AllowsAutoDefault(n.pin.Machine) {
+					return &domain.ErrMachineUnmounted{Machine: n.pin.Machine}
+				}
+			}
+			if !cur.Focus().None() {
+				if !cur.Mounted(n.pin.Machine) {
+					return &domain.ErrMachineUnmounted{Machine: n.pin.Machine}
+				}
+				return nil
+			}
+			if err := requireOnline(ctx, b.u.status, cur.Owner(), n.pin.Machine); err != nil {
 				return err
 			}
 			if err := cur.ApplyApproval(*n.pin, b.u.clock.Now()); err != nil {
 				return err
 			}
-			_, err = b.u.branches.Save(ctx, cur, v)
-			return err
+			if _, err := b.u.branches.Save(ctx, cur, v); err != nil {
+				return err
+			}
+			return nil
 		}); err != nil {
 			return opening{}, err
+		}
+	} else if !cache {
+		cur, _, err := b.u.branches.Get(ctx, b.branch)
+		if err != nil {
+			return opening{}, err
+		}
+		if n.machine != "" {
+			if !cur.Mounted(n.machine) {
+				b.clearMachine(n.machine)
+				return opening{}, &domain.ErrMachineUnmounted{Machine: n.machine}
+			}
+		} else if e.FocusWorldID() != "" && cur.EnvLocked() && !cur.WorldMounted(e.FocusWorldID()) && cur.FocusWorldID() != e.FocusWorldID() {
+			if b.u.lifecycle != nil {
+				row, rerr := b.u.lifecycle.worlds.Get(ctx, e.FocusWorldID())
+				if rerr != nil || !row.Boundary().Equal(cur.Boundary()) {
+					return opening{}, domain.ErrIsolatedBoundaryRefused
+				}
+			}
 		}
 	}
 	b.mu.Lock()
@@ -105,6 +141,14 @@ func (b *branchOpener) openTarget(ctx context.Context, e *domain.BranchEnv, n ne
 	return opening{world: opened, machine: n.machine}, nil
 }
 
+func (b *branchOpener) clearMachine(m kernel.MachineID) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.machine == m {
+		b.machine, b.world = "", nil
+	}
+}
+
 func (b *branchOpener) opened() execenv.World {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -118,6 +162,7 @@ type callOpener struct {
 
 	mu        sync.Mutex
 	op        opening // zero until an opening succeeded
+	opGen     uint64  // ResolveWorld branchInvalidationGen observed before op was established/revalidated
 	pinned    bool
 	pinnedEnv *domain.BranchEnv
 	pinnedOp  nextOp
@@ -142,13 +187,42 @@ func (c *callOpener) open(ctx context.Context) (execenv.World, error) {
 	return o.world, err
 }
 
-// opening is the call's one opening, made by its first operation.
+// opening is the call's one opening, made by its first operation. When the
+// ResolveWorld hint subscription is active and no branch mutation or resync
+// has been observed since the opening was established, cached handles are
+// returned with zero extra database reads; otherwise the call's target is
+// revalidated immediately so detached machines/worlds or newly locked branches
+// mutated on any instance fail closed on the very next op.
 func (c *callOpener) opening(ctx context.Context) (opening, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.op.world != nil {
+		gen, active := c.b.u.branchInvalidationGen(c.b.branch)
+		if active && gen == c.opGen {
+			return c.op, nil
+		}
+		cur, _, err := c.b.u.branches.Get(ctx, c.b.branch)
+		if err != nil {
+			return opening{}, err
+		}
+		if m := c.op.machine; m != "" && !cur.Mounted(m) {
+			c.op = opening{}
+			c.b.clearMachine(m)
+			return opening{}, &domain.ErrMachineUnmounted{Machine: m}
+		}
+		if wid := c.op.worldID; wid != "" && cur.EnvLocked() && !cur.WorldMounted(wid) && cur.FocusWorldID() != wid {
+			if c.b.u.lifecycle != nil {
+				row, rerr := c.b.u.lifecycle.worlds.Get(ctx, wid)
+				if rerr != nil || !row.Boundary().Equal(cur.Boundary()) {
+					c.op = opening{}
+					return opening{}, domain.ErrIsolatedBoundaryRefused
+				}
+			}
+		}
+		c.opGen = gen
 		return c.op, nil
 	}
+	gen, _ := c.b.u.branchInvalidationGen(c.b.branch)
 	var (
 		o   opening
 		err error
@@ -160,6 +234,7 @@ func (c *callOpener) opening(ctx context.Context) (opening, error) {
 	}
 	if err == nil {
 		c.op = o
+		c.opGen = gen
 	}
 	return o, err
 }
@@ -223,12 +298,24 @@ func (w *lazyWorld) Ref() execenv.Ref {
 }
 
 func (w *lazyWorld) FS() execenv.FS {
-	if c, ok := w.o.(*callOpener); ok {
-		if x := c.opened(); x != nil {
-			return x.FS()
-		}
+	base := lazyFS{w.o}
+	x := w.o.opened()
+	if x == nil {
+		return base
 	}
-	return lazyFS{w.o}
+	raw := x.FS()
+	_, hasTrees := raw.(execenv.Trees)
+	_, hasBatch := raw.(execenv.BatchReader)
+	switch {
+	case hasTrees && hasBatch:
+		return lazyTreesBatchFS{base}
+	case hasTrees:
+		return lazyTreesFS{base}
+	case hasBatch:
+		return lazyBatchFS{base}
+	default:
+		return base
+	}
 }
 func (w *lazyWorld) Process() execenv.Process { return lazyProcess{w.o} }
 
@@ -310,6 +397,84 @@ func (f lazyFS) Grep(ctx context.Context, q execenv.GrepQuery) (execenv.GrepResu
 		return execenv.GrepResult{}, execenv.ErrUnsupported
 	}
 	return s.Grep(ctx, q)
+}
+
+// Rename forwards to the opened world's Renamer; a world whose FS has none
+// returns ErrUnsupported. Every call goes through f.fs(ctx) so detach
+// generation revalidation stays enforced.
+func (f lazyFS) Rename(ctx context.Context, src, dst execenv.Target, srcGuard, dstGuard execenv.Guard) error {
+	x, err := f.fs(ctx)
+	if err != nil {
+		return err
+	}
+	r, ok := x.(execenv.Renamer)
+	if !ok {
+		return execenv.ErrUnsupported
+	}
+	return r.Rename(ctx, src, dst, srcGuard, dstGuard)
+}
+
+func (f lazyFS) archive(ctx context.Context, t execenv.Target) (io.ReadCloser, error) {
+	x, err := f.fs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tr, ok := x.(execenv.Trees)
+	if !ok {
+		return nil, execenv.ErrUnsupported
+	}
+	return tr.Archive(ctx, t)
+}
+
+func (f lazyFS) extract(ctx context.Context, t execenv.Target, r io.Reader) error {
+	x, err := f.fs(ctx)
+	if err != nil {
+		return err
+	}
+	tr, ok := x.(execenv.Trees)
+	if !ok {
+		return execenv.ErrUnsupported
+	}
+	return tr.Extract(ctx, t, r)
+}
+
+func (f lazyFS) readFiles(ctx context.Context, ts []execenv.Target) ([][]byte, error) {
+	x, err := f.fs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	br, ok := x.(execenv.BatchReader)
+	if !ok {
+		return nil, execenv.ErrUnsupported
+	}
+	return br.ReadFiles(ctx, ts)
+}
+
+type lazyTreesFS struct{ lazyFS }
+
+func (f lazyTreesFS) Archive(ctx context.Context, t execenv.Target) (io.ReadCloser, error) {
+	return f.archive(ctx, t)
+}
+func (f lazyTreesFS) Extract(ctx context.Context, t execenv.Target, r io.Reader) error {
+	return f.extract(ctx, t, r)
+}
+
+type lazyBatchFS struct{ lazyFS }
+
+func (f lazyBatchFS) ReadFiles(ctx context.Context, ts []execenv.Target) ([][]byte, error) {
+	return f.readFiles(ctx, ts)
+}
+
+type lazyTreesBatchFS struct{ lazyFS }
+
+func (f lazyTreesBatchFS) Archive(ctx context.Context, t execenv.Target) (io.ReadCloser, error) {
+	return f.archive(ctx, t)
+}
+func (f lazyTreesBatchFS) Extract(ctx context.Context, t execenv.Target, r io.Reader) error {
+	return f.extract(ctx, t, r)
+}
+func (f lazyTreesBatchFS) ReadFiles(ctx context.Context, ts []execenv.Target) ([][]byte, error) {
+	return f.readFiles(ctx, ts)
 }
 
 type lazyProcess struct{ o opener }

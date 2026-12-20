@@ -16,8 +16,7 @@ const encoder = new TextEncoder()
 
 const rotr = (value: number, shift: number): number => (value >>> shift) | (value << (32 - shift))
 
-export function sha256Hex(input: string): string {
-  const bytes = encoder.encode(input)
+export function sha256Bytes(bytes: Uint8Array): string {
   const byteLen = bytes.length
   const totalLen = Math.ceil((byteLen + 9) / 64) * 64
   const padded = new Uint8Array(totalLen)
@@ -89,4 +88,32 @@ export function sha256Hex(input: string): string {
   }
 
   return [h0, h1, h2, h3, h4, h5, h6, h7].map((n) => n.toString(16).padStart(8, '0')).join('')
+}
+
+export function sha256Hex(input: string): string {
+  return sha256Bytes(encoder.encode(input))
+}
+
+// Blob.arrayBuffer is missing from older WebKit and from jsdom; FileReader reads the same bytes.
+function readBuffer(file: Blob): Promise<ArrayBuffer> {
+  if (typeof file.arrayBuffer === 'function') return file.arrayBuffer()
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result as ArrayBuffer)
+    reader.onerror = () => reject(reader.error ?? new Error('read failed'))
+    reader.readAsArrayBuffer(file)
+  })
+}
+
+export async function sha256File(file: Blob): Promise<string> {
+  const buffer = await readBuffer(file)
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    try {
+      const digest = await crypto.subtle.digest('SHA-256', buffer)
+      return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
+    } catch {
+      // Fallback to pure JS in non-secure or restricted environments.
+    }
+  }
+  return sha256Bytes(new Uint8Array(buffer))
 }

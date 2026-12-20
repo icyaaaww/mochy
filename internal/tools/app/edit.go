@@ -14,13 +14,18 @@ import (
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
-// editDesc is 910e189 tools.go:154-160 verbatim.
-const editDesc = `Perform exact string replacements in a file inside the active environment.
+func editDesc(hasSpace bool) string {
+	target := "in a file in the active environment."
+	if hasSpace {
+		target = "in a file in the active environment or File Space."
+	}
+	return "Perform exact string replacements " + target + `
 - For an existing file, a Read, Edit or Write of it must remain in the current context. A partial Read is sufficient; replacements are not restricted to its range.
 - If the file changed on disk since then, the edit still applies when old_string matches, and the result shows the external changes.
 - When editing text from Read tool output, ensure you preserve the exact indentation (tabs/spaces) as it appears AFTER the line number prefix. The line number prefix format is: line number + tab. Everything after that is the actual file content to match. Never include any part of the line number prefix in the old_string or new_string.
 - The edit will FAIL if old_string is not unique in the file. Either provide a larger string with more surrounding context to make it unique or use replace_all to change every instance of old_string.
 - Use replace_all for renaming variables or replacing all occurrences of a string.`
+}
 
 type editArgs struct {
 	FilePath   string `json:"file_path"`
@@ -35,9 +40,14 @@ type editArgs struct {
 // second time whenever new_string still contains old_string, so it is not
 // idempotent.
 func editFile(cloud CloudSpace) toolrt.Tool {
+	hasSpace := cloud != nil
+	filePathDesc := "Absolute path in the active environment to the file to modify."
+	if hasSpace {
+		filePathDesc = "Absolute path in the active environment or a space:/ path to the file to modify."
+	}
 	return fileTool{
-		info: info(ToolEditFile, editDesc, map[string]*schema.ParameterInfo{
-			"file_path":   str("The absolute path to the file inside the environment to modify"),
+		info: info(ToolEditFile, editDesc(hasSpace), map[string]*schema.ParameterInfo{
+			"file_path":   str(filePathDesc),
 			"old_string":  str("The text to replace"),
 			"new_string":  str("The replacement text (must differ from old_string)"),
 			"replace_all": boolean("Replace all occurrences (default false)"),
@@ -58,8 +68,18 @@ func editFile(cloud CloudSpace) toolrt.Tool {
 			if err != nil {
 				return "", nil, err
 			}
+			perms := fsPerms(sc, cloud)
 			if ref.Kind == resourceuri.KindSpace {
+				if cloud == nil {
+					return "", nil, errCloudUnavailable
+				}
+				if !perms.AllowSpaceFS {
+					return "", nil, errSpaceFSDenied
+				}
 				return editCloud(ctx, cloud, sc, a, ref)
+			}
+			if !perms.AllowNativeFS {
+				return "", nil, errNativeFSDenied
 			}
 			f, info, exists, unlock, err := openWritable(ctx, sc, ref.Path)
 			if err != nil {

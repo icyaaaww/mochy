@@ -78,7 +78,7 @@ func ForegroundAccessGuide(localRoot string, hasCloudSpace, canWrite bool) (guid
 		access = "Use Read, Write, Edit, Delete, Glob, and Grep directly on host paths (switch to the host environment first if focused remotely)."
 	case hasCloudSpace:
 		root = resourceuri.FormatSpace(CloudRoot + "/")
-		access = fmt.Sprintf("Read, Write, Edit, Delete, and Glob work on `%s...` directly; for Grep, cloud_pull the root then Read hits via `%s...`.", root, root)
+		access = fmt.Sprintf("Read, Write, Edit, Delete, and Glob work on `%s...` directly; for Grep, use Copy to bring only the files or directories needed into the current environment, then Read matches via `%s...`.", root, root)
 	}
 	if root == "" {
 		return "Long-term memory is on, but this run cannot open memory files with its file tools.", false

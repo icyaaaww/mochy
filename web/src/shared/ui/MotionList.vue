@@ -93,7 +93,7 @@ const beforeEnter = (el: Element) => {
 const stagger = () => {
   const batch = entering
   entering = []
-  if (batch.length < 2) return
+  if (media.matches || batch.length < 2) return
   const order = rows()
   batch.sort((a, b) => order.indexOf(a) - order.indexOf(b))
   batch.forEach((el, i) => {
@@ -144,6 +144,7 @@ onBeforeUnmount(() => {
       :tag="tag"
       v-bind="$attrs"
       class="motion-list relative"
+      @vue:mounted="stagger"
       @vue:before-update="measure"
       @vue:updated="settleUpdate"
       @before-enter="beforeEnter"
@@ -175,6 +176,10 @@ onBeforeUnmount(() => {
   opacity: 0;
 }
 @media (prefers-reduced-motion: reduce) {
+  .motion-list > .motion-list-enter-from {
+    opacity: 1;
+    transform: none;
+  }
   .motion-list > :is(.motion-list-enter-active, .motion-list-leave-active) {
     transition: none;
   }

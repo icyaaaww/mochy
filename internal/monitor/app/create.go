@@ -68,7 +68,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (domain.Monitor, e
 		if err != nil {
 			return domain.Monitor{}, err
 		}
-		m.World, m.Machine, m.WorldKey = t.Ref, t.Machine, t.WorldKey
+		m.World, m.Machine, m.WorldKey, m.WorldID, m.ContainerHandle = t.Ref, t.Machine, t.WorldKey, t.WorldID, t.Ref.Handle
 	}
 	var out domain.Monitor
 	err = s.inTx(ctx, func(ctx context.Context, tx store.Tx, l *actapp.Listing) (err error) {
@@ -111,6 +111,9 @@ func (s *Service) insertIn(ctx context.Context, tx store.Tx, l *actapp.Listing, 
 		Key: workdomain.DedupeKey(domain.WorkKey(m.ID)), Payload: []byte(m.ID), Due: m.NextAt}); err != nil {
 		return domain.Monitor{}, err
 	}
+	if err := s.acquireHoldIn(tx, m); err != nil {
+		return domain.Monitor{}, err
+	}
 	l.Add(actdomain.TaskChanged{Branch: m.RootBranch})
 	return m, nil
 }
@@ -148,11 +151,21 @@ func (s *Service) Stop(ctx context.Context, r domain.Reach, id domain.ID) (domai
 		}
 		ref := workRef(m)
 		err = s.d.Work.VoidTx(ctx, tx, ref)
+		voided := err == nil
 		if errors.Is(err, workdomain.ErrNotVoidable) {
 			err = s.d.Work.WakeTx(ctx, tx, ref, now)
 		}
 		if err != nil {
 			return err
+		}
+		// Clock monitors and voided (never-started) stream monitors release
+		// their sandbox hold immediately; running streams keep monitor_stream
+		// until closeStream completes process stop so the world stays awake
+		// through kill and then becomes sleepable for the 24h retention window.
+		if m.Source() != domain.SourceStream || voided {
+			if err := s.releaseHoldIn(tx, m); err != nil {
+				return err
+			}
 		}
 		l.Add(actdomain.TaskChanged{Branch: m.RootBranch})
 		out = m

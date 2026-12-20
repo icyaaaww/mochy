@@ -26,7 +26,7 @@ var goldenEntries = []struct {
 	{"root", Root{}},
 	{"forked", Forked{Parent: "b0", At: NodeRef{"b0", 4}, Kind: BranchDelegate, Run: "r1"}},
 	{"node_user", Node{ID: "n1", Role: RoleUser, Parts: Parts{Text{"hi"}, Image{Key: "k/1", Mime: "image/png"},
-		File{"k/2", "a.txt", "text/plain"}}, Origin: Origin{Run: "r1"}, Annotations: Annotations{Sources: []SourceID{"web:1"}}}},
+		File{Key: "k/2", Name: "a.txt", Mime: "text/plain"}}, Origin: Origin{Run: "r1"}, Annotations: Annotations{Sources: []SourceID{"web:1"}}}},
 	// An image whose store failed keeps its bytes inline.
 	{"node_user_inline_image", Node{ID: "n9", Role: RoleUser, Parts: Parts{Text{"look"}, Image{Mime: "image/png", Data: "aGk="}}}},
 	{"node_assistant", Node{ID: "n2", Role: RoleAssistant, Parts: Parts{Reasoning{"think", "sig"}, Text{"ok"},

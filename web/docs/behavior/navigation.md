@@ -52,6 +52,16 @@
 - 代码：`src/shared/composables/useDestinationNav.ts` 的 `isDestination`、`leaveDestination`；`src/layout/ChatLayout.vue` 的 `handleNavigate`、`handleCreateConversation`
 - 测试：`src/router/chatRoutes.test.ts`「land on settings only once its panes have loaded, so they render with the layout」；`src/shared/composables/useDestinationNav.test.ts`「leaveDestination returns to where what is open underneath lives: %s」；`useConversationRoute.test.ts`「is still shown on leaving settings for its source’s address」；`src/layout/ChatLayout.test.ts`「the new-conversation button opens the empty draft, from a settings destination too」
 
+### 主导航记住各自上次打开的位置
+
+在同一标签页内切换功能，消息回原会话或草稿，文件空间回上次目录，环境回上次选中的设备或工作区及其选项卡，设置回上次分区和下钻页。文件空间和环境记住打开的文件，回来时重新读取预览，聊天附件独立保留。关闭预览或返回上一级后，以新位置为准。
+
+只记成功到达的页面。直接链接和明确指定目标的操作优先，设备配对等一次性操作不重放。刷新页面仍按当前地址和原有冷启动规则打开。
+
+### 我的电脑
+
+选择本机或已配对的电脑，文件页默认打开该设备的工作目录。终端在这台电脑上启动，使用设备自己的 Shell。文件读写和命令按设备进程的用户权限执行，工作目录只是起点。只有设备所有者能直接访问，离线时暂停文件和终端操作。
+
 ## 2. 返回
 
 ### 应用内返回一律走 `backInApp`，其余 pop 都算系统手势

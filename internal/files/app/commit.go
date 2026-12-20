@@ -103,11 +103,20 @@ func (u *CommitUpload) commitAttachment(ctx context.Context, o domain.Object, v 
 	if obs == nil {
 		obs = &domain.Observed{}
 	}
-	if err := o.Commit(*obs, u.clock.Now()); err != nil {
+	now := u.clock.Now()
+	if err := o.Commit(*obs, now); err != nil {
 		return Committed{}, err
 	}
+	ch := Changes{Objects: []ObjectWrite{{Obj: o, Expected: v}}}
+	// Draft-safe single-write uploads stay committed without a space entry until
+	// a message binds them; schedule an orphan check after DraftOrphanTTL.
+	if o.Target().IsRoot() && o.Key() == domain.ObjectKey(o.Owner(), o.ID()) {
+		o.SetDraftExpiry(now.Add(DraftOrphanTTL))
+		ch.Objects[0].Obj = o
+		ch.Reclaim = append(ch.Reclaim, u.cfg.draftReclaim(o, now))
+	}
 	err := u.tx.do(ctx, func(s Store) error {
-		return s.Apply(Changes{Objects: []ObjectWrite{{Obj: o, Expected: v}}})
+		return s.Apply(ch)
 	})
 	if err != nil {
 		return Committed{}, err
@@ -127,11 +136,17 @@ func (u *CommitUpload) commitEntry(ctx context.Context, a domain.Actor, o domain
 		return Committed{Object: metaOf(o), Entry: &view}, nil
 	}
 	versions := map[domain.ObjectID]Version{o.ID(): v}
-	if cur.obj != nil {
-		versions[cur.obj.ID()] = cur.version
-	}
 	ch := u.cfg.placementChanges(pl, versions, now)
-	if err := u.tx.do(ctx, func(s Store) error { return s.Apply(ch) }); err != nil {
+	err = u.tx.do(ctx, func(s Store) error {
+		if err := s.LockOwnerNamespace(engineOf(u.tx.t), a.Owner); err != nil {
+			return err
+		}
+		if err := s.Apply(ch); err != nil {
+			return err
+		}
+		return u.cfg.releaseCandidates(s, a.Owner, pl.CandidateRelease, now)
+	})
+	if err != nil {
 		return Committed{}, err
 	}
 	return Committed{Object: metaOf(pl.Objects[0]), Entry: &view}, nil
@@ -230,13 +245,12 @@ func (u *CommitUpload) tryCommitMeasured(ctx context.Context, o domain.Object, v
 		}
 	}
 	err = u.tx.t.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-		if err := u.tx.b.Bind(ctx, tx).Apply(Changes{Objects: []ObjectWrite{{Obj: o, Expected: v}}}); err != nil {
-			return err
-		}
 		if entry != nil {
-			return entry.ApplyIn(ctx, tx)
+			if err := entry.ApplyIn(ctx, tx); err != nil {
+				return err
+			}
 		}
-		return nil
+		return u.tx.b.Bind(ctx, tx).Apply(Changes{Objects: []ObjectWrite{{Obj: o, Expected: v}}})
 	})
 	if errors.Is(err, domain.ErrVersionConflict) {
 		return Committed{}, true, err

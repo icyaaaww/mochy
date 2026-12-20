@@ -292,8 +292,8 @@ func TestWSRelayProto14NegotiationEmitsWroteProgressBeforeHead(t *testing.T) {
 	t.Cleanup(release)
 
 	env := startWSRelayEnv(t, proto.Current, proto.Current)
-	if env.negotiated != (proto.Version{Major: 1, Minor: 4}) {
-		t.Fatalf("negotiated version = %+v, want 1.4", env.negotiated)
+	if env.negotiated != proto.Current {
+		t.Fatalf("negotiated version = %+v, want %+v", env.negotiated, proto.Current)
 	}
 
 	type relayOut struct {

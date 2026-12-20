@@ -72,16 +72,29 @@ func TestS41DockerSandboxAutoCreates(t *testing.T) {
 		t.Fatalf("the second result notes the environment again: %s", second)
 	}
 	var envs []struct {
-		ID    string `json:"id"`
-		Kind  string `json:"kind"`
-		State string `json:"state"`
-		Image string `json:"image"`
+		ID      string `json:"id"`
+		WorldID string `json:"world_id"`
+		Kind    string `json:"kind"`
+		State   string `json:"state"`
+		Image   string `json:"image"`
 	}
-	s.call(http.MethodGet, "/api/v1/containers", nil, http.StatusOK, &envs)
-	if len(envs) != 1 || envs[0].Kind != "container" || envs[0].State != "running" || !strings.Contains(first, envs[0].ID) {
+	s.call(http.MethodGet, "/api/environments", nil, http.StatusOK, &envs)
+	if len(envs) != 1 || envs[0].Kind != "container" || envs[0].State != "running" {
+		t.Fatalf("environments = %+v, want one running container", envs)
+	}
+	noteID := envs[0].WorldID
+	if noteID == "" {
+		noteID = envs[0].ID
+	}
+	if !strings.Contains(first, noteID) {
 		t.Fatalf("environments = %+v, want the one the note names", envs)
 	}
-	if !strings.Contains(second, envs[0].ID[:12]) {
-		t.Fatalf("the second command ran elsewhere than %s: %s", envs[0].ID, second)
+	hostOut, err := exec.Command("docker", "inspect", "--format", "{{.Config.Hostname}}", envs[0].ID).Output()
+	if err != nil {
+		t.Fatalf("inspect container %s hostname: %v", envs[0].ID, err)
+	}
+	wantHost := strings.TrimSpace(string(hostOut))
+	if wantHost == "" || !strings.Contains(second, wantHost) {
+		t.Fatalf("the second command ran elsewhere than %s (hostname %q): %s", envs[0].ID, wantHost, second)
 	}
 }

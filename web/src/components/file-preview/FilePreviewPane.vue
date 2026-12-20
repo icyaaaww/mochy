@@ -1,50 +1,36 @@
 <script setup lang="ts">
-/* eslint-disable vue/no-v-html -- the isolated renderer disables HTML, links, and images */
-import { computed, ref } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import {
-  AlertCircle,
-  Download,
-  FileQuestion,
-  Loader2,
-  RefreshCw,
-  TextWrap,
-  X,
-} from '@/shared/icons'
-import { renderSafeMarkdown, useFilePreviewStore } from '@/features/file-preview'
+import { Check, Copy, Download, TextWrap, X } from '@/shared/icons'
+import { useFilePreviewStore } from '@/features/file-preview'
+import FilePreviewBody from '@/components/cloud-space/FilePreviewBody.vue'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     closing?: boolean
+    hosted?: boolean
   }>(),
   {
     closing: false,
+    hosted: false,
   }
 )
 
 const emit = defineEmits<{
   close: []
+  openIn: [target: { source: 'cloud-space' | 'container'; path: string; containerId?: string }]
 }>()
 
 const store = useFilePreviewStore()
-const {
-  currentFile,
-  isLoading,
-  errorMessage,
-  text,
-  encoding,
-  loadedBytes,
-  totalBytes,
-  blobUrl,
-  contentUrl,
-  wrapText,
-  hasMore,
-  isTruncated,
-} = storeToRefs(store)
+const { currentFile, text, encoding, wrapText } = storeToRefs(store)
 const downloadError = ref('')
+const copiedContent = ref(false)
+const copiedPath = ref(false)
+const swapping = ref(false)
 
-const lines = computed(() => text.value.split('\n'))
-const renderedMarkdown = computed(() => renderSafeMarkdown(text.value))
+let swapTimer: ReturnType<typeof setTimeout> | undefined
+let copyContentTimer: ReturnType<typeof setTimeout> | undefined
+let copyPathTimer: ReturnType<typeof setTimeout> | undefined
 
 const formatSize = (bytes: number): string => {
   if (bytes < 1024) return `${bytes} B`
@@ -52,213 +38,250 @@ const formatSize = (bytes: number): string => {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+const sourceLabel = computed(() => {
+  if (currentFile.value?.source === 'cloud-space') return '文件空间'
+  if (currentFile.value?.source === 'attachment') return '会话附件'
+  return '工作区'
+})
+
+const displayPath = computed(() => {
+  const file = currentFile.value
+  if (!file?.path) return ''
+  if (file.source === 'cloud-space') {
+    const clean = file.path.replace(/^\/+/, '')
+    return `space:/${clean}`
+  }
+  return file.path
+})
+
+const openInLabel = computed(() => {
+  const file = currentFile.value
+  if (!file) return ''
+  if (file.source === 'cloud-space') return '在文件空间中打开'
+  if (file.source === 'container' && file.containerId) return '在环境中打开'
+  return ''
+})
+
+const canCopyText = computed(
+  () =>
+    !!text.value &&
+    (currentFile.value?.previewKind === 'text' || currentFile.value?.previewKind === 'markdown')
+)
+
+watch(
+  () =>
+    currentFile.value
+      ? `${currentFile.value.source}:${currentFile.value.id}:${currentFile.value.path}`
+      : '',
+  (nextKey, prevKey) => {
+    downloadError.value = ''
+    if (!nextKey || !prevKey || nextKey === prevKey) return
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return
+    }
+    swapping.value = false
+    if (swapTimer !== undefined) clearTimeout(swapTimer)
+    void nextTick(() => {
+      swapping.value = true
+      swapTimer = setTimeout(() => {
+        swapping.value = false
+        swapTimer = undefined
+      }, 180)
+    })
+  }
+)
+
 const handleDownload = async () => {
   downloadError.value = ''
   try {
     await store.download()
   } catch (error) {
-    downloadError.value = error instanceof Error ? error.message : 'Download failed.'
+    downloadError.value = error instanceof Error ? error.message : '下载失败'
   }
 }
+
+const handleCopyContent = async () => {
+  if (!text.value) return
+  try {
+    await navigator.clipboard?.writeText(text.value)
+    copiedContent.value = true
+    if (copyContentTimer !== undefined) clearTimeout(copyContentTimer)
+    copyContentTimer = setTimeout(() => {
+      copiedContent.value = false
+      copyContentTimer = undefined
+    }, 1500)
+  } catch {
+    // Clipboard may be unavailable in restricted contexts.
+  }
+}
+
+const handleCopyPath = async () => {
+  if (!displayPath.value) return
+  try {
+    await navigator.clipboard?.writeText(displayPath.value)
+    copiedPath.value = true
+    if (copyPathTimer !== undefined) clearTimeout(copyPathTimer)
+    copyPathTimer = setTimeout(() => {
+      copiedPath.value = false
+      copyPathTimer = undefined
+    }, 1500)
+  } catch {
+    // Clipboard may be unavailable in restricted contexts.
+  }
+}
+
+const handleOpenIn = () => {
+  const file = currentFile.value
+  if (!file || file.source === 'attachment') return
+  emit('openIn', {
+    source: file.source,
+    path: file.path,
+    containerId: file.containerId,
+  })
+}
+
+onScopeDispose(() => {
+  if (swapTimer !== undefined) clearTimeout(swapTimer)
+  if (copyContentTimer !== undefined) clearTimeout(copyContentTimer)
+  if (copyPathTimer !== undefined) clearTimeout(copyPathTimer)
+})
 </script>
 
 <template>
   <aside
     v-if="currentFile"
-    class="file-preview-pane flex h-full min-h-0 flex-col overflow-hidden border border-transparent workspace-material workspace-material-mobile-flat text-ink"
-    :class="{ 'is-closing': closing }"
+    class="file-preview-pane flex h-full min-h-0 flex-col overflow-hidden text-ink"
+    :class="[
+      props.hosted
+        ? 'file-preview-pane--hosted'
+        : 'border border-transparent workspace-material workspace-material-mobile-flat',
+      { 'is-closing': closing, 'is-swapping': swapping },
+    ]"
     :aria-hidden="closing || undefined"
     :inert="closing"
     aria-label="File preview"
   >
-    <header class="flex h-12 flex-shrink-0 items-center gap-2 border-b border-line px-3">
-      <div class="min-w-0 flex-1">
-        <h2 class="truncate text-base font-medium" :title="currentFile.name">
+    <header class="file-preview-head flex h-12 shrink-0 items-center gap-2 pl-4 pr-2">
+      <div class="file-preview-title-wrap min-w-0 flex-1">
+        <h2 class="truncate text-sm font-medium text-ink" :title="currentFile.name">
           {{ currentFile.name }}
         </h2>
-        <p class="truncate text-xs text-ink-2" :title="currentFile.path">
-          {{ currentFile.source === 'cloud-space' ? '云空间' : '容器' }} ·
-          {{ formatSize(currentFile.size) }}
+        <p class="truncate text-meta text-ink-3" :title="displayPath || currentFile.path">
+          {{ sourceLabel }} · {{ formatSize(currentFile.size)
+          }}<template v-if="currentFile.previewKind === 'text' && encoding">
+            · {{ encoding.toUpperCase() }}</template
+          >
         </p>
       </div>
-      <button
-        class="header-chip grid h-8 w-8 shrink-0 place-items-center rounded-full text-ink-2 transition-colors hover:bg-fill-1 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-        type="button"
-        title="Download"
-        aria-label="Download file"
-        @click="handleDownload"
-      >
-        <Download class="h-4 w-4" />
-      </button>
-      <button
-        class="header-chip grid h-8 w-8 shrink-0 place-items-center rounded-full text-ink-2 transition-colors hover:bg-fill-1 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-        type="button"
-        title="Close preview"
-        aria-label="Close file preview"
-        @click="emit('close')"
-      >
-        <X class="h-4 w-4" />
-      </button>
-    </header>
-
-    <p
-      v-if="downloadError"
-      class="bg-destructive/10 px-4 py-2 text-xs text-destructive"
-      role="alert"
-    >
-      {{ downloadError }}
-    </p>
-
-    <div
-      v-if="isLoading && !text && !blobUrl"
-      class="flex flex-1 items-center justify-center"
-      role="status"
-    >
-      <Loader2 class="h-6 w-6 animate-spin text-ink-3" aria-hidden="true" />
-      <span class="sr-only">Loading preview</span>
-    </div>
-
-    <div
-      v-else-if="errorMessage"
-      class="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center"
-      role="alert"
-    >
-      <AlertCircle class="h-8 w-8 text-destructive/70" aria-hidden="true" />
-      <div>
-        <p class="text-sm font-medium">Preview unavailable</p>
-        <p class="mt-1 max-w-sm text-xs text-ink-2">{{ errorMessage }}</p>
-      </div>
-      <button
-        class="inline-flex items-center gap-2 rounded-md bg-fill-1 px-3 py-2 text-xs font-medium hover:bg-fill-2"
-        type="button"
-        @click="store.reload"
-      >
-        <RefreshCw class="h-3.5 w-3.5" />
-        Retry
-      </button>
-    </div>
-
-    <div
-      v-else-if="currentFile.previewKind === 'unsupported' || !currentFile.previewable"
-      class="flex flex-1 flex-col items-center justify-center gap-4 p-8 text-center"
-    >
-      <FileQuestion class="h-10 w-10 text-ink-3" aria-hidden="true" />
-      <div>
-        <p class="text-sm font-medium">Preview is not supported for this file type.</p>
-        <p class="mt-1 text-xs text-ink-2">
-          The original file is unchanged and can still be downloaded.
-        </p>
-      </div>
-      <button
-        class="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-xs font-medium text-primary-foreground hover:bg-primary/90"
-        type="button"
-        @click="handleDownload"
-      >
-        <Download class="h-3.5 w-3.5" />
-        Download
-      </button>
-    </div>
-
-    <template v-else-if="currentFile.previewKind === 'text'">
-      <div
-        class="flex h-9 flex-shrink-0 items-center justify-between border-b border-line px-3 text-xs text-ink-2"
-      >
-        <span>{{ encoding.toUpperCase() || 'TEXT' }}</span>
+      <div class="flex shrink-0 items-center gap-1">
         <button
-          class="inline-flex items-center gap-1.5 rounded px-2 py-1 hover:bg-fill-2 hover:text-ink"
+          v-if="currentFile.previewKind === 'text'"
+          class="inspector-action-btn"
+          :class="{ 'is-active-action': wrapText }"
           type="button"
+          title="自动换行"
+          aria-label="自动换行"
           :aria-pressed="wrapText"
           @click="wrapText = !wrapText"
         >
-          <TextWrap class="h-3.5 w-3.5" />
-          Wrap
+          <TextWrap class="h-4 w-4" />
+        </button>
+        <button
+          v-if="canCopyText"
+          class="inspector-action-btn"
+          type="button"
+          :title="copiedContent ? '已复制' : '复制内容'"
+          aria-label="复制内容"
+          @click="handleCopyContent"
+        >
+          <Check v-if="copiedContent" class="h-4 w-4 text-ok-ink" />
+          <Copy v-else class="h-4 w-4" />
+        </button>
+        <button
+          class="inspector-action-btn"
+          type="button"
+          title="下载"
+          aria-label="Download file"
+          @click="handleDownload"
+        >
+          <Download class="h-4 w-4" />
+        </button>
+        <button
+          class="inspector-action-btn"
+          type="button"
+          title="关闭预览"
+          aria-label="Close file preview"
+          @click="emit('close')"
+        >
+          <X class="h-4 w-4" />
         </button>
       </div>
-      <div class="flex-1 overflow-auto bg-fill-1 font-mono text-xs leading-5">
-        <ol class="min-w-full py-3" :class="wrapText ? 'w-full' : 'w-max'">
-          <li
-            v-for="(line, index) in lines"
-            :key="index"
-            class="grid grid-cols-[3.25rem_minmax(0,1fr)]"
-          >
-            <span class="select-none border-r border-line pr-2.5 text-right text-ink-3">{{
-              index + 1
-            }}</span>
-            <span
-              class="px-3"
-              :class="wrapText ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'"
-              >{{ line || ' ' }}</span
-            >
-          </li>
-        </ol>
-      </div>
-    </template>
+    </header>
 
-    <div
-      v-else-if="currentFile.previewKind === 'markdown'"
-      class="file-preview-markdown prose prose-sm dark:prose-invert max-w-none flex-1 overflow-auto p-6"
-      v-html="renderedMarkdown"
-    />
+    <p v-if="downloadError" class="bg-danger-soft px-4 py-2 text-xs text-danger-ink" role="alert">
+      {{ downloadError }}
+    </p>
 
-    <div
-      v-else-if="currentFile.previewKind === 'image'"
-      class="flex flex-1 items-center justify-center overflow-auto bg-fill-1 p-4"
-    >
-      <img
-        v-if="blobUrl"
-        :src="blobUrl"
-        :alt="currentFile.name"
-        class="max-h-full max-w-full object-contain"
-      />
-    </div>
-
-    <iframe
-      v-else-if="currentFile.previewKind === 'pdf' && contentUrl"
-      class="min-h-0 flex-1 border-0 bg-fill-1"
-      :src="contentUrl"
-      :title="`PDF preview: ${currentFile.name}`"
-    />
+    <FilePreviewBody :store="store" pdf-title-prefix="PDF preview: " />
 
     <footer
-      v-if="hasMore || isTruncated || (isLoading && !!text)"
-      class="flex flex-shrink-0 items-center justify-between gap-3 border-t border-line px-3 py-2 text-xs text-ink-2"
+      v-if="displayPath || (openInLabel && props.hosted)"
+      class="file-preview-foot flex shrink-0 items-center justify-between gap-3 px-4 pt-1 pb-2 text-meta text-ink-3"
     >
-      <span>{{ formatSize(loadedBytes) }} / {{ formatSize(totalBytes) }}</span>
-      <span v-if="isTruncated">Preview limit reached</span>
       <button
-        v-else-if="hasMore"
-        class="rounded-md bg-fill-1 px-3 py-1.5 font-medium text-ink hover:bg-fill-2 disabled:opacity-50"
+        v-if="displayPath"
         type="button"
-        :disabled="isLoading"
-        @click="store.loadMore"
+        class="flex min-w-0 flex-1 items-center gap-1 text-left font-mono text-meta text-ink-3 transition-colors hover:text-ink"
+        :title="`点击复制路径：${displayPath}`"
+        :aria-label="`复制路径 ${displayPath}`"
+        @click="handleCopyPath"
       >
-        {{ isLoading ? 'Loading…' : 'Load more' }}
+        <Check v-if="copiedPath" class="h-3 w-3 shrink-0 text-ok-ink" />
+        <span class="truncate">{{ copiedPath ? '已复制路径' : displayPath }}</span>
       </button>
+      <span v-else class="flex-1" />
+
+      <div v-if="openInLabel && props.hosted" class="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          class="whitespace-nowrap text-meta text-accent-ink hover:underline"
+          @click="handleOpenIn"
+        >
+          {{ openInLabel }}
+        </button>
+      </div>
     </footer>
   </aside>
 </template>
 
 <style scoped>
-.file-preview-pane {
+.file-preview-pane:not(.file-preview-pane--hosted) {
   position: fixed;
   inset: 0;
   z-index: 90;
-  /* Full screen on mobile: keep the header (and its close button) below the status bar. */
   padding-top: env(safe-area-inset-top);
 }
 
+.file-preview-pane--hosted {
+  position: static;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+}
+
 @media (min-width: 768px) {
-  .file-preview-pane {
+  .file-preview-pane:not(.file-preview-pane--hosted) {
     padding-top: 0;
     position: absolute;
     inset: var(--shell-edge) var(--shell-edge) var(--shell-edge) auto;
     z-index: 40;
     height: auto;
-    width: var(--file-preview-width);
+    width: var(--inspector-width, var(--file-preview-width, 420px));
     border-radius: var(--radius-2xl);
-    /* Slides in from past the window edge and back out, as far as the workspace is
-       revealed (--workspace-reveal on the layout root, one layout spring for the pane
-       and the chat yielding to it). */
     opacity: var(--workspace-reveal, 1);
     transform: translateX(calc((1 - var(--workspace-reveal, 1)) * (100% + var(--shell-edge))));
   }
@@ -268,9 +291,76 @@ const handleDownload = async () => {
   }
 }
 
-.file-preview-markdown :deep(.file-preview-disabled-resource),
-.file-preview-markdown :deep(.file-preview-disabled-link) {
-  color: var(--ink-3);
-  text-decoration: none;
+.file-preview-head {
+  position: relative;
+}
+
+.file-preview-head::after {
+  content: '';
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  bottom: 0;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--line) 10%,
+    var(--line) 90%,
+    transparent 100%
+  );
+}
+
+.inspector-action-btn {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-md);
+  color: var(--ink-2);
+  flex-shrink: 0;
+  transition:
+    background-color 140ms var(--motion-fade),
+    color 140ms var(--motion-fade);
+}
+
+.inspector-action-btn:hover {
+  background: var(--fill-1);
+  color: var(--ink);
+}
+
+.inspector-action-btn.is-active-action {
+  background: var(--accent-fill-1);
+  color: var(--accent-ink);
+}
+
+@media (max-width: 767.98px) {
+  .inspector-action-btn {
+    width: 44px;
+    height: 44px;
+    border-radius: 9999px;
+  }
+}
+
+.file-preview-pane.is-swapping :deep(.file-preview-body),
+.file-preview-pane.is-swapping .file-preview-title-wrap {
+  animation: preview-swap 180ms var(--motion-fade);
+}
+
+@keyframes preview-swap {
+  from {
+    opacity: 0.45;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .file-preview-pane.is-swapping :deep(.file-preview-body),
+  .file-preview-pane.is-swapping .file-preview-title-wrap {
+    animation: none;
+  }
 }
 </style>

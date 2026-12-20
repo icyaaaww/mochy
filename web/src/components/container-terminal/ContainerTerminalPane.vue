@@ -6,7 +6,7 @@ import type { TerminalStatus } from '@/features/container-terminal'
 
 const ContainerTerminalView = defineAsyncComponent(() => import('./ContainerTerminalView.vue'))
 
-defineProps<{ closing?: boolean }>()
+defineProps<{ closing?: boolean; hosted?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const store = useContainerTerminalStore()
 
@@ -20,7 +20,7 @@ const statusLabel = computed(() => {
 })
 
 const panelTitle = computed(() =>
-  store.tabs.length > 1 ? 'Terminal' : store.activeTab?.label || 'Terminal'
+  store.chatTabs.length > 1 ? 'Terminal' : store.activeTab?.label || 'Terminal'
 )
 
 const statusLamp = (status: TerminalStatus) => {
@@ -33,15 +33,20 @@ const statusLamp = (status: TerminalStatus) => {
 // Closing the last tab asks the layout to close the pane, which keeps the tab on
 // screen until the pane has slid out.
 const closeTab = (containerId: string) => {
-  if (store.tabs.length === 1 && store.tabs[0]?.containerId === containerId) emit('close')
+  if (store.chatTabs.length === 1 && store.chatTabs[0]?.containerId === containerId) emit('close')
   else store.close(containerId)
 }
 </script>
 
 <template>
   <aside
-    class="container-terminal-pane flex h-full min-h-0 flex-col overflow-hidden border border-transparent workspace-material workspace-material-mobile-flat text-ink"
-    :class="{ 'is-closing': closing }"
+    class="container-terminal-pane flex h-full min-h-0 flex-col overflow-hidden text-ink"
+    :class="[
+      hosted
+        ? 'container-terminal-pane--hosted'
+        : 'border border-transparent workspace-material workspace-material-mobile-flat',
+      { 'is-closing': closing },
+    ]"
     :aria-hidden="closing || undefined"
     :inert="closing"
     aria-label="Container terminal"
@@ -93,12 +98,12 @@ const closeTab = (containerId: string) => {
     </header>
 
     <div
-      v-if="store.tabs.length > 1"
+      v-if="store.chatTabs.length > 1"
       class="flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-edge bg-fill-1 px-2"
       aria-label="Open terminal sessions"
     >
       <div
-        v-for="tab in store.tabs"
+        v-for="tab in store.chatTabs"
         :key="tab.containerId"
         class="group flex h-8 min-w-28 max-w-44 items-center rounded-md border border-transparent text-xs transition-colors"
         :class="
@@ -137,7 +142,7 @@ const closeTab = (containerId: string) => {
 
     <div class="relative min-h-0 flex-1 bg-terminal">
       <ContainerTerminalView
-        v-for="tab in store.tabs"
+        v-for="tab in store.chatTabs"
         v-show="tab.containerId === store.activeContainerId"
         :key="`${tab.containerId}:${tab.generation}`"
         :container-id="tab.containerId"
@@ -148,7 +153,7 @@ const closeTab = (containerId: string) => {
 </template>
 
 <style scoped>
-.container-terminal-pane {
+.container-terminal-pane:not(.container-terminal-pane--hosted) {
   position: fixed;
   inset: 0;
   z-index: 90;
@@ -156,14 +161,21 @@ const closeTab = (containerId: string) => {
   padding-top: env(safe-area-inset-top);
 }
 
+.container-terminal-pane--hosted {
+  position: static;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+}
+
 @media (min-width: 768px) {
-  .container-terminal-pane {
+  .container-terminal-pane:not(.container-terminal-pane--hosted) {
     padding-top: 0;
     position: absolute;
     inset: var(--shell-edge) var(--shell-edge) var(--shell-edge) auto;
     z-index: 40;
     height: auto;
-    width: var(--file-preview-width);
+    width: var(--inspector-width, var(--file-preview-width, 420px));
     border-radius: 0.75rem;
     /* The same way in and out as the file preview (FilePreviewPane.vue). */
     opacity: var(--workspace-reveal, 1);

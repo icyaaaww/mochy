@@ -21,6 +21,7 @@ import (
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	"github.com/mochyai/mochy/internal/blob"
 	"github.com/mochyai/mochy/internal/conversation/httpapi"
+	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/resourceuri"
@@ -254,11 +255,13 @@ func TestAttachmentContent(t *testing.T) {
 		f.appendEntries("root", wire.Node{ID: "orig", Role: wire.RoleUser, Parts: wire.Parts{wire.Image{Key: original, Mime: "image/png"}}})
 		f.fork("o1", "root", "orig", "child", wire.BranchUser)
 		f.appendEntries("root", wire.Node{ID: "later", Role: wire.RoleAssistant, Parts: wire.Parts{
-			wire.File{Key: preview, Mime: "image/png"},
+			wire.File{Key: preview, Name: "note.png", Mime: "image/png"},
 			wire.Image{Key: preview, Mime: "image/png", SourceRef: resourceuri.AttachmentRef{Node: "orig"}},
 			wire.Image{Key: foreign, Mime: "image/png"},
 			wire.Image{Key: spoof, Mime: "image/png"},
 			wire.Image{Mime: "image/png", Data: base64.StdEncoding.EncodeToString(small)},
+			wire.File{Key: spoof, Name: "report.html", Mime: "text/html"},
+			wire.File{Key: foreign, Name: "other.pdf", Mime: "application/pdf"},
 		}})
 		get := func(owner kernel.OwnerID, branch, ref string, want int) *httptest.ResponseRecorder {
 			t.Helper()
@@ -268,7 +271,7 @@ func TestAttachmentContent(t *testing.T) {
 			}
 			return rec
 		}
-		const orig, copyRef = "attachment:/orig/0", "attachment:/later/1"
+		const orig, copyRef, fileRef, htmlFileRef = "attachment:/orig/0", "attachment:/later/1", "attachment:/later/0", "attachment:/later/5"
 		get("", "root", orig, 401)
 		get("o2", "root", orig, 403)
 		get("o1", "missing", orig, 404)
@@ -276,12 +279,12 @@ func TestAttachmentContent(t *testing.T) {
 		for _, ref := range []string{"", original, "space:/a.png", "https://example.org/a.png", "attachment:/orig/-1"} {
 			get("o1", "root", ref, 400)
 		}
-		for _, ref := range []string{"attachment:/later/0", "attachment:/later/2", "attachment:/later/3", "attachment:/later/4", "attachment:/orig/1"} {
+		for _, ref := range []string{"attachment:/later/2", "attachment:/later/3", "attachment:/later/4", "attachment:/later/6", "attachment:/orig/1"} {
 			get("o1", "root", ref, 404)
 		}
 		get("o1", "child", copyRef, 404)
 		if f.blobs.gets(original)+f.blobs.gets(preview)+f.blobs.gets(foreign) != 0 {
-			t.Fatal("opened an inaccessible image")
+			t.Fatal("opened an inaccessible attachment")
 		}
 		f.blobs.failSign[preview] = errors.New("signing unavailable")
 		for _, tc := range []struct {
@@ -297,8 +300,25 @@ func TestAttachmentContent(t *testing.T) {
 				t.Errorf("%s: headers %v, %d bytes, want %d original bytes", tc.ref, h, rec.Body.Len(), len(tc.want))
 			}
 		}
-		if f.blobs.gets(original) != 1 || f.blobs.gets(preview) != 1 {
-			t.Fatal("expected a single read of each displayed image")
+		// Non-image wire.File attachments stream as Content-Disposition: attachment
+		// with active types coerced to application/octet-stream and sandbox CSP.
+		fileRec := get("o1", "root", fileRef, 200)
+		if fh := fileRec.Header(); !bytes.Equal(fileRec.Body.Bytes(), small) ||
+			fh.Get("Content-Type") != "image/png" ||
+			!strings.HasPrefix(fh.Get("Content-Disposition"), "attachment;") ||
+			fh.Get("X-Content-Type-Options") != "nosniff" ||
+			fh.Get("Content-Security-Policy") != "sandbox; default-src 'none'" {
+			t.Errorf("%s: unexpected file attachment response headers=%v len=%d", fileRef, fh, fileRec.Body.Len())
+		}
+		htmlRec := get("o1", "root", htmlFileRef, 200)
+		if hh := htmlRec.Header(); hh.Get("Content-Type") != "application/octet-stream" ||
+			!strings.HasPrefix(hh.Get("Content-Disposition"), "attachment;") ||
+			hh.Get("X-Content-Type-Options") != "nosniff" ||
+			hh.Get("Content-Security-Policy") != "sandbox; default-src 'none'" {
+			t.Errorf("%s: expected coerced octet-stream attachment, got headers=%v", htmlFileRef, hh)
+		}
+		if f.blobs.gets(original) != 1 || f.blobs.gets(preview) != 2 {
+			t.Fatal("expected exact blob reads for image + file attachments")
 		}
 		f.deleteBranch("o1", "child")
 		get("o1", "child", orig, 404)
@@ -315,7 +335,7 @@ func TestAttachmentContent(t *testing.T) {
 		httpapi.Register(mux, f.svc, f.deps, httpapi.Config{Files: f.keys, Branches: hidden})
 		f.h = mux
 		get("o1", "root", copyRef, 404)
-		if f.blobs.gets(preview) != 1 {
+		if f.blobs.gets(preview) != 2 {
 			t.Fatal("opened an image on a hidden branch")
 		}
 	})
@@ -432,6 +452,73 @@ func TestResolveAttachmentsExpiresIn(t *testing.T) {
 		a.clock.AdvanceTo(baseTime.Add(4*time.Minute + time.Second))
 		if again := resolve(); *again.ExpiresIn != 300 {
 			t.Fatalf("after 80%% of its life expires_in = %d, want a fresh 300", *again.ExpiresIn)
+		}
+	})
+}
+
+func TestAttachmentContentRangeAndInlinePDF(t *testing.T) {
+	runMatrix(t, func(t *testing.T, db store.DB) {
+		f := newConvFixture(t, db, false, 0)
+		pdfBody := []byte("%PDF-1.4\n0123456789abcdef")
+		htmlBody := []byte("<html><body>hello</body></html>")
+		pdfKey := f.putImage("o1", "application/pdf", pdfBody)
+		htmlKey := f.putImage("o1", "text/html", htmlBody)
+		f.openTree("o1", "tree-r", "root-r")
+		f.appendEntries("root-r", wire.Node{ID: "n1", Role: wire.RoleUser, Parts: wire.Parts{
+			wire.File{Key: pdfKey, Name: "doc.pdf", Mime: "application/pdf"},
+			wire.File{Key: htmlKey, Name: "page.html", Mime: "text/html"},
+		}})
+
+		doReq := func(target, rangeHeader string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			req = req.WithContext(identity.WithPrincipal(req.Context(), kernel.Principal{Owner: "o1"}))
+			if rangeHeader != "" {
+				req.Header.Set("Range", rangeHeader)
+			}
+			rec := httptest.NewRecorder()
+			f.h.ServeHTTP(rec, req)
+			return rec
+		}
+
+		// Partial byte range returns 206 Partial Content with Content-Range.
+		r206 := doReq("/branches/root-r/attachments/content?ref="+url.QueryEscape("attachment:/n1/0"), "bytes=0-8")
+		if r206.Code != http.StatusPartialContent {
+			t.Fatalf("range status = %d, want 206 (%s)", r206.Code, r206.Body.String())
+		}
+		if got, want := r206.Body.Bytes(), pdfBody[:9]; !bytes.Equal(got, want) {
+			t.Fatalf("range body = %q, want %q", got, want)
+		}
+		wantRange := fmt.Sprintf("bytes 0-8/%d", len(pdfBody))
+		if r206.Header().Get("Content-Range") != wantRange || r206.Header().Get("Accept-Ranges") != "bytes" {
+			t.Fatalf("range headers = %v, want Content-Range=%q", r206.Header(), wantRange)
+		}
+
+		// Out-of-bounds range returns 416.
+		r416 := doReq("/branches/root-r/attachments/content?ref="+url.QueryEscape("attachment:/n1/0"), "bytes=999-1000")
+		if r416.Code != http.StatusRequestedRangeNotSatisfiable {
+			t.Fatalf("unsatisfiable range status = %d, want 416", r416.Code)
+		}
+
+		// PDF defaults to attachment; ?inline=1 serves inline while preserving sandbox CSP & nosniff.
+		pdfDefault := doReq("/branches/root-r/attachments/content?ref="+url.QueryEscape("attachment:/n1/0"), "")
+		if !strings.HasPrefix(pdfDefault.Header().Get("Content-Disposition"), "attachment;") {
+			t.Fatalf("default PDF Content-Disposition = %q, want attachment", pdfDefault.Header().Get("Content-Disposition"))
+		}
+		pdfInline := doReq("/branches/root-r/attachments/content?ref="+url.QueryEscape("attachment:/n1/0")+"&inline=1", "")
+		if pdfInline.Code != http.StatusOK ||
+			pdfInline.Header().Get("Content-Type") != "application/pdf" ||
+			!strings.HasPrefix(pdfInline.Header().Get("Content-Disposition"), "inline") ||
+			pdfInline.Header().Get("X-Content-Type-Options") != "nosniff" ||
+			pdfInline.Header().Get("Content-Security-Policy") != "sandbox; default-src 'none'" {
+			t.Fatalf("inline PDF response = %d headers=%v", pdfInline.Code, pdfInline.Header())
+		}
+
+		// Active types ignore ?inline=1 and remain coerced attachment.
+		htmlInline := doReq("/branches/root-r/attachments/content?ref="+url.QueryEscape("attachment:/n1/1")+"&inline=1", "")
+		if htmlInline.Code != http.StatusOK ||
+			htmlInline.Header().Get("Content-Type") != "application/octet-stream" ||
+			!strings.HasPrefix(htmlInline.Header().Get("Content-Disposition"), "attachment;") {
+			t.Fatalf("inline HTML response = %d headers=%v", htmlInline.Code, htmlInline.Header())
 		}
 	})
 }

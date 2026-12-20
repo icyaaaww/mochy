@@ -10,7 +10,9 @@ import (
 
 	"github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/files/domain"
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/query"
 )
 
 //go:embed migrations
@@ -55,6 +57,16 @@ func (s txStore) Apply(ch app.Changes) error {
 		}
 	}
 	return nil
+}
+
+// LockOwnerNamespace acquires owner's transaction-scoped advisory lock on PG
+// and is a no-op on SQLite (which serializes write transactions via BEGIN IMMEDIATE).
+func (s txStore) LockOwnerNamespace(engine store.Engine, owner kernel.OwnerID) error {
+	if engine != store.EnginePG {
+		return nil
+	}
+	_, err := query.Of(s.tx).Exec(`SELECT pg_advisory_xact_lock(hashtext('files:' || ?)::bigint)`, string(owner))
+	return err
 }
 
 // soft maps the store's soft results to the files errors.

@@ -162,6 +162,9 @@ func TestAdmitRejects(t *testing.T) {
 		"at recurring": {r: func(r *domain.Request) {
 			r.IntervalMS, r.At, r.Recurring = nil, inFuture(time.Hour), boolean(true)
 		}, field: "recurring", says: []string{"interval_ms"}},
+		"stream not recurring": {r: func(r *domain.Request) {
+			r.IntervalMS, r.Command, r.Recurring = nil, str("tail -f log"), boolean(false)
+		}, field: "recurring", says: []string{"stream", "omit recurring", "interval_ms"}},
 		"at without offset": {r: func(r *domain.Request) { r.IntervalMS, r.At = nil, str("2026-12-04T10:00:00") },
 			field: "at", says: []string{"offset"}},
 		"at not a time": {r: func(r *domain.Request) { r.IntervalMS, r.At = nil, str("tomorrow") }, field: "at", says: []string{"RFC 3339"}},

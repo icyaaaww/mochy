@@ -35,7 +35,7 @@ func noteCreated(name tool.ToolName, w execenv.World, o toolrt.Outcome) toolrt.O
 	switch name {
 	case ToolExecCommand:
 		before = domain.CreatedExecNote(env)
-	case ToolGlob, ToolGrep, ToolReadFile, ToolWriteFile, ToolDeleteFile, ToolEditFile:
+	case ToolGlob, ToolTree, ToolGrep, ToolReadFile, ToolWriteFile, ToolDeleteFile, ToolEditFile:
 		after = domain.CreatedNote(env)
 	default:
 		return o

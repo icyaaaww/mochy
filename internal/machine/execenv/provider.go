@@ -129,7 +129,7 @@ func (p *Provider) Open(ctx context.Context, ref execenv.Ref) (execenv.World, er
 		return nil, err
 	}
 	caps := execenv.Capabilities{FS: st.Capabilities.FS, Process: st.Capabilities.Process}
-	return &world{p: p, h: h, caps: caps, proto: st.ProtocolVersion}, nil
+	return &world{p: p, h: h, caps: caps, proto: st.ProtocolVersion, windows: st.Meta.OS == "windows"}, nil
 }
 
 // owned decodes ref and re-checks its owner against the machine's.

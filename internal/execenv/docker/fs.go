@@ -18,12 +18,15 @@ import (
 	"github.com/docker/docker/api/types/container"
 
 	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/execenv/sandboxhelper"
 )
 
 // fsys is a container's files, read through the daemon's archive API and
 // written in place by a helper command. Paths are not confined: a relative
 // path starts at the work dir, an absolute one is used as given.
 type fsys struct{ w *world }
+
+var _ execenv.Renamer = fsys{}
 
 func (f fsys) Resolve(ctx context.Context, p string) (execenv.Target, error) {
 	// The inspection makes an unreachable daemon or a removed container
@@ -248,6 +251,65 @@ func (f fsys) Remove(ctx context.Context, t execenv.Target, g execenv.Guard) err
 		return fmt.Errorf("docker: %s: %w", t.DisplayPath, fs.ErrNotExist)
 	}
 	return fmt.Errorf("docker: remove %s: %s", t.DisplayPath, bytes.TrimSpace(r.stderr))
+}
+
+func (f fsys) Rename(ctx context.Context, src, dst execenv.Target, srcGuard, dstGuard execenv.Guard) error {
+	_, srcRequireVer := srcGuard.Version()
+	srcSt, _, err := f.statPath(ctx, src.Path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) && srcRequireVer {
+			return execenv.ErrVersionConflict
+		}
+		return err
+	}
+	if srcSt.Mode.IsDir() {
+		if srcGuard != execenv.Any() {
+			return fmt.Errorf("%w: a directory has no version", execenv.ErrVersionConflict)
+		}
+	} else if err := f.check(ctx, src.Path, srcGuard); err != nil {
+		return err
+	}
+	if path.Clean(src.Path) == path.Clean(dst.Path) {
+		if srcSt.Mode.IsDir() {
+			if dstGuard != execenv.Any() {
+				return execenv.ErrVersionConflict
+			}
+			return nil
+		}
+		return f.check(ctx, dst.Path, dstGuard)
+	}
+	if srcSt.Mode.IsDir() && strings.HasPrefix(path.Clean(dst.Path), path.Clean(src.Path)+"/") {
+		return fmt.Errorf("docker: cannot rename directory %s into itself", src.DisplayPath)
+	}
+	if dstGuard != execenv.Any() {
+		if dstSt, _, derr := f.statPath(ctx, dst.Path); derr == nil && dstSt.Mode.IsDir() {
+			return execenv.ErrVersionConflict
+		} else if derr != nil && !errors.Is(derr, fs.ErrNotExist) {
+			return derr
+		}
+		if err := f.check(ctx, dst.Path, dstGuard); err != nil {
+			return err
+		}
+	}
+	noClobber := "0"
+	if dstGuard == execenv.CreateIfAbsent() {
+		noClobber = "1"
+	}
+	return execenv.CommitAround(ctx, func() error {
+		r, err := f.w.p.sh(ctx, f.w.id, sandboxhelper.RenameScript, nil, src.Path, dst.Path, noClobber)
+		if err != nil {
+			return err
+		}
+		switch r.code {
+		case 0:
+			return nil
+		case 3:
+			return fmt.Errorf("docker: %s: %w", src.DisplayPath, fs.ErrNotExist)
+		case 4:
+			return execenv.ErrVersionConflict
+		}
+		return fmt.Errorf("docker: rename %s to %s: %s", src.DisplayPath, dst.DisplayPath, bytes.TrimSpace(r.stderr))
+	})
 }
 
 func (f fsys) ReadDir(ctx context.Context, t execenv.Target) ([]execenv.Info, error) {

@@ -141,6 +141,7 @@
 
   --color-canvas: var(--canvas);
   --color-plate: var(--plate);
+  --color-inspector-sheet: var(--inspector-sheet);
   --color-raised: var(--raised);
   --color-field: var(--field);
   --color-fill-1: var(--fill-1);

@@ -17,16 +17,17 @@ import (
 	"github.com/docker/docker/api/types/container"
 
 	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/execenv/sandboxhelper"
 )
 
 func TestNormalizeBrowserPath_BlocksVirtualFilesystems(t *testing.T) {
 	for _, value := range []string{"/proc", "/proc/1/status", "/sys", "/sys/class", "/dev", "/dev/null", "/tmp/../proc/1", "relative", "", "/a\x00b"} {
-		if _, err := normalizeBrowserPath(value); !errors.Is(err, execenv.ErrPathRefused) {
+		if _, err := sandboxhelper.NormalizeBrowserPath(value); !errors.Is(err, execenv.ErrPathRefused) {
 			t.Fatalf("%q error = %v, want ErrPathRefused", value, err)
 		}
 	}
 	for _, value := range []string{"/", "/proc-safe", "/devices", "/home/user/file.txt"} {
-		if _, err := normalizeBrowserPath(value); err != nil {
+		if _, err := sandboxhelper.NormalizeBrowserPath(value); err != nil {
 			t.Fatalf("%q unexpectedly rejected: %v", value, err)
 		}
 	}
@@ -34,9 +35,11 @@ func TestNormalizeBrowserPath_BlocksVirtualFilesystems(t *testing.T) {
 
 func TestCollectBrowserEntries_RootSkipsForbiddenLinksAndSpecialNodes(t *testing.T) {
 	paths := [][]byte{[]byte("/proc"), []byte("/sys"), []byte("/dev"), []byte("/proc-link"), []byte("/socket"), []byte("/safe.txt"), []byte("/home")}
+	var resolved []string
 	entries := collectBrowserEntries(paths, "/", func(value string) (container.PathStat, error) {
+		resolved = append(resolved, value)
 		switch value {
-		case "/proc", "/sys", "/dev", "/proc-link":
+		case "/proc-link":
 			return container.PathStat{}, execenv.ErrPathRefused
 		case "/socket":
 			return container.PathStat{Mode: os.ModeSocket}, nil
@@ -46,6 +49,13 @@ func TestCollectBrowserEntries_RootSkipsForbiddenLinksAndSpecialNodes(t *testing
 			return container.PathStat{Mode: 0o644, Size: 3, Mtime: time.Unix(2, 0)}, nil
 		}
 	})
+	// /proc, /sys, /dev must be rejected by normalizeBrowserPath inside
+	// collectBrowserEntries before resolve is even invoked.
+	for _, r := range resolved {
+		if r == "/proc" || r == "/sys" || r == "/dev" {
+			t.Fatalf("forbidden path %q reached resolve", r)
+		}
+	}
 	if len(entries) != 2 || entries[0].Name != "safe.txt" || entries[1].Name != "home" {
 		t.Fatalf("entries = %+v", entries)
 	}
@@ -54,9 +64,9 @@ func TestCollectBrowserEntries_RootSkipsForbiddenLinksAndSpecialNodes(t *testing
 	}
 }
 
-func TestDirectoryListCommand_PassesPathAsArgument(t *testing.T) {
+func TestPosixBrowserListCommand_PassesPathAsArgumentAndIsPosix(t *testing.T) {
 	requestedPath := "/tmp/a; touch /tmp/injected"
-	command := directoryListCommand(requestedPath, 10001)
+	command := posixBrowserListCommand(requestedPath, 10001)
 	if len(command) != 6 || command[0] != "sh" || command[1] != "-c" {
 		t.Fatalf("command = %v", command)
 	}
@@ -65,6 +75,9 @@ func TestDirectoryListCommand_PassesPathAsArgument(t *testing.T) {
 	}
 	if strings.Contains(command[2], requestedPath) {
 		t.Fatalf("path must not be interpolated into script: %q", command[2])
+	}
+	if strings.Contains(command[2], "read -d") || strings.Contains(command[2], "read -r -d") {
+		t.Fatalf("script must be POSIX dash-compatible without read -d: %q", command[2])
 	}
 }
 

@@ -151,6 +151,9 @@ func (noSessions) Create(context.Context, [32]byte, domain.Session) error { retu
 func (noSessions) Get(context.Context, [32]byte) (domain.Session, error) {
 	return domain.Session{}, app.ErrNotFound
 }
+func (noSessions) GetByIDPrefix(context.Context, [16]byte) (domain.Session, error) {
+	return domain.Session{}, app.ErrNotFound
+}
 func (noSessions) Renew(context.Context, [32]byte, time.Time) error { return nil }
 func (noSessions) Delete(context.Context, [32]byte) error           { return nil }
 func (noSessions) Live(context.Context, []string, time.Time) (map[string]bool, error) {

@@ -2,7 +2,6 @@ package execenv
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -15,9 +14,6 @@ import (
 // its own (D-machine-app-13: the terminal reuses the process primitives).
 // Its bytes travel as process output, its input and size as process ops.
 func (p *Provider) AttachTerminal(ctx context.Context, ref execenv.Ref, t execenv.TermSpec) (execenv.Terminal, error) {
-	if len(t.Argv) == 0 {
-		return nil, fmt.Errorf("machine: terminal needs argv")
-	}
 	h, st, err := p.check(ctx, ref)
 	if err != nil {
 		return nil, err
@@ -25,6 +21,13 @@ func (p *Provider) AttachTerminal(ctx context.Context, ref execenv.Ref, t execen
 	caps := execenv.Capabilities{FS: st.Capabilities.FS, Process: st.Capabilities.Process}
 	if !caps.Process {
 		return nil, execenv.ErrUnsupported
+	}
+	if len(t.Argv) == 0 {
+		if st.Meta.Shell == "" {
+			return nil, execenv.ErrNoShell
+		}
+		t.Argv = []string{st.Meta.Shell}
+		t.Env = append(t.Env, "TERM=xterm-256color")
 	}
 	w := &world{p: p, h: h, caps: caps, proto: st.ProtocolVersion}
 	key := "term-" + kernel.RandomHex(8)

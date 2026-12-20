@@ -16,6 +16,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/execenv"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -187,8 +188,8 @@ func TestBarrierSegmentsWitnessAndLaterLease(t *testing.T) {
 }
 
 // TestBarrierChainedWritesAndQueryEnvironmentsSerial verifies strict call-order
-// serialization for [Edit0, Edit1, exec2] and [query_environments(all),
-// query_environments(id=other)].
+// serialization for [Edit0, Edit1, exec2] and [Environment(all),
+// Environment(id=other)].
 func TestBarrierChainedWritesAndQueryEnvironmentsSerial(t *testing.T) {
 	t.Parallel()
 	t.Run("chained writes", func(t *testing.T) {
@@ -233,16 +234,16 @@ func TestBarrierChainedWritesAndQueryEnvironmentsSerial(t *testing.T) {
 		}
 	})
 
-	t.Run("query_environments serializes cross-session grant", func(t *testing.T) {
+	t.Run("Environment serializes cross-session grant", func(t *testing.T) {
 		h := newMemHarness(t,
 			turn{calls: []schema.ToolCall{
-				call("q0", "query_environments", `{"scope":"all"}`),
-				call("q1", "query_environments", `{"environment_id":"other-sb"}`),
+				call("q0", "Environment", `{"action":"list","scope":"all"}`),
+				call("q1", "Environment", `{"action":"list","environment_id":"other-sb"}`),
 			}, stop: "tool_calls"},
 			turn{text: "ok", stop: "stop"})
 
 		var granted atomic.Bool
-		h.tool("query_environments", serialQuery, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+		h.tool("Environment", serialQuery, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 			if inv.Call == "q0" {
 				granted.Store(true)
 				return callOut(`{"count":1}`, false), nil
@@ -305,7 +306,7 @@ func (r *staticResolver) Do(context.Context, kernel.BranchID) (execenv.World, er
 }
 
 // TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard verifies A2:
-//   - use_environment(B) -> ActAsk atomically closes subsequent World-dependent
+//   - Environment(B) -> ActAsk atomically closes subsequent World-dependent
 //     calls (Write, local Read) with TextEnvSwitchPending in one RecordResults
 //     Tx without invoking them or writing to A;
 //   - cloud Read("space:/...") still succeeds;
@@ -320,7 +321,7 @@ func TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard(t *testing.T) {
 		worldA := &trackingWorld{id: "A"}
 		h := newMemHarness(t,
 			turn{calls: []schema.ToolCall{
-				call("env", toolsdomain.ToolUseEnvironment, `{"environment_id":"B"}`),
+				call("env", toolsdomain.ToolEnvironment, `{"action":"switch","environment_id":"B"}`),
 				call("wr", "Write", `{"file_path":"/tmp/x.txt","content":"bad"}`),
 				call("rd_local", toolsdomain.ToolRead, `{"file_path":"/src/a.go"}`),
 				call("rd_cloud", toolsdomain.ToolRead, `{"file_path":"space:/notes.txt"}`),
@@ -331,7 +332,7 @@ func TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard(t *testing.T) {
 		h.ports = func(p *app.Ports) { p.Worlds = &staticResolver{w: worldA} }
 
 		var wfWorldNil atomic.Bool
-		h.tool(toolsdomain.ToolUseEnvironment, serialEnv, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+		h.tool(toolsdomain.ToolEnvironment, serialEnv, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 			d, err := inboxapp.ApprovalDeferred(inv.Exec, inv.Pos, "B")
 			return toolrt.Outcome{Deferred: &d}, err
 		})
@@ -356,7 +357,7 @@ func TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard(t *testing.T) {
 
 		res := h.mustDrive(app.Parked)
 		if len(res.Outcome.Waiting) != 1 || res.Outcome.Waiting[0].Ordinal != 0 {
-			t.Fatalf("waiting = %+v, want only use_environment(0)", res.Outcome.Waiting)
+			t.Fatalf("waiting = %+v, want only Environment(0)", res.Outcome.Waiting)
 		}
 		if h.execCount("Write") != 0 || h.execCount(toolsdomain.ToolRead) != 1 || !wfWorldNil.Load() {
 			t.Fatalf("counts Write=%d Read=%d wfWorldNil=%v", h.execCount("Write"), h.execCount(toolsdomain.ToolRead), wfWorldNil.Load())
@@ -390,7 +391,7 @@ func TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard(t *testing.T) {
 		worldA := &trackingWorld{id: "A"}
 		h := newMemHarness(t,
 			turn{calls: []schema.ToolCall{
-				call("env", toolsdomain.ToolUseEnvironment, `{"environment_id":"B"}`),
+				call("env", toolsdomain.ToolEnvironment, `{"action":"switch","environment_id":"B"}`),
 				call("wf", "WebFetch", `{"url":"https://example.com"}`),
 			}, stop: "tool_calls"},
 			turn{text: "done", stop: "stop"})
@@ -398,7 +399,7 @@ func TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard(t *testing.T) {
 
 		var wfRuns atomic.Int32
 		var wfWorldNil []bool
-		h.tool(toolsdomain.ToolUseEnvironment, serialEnv, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+		h.tool(toolsdomain.ToolEnvironment, serialEnv, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 			d, err := inboxapp.ApprovalDeferred(inv.Exec, inv.Pos, "B")
 			return toolrt.Outcome{Deferred: &d}, err
 		})
@@ -416,7 +417,7 @@ func TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard(t *testing.T) {
 			return callOut("preview", false), nil
 		})
 
-		// Attempt 1: use_environment asks, WebFetch crashes (LeaseLost).
+		// Attempt 1: Environment asks, WebFetch crashes (LeaseLost).
 		h.mustDrive(app.LeaseLost)
 		envKey := domain.CallKey{Node: h.mem.Nodes()[1].ID, Ordinal: 0}
 		// User denies B with an approval display card (as production Settlements sets).
@@ -448,22 +449,22 @@ func TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard(t *testing.T) {
 		harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 			h := withApprovals(newHarness(t,
 				turn{calls: []schema.ToolCall{
-					call("env", toolsdomain.ToolUseEnvironment, `{"environment_id":"B"}`),
+					call("env", toolsdomain.ToolEnvironment, `{"action":"switch","environment_id":"B"}`),
 					call("wr", "Write", `{"file_path":"/tmp/x.txt","content":"bad"}`),
 				}, stop: "tool_calls"},
 				turn{text: "done", stop: "stop"}))
-			h.tool(toolsdomain.ToolUseEnvironment, serialEnv, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+			h.tool(toolsdomain.ToolEnvironment, serialEnv, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 				d, err := inboxapp.ApprovalDeferred(inv.Exec, inv.Pos, "B")
 				return toolrt.Outcome{Deferred: &d}, err
 			})
 			h.tool("Write", serialWrite, func(_ context.Context, _ toolrt.Invocation) (toolrt.Outcome, error) {
-				t.Error("Write must not run before use_environment settles")
+				t.Error("Write must not run before Environment settles")
 				return callOut("wrote", false), nil
 			})
 			var writes atomic.Int32
 			h.db = func(tx app.Transactor) app.Transactor {
 				return committedCrash{Transactor: tx, count: &writes, at: 1, before: true, ran: func() bool {
-					return h.execCount(toolsdomain.ToolUseEnvironment) > 0
+					return h.execCount(toolsdomain.ToolEnvironment) > 0
 				}}
 			}
 			h.mustDrive(app.LeaseLost)
@@ -480,11 +481,11 @@ func TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard(t *testing.T) {
 		harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 			h := withApprovals(newHarness(t,
 				turn{calls: []schema.ToolCall{
-					call("env", toolsdomain.ToolUseEnvironment, `{"environment_id":"B"}`),
+					call("env", toolsdomain.ToolEnvironment, `{"action":"switch","environment_id":"B"}`),
 					call("wr", "Write", `{"file_path":"/tmp/x.txt","content":"bad"}`),
 				}, stop: "tool_calls"},
 				turn{text: "done", stop: "stop"}))
-			h.tool(toolsdomain.ToolUseEnvironment, serialEnv, func(ctx context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+			h.tool(toolsdomain.ToolEnvironment, serialEnv, func(ctx context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 				_, st, err := h.mem.d.Stores.Questions().CallApproval(ctx, inv.Run, inv.Pos)
 				if err != nil {
 					return toolrt.Outcome{}, err
@@ -515,17 +516,17 @@ func TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard(t *testing.T) {
 		})
 	})
 
-	t.Run("subsequent OK use_environment resets spill guard for WebFetch", func(t *testing.T) {
+	t.Run("subsequent OK Environment resets spill guard for WebFetch", func(t *testing.T) {
 		worldA := &trackingWorld{id: "A"}
 		h := newMemHarness(t,
 			turn{calls: []schema.ToolCall{
-				call("e1", toolsdomain.ToolUseEnvironment, `{"environment_id":"B"}`),
-				call("e2", toolsdomain.ToolUseEnvironment, `{"environment_id":"C"}`),
+				call("e1", toolsdomain.ToolEnvironment, `{"action":"switch","environment_id":"B"}`),
+				call("e2", toolsdomain.ToolEnvironment, `{"action":"switch","environment_id":"C"}`),
 				call("wf", "WebFetch", `{"url":"https://example.com"}`),
 			}, stop: "tool_calls"},
 			turn{text: "done", stop: "stop"})
 		h.ports = func(p *app.Ports) { p.Worlds = &staticResolver{w: worldA} }
-		h.tool(toolsdomain.ToolUseEnvironment, serialEnv, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+		h.tool(toolsdomain.ToolEnvironment, serialEnv, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 			if strings.Contains(inv.Args, `"B"`) {
 				return callOut("B offline", true), nil
 			}
@@ -538,7 +539,7 @@ func TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard(t *testing.T) {
 		})
 		h.mustDrive(app.Ended)
 		if wfWorldNil.Load() {
-			t.Fatal("WebFetch got nil World after subsequent use_environment(C) succeeded")
+			t.Fatal("WebFetch got nil World after subsequent Environment(C) succeeded")
 		}
 	})
 
@@ -546,7 +547,7 @@ func TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard(t *testing.T) {
 		worldA := &trackingWorld{id: "A"}
 		h := newMemHarness(t,
 			turn{calls: []schema.ToolCall{
-				call("env", toolsdomain.ToolUseEnvironment, `{"environment_id":"B"}`),
+				call("env", toolsdomain.ToolEnvironment, `{"action":"switch","environment_id":"B"}`),
 				call("wr", "Write", `{"file_path":"/tmp/x.txt","content":"bad"}`),
 				call("rd_local", toolsdomain.ToolRead, `{"file_path":"/src/a.go"}`),
 				call("rd_cloud", toolsdomain.ToolRead, `{"file_path":"space:/notes.txt"}`),
@@ -589,7 +590,7 @@ func TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard(t *testing.T) {
 			t.Fatalf("Drive = %+v, %v; want parked", res, err)
 		}
 		if len(res.Outcome.Waiting) != 1 || res.Outcome.Waiting[0].Ordinal != 0 {
-			t.Fatalf("waiting = %+v, want only use_environment(0)", res.Outcome.Waiting)
+			t.Fatalf("waiting = %+v, want only Environment(0)", res.Outcome.Waiting)
 		}
 		if worldA.writes.Load() != 0 {
 			t.Fatalf("world A writes = %d, want 0 (no Write, no spillover to A)", worldA.writes.Load())
@@ -613,7 +614,7 @@ func TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard(t *testing.T) {
 }
 
 // TestBarrierSyncEnvSwitchErrorPreservesWorldForLocalRead is the anti-regression
-// test for synchronous use_environment failures (e.g. offline machine): a
+// test for synchronous Environment failures (e.g. offline machine): a
 // synchronous error without an approval card must NOT zero out sc.World for a
 // subsequent local Read on focus A.
 func TestBarrierSyncEnvSwitchErrorPreservesWorldForLocalRead(t *testing.T) {
@@ -621,13 +622,13 @@ func TestBarrierSyncEnvSwitchErrorPreservesWorldForLocalRead(t *testing.T) {
 	worldA := &trackingWorld{id: "A"}
 	h := newMemHarness(t,
 		turn{calls: []schema.ToolCall{
-			call("env", toolsdomain.ToolUseEnvironment, `{"environment_id":"offline_B"}`),
+			call("env", toolsdomain.ToolEnvironment, `{"action":"switch","environment_id":"offline_B"}`),
 			call("rd", toolsdomain.ToolRead, `{"file_path":"/src/a.go"}`),
 		}, stop: "tool_calls"},
 		turn{text: "done", stop: "stop"})
 	h.ports = func(p *app.Ports) { p.Worlds = &staticResolver{w: worldA} }
 
-	h.tool(toolsdomain.ToolUseEnvironment, serialEnv, func(_ context.Context, _ toolrt.Invocation) (toolrt.Outcome, error) {
+	h.tool(toolsdomain.ToolEnvironment, serialEnv, func(_ context.Context, _ toolrt.Invocation) (toolrt.Outcome, error) {
 		return callOut(`{"error":"user machine offline_B is offline"}`, true), nil
 	})
 	h.tool(toolsdomain.ToolRead, safeRead, func(ctx context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
@@ -662,19 +663,19 @@ const (
 	monitorNoCommand   = `{"description":"Reminder","prompt":"check","interval_ms":600000}`
 )
 
-// A use_environment that fails synchronously leaves the focus where it was,
+// A Environment that fails synchronously leaves the focus where it was,
 // so a Monitor with a command in the same round runs on the current focus.
 func TestBarrierMonitorAfterFailedEnvSwitchUsesCurrentFocus(t *testing.T) {
 	t.Parallel()
 	worldA := &trackingWorld{id: "A"}
 	h := newMemHarness(t,
 		turn{calls: []schema.ToolCall{
-			call("env", toolsdomain.ToolUseEnvironment, `{"environment_id":"offline_B"}`),
+			call("env", toolsdomain.ToolEnvironment, `{"action":"switch","environment_id":"offline_B"}`),
 			call("mon", toolsdomain.ToolMonitor, monitorWithCommand),
 		}, stop: "tool_calls"},
 		turn{text: "done", stop: "stop"})
 	h.ports = func(p *app.Ports) { p.Worlds = &staticResolver{w: worldA} }
-	h.tool(toolsdomain.ToolUseEnvironment, serialEnv, func(_ context.Context, _ toolrt.Invocation) (toolrt.Outcome, error) {
+	h.tool(toolsdomain.ToolEnvironment, serialEnv, func(_ context.Context, _ toolrt.Invocation) (toolrt.Outcome, error) {
 		return callOut(`{"error":"user machine offline_B is offline"}`, true), nil
 	})
 	h.tool(toolsdomain.ToolMonitor, monitorTraits, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
@@ -690,7 +691,7 @@ func TestBarrierMonitorAfterFailedEnvSwitchUsesCurrentFocus(t *testing.T) {
 	}
 }
 
-// A use_environment that asks closes a Monitor with a command in the same
+// A Environment that asks closes a Monitor with a command in the same
 // round without running it, approved or denied, while a Monitor without a
 // command, which runs nowhere, is created as usual.
 func TestBarrierEnvSwitchAskClosesMonitorWithCommand(t *testing.T) {
@@ -698,13 +699,13 @@ func TestBarrierEnvSwitchAskClosesMonitorWithCommand(t *testing.T) {
 	worldA := &trackingWorld{id: "A"}
 	h := newMemHarness(t,
 		turn{calls: []schema.ToolCall{
-			call("env", toolsdomain.ToolUseEnvironment, `{"environment_id":"B"}`),
+			call("env", toolsdomain.ToolEnvironment, `{"action":"switch","environment_id":"B"}`),
 			call("mon_cmd", toolsdomain.ToolMonitor, monitorWithCommand),
 			call("mon_plain", toolsdomain.ToolMonitor, monitorNoCommand),
 		}, stop: "tool_calls"},
 		turn{text: "done", stop: "stop"})
 	h.ports = func(p *app.Ports) { p.Worlds = &staticResolver{w: worldA} }
-	h.tool(toolsdomain.ToolUseEnvironment, serialEnv, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+	h.tool(toolsdomain.ToolEnvironment, serialEnv, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 		d, err := inboxapp.ApprovalDeferred(inv.Exec, inv.Pos, "B")
 		return toolrt.Outcome{Deferred: &d}, err
 	})
@@ -719,7 +720,7 @@ func TestBarrierEnvSwitchAskClosesMonitorWithCommand(t *testing.T) {
 
 	res := h.mustDrive(app.Parked)
 	if len(res.Outcome.Waiting) != 1 || res.Outcome.Waiting[0].Ordinal != 0 {
-		t.Fatalf("waiting = %+v, want only use_environment(0)", res.Outcome.Waiting)
+		t.Fatalf("waiting = %+v, want only Environment(0)", res.Outcome.Waiting)
 	}
 	byCall := map[string]string{}
 	for _, n := range h.mem.Nodes() {
@@ -1026,7 +1027,7 @@ func (f stubWebFetcher) Fetch(_ context.Context, r web.FetchRequest) (web.FetchR
 type stubAskEnvTool struct{}
 
 func (stubAskEnvTool) Info(context.Context) (*schema.ToolInfo, error) {
-	return &schema.ToolInfo{Name: toolsdomain.ToolUseEnvironment, Desc: "switch environment"}, nil
+	return &schema.ToolInfo{Name: toolsdomain.ToolEnvironment, Desc: "switch environment"}, nil
 }
 
 func (stubAskEnvTool) Traits() tool.Traits {
@@ -1042,4 +1043,12 @@ type cancelingResolver struct{ onDo func() }
 func (r cancelingResolver) Do(context.Context, kernel.BranchID) (execenv.World, error) {
 	r.onDo()
 	return &trackingWorld{id: "A"}, nil
+}
+
+func (stubSpace) MoveEntryWithOptions(context.Context, kernel.OwnerID, filesdomain.Path, filesdomain.Path, filesapp.MoveOptions, func(context.Context, store.Tx) error) (filesdomain.EntryView, error) {
+	return filesdomain.EntryView{}, errors.New("space does not support moves")
+}
+
+func (stubSpace) MoveTree(context.Context, kernel.OwnerID, filesdomain.Path, filesdomain.Path, func(context.Context, store.Tx) error) (int, error) {
+	return 0, errors.New("space does not support moves")
 }

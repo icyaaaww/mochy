@@ -45,7 +45,7 @@ func TestMessageTypesPathsAndOutcomesAreFixed(t *testing.T) {
 			t.Errorf("%q is written as %q", want, got)
 		}
 	}
-	if Current != (Version{Major: 1, Minor: 4}) {
+	if Current != (Version{Major: 1, Minor: 6}) {
 		t.Errorf("the version written is %+v: a change needs a new protocol minor and a decision", Current)
 	}
 }
@@ -59,21 +59,21 @@ func TestFramesAfterTheHandshakeAreFixed(t *testing.T) {
 		want string
 	}{
 		{"cancel", Message{Type: TypeCancel, Cancel: &Cancel{ID: "c1"}},
-			`{"v":{"major":1,"minor":4},"t":"cancel","cancel":{"id":"c1"}}`},
+			`{"v":{"major":1,"minor":6},"t":"cancel","cancel":{"id":"c1"}}`},
 		{"empty progress chunk", Message{Type: TypeChunk, Chunk: &Chunk{ID: "c1", Epoch: 3, Seq: 1}},
-			`{"v":{"major":1,"minor":4},"t":"chunk","chunk":{"id":"c1","epoch":3,"seq":1}}`},
+			`{"v":{"major":1,"minor":6},"t":"chunk","chunk":{"id":"c1","epoch":3,"seq":1}}`},
 		{"chunk", Message{Type: TypeChunk, Chunk: &Chunk{ID: "c1", Epoch: 3, Seq: 2, Data: []byte("hi")}},
-			`{"v":{"major":1,"minor":4},"t":"chunk","chunk":{"id":"c1","epoch":3,"seq":2,"data":"aGk="}}`},
+			`{"v":{"major":1,"minor":6},"t":"chunk","chunk":{"id":"c1","epoch":3,"seq":2,"data":"aGk="}}`},
 		{"last chunk", Message{Type: TypeChunk, Chunk: &Chunk{ID: "c1", Epoch: 3, Seq: 3,
 			End: &End{Outcome: OutcomeFailed, Detail: "no such file"}}},
-			`{"v":{"major":1,"minor":4},"t":"chunk","chunk":{"id":"c1","epoch":3,"seq":3,` +
+			`{"v":{"major":1,"minor":6},"t":"chunk","chunk":{"id":"c1","epoch":3,"seq":3,` +
 				`"end":{"outcome":"failed","detail":"no such file"}}}`},
 		{"ack", Message{Type: TypeAck, Ack: &Ack{ID: "c1", Seq: 3}},
-			`{"v":{"major":1,"minor":4},"t":"ack","ack":{"id":"c1","seq":3}}`},
+			`{"v":{"major":1,"minor":6},"t":"ack","ack":{"id":"c1","seq":3}}`},
 		{"ack that drops", Message{Type: TypeAck, Ack: &Ack{ID: "c1", Seq: 0, Drop: true}},
-			`{"v":{"major":1,"minor":4},"t":"ack","ack":{"id":"c1","seq":0,"drop":true}}`},
+			`{"v":{"major":1,"minor":6},"t":"ack","ack":{"id":"c1","seq":0,"drop":true}}`},
 		{"close that stops the daemon", Message{Type: TypeClose, Close: &Close{Code: CloseRevoked, Reason: "revoked"}},
-			`{"v":{"major":1,"minor":4},"t":"close","close":{"code":"revoked","reason":"revoked"}}`},
+			`{"v":{"major":1,"minor":6},"t":"close","close":{"code":"revoked","reason":"revoked"}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, err := Marshal(tc.m)

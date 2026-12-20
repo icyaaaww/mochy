@@ -21,24 +21,26 @@ const ToolGrep = "Grep"
 
 const maxSearchOutput = 2 << 20
 
-// grepDesc is 5c7889d grep.go:24-32 with Shell for exec_command and the
-// saved-output note.
 const grepDesc = `A powerful search tool built on ripgrep
 
   Usage:
-  - ALWAYS use Grep for search tasks. NEVER invoke ` + "`grep`" + ` or ` + "`rg`" + ` as an ` + domain.ToolShell + ` command. The Grep tool has been optimized for correct permissions and access.
+  - Prefer this tool over ` + "`grep`" + ` or ` + "`rg`" + ` in the shell for content searches. The Grep tool has been optimized for correct permissions and access.
   - Supports full regex syntax (e.g., "log.*Error", "function\s+\w+")
   - Filter files with glob parameter (e.g., "*.js", "**/*.tsx") or type parameter (e.g., "js", "py", "rust")
   - Output modes: "content" shows matching lines, "files_with_matches" shows only file paths (default), "count" shows match counts
   - Pattern syntax: Uses ripgrep (not grep) - literal braces need escaping (use ` + "`interface\\{\\}`" + ` to find ` + "`interface{}`" + ` in Go code)
   - Multiline matching: By default patterns match within single lines only. For cross-line patterns like ` + "`struct \\{[\\s\\S]*?field`" + `, use ` + "`multiline: true`" + `
-` + domain.SpillNote
+`
 
-func grepParams() map[string]*schema.ParameterInfo {
+func grepParams(hasSpace bool) map[string]*schema.ParameterInfo {
 	needsContent := " Requires output_mode: \"content\", ignored otherwise."
+	pathDesc := "File or directory in the active environment (rg PATH), or a text attachment:/<node_id>/<n> handle (such as an uploaded log/table/text file or a saved tool result). Defaults to the current working directory."
+	if hasSpace {
+		pathDesc += " Does not accept space:/ paths."
+	}
 	return map[string]*schema.ParameterInfo{
 		"pattern": str("The regular expression pattern to search for in file contents"),
-		"path":    str("File or directory to search in (rg PATH). Defaults to current working directory."),
+		"path":    str(pathDesc),
 		"glob":    str(`Glob pattern to filter files (e.g. "*.js", "*.{ts,tsx}") - maps to rg --glob`),
 		"type": str("File type to search (rg --type). Common types: js, py, rust, go, java, etc. " +
 			"More efficient than include for standard file types."),
@@ -62,10 +64,10 @@ func grepParams() map[string]*schema.ParameterInfo {
 	}
 }
 
-func grepFiles() toolrt.Tool {
+func grepFiles(images ImageStore, conv ConversationImages, space CloudSpace) toolrt.Tool {
 	return fn{
-		info:   info(ToolGrep, grepDesc, grepParams(), "pattern"),
-		traits: pure(GroupFS, tool.Yes, tool.Needs{World: true}),
+		info:   info(ToolGrep, grepDesc, grepParams(space != nil), "pattern"),
+		traits: pure(GroupFS, tool.Yes, tool.Needs{}),
 		run: func(ctx context.Context, sc toolrt.Scope, args string) (string, error) {
 			var a domain.GrepArgs
 			if err := decode(args, &a); err != nil {
@@ -73,6 +75,27 @@ func grepFiles() toolrt.Tool {
 			}
 			if a.Pattern == "" {
 				return "", errPatternRequired
+			}
+			if a.Path != "" {
+				ref, err := resourceuri.Parse(a.Path)
+				if err != nil {
+					return "", err
+				}
+				switch ref.Kind {
+				case resourceuri.KindAttachment:
+					return grepAttachment(ctx, images, conv, sc, a, ref.Attachment)
+				case resourceuri.KindSpace:
+					return "", errGrepSpace
+				}
+			}
+			if !domain.FSPermissions(sc.Selection, false).AllowNativeFS && !domain.HasGroup(sc.Selection, GroupWeb) {
+				return "", errNativeFSDenied
+			}
+			if !sc.PathPolicy.AllowsSpace(toolrt.PathSpaceWorld) {
+				return "", fmt.Errorf("%w: world paths are outside run policy", toolrt.ErrPathDenied)
+			}
+			if !hasWorld(sc.World) {
+				return "", domain.ErrNeedsWorld
 			}
 			dir, err := searchDir(ctx, sc, a.Path)
 			if err != nil {
@@ -87,28 +110,34 @@ func grepFiles() toolrt.Tool {
 	}
 }
 
+func grepAttachment(ctx context.Context, images ImageStore, conv ConversationImages, sc toolrt.Scope, a domain.GrepArgs, at resourceuri.AttachmentRef) (string, error) {
+	opened, err := openStoredAttachment(ctx, images, conv, sc, "grep", a.Path, at)
+	if err != nil {
+		return "", err
+	}
+	defer opened.Close()
+	if opened.isImage {
+		return "", fmt.Errorf("cannot Grep image attachment %s; use Read to view it", a.Path)
+	}
+	if !opened.isText {
+		return "", fmt.Errorf("cannot Grep binary attachment %s", a.Path)
+	}
+	return domain.GrepAttachmentReader(a, a.Path, opened.br)
+}
+
 // errGrepSpace refuses a space reference in Grep and points the model at
-// copying the directory into the active environment with cloud_pull first.
+// copying the directory into the active environment with Copy first.
 //
 //lint:ignore ST1005 model-facing guidance text, worded as the model reads it
-var errGrepSpace = fmt.Errorf("Grep only searches files inside the active environment, not the space. "+
-	"Use %s to copy the space directory into the environment, then run Grep on the copied path.", domain.ToolCloudPull)
+var errGrepSpace = fmt.Errorf("Grep searches the active environment or text attachment:/ references, not File Space (space:/). "+
+	"Use %s to copy the space:/ file or directory into the active environment first, then run Grep there.", domain.ToolCopy)
 
 // searchDir is path as the World's processes see it: relative to the
 // World root, where they start.
 func searchDir(ctx context.Context, sc toolrt.Scope, p string) (string, error) {
-	if ref, err := resourceuri.Parse(p); err == nil && ref.Kind == resourceuri.KindSpace {
-		return "", errGrepSpace
-	}
 	p, err := worldPath(p)
 	if err != nil {
 		return "", err
-	}
-	if !sc.PathPolicy.AllowsSpace(toolrt.PathSpaceWorld) {
-		return "", fmt.Errorf("%w: world paths are outside run policy", toolrt.ErrPathDenied)
-	}
-	if sc.World == nil {
-		return "", domain.ErrNeedsWorld
 	}
 	if p == "" {
 		if sc.PathPolicy != nil && len(sc.PathPolicy.AllowOnly) > 0 {
@@ -135,11 +164,11 @@ func searchDir(ctx context.Context, sc toolrt.Scope, p string) (string, error) {
 	return t.DisplayPath, nil
 }
 
-// grep searches where the World's files are. A World that searches on its
-// own host (a user's machine) gets the query; any other runs rg in a
-// process, without a shell, and grep where rg is not installed (127).
-// Their output is merged, so messages about unreadable files are
-// suppressed and any other output on a failing exit is an error.
+// grep searches where the World's files are. A World that implements
+// execenv.Searcher (user machines and Docker sandboxes) runs the structured
+// query directly (rg fast path or native fsearch / mochy-helper). Any other
+// world runs rg without a shell and returns a clear error when rg is missing
+// (127), never silently degrading to POSIX grep.
 func grep(ctx context.Context, sc toolrt.Scope, a domain.GrepArgs, dir string) (string, bool, error) {
 	if s, ok := sc.World.FS().(execenv.Searcher); ok {
 		res, err := s.Grep(ctx, domain.GrepQuery(a, dir))
@@ -152,18 +181,17 @@ func grep(ctx context.Context, sc toolrt.Scope, a domain.GrepArgs, dir string) (
 	}
 	rg := append([]string{"rg", "--no-messages"}, domain.RgArgv(a, dir)...)
 	out, e, cut, err := runOnce(ctx, sc, "grep-", execenv.Cmd{Argv: rg})
-	if err == nil && e.Code == 127 {
-		out, e, cut, err = runOnce(ctx, sc, "grepf-", execenv.Cmd{Argv: domain.GrepFallbackArgv(a, dir)})
-	}
 	if err != nil {
 		return "", false, err
 	}
 	switch {
 	case e.Signal != "" || e.Lost || e.Aborted:
 		return "", false, errors.New("search did not finish")
+	case e.Code == 127:
+		return "", false, errors.New("search failed: ripgrep (rg) is not installed and this environment has no built-in searcher")
 	case e.Code == 0, e.Code == 1 && out == "":
 		return out, cut, nil
-	case e.Code == 2 && out != "" && !strings.HasPrefix(out, "rg:") && !strings.HasPrefix(out, "grep:"):
+	case e.Code == 2 && out != "" && !strings.HasPrefix(out, "rg:"):
 		return out, cut, nil // some files could not be read; the matches found still count
 	}
 	msg := strings.TrimSpace(out)

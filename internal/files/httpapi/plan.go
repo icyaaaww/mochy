@@ -103,7 +103,17 @@ func (d *deps) deleteFolder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_path", "invalid folder path")
 		return
 	}
-	if err := d.space.DeleteTree(r.Context(), p.Owner, dir); err != nil {
+	force, impactToken := parseForceDelete(r)
+	if _, err := d.space.DeleteTreeWithImpact(r.Context(), p.Owner, dir, force, impactToken, nil); err != nil {
+		var conflict *domain.DeleteConflictError
+		if errors.As(err, &conflict) {
+			writeDeleteConflict(w, conflict)
+			return
+		}
+		if errors.Is(err, domain.ErrProtectedPrefix) {
+			writeError(w, http.StatusForbidden, "protected_prefix", err.Error())
+			return
+		}
 		d.log.ErrorContext(r.Context(), "files/httpapi: delete folder", "err", err)
 		writeError(w, http.StatusInternalServerError, "storage_error", "failed to delete folder")
 		return

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const hostApi = vi.hoisted(() => ({ openOnHost: vi.fn(), getHostUi: vi.fn() }))
 vi.mock('@/shared/api/hostUiApi', () => hostApi)
 
-import { installExternalLinks } from './externalLinks'
+import { installExternalLinks, prepareExternalWindow } from './externalLinks'
 import { hostUi } from './hostUi'
 
 let newTab = true
@@ -116,5 +116,38 @@ describe("on the screen of the server's own host", () => {
     expect(click('https://example.com')).toBe(true)
     await vi.waitFor(() => expect(warn).toHaveBeenCalled())
     warn.mockRestore()
+  })
+})
+
+describe('prepareExternalWindow', () => {
+  it('reserves a blank tab synchronously in a browser, clears opener, navigates or closes on error', async () => {
+    const popup = {
+      opener: window,
+      closed: false,
+      location: { href: '' },
+      close: vi.fn(),
+    }
+    open.mockReturnValueOnce(popup)
+
+    const handle = prepareExternalWindow()
+    expect(open).toHaveBeenCalledWith('', '_blank')
+    expect(popup.opener).toBeNull()
+
+    await handle.navigate('https://pv1.preview.example/_mochy_preview_auth?ticket=t1')
+    expect(popup.location.href).toBe('https://pv1.preview.example/_mochy_preview_auth?ticket=t1')
+
+    handle.close()
+    expect(popup.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('delegates directly to hostUi on Desktop without opening a blank browser window', async () => {
+    hostUi.available = true
+    const handle = prepareExternalWindow()
+    expect(open).not.toHaveBeenCalled()
+
+    await handle.navigate('http://pv1.localhost:8080/_mochy_preview_auth?ticket=t2')
+    expect(hostApi.openOnHost).toHaveBeenCalledWith(
+      'http://pv1.localhost:8080/_mochy_preview_auth?ticket=t2'
+    )
   })
 })

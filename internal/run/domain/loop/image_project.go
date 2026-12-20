@@ -3,10 +3,12 @@ package loop
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
@@ -65,11 +67,12 @@ type ImageProjectionInput struct {
 	// HasCloudPull reports whether cloud_pull is active in this run (and tool
 	// hints are enabled) so >32 MiB stored/quoted images direct the model to
 	// cloud_pull instead of dead-end omissions.
-	HasCloudPull  bool
-	Entries       []wire.PathEntry
-	Body          []Shown
-	ImageSizes    map[string]int64
-	MissingImages map[string]bool
+	HasCloudPull       bool
+	Entries            []wire.PathEntry
+	Body               []Shown
+	ImageSizes         map[string]int64
+	MissingImages      map[string]bool
+	DeletedAttachments map[string]bool
 }
 
 // ProjectedEntry is one Body entry after Stage 1 image projection. When
@@ -100,6 +103,8 @@ const (
 	imgDegradeMissing
 	imgQuotedOversized
 	imgQuotedMissing
+	imgDegradeDeleted
+	fileDegradeNote
 )
 
 type partPlan struct {
@@ -134,6 +139,19 @@ func ProjectContextImages(in ImageProjectionInput) ImageProjectionResult {
 	}
 }
 
+func (in ImageProjectionInput) isDeleted(nodeID kernel.NodeID, attachIdx int, fileID, key string) bool {
+	if len(in.DeletedAttachments) == 0 {
+		return false
+	}
+	if nodeID != "" && in.DeletedAttachments[resourceuri.FormatAttachment(nodeID, attachIdx)] {
+		return true
+	}
+	if fileID != "" && in.DeletedAttachments[fileID] {
+		return true
+	}
+	return key != "" && in.DeletedAttachments[key]
+}
+
 func projectPureImage(in ImageProjectionInput) ImageProjectionResult {
 	for i := len(in.Body) - 1; i >= 0; i-- {
 		s := in.Body[i]
@@ -147,6 +165,12 @@ func projectPureImage(in ImageProjectionInput) ImageProjectionResult {
 		if in.CurrentRun != "" && !in.AllowHistoricalAnchor && n.Origin.Run != in.CurrentRun {
 			continue
 		}
+		plans := deletedPlansFor(in, n)
+		if len(plans) > 0 {
+			return ImageProjectionResult{
+				Entries: []ProjectedEntry{{Shown: s, Modified: true, Node: applyImageActions(n, plans, false, false)}},
+			}
+		}
 		return ImageProjectionResult{
 			Entries: []ProjectedEntry{{Shown: s, Modified: false}},
 		}
@@ -154,10 +178,38 @@ func projectPureImage(in ImageProjectionInput) ImageProjectionResult {
 	return ImageProjectionResult{Err: ErrMissingPureImageTurn}
 }
 
+func deletedPlansFor(in ImageProjectionInput, n wire.Node) map[int]partPlan {
+	if len(in.DeletedAttachments) == 0 {
+		return nil
+	}
+	var plans map[int]partPlan
+	attach := wire.AttachmentIndices(n.Parts)
+	for pIdx, p := range n.Parts {
+		switch v := p.(type) {
+		case wire.Image:
+			if in.isDeleted(n.ID, attach[pIdx], v.FileID, v.Key) {
+				if plans == nil {
+					plans = make(map[int]partPlan)
+				}
+				plans[pIdx] = partPlan{action: imgDegradeDeleted}
+			}
+		case wire.File:
+			if in.isDeleted(n.ID, attach[pIdx], v.FileID, v.Key) {
+				if plans == nil {
+					plans = make(map[int]partPlan)
+				}
+				plans[pIdx] = partPlan{action: imgDegradeDeleted}
+			}
+		}
+	}
+	return plans
+}
+
 func projectTextOnly(in ImageProjectionInput) ImageProjectionResult {
+	pullHint := in.HasCloudPull && !in.DisableReadHint
 	entries := make([]ProjectedEntry, len(in.Body))
 	for i, s := range in.Body {
-		n, ok := imageNodeOf(in, s)
+		n, ok := mediaNodeOf(in, s)
 		if !ok {
 			entries[i] = ProjectedEntry{Shown: s}
 			continue
@@ -166,13 +218,27 @@ func projectTextOnly(in ImageProjectionInput) ImageProjectionResult {
 		if isDisplayOnlyToolNode(n) {
 			fold = imgDropDisplayOnly
 		}
+		attach := wire.AttachmentIndices(n.Parts)
 		plans := make(map[int]partPlan)
 		for pIdx, p := range n.Parts {
-			if _, ok := p.(wire.Image); ok {
-				plans[pIdx] = partPlan{action: fold}
+			switch v := p.(type) {
+			case wire.Image:
+				if in.isDeleted(n.ID, attach[pIdx], v.FileID, v.Key) {
+					plans[pIdx] = partPlan{action: imgDegradeDeleted}
+				} else {
+					plans[pIdx] = partPlan{action: fold}
+				}
+			case wire.File:
+				if in.isDeleted(n.ID, attach[pIdx], v.FileID, v.Key) {
+					plans[pIdx] = partPlan{action: imgDegradeDeleted}
+				} else if v.Internal || n.Role == wire.RoleTool {
+					plans[pIdx] = partPlan{action: imgDropDisplayOnly}
+				} else if shouldDegradeFile(v, in.ImageSizes, in.LinksImages) {
+					plans[pIdx] = partPlan{action: fileDegradeNote}
+				}
 			}
 		}
-		entries[i] = projectNode(s, n, plans, false, false)
+		entries[i] = projectNode(s, n, plans, false, pullHint)
 	}
 	return ImageProjectionResult{Entries: entries}
 }
@@ -253,7 +319,7 @@ func projectVisionPool(in ImageProjectionInput, agentLazy bool) ImageProjectionR
 	}
 
 	for bodyIdx, s := range in.Body {
-		n, ok := imageNodeOf(in, s)
+		n, ok := mediaNodeOf(in, s)
 		if !ok {
 			continue
 		}
@@ -264,37 +330,54 @@ func projectVisionPool(in ImageProjectionInput, agentLazy bool) ImageProjectionR
 		var nodeOccs []imgOcc
 
 		for pIdx, p := range n.Parts {
-			img, ok := p.(wire.Image)
-			if !ok {
-				continue
-			}
-			raw, wireSz := imageByteSizes(img, in.ImageSizes)
-			mustInline := in.mustInline(n.Role, img.Key)
-			missing := in.missing(img, bodyIdx, lastUserIdx, mustInline)
-
-			if pre, handled := prePoolAction(n, img, agentLazy, displayOnly, pureInput, isCurrent, mustInline, raw, missing); handled {
-				if pre == imgDegradeOversized && (!pullHint || img.Key == "") {
-					oversized++
+			switch v := p.(type) {
+			case wire.File:
+				if in.isDeleted(n.ID, attach[pIdx], v.FileID, v.Key) {
+					setPlan(bodyIdx, pIdx, partPlan{action: imgDegradeDeleted})
+					continue
 				}
-				setPlan(bodyIdx, pIdx, partPlan{action: pre})
+				if v.Internal || n.Role == wire.RoleTool {
+					setPlan(bodyIdx, pIdx, partPlan{action: imgDropDisplayOnly})
+					continue
+				}
+				if shouldDegradeFile(v, in.ImageSizes, in.LinksImages) {
+					setPlan(bodyIdx, pIdx, partPlan{action: fileDegradeNote})
+				}
 				continue
-			}
+			case wire.Image:
+				img := v
+				if in.isDeleted(n.ID, attach[pIdx], img.FileID, img.Key) {
+					setPlan(bodyIdx, pIdx, partPlan{action: imgDegradeDeleted})
+					continue
+				}
+				raw, wireSz := imageByteSizes(img, in.ImageSizes)
+				mustInline := in.mustInline(n.Role, img.Key)
+				missing := in.missing(img, bodyIdx, lastUserIdx, mustInline)
 
-			identity := wire.ImageOriginKey(n.ID, attach[pIdx], img, originKey)
-			ref := (imageNote{node: n, attach: attach[pIdx], img: img}).ref()
-			sameAs := ""
-			if prev, exists := rootRef[identity]; exists {
-				sameAs = prev
-			} else if ref != unaddressableImage {
-				rootRef[identity] = ref
+				if pre, handled := prePoolAction(n, img, agentLazy, displayOnly, pureInput, isCurrent, mustInline, raw, missing); handled {
+					if pre == imgDegradeOversized && (!pullHint || img.Key == "") {
+						oversized++
+					}
+					setPlan(bodyIdx, pIdx, partPlan{action: pre})
+					continue
+				}
+
+				identity := wire.ImageOriginKey(n.ID, attach[pIdx], img, originKey)
+				ref := (imageNote{node: n, attach: attach[pIdx], img: img}).ref()
+				sameAs := ""
+				if prev, exists := rootRef[identity]; exists {
+					sameAs = prev
+				} else if ref != unaddressableImage {
+					rootRef[identity] = ref
+				}
+				nodeOccs = append(nodeOccs, imgOcc{
+					bodyIdx:   bodyIdx,
+					partIdx:   pIdx,
+					identity:  identity,
+					wireBytes: wireSz,
+					sameAs:    sameAs,
+				})
 			}
-			nodeOccs = append(nodeOccs, imgOcc{
-				bodyIdx:   bodyIdx,
-				partIdx:   pIdx,
-				identity:  identity,
-				wireBytes: wireSz,
-				sameAs:    sameAs,
-			})
 		}
 		if len(nodeOccs) > 0 {
 			poolNodes = append(poolNodes, poolNode{bodyIdx: bodyIdx, occs: nodeOccs})
@@ -439,7 +522,7 @@ func computeWatermarkCut(nodes []poolNode) int {
 // folds, how to Read it; pullHint directs oversized stored/quoted images to
 // cloud_pull when active.
 func projectNode(s Shown, n wire.Node, plans map[int]partPlan, quoteHint, pullHint bool) ProjectedEntry {
-	changed := labelled(n.Role)
+	changed := labelled(n.Role) && hasWireImage(n.Parts)
 	for _, p := range plans {
 		changed = changed || p.action != imgKeep
 	}
@@ -449,8 +532,8 @@ func projectNode(s Shown, n wire.Node, plans map[int]partPlan, quoteHint, pullHi
 	return ProjectedEntry{Shown: s, Modified: true, Node: applyImageActions(n, plans, quoteHint, pullHint)}
 }
 
-// imageNodeOf is the node s shows when it holds an image.
-func imageNodeOf(in ImageProjectionInput, s Shown) (wire.Node, bool) {
+// mediaNodeOf is the node s shows when it holds an image or file attachment.
+func mediaNodeOf(in ImageProjectionInput, s Shown) (wire.Node, bool) {
 	if s.Kind != ShowNode {
 		return wire.Node{}, false
 	}
@@ -458,7 +541,33 @@ func imageNodeOf(in ImageProjectionInput, s Shown) (wire.Node, bool) {
 	if !ok {
 		return wire.Node{}, false
 	}
-	return n, hasWireImage(n.Parts)
+	return n, hasWireMedia(n.Parts)
+}
+
+func shouldDegradeFile(f wire.File, sizes map[string]int64, links bool) bool {
+	mime := strings.ToLower(strings.TrimSpace(f.Mime))
+	if i := strings.IndexByte(mime, ';'); i >= 0 {
+		mime = strings.TrimSpace(mime[:i])
+	}
+	native := mime == "application/pdf" || strings.HasPrefix(mime, "audio/") || strings.HasPrefix(mime, "video/")
+	if !native {
+		return true
+	}
+	sz := f.Size
+	if sz <= 0 && f.Key != "" && sizes != nil {
+		sz = sizes[f.Key]
+	}
+	return !links && sz > filesdomain.MaxInlineBytes
+}
+
+func hasWireMedia(parts wire.Parts) bool {
+	for _, p := range parts {
+		switch p.(type) {
+		case wire.Image, wire.File:
+			return true
+		}
+	}
+	return false
 }
 
 func imageByteSizes(img wire.Image, sizes map[string]int64) (raw, wireBytes int64) {

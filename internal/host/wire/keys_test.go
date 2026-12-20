@@ -101,7 +101,7 @@ func TestDeriveKeys(t *testing.T) {
 	if a.KeyID == b.KeyID || len(a.KeyID) != 16 {
 		t.Fatalf("key ids %q %q", a.KeyID, b.KeyID)
 	}
-	subs := [][]byte{a.ChannelCred, a.EgressRelay, a.MachineRelay, b.ChannelCred}
+	subs := [][]byte{a.ChannelCred, a.EgressRelay, a.MachineRelay, a.FilesPut, a.WebCred, a.PreviewCookie, b.ChannelCred}
 	for i := range subs {
 		if len(subs[i]) != 32 {
 			t.Fatalf("subkey %d has %d bytes", i, len(subs[i]))

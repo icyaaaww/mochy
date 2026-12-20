@@ -25,8 +25,48 @@ const GroupSessions = "sessions"
 // ToolActivateSkill is the skill activation tool's model-facing name.
 const ToolActivateSkill = "activate_skill"
 
-// ToolUseEnvironment is the environment switching tool's model-facing name.
-const ToolUseEnvironment = "use_environment"
+// ToolEnvironment lists, switches or creates execution environments.
+const ToolEnvironment = "Environment"
+
+// IsEnvironmentTool includes persisted calls from before Environment replaced
+// use_environment. Old approvals must still protect the following writes.
+func IsEnvironmentTool(name string) bool {
+	return name == ToolEnvironment || name == "use_environment"
+}
+
+func environmentAction(args string) string {
+	var in struct {
+		Action string `json:"action"`
+	}
+	if err := json.Unmarshal([]byte(args), &in); err != nil {
+		return ""
+	}
+	return in.Action
+}
+
+// ChangesEnvironment reports whether a call can move the branch's focus.
+func ChangesEnvironment(name, args string) bool {
+	if !IsEnvironmentTool(name) {
+		return false
+	}
+	if name != ToolEnvironment {
+		return true
+	}
+	action := environmentAction(args)
+	return action == "switch" || action == "create"
+}
+
+// CallTraits refines the tool's static contract once the arguments are known.
+func CallTraits(name, args string, t tool.Traits) tool.Traits {
+	if name == ToolEnvironment && environmentAction(args) == "list" {
+		t.Idempotent = tool.Yes
+		t.Defers = ""
+	}
+	return t
+}
+
+// ToolPreview is the port preview tool's model-facing name.
+const ToolPreview = "Preview"
 
 // ToolGenerateImage is the image-generation tool's model-facing name.
 const ToolGenerateImage = tool.GenerateImage
@@ -93,6 +133,46 @@ func HasGroup(sel tool.Selection, group string) bool {
 	return slices.Contains(ExpandGroups(sel.Groups), group)
 }
 
+// FSPerms describes which file address spaces a run's tool selection permits.
+type FSPerms struct {
+	AllowNativeFS    bool // native environment World paths
+	AllowSpaceFS     bool // space:/ cloud space paths
+	AllowAttachments bool // attachment:/ conversation references
+}
+
+// FSPermissions derives the effective file address-space permissions from a
+// run's tool selection and whether Cloud Space is enabled on the deployment.
+//
+//   - chat mode permits none.
+//   - HasGroup("fs") (directly or via "runner") permits native World paths,
+//     space:/ when cloudSpaceOn is true, and attachment:/ references.
+//   - Legacy HasGroup("s3") without "fs" permits space:/ (when cloudSpaceOn)
+//     and attachment:/ while denying all native World paths before any World
+//     is opened.
+//   - Otherwise, attachment:/ is permitted only when AgentReadsAttachments holds.
+func FSPermissions(sel tool.Selection, cloudSpaceOn bool) FSPerms {
+	if sel.Mode == "chat" {
+		return FSPerms{}
+	}
+	if HasGroup(sel, GroupFS) {
+		return FSPerms{
+			AllowNativeFS:    true,
+			AllowSpaceFS:     cloudSpaceOn,
+			AllowAttachments: true,
+		}
+	}
+	if HasGroup(sel, GroupS3) {
+		return FSPerms{
+			AllowNativeFS:    false,
+			AllowSpaceFS:     cloudSpaceOn,
+			AllowAttachments: true,
+		}
+	}
+	return FSPerms{
+		AllowAttachments: AgentReadsAttachments(sel),
+	}
+}
+
 // AgentReadsAttachments reports whether an agent run gets Read for its
 // attachment:/ references without the file tools: its main model sees
 // images, or it generates them and checks the results.
@@ -100,12 +180,22 @@ func AgentReadsAttachments(sel tool.Selection) bool {
 	return sel.Mode == "agent" && (sel.MainAcceptsImages || HasGroup(sel, GroupImage))
 }
 
-// AgentPullsAttachments reports whether an agent run can pull conversation
-// attachments into its execution environment via cloud_pull: cloud space tools
-// are enabled on the deployment, the run is in agent mode, and it selected the
-// fs tool group (directly or via the legacy runner alias).
+// AgentCanCopyAttachments reports whether an agent run can copy conversation
+// attachments via Copy into either its execution environment or cloud space.
+// Works even when Cloud Space is disabled on Desktop (AllowNativeFS), or on
+// legacy s3-only presets when Cloud Space is enabled (AllowSpaceFS).
+func AgentCanCopyAttachments(sel tool.Selection, cloudSpaceOn bool) bool {
+	if sel.Mode != "agent" {
+		return false
+	}
+	p := FSPermissions(sel, cloudSpaceOn)
+	return p.AllowAttachments && (p.AllowNativeFS || p.AllowSpaceFS)
+}
+
+// AgentPullsAttachments delegates to AgentCanCopyAttachments for callers
+// transitioning from cloud_pull.
 func AgentPullsAttachments(sel tool.Selection, cloudSpaceEnabled bool) bool {
-	return cloudSpaceEnabled && sel.Mode == "agent" && HasGroup(sel, GroupFS)
+	return AgentCanCopyAttachments(sel, cloudSpaceEnabled)
 }
 
 // GroupDelegation is the group of the sub-agent tool (old "agent").
@@ -120,22 +210,13 @@ type slot struct {
 	brought bool
 }
 
-// modelOrder is the order the old system gave the model its tools in, as
-// the request prefix the prompt cache keys on: the tool groups, the runner
-// group's tools first (exec_command, use_environment, query_environments,
-// Read, Edit, Write, Glob, Grep, update_plan, cloud_pull, cloud_push,
-// cloud_tree), the agent group's Agent, the s3 group's object tools, and
-// the web group's next
-// (WebSearch, WebFetch, and Read and Grep when runner had not brought
-// them); then generate_image; then activate_skill; then the tools every
-// run has: the background tools (TaskStop, write_stdin) and AskUserQuestion
-// last. A tool not listed follows them all, in name order. The names are
-// spelled here because their owners sit above this package.
+// modelOrder is the canonical order tools are presented to the model so the
+// request prefix the prompt cache keys on stays stable across turns.
 var modelOrder = []slot{
-	{name: ToolExecCommand}, {name: ToolUseEnvironment}, {name: "query_environments"},
-	{name: "Read"}, {name: "Edit"}, {name: "Write"}, {name: "Delete"}, {name: "Glob"}, {name: "Grep"}, {name: ToolUpdatePlan},
-	{name: ToolCloudPull}, {name: ToolCloudPush}, {name: ToolCloudTree}, {name: "Agent"},
-	{name: ToolGetDownloadURL}, {name: ToolGetObjectInfo}, {name: ToolDeleteObject},
+	{name: ToolExecCommand}, {name: ToolEnvironment},
+	{name: "Read"}, {name: "Edit"}, {name: "Write"}, {name: "Delete"}, {name: "Glob"}, {name: ToolTree}, {name: "Grep"}, {name: ToolUpdatePlan},
+	{name: ToolCopy}, {name: ToolMove}, {name: ToolFileInfo}, {name: ToolFileDownloadLink},
+	{name: "Agent"},
 	{name: "WebSearch"}, {name: "WebFetch"}, {name: "Read", brought: true}, {name: "Grep", brought: true},
 	{name: ToolGenerateImage},
 	{name: ToolActivateSkill},
@@ -143,20 +224,36 @@ var modelOrder = []slot{
 	{name: "AskUserQuestion"},
 }
 
+// isS3LegacyTool reports whether name is part of the space-only tool subset
+// selected for legacy presets that specify GroupS3 without GroupFS (excluding
+// Grep, which requires a native execution environment).
+func isS3LegacyTool(name tool.ToolName) bool {
+	switch string(name) {
+	case ToolRead, ToolEdit, ToolWrite, ToolDelete, ToolGlob, ToolTree,
+		ToolCopy, ToolMove, ToolFileInfo, ToolFileDownloadLink:
+		return true
+	default:
+		return false
+	}
+}
+
 // Select returns the tools sel chooses, and the readers it brings, in
 // modelOrder. It ignores Needs: execution checks world availability at call
-// time.
+// time. Legacy presets naming GroupS3 without GroupFS receive the unified
+// space-capable FS tools (excluding Grep) while FSPermissions denies all
+// native World paths before any World is opened.
 func Select[I any](reg *Registry[I], sel tool.Selection) ToolSet[I] {
 	all := reg.All()
 	web := slices.ContainsFunc(all, func(e Entry[I]) bool { return e.Traits.Group == GroupWeb && Selected(e.Traits, sel) })
 	attach := AgentReadsAttachments(sel)
+	s3Only := sel.Mode != "chat" && HasGroup(sel, GroupS3) && !HasGroup(sel, GroupFS)
 	type ranked struct {
 		e    Entry[I]
 		rank int
 	}
 	var picked []ranked
 	for _, e := range all {
-		direct := Selected(e.Traits, sel)
+		direct := Selected(e.Traits, sel) || (s3Only && e.Traits.Group == GroupFS && isS3LegacyTool(e.Name))
 		brought := !direct && slices.Contains(modelOrder, slot{e.Name, true}) && (web || (attach && e.Name == ToolRead))
 		if direct || brought {
 			picked = append(picked, ranked{e, modelRank(slot{e.Name, brought})})

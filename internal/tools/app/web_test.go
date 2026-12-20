@@ -118,7 +118,7 @@ func TestWebSearch(t *testing.T) {
 	params, _ := info.ParamsOneOf.ToJSONSchema()
 	if strings.Contains(info.Desc, "{{CURRENT_MONTH_YEAR}}") ||
 		!strings.Contains(info.Desc, "Use the current year from the conversation context") ||
-		!strings.HasSuffix(info.Desc, domain.SpillNote+domain.AutoBackgroundNote) || params.Properties.Len() != 3 ||
+		strings.Contains(info.Desc, "Outputs over") || strings.Contains(info.Desc, "move to the background") || params.Properties.Len() != 3 ||
 		!slices.Equal(params.Required, []string{"query"}) {
 		t.Fatalf("description or schema: %v %+v", params.Required, info.Desc)
 	}
@@ -170,9 +170,9 @@ func TestWebFetch(t *testing.T) {
 		t.Fatalf("display %s", o.Display)
 	}
 	info := webInfo(t, e, app.ToolWebFetch)
-	if !strings.Contains(info.Desc, "- HTTP URLs will be automatically upgraded to HTTPS\n") ||
-		!strings.Contains(info.Desc, "prefer using the gh CLI via exec_command instead") ||
-		!strings.HasSuffix(info.Desc, domain.SpillNote+domain.AutoBackgroundNote) {
+	if !strings.Contains(info.Desc, "HTTP is automatically upgraded to HTTPS") ||
+		strings.Contains(info.Desc, "MCP") || strings.Contains(info.Desc, "gh CLI") ||
+		strings.Contains(info.Desc, "Outputs over") || strings.Contains(info.Desc, "move to the background") {
 		t.Fatalf("description %q", info.Desc)
 	}
 }

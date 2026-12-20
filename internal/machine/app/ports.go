@@ -93,6 +93,8 @@ type Reader interface {
 	// a commit between them is seen by all or none. Inside a Tx it is the
 	// Tx's own.
 	Snapshot(ctx context.Context, fn func(Reader) error) error
+	// At returns a Reader bound to sn when sn is non-nil; otherwise the receiver.
+	At(sn store.Snapshot) Reader
 	GetPairing(ctx context.Context, id domain.PairingID) (*domain.Pairing, int64, error)
 	// PairingByCode and PairingByToken find a pairing by what the web user
 	// names it with.

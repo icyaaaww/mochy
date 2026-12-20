@@ -169,7 +169,7 @@ func (s *Service) scheduleRefreshIfEnabledTx(ctx context.Context, tx store.Tx, o
 }
 
 // foregroundCardCommit schedules an idempotent memory.refresh whenever a
-// foreground Write, Edit, cloud_push, or delete_object mutates a card under
+// foreground file tool changes a card under
 // global/cards/*.md or sections/*/cards/*.md. Non-card paths incur zero SQL.
 // On Cloud, the refresh is enqueued inside the same metadata transaction; on
 // Desktop, an idempotent refresh is enqueued before publish() so a crash right

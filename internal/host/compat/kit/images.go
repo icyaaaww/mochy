@@ -67,6 +67,18 @@ func (l *imageLimits) key(p *Part, owner kernel.OwnerID) error {
 	return l.count()
 }
 
+func checkFileKey(p *Part, owner kernel.OwnerID) error {
+	switch {
+	case p.Key == "":
+		return BadInput(CodeInvalidContent, "file content part has empty key")
+	case !filesdomain.SafeKey(p.Key):
+		return BadInput(CodeInvalidContent, "invalid s3 key")
+	case !filesdomain.OwnsKey(owner, p.Key):
+		return BadInput(CodeForbidden, "%s", rundomain.ErrImageKeyForbidden)
+	}
+	return nil
+}
+
 // ImageStore stores a chat image by content (Files has it).
 type ImageStore interface {
 	PutImage(ctx context.Context, owner kernel.OwnerID, mime string, r io.Reader) (string, error)
@@ -109,16 +121,18 @@ func (c *Content) Sent() (*msg.Message, error) {
 // with each binary as binary makes it. what names the message in the error
 // of parts msg.UserInput refuses.
 func (c *Content) message(what string, binary func(Part) (wire.Image, error)) (*msg.Message, error) {
-	if c.Role != "user" || !c.HasImage() {
+	if c.Role != "user" || (!c.HasImage() && !c.HasFile()) {
 		return &msg.Message{Role: c.Role, Content: c.Text}, nil
 	}
 	var parts wire.Parts
 	for _, p := range c.Parts {
 		switch {
+		case p.File:
+			parts = append(parts, wire.File{Key: p.Key, Name: p.Name, Mime: p.MIME, FileID: p.FileID, Size: p.Size})
 		case !p.Image:
 			parts = append(parts, wire.Text{Text: p.Text})
 		case !p.Binary:
-			parts = append(parts, wire.Image{Key: p.Key, Mime: p.MIME})
+			parts = append(parts, wire.Image{Key: p.Key, Mime: p.MIME, FileID: p.FileID, Size: p.Size})
 		default:
 			img, err := binary(p)
 			if err != nil {

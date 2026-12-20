@@ -13,7 +13,7 @@ import (
 
 // errNoImageStore: without the cloud space a Read image has nowhere to be
 // stored, and history never holds bytes.
-var errNoImageStore = errors.New("images cannot be read here: the cloud space is not available")
+var errNoImageStore = errors.New("images cannot be read here: File Space is unavailable")
 
 // fitAndStoreImage fits raw to the limits and stores it through files
 // before it is returned, so the model, the display and the store hold the
