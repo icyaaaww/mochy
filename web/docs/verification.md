@@ -98,7 +98,7 @@ ESLint（`eslint.config.js`）另有一组 `no-restricted-imports`：feature 不
 | 配置 | 用途 | 跑法 | 状态 |
 |---|---|---|---|
 | `playwright.live.config.ts` | `e2e/live/**/*.live.ts`，单 worker、`retries: 0`，拉起同提交的 `-race` `cmd/server` + 生产 `web/dist` + 本地假模型上游，覆盖多轮图文、无缓存复访、中途停止、断流续接、预设更新与 Chat 隔离。浏览器不打桩 | `bun run test:e2e:live && node scripts/verify-live-report.mjs` | `live.yml` 逐项核对必跑清单、通过报告和流量摘要，漏项、重复、跳过、重试和缺流量都失败 |
-| `playwright.config.ts` | `e2e/*.spec.ts`，单个 chromium project（Desktop Chrome，1280×720），webServer 起 dev server 在 5173；CI 环境下重试 2 次、1 个 worker | `bun run e2e` | 【已有·不在 CI】 |
+| `playwright.config.ts` | `e2e/*.spec.ts`，单个 chromium project（Desktop Chrome，1280×720），屏蔽 Service Worker，断言和操作都最多等 10s，webServer 用 `bun run dev` 起在 5173；CI 环境下重试 2 次、1 个 worker | `bun run e2e` | 【已有·不在 CI】 |
 | `playwright.agent.config.ts` | 同一批 spec 跑 desktop（1280×800）和 mobile（390×844，触屏）两个 project；2 个 worker，不重试，屏蔽 Service Worker，baseURL 5199；不起 webServer，要自己先起 preview | `bunx playwright test --config=playwright.agent.config.ts`（没有 package script） | 【已有·不在 CI】 |
 | `e2e/background-tasks.cdp.mjs` | 后台工具的 8 个场景，跑真实后端和真实模型 | `bun run e2e:background <场景>` | 【已有·不在 CI】 |
 
@@ -113,7 +113,6 @@ ESLint（`eslint.config.js`）另有一组 `no-restricted-imports`：feature 不
 - `e2e/fixtures/cdp.ts`：页面出现任何未捕获错误，用例就失败。设了 `E2E_CDP_URL` 时连到一个单独启动的 Chrome，绝不能连自己日常用的浏览器 profile。
 - 打桩用例用 `isApiRequest` 匹配 `/api/` 下的请求。Agent 夹具和独立会话用例都由 `e2e/fixtures/entries.ts` 的 `apiFallback` 检查剩余请求。静态响应表只匹配 GET，活动流接受 GET 和 POST，写入要显式打桩。漏桩时中止请求，并把方法和路径记入失败断言，即使页面捕获了请求错误，用例也会失败。
 - 默认配置的 webServer 是 `reuseExistingServer`：5173 被别的 worktree 占着时，测试会静默跑在别人的代码上。并行开发时自己起 `vite --port <别的端口> --strictPort`，并设 `PLAYWRIGHT_BASE_URL`。
-- 默认配置的 webServer 用的是 `npm run dev`，和"只用 Bun"冲突，待改。
 - 没有 WebKit project。和移动端相关的 spec（虚拟化、滚动补偿等）在桌面和 `devices['iPhone 13']` 各跑一次；iPhone 设备下没有 `mouse.wheel`，用写 `scrollTop` 触发滚动。
 - 后台工具 e2e 用认证关闭的隔离实例，不能指向共享的生产账号；`automatic` 场景必须真跑满长命令，不能为了测试缩短生产定时器。
 - 定位聊天输入框用 `[data-keyboard-composer] textarea`，不要取页面上第一个 textarea（那是 Agent 指令框）。`background-tasks.cdp.mjs` 里还在用旧的英文 placeholder 定位，而现在的 placeholder 是"输入消息"，这个脚本照现状跑会找不到输入框，待修。

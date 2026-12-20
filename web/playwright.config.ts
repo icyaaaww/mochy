@@ -19,9 +19,12 @@ export default defineConfig({
     video: 'retain-on-failure',
     viewport: { width: 1280, height: 720 },
     actionTimeout: 10000,
+    // A production preview build registers the PWA worker, whose fetches page.route cannot see.
+    serviceWorkers: 'block',
   },
   timeout: 30000,
-  expect: { timeout: 5000 },
+  // Match actionTimeout: post-navigation assertions include module transform and app boot.
+  expect: { timeout: 10000 },
   projects: [
     {
       name: 'chromium',
@@ -29,10 +32,9 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: 'npm run dev',
+    command: 'bun run dev',
     url: 'http://localhost:5173',
     reuseExistingServer: !process.env.CI,
     timeout: 120000,
   },
 })
-
