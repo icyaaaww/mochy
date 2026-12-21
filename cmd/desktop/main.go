@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -26,6 +27,7 @@ import (
 	"github.com/mochyai/mochy/internal/host/wire"
 	"github.com/mochyai/mochy/internal/hostui"
 	"github.com/mochyai/mochy/internal/model/data/catalogsync"
+	obspprof "github.com/mochyai/mochy/internal/obs/pprof"
 	"github.com/mochyai/mochy/internal/store"
 )
 
@@ -47,7 +49,7 @@ func main() {
 		os.Exit(2)
 	}
 	cfg.ModelCatalogURL = catalogsync.ResolveURL(cfg.ModelCatalogURL)
-	closeLog, err := openLog(cfg.StateDir)
+	closeLog, err := openLog(cfg.StateDir, cfg.LogLevel, cfg.LogFormat)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "desktop: log: %v\n", err)
 		os.Exit(1)
@@ -205,7 +207,17 @@ func activeRuns(r *app.Running) func(context.Context) (int, error) {
 // off silently instead of reporting not responding. A signal during boot
 // drains it too. env is the local machine's environment.
 func serve(ctx context.Context, cfg config, inst *app.Instance, sh shell, env func() localExecEnv) (domain.StopReason, error) {
-	d, err := newDesktop(cfg, env, sh.ui)
+	var onMetrics func(http.Handler)
+	if cfg.PprofAddr != "" {
+		pprofSrv, err := obspprof.Start(cfg.PprofAddr)
+		if err != nil {
+			return "", fmt.Errorf("desktop: pprof: %w", err)
+		}
+		defer pprofSrv.Close()
+		slog.Info("desktop: pprof", "addr", pprofSrv.Addr())
+		onMetrics = pprofSrv.SetMetrics
+	}
+	d, err := newDesktop(cfg, env, sh.ui, onMetrics)
 	if err != nil {
 		return "", err
 	}
@@ -227,6 +239,9 @@ func serveInstance(ctx context.Context, inst *app.Instance, sh shell,
 	defer func() { stopCtrl(); <-served }()
 	r, err := signal.Serve(ctx, boot, drain, in, func(r *app.Running) {
 		fmt.Fprintf(stderr, "desktop: listening on %s\n", r.RT.Addr())
+		if rt, ok := r.RT.(*wire.Runtime); ok && rt.MetricsAddr() != "" {
+			slog.Info("desktop: metrics", "addr", rt.MetricsAddr())
+		}
 		if sh.serving != nil {
 			sh.serving("http://"+r.RT.Addr(), ticket, activeRuns(r))
 		}

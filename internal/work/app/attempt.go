@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/obs"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/work/domain"
 )
@@ -28,11 +29,34 @@ type RunAttempt struct {
 }
 
 func (u RunAttempt) Do(held context.Context, in AttemptInput, reg KindReg) {
+	start := u.Clock.Now()
+	m := u.Process.opts.Metrics
+	kind := string(in.Kind)
+	m.WorkInflightInc(kind)
+	defer m.WorkInflightDec(kind)
+
 	actx, cancel := context.WithCancelCause(held)
 	defer cancel(context.Canceled)
+	actx = obs.WithWorkItem(actx, string(in.ItemID))
+
+	if reg.TraceParent != nil {
+		if tp := reg.TraceParent(in.Payload); tp != "" {
+			actx = obs.WithRemoteTraceParent(actx, tp)
+		}
+	}
+	actx, span := u.Process.opts.Tracer.Start(actx, "work.attempt "+kind, obs.SpanKindConsumer,
+		obs.String("mochy.work.kind", kind),
+		obs.String("mochy.work.item", string(in.ItemID)),
+		obs.Int("mochy.work.attempt_no", int64(in.No)),
+	)
+	defer span.End(nil)
+
 	s, ok := u.Process.register(in.ItemID, in.Lease, cancel)
 	if !ok {
-		u.end(held, in, reg.Spec, domain.Outcome{Kind: domain.OutcomeYielded})
+		out, commitStatus := u.end(actx, in, reg.Spec, domain.Outcome{Kind: domain.OutcomeYielded})
+		outcome := attemptOutcome(out, commitStatus)
+		finishAttemptSpan(span, outcome)
+		m.ObserveWorkAttempt(kind, outcome, u.Clock.Now().Sub(start))
 		return
 	}
 	defer u.Process.unregister(in.ItemID, s)
@@ -51,11 +75,24 @@ func (u RunAttempt) Do(held context.Context, in AttemptInput, reg KindReg) {
 	}
 	result := make(chan domain.Outcome, 1)
 	go func() { result <- u.handle(actx, reg.Handler, in) }()
-	u.supervise(held, cancel, in, reg.Spec, s, deadline, result)
+	outcome := u.supervise(held, actx, cancel, in, reg.Spec, s, deadline, result)
+	finishAttemptSpan(span, outcome)
+	m.ObserveWorkAttempt(kind, outcome, u.Clock.Now().Sub(start))
 }
 
-func (u RunAttempt) supervise(held context.Context, cancel context.CancelCauseFunc, in AttemptInput, spec domain.KindSpec, s *slot,
-	deadline <-chan time.Time, result <-chan domain.Outcome) {
+func finishAttemptSpan(span *obs.Span, outcome string) {
+	if span == nil {
+		return
+	}
+	span.SetAttrs(obs.String("mochy.work.outcome", outcome))
+	if outcome == "failed" || outcome == "panic" || outcome == "timed_out" || outcome == "end_failed" {
+		span.Fail(outcome)
+	}
+	span.End(nil)
+}
+
+func (u RunAttempt) supervise(held, actx context.Context, cancel context.CancelCauseFunc, in AttemptInput, spec domain.KindSpec, s *slot,
+	deadline <-chan time.Time, result <-chan domain.Outcome) string {
 	o := u.Process.opts
 	var grace <-chan time.Time
 	timeout := func() {
@@ -66,70 +103,100 @@ func (u RunAttempt) supervise(held context.Context, cancel context.CancelCauseFu
 	}
 	// closeOut ends the attempt early (or not at all), then waits for the
 	// handler before the slot is returned.
-	closeOut := func(out *domain.Outcome) {
+	closeOut := func(out *domain.Outcome) string {
+		var commitStatus string
 		if out != nil {
-			u.end(held, in, spec, *out)
+			_, commitStatus = u.end(actx, in, spec, *out)
 		}
 		s.end()
 		<-result
+		return commitStatus
 	}
 	stopped := held.Done()
 	for {
 		select {
 		case out := <-result:
-			if errors.Is(context.Cause(held), store.ErrProcessStopped) || out.Recorded {
-				return
+			if errors.Is(context.Cause(held), store.ErrProcessStopped) {
+				return "aborted"
 			}
-			u.end(held, in, spec, out)
-			return
+			if out.Recorded {
+				u.Process.opts.Metrics.IncWorkEndCommit(string(in.Kind), "committed")
+				return outcomeLabel(out)
+			}
+			out, commitStatus := u.end(actx, in, spec, out)
+			return attemptOutcome(out, commitStatus)
 		case <-stopped:
 			if errors.Is(context.Cause(held), store.ErrProcessStopped) {
 				cancel(store.ErrProcessStopped)
 				closeOut(nil)
-				return
+				return "aborted"
 			}
 			stopped = nil
 		case <-deadline:
 			timeout()
 		case <-grace:
-			closeOut(&domain.Outcome{Kind: domain.OutcomeTimedOut})
-			return
+			out := domain.Outcome{Kind: domain.OutcomeTimedOut}
+			commitStatus := closeOut(&out)
+			return attemptOutcome(out, commitStatus)
 		case <-s.force:
 			s.end()
 			cancel(ErrDraining)
 			closeOut(nil)
-			return
+			return "aborted"
 		}
 	}
+}
+
+func attemptOutcome(out domain.Outcome, commitStatus string) string {
+	switch commitStatus {
+	case "superseded":
+		return "superseded"
+	case "failed":
+		return "end_failed"
+	default:
+		return outcomeLabel(out)
+	}
+}
+
+func outcomeLabel(out domain.Outcome) string {
+	if out.Kind == domain.OutcomeFailed && out.Class == "panic" {
+		return "panic"
+	}
+	return out.Kind.String()
 }
 
 // end records out once, on a ctx detached from shutdown and bounded by
 // EndTimeout. An outcome the domain rejects is a handler bug: it ends the
 // attempt as a non-retryable failure instead of leaving it to a takeover.
-func (u RunAttempt) end(ctx context.Context, in AttemptInput, spec domain.KindSpec, out domain.Outcome) {
+func (u RunAttempt) end(ctx context.Context, in AttemptInput, spec domain.KindSpec, out domain.Outcome) (domain.Outcome, string) {
 	log := u.Process.opts.Logger
 	if err := domain.ValidateOutcome(out); err != nil {
-		log.Error("work: handler returned an invalid outcome", "item", in.ItemID, "kind", in.Kind, "err", err)
+		log.ErrorContext(ctx, "work: handler returned an invalid outcome", "item", in.ItemID, "kind", in.Kind, "err", err)
 		out = domain.Outcome{Kind: domain.OutcomeFailed, Class: "invalid_outcome"}
 	}
 	ectx, cancel := context.WithTimeout(context.WithoutCancel(ctx), u.Process.opts.EndTimeout)
 	defer cancel()
 	_, err := u.Items.End(ectx, in.No, in.Lease, out, u.Clock.Now(), spec)
+	commitStatus := "committed"
 	switch {
 	case err == nil:
 	case errors.Is(err, domain.ErrStaleAttempt), errors.Is(err, ErrLeaseLost),
 		errors.Is(err, domain.ErrTerminal), errors.Is(err, store.ErrLeaseHeld):
-		log.Info("work: attempt already superseded", "item", in.ItemID, "no", in.No, "err", err)
+		commitStatus = "superseded"
+		log.InfoContext(ctx, "work: attempt already superseded", "item", in.ItemID, "no", in.No, "err", err)
 	default:
-		log.Warn("work: end failed; the key is let go at the next renewal", "item", in.ItemID, "no", in.No, "err", err)
+		commitStatus = "failed"
+		log.WarnContext(ctx, "work: end failed; the key is let go at the next renewal", "item", in.ItemID, "no", in.No, "err", err)
 	}
+	u.Process.opts.Metrics.IncWorkEndCommit(string(in.Kind), commitStatus)
+	return out, commitStatus
 }
 
 // handle runs the handler; a panic is a non-retryable failure, class panic.
 func (u RunAttempt) handle(ctx context.Context, h Handler, in AttemptInput) (out domain.Outcome) {
 	defer func() {
 		if r := recover(); r != nil {
-			u.Process.opts.Logger.Error("work: handler panic", "item", in.ItemID, "kind", in.Kind, "panic", r, "stack", string(debug.Stack()))
+			u.Process.opts.Logger.ErrorContext(ctx, "work: handler panic", "item", in.ItemID, "kind", in.Kind, "panic", r, "stack", string(debug.Stack()))
 			out = domain.Outcome{Kind: domain.OutcomeFailed, Class: "panic"}
 		}
 	}()

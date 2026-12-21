@@ -25,6 +25,7 @@ import (
 	"github.com/mochyai/mochy/internal/identity/oidc"
 	"github.com/mochyai/mochy/internal/kernel"
 	memorydomain "github.com/mochyai/mochy/internal/memory/domain"
+	"github.com/mochyai/mochy/internal/obs/otlp"
 	titlesdomain "github.com/mochyai/mochy/internal/titles/domain"
 )
 
@@ -93,6 +94,9 @@ type config struct {
 	// empty uses catalogsync.DefaultURL, "off"/"none" disables remote sync.
 	ModelCatalogURL string
 	Log             logConfig
+	// OTLP is the validated OTLP/HTTP trace exporter configuration; nil
+	// disables outbound trace export.
+	OTLP *otlp.Config
 	// Env is the file's env section, which run puts in the process
 	// environment for the names the process left unset.
 	Env map[string]string
@@ -175,6 +179,7 @@ var settings = []setting{
 	{flag: "frontend-dir", env: []string{"MOCHY_FRONTEND_DIR"}},
 	{flag: "skills-dirs", env: []string{"SKILLS_DIRS"}},
 	{flag: "pprof-addr", env: []string{"MOCHY_PPROF_ADDR"}},
+	{flag: "metrics-addr", env: []string{"MOCHY_METRICS_ADDR"}},
 	{"site-url", []string{"MOCHY_SITE_URL", "OIDC_FRONTEND_URL"}, func(f *deployFile) string { return f.Auth.FrontendURL }, false},
 	{"base-url", []string{"MOCHY_BASE_URL", "SERVER_BASE_URL"}, func(f *deployFile) string { return f.Server.BaseURL }, false},
 	{"model-catalog-url", []string{"MOCHY_MODEL_CATALOG_URL"}, func(f *deployFile) string { return f.Eino.ModelCatalogURL }, false},
@@ -257,6 +262,10 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 		hintBusURL              string
 		expBlob, expRetention   string
 		listen                  string
+		metricsAddr             string
+		otlpEndpoint            string
+		otlpHeaders             string
+		otlpServiceName         string
 		titleSummary            string
 		allowPrivate            bool
 		t                       = def
@@ -296,6 +305,10 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	set.StringVar(&c.DeployConfig, "conf", "", "the old name of --deploy-config (default "+DefaultConf+" when it exists)")
 	set.StringVar(&c.SkillsDirs, "skills-dirs", "", "comma-separated global skill directories; replaces the deploy config's skills.dirs")
 	set.StringVar(&c.PprofAddr, "pprof-addr", "", "loopback address of a net/http/pprof listener; empty serves none")
+	set.StringVar(&metricsAddr, "metrics-addr", "", "address of a Prometheus /metrics listener; loopback unless --form=cloud; empty serves none")
+	set.StringVar(&otlpEndpoint, "otlp-endpoint", "", "OTLP/HTTP trace exporter endpoint (env MOCHY_OTLP_ENDPOINT, OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, OTEL_EXPORTER_OTLP_ENDPOINT); empty disables trace export")
+	set.StringVar(&otlpHeaders, "otlp-headers", "", "comma-separated key=value headers for OTLP trace export (env MOCHY_OTLP_HEADERS, OTEL_EXPORTER_OTLP_TRACES_HEADERS, OTEL_EXPORTER_OTLP_HEADERS)")
+	set.StringVar(&otlpServiceName, "otlp-service-name", "", "OTLP resource service.name (env MOCHY_OTLP_SERVICE_NAME, OTEL_SERVICE_NAME; default mochy-server)")
 	set.StringVar(&c.SiteURL, "site-url", "", "this deployment's site address, sent to OpenRouter as HTTP-Referer; empty sends none")
 	set.StringVar(&c.BaseURL, "base-url", DefaultBaseURL, "the backend's public address (the old server.base_url); the terminal accepts its origin")
 	set.StringVar(&c.ModelCatalogURL, "model-catalog-url", "", "remote models.json URL for live preset updates; empty uses the default URL, 'off' disables remote sync")
@@ -371,6 +384,16 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	c.Log.File.MaxSizeMB, c.Log.File.MaxBackups, c.Log.File.MaxAgeDays = logMax, logBack, logAge
 	if err := c.Log.validate(); err != nil {
 		return config{}, err
+	}
+	otlpRaw := otlp.RawFromFlagsAndEnv(
+		otlpEndpoint, given["otlp-endpoint"],
+		otlpHeaders, given["otlp-headers"],
+		otlpServiceName, given["otlp-service-name"],
+		"mochy-server",
+		getenv,
+	)
+	if c.OTLP, err = otlp.ResolveConfig(otlpRaw); err != nil {
+		return config{}, fmt.Errorf("%w: %w", domain.ErrInvalidConfig, err)
 	}
 	if file != nil {
 		c.Warnings = append(c.Warnings, retryWarnings(file)...)
@@ -479,6 +502,7 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 		ExperienceRetention:    retention,
 		ImportsPerMinute:       importsPerMinute(file),
 		Listen:                 listen,
+		MetricsAddr:            metricsAddr,
 		WebFetchAllowPrivate:   allowPrivate,
 		Timings:                t,
 	}

@@ -211,6 +211,15 @@ func (s *Service) Disconnect(ctx context.Context, id kernel.MachineID, epoch dom
 	return err
 }
 
+// ConnectedCount returns the number of daemon connections currently held by
+// this process.
+func (s *Service) ConnectedCount() int {
+	if s == nil || s.conns == nil {
+		return 0
+	}
+	return s.conns.Count()
+}
+
 // Drain gives up every held connection at once: each key is let go, so the
 // connection enters Grace, and it is closed with the reconnect code, so its daemon moves to another process
 // (D-machine-app-12).

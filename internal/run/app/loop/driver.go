@@ -10,6 +10,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/obs"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
@@ -76,6 +77,8 @@ type AttemptSpec struct {
 	// first message in the inbox.
 	RootBranch kernel.BranchID
 	AdmitKey   string
+	// AdmittedAt is when the run was admitted, used to measure time to first output.
+	AdmittedAt time.Time
 	Lease      kernel.LeaseRef
 	Canceled   bool
 	// AllowHistoricalAnchor is true for regenerate and continue runs, whose
@@ -190,6 +193,10 @@ type Options struct {
 	// local desktop memories directory) so scope switches trigger an Epoch
 	// re-bake via RebakePolicy.
 	HostScope string
+	// Tracer records run.drive and tool.<name> spans; nil disables tracing.
+	Tracer *obs.Tracer
+	// Metrics records run-level delivery histograms; nil disables recording.
+	Metrics *obs.Metrics
 }
 
 // Driver runs attempts. Exec is the tool executor.
@@ -208,13 +215,15 @@ type Driver struct {
 	onPrefixDrift func(PrefixDrift)
 	pathPolicy    toolrt.PathPolicyResolver
 	hostScope     string
+	tracer        *obs.Tracer
+	metrics       *obs.Metrics
 }
 
 func NewDriver(p Ports, s Stores, contrib []inject.Contributor, exec toolrt.Exec, opt Options) *Driver {
 	d := &Driver{p: p, w: NewWrites(s), contrib: contrib, exec: exec, newNode: opt.NewNodeID,
 		registry: opt.Registry, log: opt.Log, clock: opt.Clock, batches: opt.Batches,
 		epochContrib: opt.EpochContributors, rebake: opt.RebakePolicy, onPrefixDrift: opt.OnPrefixDrift,
-		pathPolicy: opt.PathPolicy, hostScope: opt.HostScope}
+		pathPolicy: opt.PathPolicy, hostScope: opt.HostScope, tracer: opt.Tracer, metrics: opt.Metrics}
 	if d.newNode == nil {
 		d.newNode = randomNodeID
 	}

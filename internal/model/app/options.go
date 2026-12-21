@@ -11,6 +11,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
 	"github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/obs"
 )
 
 // ErrInvalid: a request the old compat contract answers with 400 (missing
@@ -31,6 +32,8 @@ type options struct {
 	clock     kernel.Clock
 	policy    domain.RetryPolicy
 	backoff   func(attempt int) time.Duration
+	metrics   *obs.Metrics
+	tracer    *obs.Tracer
 }
 
 func collect(opts []Option) options {
@@ -110,3 +113,11 @@ func (o options) ensure(ctx context.Context, owner kernel.OwnerID) error {
 }
 
 func WithRetryPolicy(p domain.RetryPolicy) Option { return func(o *options) { o.policy = p } }
+
+// WithMetrics attaches the metrics registry used to record model routing,
+// attempt, TTFT, failover, and token metrics.
+func WithMetrics(m *obs.Metrics) Option { return func(o *options) { o.metrics = m } }
+
+// WithTracer attaches the tracer used to record client spans for upstream
+// model attempts.
+func WithTracer(t *obs.Tracer) Option { return func(o *options) { o.tracer = t } }

@@ -24,7 +24,7 @@ import (
 
 func boot(t *testing.T, dir string) (*desktop, *app.Running, error) {
 	t.Helper()
-	d, err := newDesktop(testConfig(dir), procEnv, nil)
+	d, err := newDesktop(testConfig(dir), procEnv, nil, nil)
 	if err != nil {
 		t.Fatalf("newDesktop: %v", err)
 	}
@@ -182,7 +182,7 @@ func waitServing(t *testing.T, addr string, done <-chan error) {
 func TestDesktopOwnerStartsWithBuiltInModels(t *testing.T) {
 	cfg := testConfig(t.TempDir())
 	cfg.LaunchToken = strings.Repeat("t", local.MinTokenLen)
-	d, err := newDesktop(cfg, procEnv, nil)
+	d, err := newDesktop(cfg, procEnv, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func TestDesktopNoCloudSpaceAndLiveLocalSkills(t *testing.T) {
 	t.Setenv(MemoriesDirEnv, "")
 	cfg := testConfig(t.TempDir())
 	cfg.LaunchToken = strings.Repeat("t", local.MinTokenLen)
-	d, err := newDesktop(cfg, procEnv, nil)
+	d, err := newDesktop(cfg, procEnv, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +350,7 @@ func TestDesktopDefaultLocalMemoryDir(t *testing.T) {
 	cfg := testConfig(t.TempDir())
 	cfg.MemoriesDir = "" // exercise default ~/.agents/memories
 	cfg.LaunchToken = strings.Repeat("t", local.MinTokenLen)
-	d, err := newDesktop(cfg, procEnv, nil)
+	d, err := newDesktop(cfg, procEnv, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

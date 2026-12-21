@@ -97,6 +97,10 @@ func (f *fakeItems) Orphans(_ context.Context, kinds []domain.KindName) ([]domai
 func (f *fakeItems) End(_ context.Context, no domain.AttemptNo, lease kernel.LeaseRef, out domain.Outcome, now time.Time, _ domain.KindSpec) (domain.ItemState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.fault("End"); err != nil {
+		f.ends = append(f.ends, endCall{no: no, lease: lease, out: out, err: err})
+		return 0, err
+	}
 	st, err := f.end(no, lease, out, now)
 	f.ends = append(f.ends, endCall{no: no, lease: lease, out: out, err: err})
 	return st, err

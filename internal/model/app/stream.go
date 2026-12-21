@@ -10,6 +10,8 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/obs"
+	usagedomain "github.com/mochyai/mochy/internal/usage/domain"
 )
 
 // maxLeadFrames bounds buffered non-output leading frames (carrying Extra or
@@ -22,9 +24,15 @@ func (m *candidateModel) Stream(ctx context.Context, input []*schema.Message, op
 	if err != nil {
 		return nil, err
 	}
+	handedOff := false
+	defer func() {
+		if !handedOff && a != nil {
+			a.endSpan("canceled", string(domain.FailCanceled), a.obs.Status, usagedomain.TokenUsage{}, nil)
+		}
+	}()
 	in, h, err := a.begin(ctx, opts)
 	if fit := fitOutput(a, err); fit > 0 {
-		if a, err = m.reopenFitted(ctx, a, err, input, fit); err != nil {
+		if a, err = m.reopenFitted(ctx, a, err, partialUsage(h.usage), input, fit); err != nil {
 			return nil, err
 		}
 		in, h, err = a.begin(ctx, opts)
@@ -33,6 +41,7 @@ func (m *candidateModel) Stream(ctx context.Context, input []*schema.Message, op
 		return nil, a.failWithUsage(ctx, err, false, partialUsage(h.usage))
 	}
 	out, w := schema.Pipe[*schema.Message](1)
+	handedOff = true
 	go a.pump(ctx, in, h, w)
 	return out, nil
 }
@@ -105,6 +114,13 @@ func hasLeadMeta(m *schema.Message) bool {
 // head of io.EOF. A stream ends at io.EOF itself: an error that wraps one is
 // a failure (a dropped connection).
 func (a *attempt) begin(ctx context.Context, opts []einomodel.Option) (*schema.StreamReader[*schema.Message], head, error) {
+	a.beginInflight("stream")
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			a.endInflight()
+		}
+	}()
 	a.startedAt = a.c.r.opts.clock.Now()
 	stopFirstRecv, stop := a.startWaitTimers(true)
 	a.untilResult(stop)
@@ -143,6 +159,7 @@ func (a *attempt) begin(ctx context.Context, opts []einomodel.Option) (*schema.S
 					return nil, h, a.beginTimeoutError(rerr)
 				}
 				h.err = io.EOF
+				handedOff = true
 				return in, h, nil
 			}
 			in.Close()
@@ -154,7 +171,11 @@ func (a *attempt) begin(ctx context.Context, opts []einomodel.Option) (*schema.S
 				in.Close()
 				return nil, h, a.beginTimeoutError(rerr)
 			}
+			ttft := a.attemptDuration()
+			a.c.r.opts.metrics.ObserveModelTTFT(string(a.cand.Format), string(a.cand.Location.Kind), ttft)
+			a.span.SetAttrs(obs.Int("mochy.model.ttft_ms", ttft.Milliseconds()))
 			h.msg = msg
+			handedOff = true
 			return in, h, nil
 		}
 		if rerr := a.responseError(ctx, nil); rerr != nil {
@@ -180,6 +201,10 @@ func (a *attempt) pump(ctx context.Context, in *schema.StreamReader[*schema.Mess
 	w *schema.StreamWriter[*schema.Message]) {
 	defer in.Close()
 	defer w.Close()
+	defer func() {
+		a.endInflight()
+		a.endSpan("canceled", string(domain.FailCanceled), a.obs.Status, usagedomain.TokenUsage{}, nil)
+	}()
 	u, reported, output := h.usage, h.reported, false
 	split := h.split
 	for _, lead := range h.lead {
@@ -188,9 +213,7 @@ func (a *attempt) pump(ctx context.Context, in *schema.StreamReader[*schema.Mess
 			return
 		}
 		if w.Send(withoutUsage(lead), nil) {
-			a.ended()
-			f := Failure{Class: domain.FailCanceled, Message: "consumer closed the stream"}
-			a.c.r.finishUsage(ctx, a.id, partialUsage(u), &f)
+			a.cancelStream(ctx, u)
 			return
 		}
 	}
@@ -281,10 +304,18 @@ func (a *attempt) pump(ctx context.Context, in *schema.StreamReader[*schema.Mess
 		}
 		output = output || hasOutput(msg)
 		if w.Send(withoutUsage(msg), nil) {
-			a.ended()
-			f := Failure{Class: domain.FailCanceled, Message: "consumer closed the stream"}
-			a.c.r.finishUsage(ctx, a.id, partialUsage(u), &f)
+			a.cancelStream(ctx, u)
 			return
 		}
 	}
+}
+
+func (a *attempt) cancelStream(ctx context.Context, u schema.TokenUsage) {
+	a.ended()
+	a.endInflight()
+	f := Failure{Class: domain.FailCanceled, Message: "consumer closed the stream"}
+	a.c.r.opts.metrics.ObserveModelAttempt(string(a.cand.Format), string(a.cand.Location.Kind), a.mode, "canceled", string(f.Class), a.attemptDuration())
+	pu := partialUsage(u)
+	a.finishUsage(a.traceCtx(ctx), pu, &f)
+	a.endSpan("canceled", string(f.Class), a.obs.Status, pu, nil)
 }

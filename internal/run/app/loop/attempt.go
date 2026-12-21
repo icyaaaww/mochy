@@ -86,8 +86,9 @@ type attempt struct {
 	// a second time.
 	nextPlan *domain.CompiledPlan
 	// lastRound is the run's last committed assistant node.
-	lastRound     kernel.NodeID
-	lastContentAt int64
+	lastRound           kernel.NodeID
+	lastContentAt       int64
+	firstOutputObserved bool
 	// overflow is the last request refused as too long, until a
 	// compaction answers it.
 	overflow *domain.Overflow
@@ -207,7 +208,12 @@ func (a *attempt) write() Write {
 func (a *attempt) emit(ev ...runevent.Event) {
 	for _, e := range ev {
 		if substantive(e) {
-			e.ContentAt = a.d.clock.Now().UnixMilli()
+			now := a.d.clock.Now()
+			if !a.firstOutputObserved && a.lastRound == "" && !a.spec.AdmittedAt.IsZero() {
+				a.firstOutputObserved = true
+				a.d.metrics.ObserveRunFirstOutput(a.spec.Kind, max(now.Sub(a.spec.AdmittedAt), 0))
+			}
+			e.ContentAt = now.UnixMilli()
 			e.PreviousContentAt = a.lastContentAt
 			a.lastContentAt = e.ContentAt
 			recordContent(&a.stream.timing, e)

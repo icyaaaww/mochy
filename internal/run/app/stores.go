@@ -13,6 +13,7 @@ import (
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
+	"github.com/mochyai/mochy/internal/obs"
 	loop "github.com/mochyai/mochy/internal/run/app/loop"
 	"github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/store"
@@ -66,6 +67,8 @@ type Stores struct {
 	RunEnded []OnRunEnded
 	// RunStarted are the reactions host registers on run's "run started" point.
 	RunStarted []OnRunStarted
+	// Metrics records run lifecycle counters and histograms; nil disables recording.
+	Metrics *obs.Metrics
 }
 
 // Process is the part of store.Process run uses: the Hold before a writer

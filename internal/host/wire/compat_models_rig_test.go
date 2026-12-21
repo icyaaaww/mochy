@@ -25,7 +25,7 @@ type modelsRig struct {
 func newModelsRig(t *testing.T, db store.DB, deploy *DeployConfig) *modelsRig {
 	t.Helper()
 	plan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "")
-	s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), Options{Deploy: deploy}, "")
+	s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), Options{Deploy: deploy}, "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

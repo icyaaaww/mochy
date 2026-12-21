@@ -34,6 +34,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
 	"github.com/mochyai/mochy/internal/model/data/catalogsync"
+	obspprof "github.com/mochyai/mochy/internal/obs/pprof"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/hintbus"
 	"github.com/mochyai/mochy/internal/store/hintbus/redisbus"
@@ -96,14 +97,15 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	if cfg.CheckDelivery {
 		return runCheckDelivery(ctx, cfg, stdout, stderr)
 	}
+	var pprofSrv *obspprof.Server
 	if cfg.PprofAddr != "" {
-		addr, stop, err := startPprof(cfg.PprofAddr)
+		pprofSrv, err = startPprof(cfg.PprofAddr)
 		if err != nil {
 			logger.Error("server: pprof", "err", err)
 			return 1
 		}
-		defer stop()
-		logger.Info("server: pprof", "addr", addr)
+		defer pprofSrv.Close()
+		logger.Info("server: pprof", "addr", pprofSrv.Addr())
 	}
 	sd, err := hostdata.Open(cfg.StateDir)
 	if err != nil {
@@ -131,9 +133,13 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	}
 	opt := wire.Options{Version: version, Deploy: cfg.Deploy, SkillsDirs: cfg.SkillsDirs,
 		SiteURL: cfg.SiteURL, BaseURL: cfg.BaseURL, ModelAttachmentKey: cfg.ModelAttachmentKey, ModelEdge: cfg.ModelEdge,
-		Web: webDefault, Memory: cfg.Memory, Titles: cfg.Titles, Machines: cfg.Machines, ModelCatalogURL: catalogsync.ResolveURL(cfg.ModelCatalogURL)}
+		Web: webDefault, Memory: cfg.Memory, Titles: cfg.Titles, Machines: cfg.Machines,
+		ModelCatalogURL: catalogsync.ResolveURL(cfg.ModelCatalogURL), OTLP: cfg.OTLP}
 	if cfg.FrontendDir != "" {
 		opt.Frontend = os.DirFS(cfg.FrontendDir)
+	}
+	if pprofSrv != nil {
+		opt.OnMetrics = pprofSrv.SetMetrics
 	}
 	asm := wire.New(cat, sd, sd, opt)
 	boot := app.NewBoot(cat, asm, clk)
@@ -141,12 +147,20 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 
 	running, err := signal.Serve(ctx, boot, drain, app.BootInput{Bin: domain.BinaryServer, Cfg: cfg.Raw}, func(r *app.Running) {
 		plan := r.Proc.Plan()
+		pprofAddr := cfg.PprofAddr
+		if pprofSrv != nil {
+			pprofAddr = pprofSrv.Addr()
+		}
+		metricsAddr := cfg.Raw.MetricsAddr
+		if rt, ok := r.RT.(*wire.Runtime); ok && rt.MetricsAddr() != "" {
+			metricsAddr = rt.MetricsAddr()
+		}
 		logger.Info("server: serving", "addr", r.RT.Addr(), "version", version, "form", plan.Form,
 			"engine", plan.Engine, "hints", plan.Hints, "blob", plan.Blob, "blob_public_url", r.Caps.BlobPublicURL,
 			"identity", r.Caps.Identity, "sandbox", plan.Sandbox, "web_search", r.Caps.WebSearch,
 			"memory", r.Caps.Memory, "pairing", r.Caps.Pairing,
 			"default_model", cfg.Deploy.DefaultModel, "deploy_channels", len(cfg.Deploy.Channels), "skills_dirs", cfg.SkillsDirs,
-			"frontend", cfg.FrontendDir, "log_file", logFile.Path, "pprof", cfg.PprofAddr)
+			"frontend", cfg.FrontendDir, "log_file", logFile.Path, "pprof", pprofAddr, "metrics", metricsAddr, "otlp", cfg.OTLP.RedactedEndpoint())
 		a := announcement{Addr: r.RT.Addr()}
 		if cfg.OIDC == nil {
 			a.LaunchToken = idp.LaunchToken().Reveal()

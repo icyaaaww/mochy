@@ -47,6 +47,9 @@ type ClaimLoop struct {
 }
 
 func (u ClaimLoop) Run(ctx context.Context) {
+	m := u.Process.opts.Metrics
+	m.SetWorkSchedulerRunning(true)
+	defer m.SetWorkSchedulerRunning(false)
 	ready := u.Hints.Subscribe(ctx, TopicReady)
 	u.Process.start(ctx, u.Kinds)
 	defer u.Process.close()
@@ -95,14 +98,17 @@ type roundResult struct {
 // Acquire that a live holder's key refuses is not a failure: that key's
 // commit hints ready when it frees.
 func (u ClaimLoop) round(ctx context.Context, orphans bool) roundResult {
+	m := u.Process.opts.Metrics
 	kinds, slots := u.Process.hasFree()
 	if len(kinds) == 0 {
+		m.ObserveWorkSchedulerRound("no_slots", u.Clock.Now())
 		return roundResult{orphans: orphans}
 	}
 	limit := min(slots, u.Process.opts.ClaimBatch)
 	r, err := u.Items.Candidates(ctx, kinds, u.Clock.Now(), limit)
 	if err != nil {
 		u.Process.opts.Logger.Warn("work: candidates failed", "err", err)
+		m.ObserveWorkSchedulerRound("error", u.Clock.Now())
 		return roundResult{orphans: orphans, failed: true}
 	}
 	res := roundResult{orphans: orphans}
@@ -130,7 +136,13 @@ func (u ClaimLoop) round(ctx context.Context, orphans bool) roundResult {
 			}
 			continue
 		}
-		switch err := u.claim(run, v.ID, v.FenceKey, reg); {
+		mode := "scheduled"
+		if i < len(own) {
+			mode = "orphan"
+		} else if v.TakeOver() {
+			mode = "takeover"
+		}
+		switch err := u.claim(run, v.ID, v.FenceKey, reg, mode, v.Due); {
 		case err == nil:
 			claimed++
 		case !skippable(err):
@@ -139,15 +151,21 @@ func (u ClaimLoop) round(ctx context.Context, orphans bool) roundResult {
 		}
 	}
 	res.more = claimed > 0 && len(views)-len(own) == limit
+	if res.failed {
+		m.ObserveWorkSchedulerRound("error", u.Clock.Now())
+	} else {
+		m.ObserveWorkSchedulerRound("ok", u.Clock.Now())
+	}
 	return res
 }
 
 // claim Holds fenceKey on the run ctx, Acquires id and runs its attempt
 // in the background, for a take that marked id; a failed claim gives the
 // take back and returns why.
-func (u ClaimLoop) claim(run context.Context, id domain.ItemID, fenceKey string, reg KindReg) error {
+func (u ClaimLoop) claim(run context.Context, id domain.ItemID, fenceKey string, reg KindReg, mode string, due time.Time) error {
 	held, done := u.Process.live.Hold(run, fenceKey)
-	in, err := u.Items.Acquire(held, id, u.Clock.Now(), reg.Spec)
+	acqAt := u.Clock.Now()
+	in, err := u.Items.Acquire(held, id, acqAt, reg.Spec)
 	if err != nil {
 		done()
 		u.Process.giveBack(reg.Name, id, false)
@@ -155,6 +173,11 @@ func (u ClaimLoop) claim(run context.Context, id domain.ItemID, fenceKey string,
 			u.Process.opts.Logger.Warn("work: acquire failed", "item", id, "err", err)
 		}
 		return err
+	}
+	m := u.Process.opts.Metrics
+	m.IncWorkClaim(string(reg.Name), mode)
+	if mode == "scheduled" && !due.IsZero() {
+		m.ObserveWorkClaimWait(string(reg.Name), max(acqAt.Sub(due), 0))
 	}
 	go func() {
 		defer u.Process.untake(reg.Name, id)

@@ -12,6 +12,7 @@ import (
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/obs"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
@@ -193,12 +194,24 @@ func final(err error) bool {
 // invokeTool runs the call. A panic in tool code ends only this call, with
 // an error result; the process and the calls beside it go on.
 func (a *attempt) invokeTool(ctx context.Context, inv toolrt.Invocation) (o toolrt.Outcome, err error) {
+	ctx, span := a.d.tracer.Start(ctx, "tool."+inv.Name, obs.SpanKindInternal,
+		obs.String("mochy.tool.name", inv.Name),
+		obs.String("mochy.exec.id", string(inv.Scope.Exec)),
+	)
 	defer func() {
 		if r := recover(); r != nil {
 			a.d.log.ErrorContext(ctx, "tool panic", "run", a.spec.Run, "tool", inv.Name, "exec", inv.Exec,
 				"panic", r, "stack", string(debug.Stack()))
 			o, err = toolrt.ErrorOutcome(fmt.Errorf("tool %s panicked: %v", inv.Name, r)), nil
 		}
+		span.SetAttrs(
+			obs.Bool("mochy.tool.is_error", o.IsError),
+			obs.Bool("mochy.tool.deferred", o.Deferred != nil),
+		)
+		if err == nil && o.IsError {
+			span.Fail("tool_error")
+		}
+		span.End(err)
 	}()
 	return a.d.exec(ctx, inv)
 }

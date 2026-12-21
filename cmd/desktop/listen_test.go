@@ -43,7 +43,7 @@ func TestDefaultListenIsInstallPort(t *testing.T) {
 	dir := t.TempDir()
 	cfg := testConfig(dir)
 	cfg.Listen = ""
-	d, err := newDesktop(cfg, procEnv, nil)
+	d, err := newDesktop(cfg, procEnv, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

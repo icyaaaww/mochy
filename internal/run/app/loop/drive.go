@@ -12,6 +12,7 @@ import (
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/obs"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
@@ -22,7 +23,23 @@ import (
 // the committed history until the attempt parks, ends or is stopped. The
 // ctx is cancelled with cause execdomain.ErrStopped or ErrYield, or with a cause of its
 // own that Drive returns without writing.
-func (d *Driver) Drive(ctx context.Context, in DriveInput) (DriveResult, error) {
+func (d *Driver) Drive(ctx context.Context, in DriveInput) (res DriveResult, err error) {
+	ctx, span := d.tracer.Start(ctx, "run.drive", obs.SpanKindInternal,
+		obs.String("mochy.run.id", string(in.Spec.Run)),
+		obs.String("mochy.branch.id", string(in.Spec.Branch)),
+		obs.Bool("mochy.run.compact_only", in.Spec.CompactOnly),
+	)
+	defer func() {
+		span.SetAttrs(obs.String("mochy.run.result_kind", string(res.Kind)))
+		if err == nil && res.Outcome.Kind == domain.OutcomeFailed {
+			msg := string(res.Outcome.Failure)
+			if msg == "" {
+				msg = res.Outcome.Reason
+			}
+			span.Fail(msg)
+		}
+		span.End(err)
+	}()
 	a := d.newAttempt(in)
 	defer a.endBatch()
 	if err := a.load(ctx); err != nil {

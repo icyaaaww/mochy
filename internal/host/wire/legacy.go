@@ -55,7 +55,7 @@ func (a *Assembler) Import(ctx context.Context, plan hostdomain.DeploymentPlan, 
 	if err != nil {
 		return nil, err
 	}
-	s, err := buildStack(ctx, db, keys, plan, a.cat, a.opt, "")
+	s, err := buildStack(ctx, db, keys, plan, a.cat, a.opt, "", nil, nil)
 	if err != nil {
 		return nil, err
 	}

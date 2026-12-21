@@ -93,6 +93,7 @@ func awaitLocalKind(a Awaits, clock kernel.Clock) workapp.KindReg {
 func awaitReg(name string, spec workdomain.KindSpec, a Awaits, clock kernel.Clock, pinned bool) workapp.KindReg {
 	await := AwaitHandler(a)
 	return workapp.KindReg{Name: workdomain.KindName(name), Spec: spec, MaxConcurrent: workapp.Unbounded,
+		TraceParent: toolsapp.AwaitTraceParent,
 		Handler: workapp.HandlerFunc(func(ctx context.Context, in workapp.AttemptInput) workdomain.Outcome {
 			yield := in.Yield
 			if pinned {

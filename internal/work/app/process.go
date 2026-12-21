@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/obs"
 	"github.com/mochyai/mochy/internal/work/domain"
 )
 
@@ -18,6 +19,8 @@ type Options struct {
 	EndTimeout   time.Duration // bound of a closing End or Release
 	ClaimBatch   int           // candidates read per claim round
 	Logger       *slog.Logger
+	Metrics      *obs.Metrics
+	Tracer       *obs.Tracer
 }
 
 func (o Options) withDefaults() Options {

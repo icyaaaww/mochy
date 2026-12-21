@@ -15,6 +15,7 @@ import (
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/obs"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
@@ -253,8 +254,11 @@ func (c *Writes) background(ctx context.Context, t *roundTx, r ResultWrite) erro
 	if err != nil {
 		return err
 	}
-	p, err := toolsapp.EncodeAwait(toolsapp.AwaitPayload{Deferred: *r.Deferred,
-		Scope: toolrt.AwaitScope{Owner: t.w.Owner, Run: t.w.Ref.Run, RunExec: t.w.Exec, Exec: r.Exec}})
+	p, err := toolsapp.EncodeAwait(toolsapp.AwaitPayload{
+		Deferred:    *r.Deferred,
+		Scope:       toolrt.AwaitScope{Owner: t.w.Owner, Run: t.w.Ref.Run, RunExec: t.w.Exec, Exec: r.Exec},
+		TraceParent: obs.TraceParentOf(ctx),
+	})
 	if err != nil {
 		return err
 	}

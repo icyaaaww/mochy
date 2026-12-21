@@ -140,7 +140,7 @@ func TestRealGraceTimingAndQueuedCancel(t *testing.T) {
 			}
 			hourBackoff := func(int) time.Duration { return time.Hour }
 			mds, err := buildModel(db, keys, plan, clk, nil, "", "", ms.Service, ms.sender(clk),
-				nil, false, hourBackoff, func(s egress.Sender) egress.Sender { return s })
+				nil, false, hourBackoff, func(s egress.Sender) egress.Sender { return s }, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

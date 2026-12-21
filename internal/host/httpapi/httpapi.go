@@ -9,12 +9,16 @@ package httpapi
 
 import (
 	"io/fs"
+	"log/slog"
 	"net/http"
 
 	"github.com/mochyai/mochy/internal/host/app"
 	"github.com/mochyai/mochy/internal/host/domain"
 	"github.com/mochyai/mochy/internal/httpkit"
 	"github.com/mochyai/mochy/internal/identity"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/kernel/wallclock"
+	"github.com/mochyai/mochy/internal/obs"
 )
 
 // Config is what wire hands the entry. Rest and Stream are
@@ -67,10 +71,25 @@ type Config struct {
 	// request has its connection dropped. An ordinary request already in
 	// flight completes.
 	Drain <-chan struct{}
+	// Metrics records HTTP request, inflight, duration, and panic counters;
+	// nil disables recording.
+	Metrics *obs.Metrics
+	// Tracer starts root HTTP server spans and propagates W3C traceparent
+	// context; nil propagates W3C trace context locally without exporting spans.
+	Tracer *obs.Tracer
+	// Clock supplies time for /api/health timestamps and request duration;
+	// nil defaults to wallclock.Clock{}.
+	Clock kernel.Clock
+	// Log receives structured HTTP access and panic logs; nil defaults to
+	// slog.Default().
+	Log *slog.Logger
 }
 
 // New builds the root handler.
 func New(c Config) http.Handler {
+	if c.Clock == nil {
+		c.Clock = wallclock.Clock{}
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -95,7 +114,8 @@ func New(c Config) http.Handler {
 	// system, which served pages only under /api/.
 	mux.Handle("/auth/", http.NotFoundHandler())
 	mux.Handle("/auth", http.NotFoundHandler())
-	mux.Handle("/api/", cors(drained(c.Drain, apiMux(c))))
+	apiHandler, apiRoutes := apiMux(c)
+	mux.Handle("/api/", cors(drained(c.Drain, apiHandler)))
 	root := withFrontend(mux, frontend(c.Frontend, c.Identity))
 	if c.Preview != nil && c.PreviewHost != nil {
 		preview := drainedAt(c.Drain, c.Preview)
@@ -108,7 +128,7 @@ func New(c Config) http.Handler {
 			mainRoot.ServeHTTP(w, r)
 		})
 	}
-	return root
+	return observe(root, c, mux, apiRoutes)
 }
 
 type caps struct {

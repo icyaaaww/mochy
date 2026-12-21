@@ -276,7 +276,7 @@ func TestDriveInMapsTheRun(t *testing.T) {
 		s := r.run(t, out.Run)
 		want := loop.AttemptSpec{Run: out.Run, Exec: out.Exec, Owner: s.Owner, Tree: s.Tree, Branch: out.Branch, Kind: string(domain.KindUser),
 			SourceKind: "user", SourceID: "writer", RootRun: out.Run,
-			RootBranch: out.Branch, AdmitKey: string(s.AdmitKey), Lease: lease,
+			RootBranch: out.Branch, AdmitKey: string(s.AdmitKey), AdmittedAt: s.AdmittedAt, Lease: lease,
 			Config: loop.AttemptConfig{Agent: "writer", Mode: "agent", Model: "m1", ModelKey: "m1-key", ModelName: "M1",
 				Thinking: "high", Instructions: "be brief", ModelInstructions: "model supplement",
 				Caps: modeldomain.Capabilities{Modalities: modeldomain.Modalities{In: textOnly, Out: textOnly},

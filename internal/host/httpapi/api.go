@@ -4,11 +4,11 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/mochyai/mochy/internal/host/app"
 	"github.com/mochyai/mochy/internal/identity"
 	identityhttp "github.com/mochyai/mochy/internal/identity/httpapi"
+	"github.com/mochyai/mochy/internal/kernel/wallclock"
 )
 
 // apiStreamPatterns are the long-lived SSE and WebSocket routes under /api/v1/
@@ -30,10 +30,14 @@ var apiStreamPatterns = []string{
 // stay behind Rest so unauthenticated probes get 401 and authenticated misses
 // get a JSON 404 (or 405 on a method mismatch). The outer mux has already
 // cleaned the full path, so a redirect for /api//x stays under /api.
-func apiMux(c Config) http.Handler {
+func apiMux(c Config) (http.Handler, *http.ServeMux) {
+	clk := c.Clock
+	if clk == nil {
+		clk = wallclock.Clock{}
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, health{Status: "healthy", Timestamp: time.Now().Unix(), Version: c.Version})
+		writeJSON(w, http.StatusOK, health{Status: "healthy", Timestamp: clk.Now().Unix(), Version: c.Version})
 	})
 	mux.Handle("GET /api/capabilities", capabilities(c.Caps))
 	if c.Blob != nil {
@@ -129,7 +133,7 @@ func apiMux(c Config) http.Handler {
 			}
 		}
 		notFound.ServeHTTP(w, r)
-	})
+	}), mux
 }
 
 // stripAPIPrefix returns a shallow copy of r with the leading "/api" removed

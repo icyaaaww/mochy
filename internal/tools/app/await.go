@@ -122,8 +122,9 @@ func deferredStop() toolrt.Outcome {
 
 // AwaitPayload is the work payload of one tools.await item.
 type AwaitPayload struct {
-	Scope    toolrt.AwaitScope `json:"scope"`
-	Deferred tool.Deferred     `json:"deferred"`
+	Scope       toolrt.AwaitScope `json:"scope"`
+	Deferred    tool.Deferred     `json:"deferred"`
+	TraceParent string            `json:"traceparent,omitempty"`
 }
 
 // AwaitBackground continues one background call under the tools.await

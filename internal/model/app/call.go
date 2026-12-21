@@ -45,6 +45,7 @@ type call struct {
 
 	mu sync.Mutex
 	domain.RouteCursor
+	tries               int
 	lastErr             error
 	lastPath            domain.FallbackReason // the current candidate's last non-skipped path failure reason
 	logicalID           string
@@ -429,6 +430,9 @@ func (c *call) failedSplit(ctx context.Context, cand domain.Candidate, f domain.
 				defer c.markFailed(ctx, cand, now)
 			}
 			if d.Verdict != domain.Stop {
+				if action := failoverAction(d.Verdict); action != "" {
+					c.r.opts.metrics.IncModelFailover(action, failoverReason(d, f))
+				}
 				if canSalvage && (d.Verdict == domain.Retry || d.Verdict == domain.Switch) {
 					c.innerPending = false
 					c.innerDecision = domain.Decision{}
@@ -506,6 +510,9 @@ func (c *call) failedSplit(ctx context.Context, cand domain.Candidate, f domain.
 	}
 	dest, user := c.destLocked(f.Skipped, path)
 	d := c.Judge(f, dest, now)
+	if action := failoverAction(d.Verdict); action != "" {
+		c.r.opts.metrics.IncModelFailover(action, failoverReason(d, f))
+	}
 	if d.Verdict == domain.Retry {
 		if f.ExecutorLost || f.InGrace {
 			c.machineRetry = true
@@ -734,4 +741,31 @@ func (c *call) servedOrSkipped(ctx context.Context, cand, public domain.Candidat
 func hasOutput(m *schema.Message) bool {
 	return m != nil && (m.Content != "" || m.ReasoningContent != "" || len(m.ToolCalls) > 0 ||
 		len(m.AssistantGenMultiContent) > 0)
+}
+
+func failoverAction(v domain.Verdict) string {
+	switch v {
+	case domain.Retry:
+		return "retry"
+	case domain.Switch:
+		return "switch"
+	case domain.Stop:
+		return "stop"
+	default:
+		return ""
+	}
+}
+
+func failoverReason(d domain.Decision, f domain.Failure) string {
+	if d.Reason != "" {
+		return string(d.Reason)
+	}
+	switch {
+	case f.LinkRefused:
+		return "link_refused"
+	case f.Path != "":
+		return string(f.Path)
+	default:
+		return string(f.Class)
+	}
 }

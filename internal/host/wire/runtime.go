@@ -23,18 +23,23 @@ type Worker interface {
 // Steps run first on Start, in order (desktop's local-machine
 // registration); each must be idempotent.
 type Runtime struct {
-	listen  string
-	handler http.Handler
-	work    Worker
-	steps   []func(ctx context.Context) error
-	release []io.Closer
+	listen         string
+	handler        http.Handler
+	metricsListen  string
+	metricsHandler http.Handler
+	work           Worker
+	steps          []func(ctx context.Context) error
+	release        []io.Closer
 
-	drain     chan struct{}
-	drainOnce sync.Once
-	mu        sync.Mutex
-	srv       *http.Server
-	addr      string
-	served    chan error
+	drain         chan struct{}
+	drainOnce     sync.Once
+	mu            sync.Mutex
+	srv           *http.Server
+	addr          string
+	served        chan error
+	metricsSrv    *http.Server
+	metricsAddr   string
+	metricsServed chan error
 
 	// activeRuns counts the desktop owner's runs that have not ended; nil
 	// on a form without a single local owner.
@@ -77,6 +82,13 @@ func (r *Runtime) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var mln net.Listener
+	if r.metricsListen != "" && r.metricsHandler != nil {
+		mln, err = net.Listen("tcp", r.metricsListen)
+		if err != nil {
+			return errors.Join(err, ln.Close())
+		}
+	}
 	if r.onListen != nil {
 		if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok && tcpAddr.Port > 0 {
 			r.onListen(uint16(tcpAddr.Port))
@@ -85,8 +97,24 @@ func (r *Runtime) Start(ctx context.Context) error {
 	srv := &http.Server{Handler: r.handler, ReadHeaderTimeout: 10 * time.Second}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
+
+	var (
+		msrv    *http.Server
+		maddr   string
+		mserved chan error
+	)
+	if mln != nil {
+		mux := http.NewServeMux()
+		mux.Handle("/metrics", r.metricsHandler)
+		msrv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+		maddr = mln.Addr().String()
+		mserved = make(chan error, 1)
+		go func() { mserved <- msrv.Serve(mln) }()
+	}
+
 	r.mu.Lock()
 	r.srv, r.addr, r.served = srv, ln.Addr().String(), served
+	r.metricsSrv, r.metricsAddr, r.metricsServed = msrv, maddr, mserved
 	r.mu.Unlock()
 	// The loops outlive Start's ctx: Drain stops them.
 	r.work.Start(context.WithoutCancel(ctx))
@@ -103,28 +131,41 @@ func (r *Runtime) Drain(ctx context.Context) error {
 	}
 	r.work.Drain(ctx, grace)
 	r.mu.Lock()
-	srv := r.srv
+	srv, msrv := r.srv, r.metricsSrv
 	r.mu.Unlock()
-	if srv == nil {
-		return nil
+	var err error
+	if srv != nil {
+		if serr := srv.Shutdown(ctx); serr != nil {
+			err = errors.Join(err, serr, srv.Close())
+		}
 	}
-	if err := srv.Shutdown(ctx); err != nil {
-		return errors.Join(err, srv.Close())
+	if msrv != nil {
+		if merr := msrv.Shutdown(ctx); merr != nil {
+			err = errors.Join(err, merr, msrv.Close())
+		}
 	}
-	return nil
+	return err
 }
 
 // Close releases the listener, then the providers the stack opened; it
 // does not close the store.
 func (r *Runtime) Close() error {
 	r.mu.Lock()
-	srv, served, release := r.srv, r.served, r.release
-	r.srv, r.release = nil, nil
+	srv, served := r.srv, r.served
+	msrv, mserved := r.metricsSrv, r.metricsServed
+	release := r.release
+	r.srv, r.metricsSrv, r.release = nil, nil, nil
 	r.mu.Unlock()
 	var err error
 	if srv != nil {
 		err = srv.Close()
 		if s := <-served; !errors.Is(s, http.ErrServerClosed) {
+			err = errors.Join(err, s)
+		}
+	}
+	if msrv != nil {
+		err = errors.Join(err, msrv.Close())
+		if s := <-mserved; !errors.Is(s, http.ErrServerClosed) {
 			err = errors.Join(err, s)
 		}
 	}
@@ -143,4 +184,12 @@ func (r *Runtime) Addr() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.addr
+}
+
+// MetricsAddr is the bound address of the dedicated metrics listener, valid
+// after Start when MetricsAddr was configured, or "" otherwise.
+func (r *Runtime) MetricsAddr() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.metricsAddr
 }

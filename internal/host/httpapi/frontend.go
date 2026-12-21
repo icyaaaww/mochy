@@ -29,16 +29,42 @@ func withFrontend(mux *http.ServeMux, files http.Handler) http.Handler {
 var probeMethods = []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch,
 	http.MethodDelete, http.MethodOptions}
 
-// unrouted reports whether r's path matches no pattern under any method.
-func unrouted(mux *http.ServeMux, r *http.Request) bool {
+// resolveMuxPattern matches r against mux, recursively descending into nested
+// *http.ServeMux handlers mounted at "/". A leaf catch-all "/" returns "".
+func resolveMuxPattern(mux *http.ServeMux, r *http.Request) string {
+	for mux != nil {
+		h, pat := mux.Handler(r)
+		if pat == "" {
+			return ""
+		}
+		if pat != "/" {
+			return pat
+		}
+		inner, ok := h.(*http.ServeMux)
+		if !ok {
+			return ""
+		}
+		mux = inner
+	}
+	return ""
+}
+
+// probePattern returns the first non-catch-all ServeMux pattern matching r's
+// path under any standard HTTP method.
+func probePattern(mux *http.ServeMux, r *http.Request) string {
 	probe := *r
 	for _, m := range probeMethods {
 		probe.Method = m
-		if _, p := mux.Handler(&probe); p != "" {
-			return false
+		if p := resolveMuxPattern(mux, &probe); p != "" {
+			return p
 		}
 	}
-	return true
+	return ""
+}
+
+// unrouted reports whether r's path matches no pattern under any method.
+func unrouted(mux *http.ServeMux, r *http.Request) bool {
+	return probePattern(mux, r) == ""
 }
 
 // frontend answers every path no route claims: with files, a GET or HEAD

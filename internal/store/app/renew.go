@@ -154,6 +154,7 @@ func (p *process) renew() time.Duration {
 			slog.Info("store: let go of unused keys", "holder", id.holder, "keys", let)
 		}
 		if gone {
+			p.livenessMetrics().IncStoreLivenessEvent("peer_expired")
 			slog.Info("store: a live holder expired or was marked dead", "holder", id.holder)
 		}
 		if let > 0 || gone {
@@ -164,6 +165,7 @@ func (p *process) renew() time.Duration {
 		p.selfStop(id, err.Error())
 		return 0
 	}
+	p.livenessMetrics().IncStoreLivenessEvent("renew_failed")
 	slog.Warn("store: renewal failed", "holder", id.holder, "err", err)
 	return min(p.ttl/6, p.ttl*2/3-time.Since(p.renewed))
 }
@@ -182,6 +184,7 @@ func (p *process) selfStop(id *ident, why string) {
 		p.old = id
 	}
 	p.mu.Unlock()
+	p.livenessMetrics().IncStoreLivenessEvent("self_stopped")
 	slog.Error("store: process stopped", "holder", id.holder, "why", why)
 	id.cancel(store.ErrProcessStopped)
 }

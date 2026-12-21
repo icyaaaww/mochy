@@ -118,7 +118,7 @@ func TestSecondLaunchDuringDrainHandsOffSilently(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
-	d, err := newDesktop(cfg, procEnv, nil)
+	d, err := newDesktop(cfg, procEnv, nil, nil)
 	if err != nil {
 		inst.Release()
 		t.Fatalf("newDesktop: %v", err)

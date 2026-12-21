@@ -19,6 +19,9 @@ import (
 	identityapp "github.com/mochyai/mochy/internal/identity/app"
 	identitydata "github.com/mochyai/mochy/internal/identity/data"
 	"github.com/mochyai/mochy/internal/identity/httpmw"
+	"github.com/mochyai/mochy/internal/kernel/wallclock"
+	"github.com/mochyai/mochy/internal/obs"
+	"github.com/mochyai/mochy/internal/obs/otlp"
 	"github.com/mochyai/mochy/internal/store"
 	workapp "github.com/mochyai/mochy/internal/work/app"
 	workworker "github.com/mochyai/mochy/internal/work/worker"
@@ -66,9 +69,63 @@ func (a *Assembler) Assemble(ctx context.Context, plan hostdomain.DeploymentPlan
 			return nil, err
 		}
 	}
-	s, err := buildStack(ctx, db, keys, plan, a.cat, a.opt, install)
+	var s *stack
+	clk := wallclock.Clock{}
+	metrics := obs.NewMetrics(obs.Config{
+		Version: a.opt.Version,
+		Form:    string(plan.Form),
+		Engine:  string(plan.Engine),
+		Now:     clk.Now,
+		Process: func() obs.ProcessState {
+			r := ready()
+			st := hostdomain.State(r.State)
+			return obs.ProcessState{
+				Ready:      r.Ready,
+				Draining:   st == hostdomain.StateDraining || st == hostdomain.StateStopped,
+				StoreAlive: r.StoreAlive,
+			}
+		},
+		Pools: func() []obs.PoolStat { return store.PoolStatsOf(db) },
+		ConnectedMachines: func() int {
+			if s == nil || s.Machine == nil || s.Machine.Service == nil {
+				return 0
+			}
+			return s.Machine.Service.ConnectedCount()
+		},
+	})
+	var exp *otlp.Exporter
+	if a.opt.OTLP != nil {
+		ocfg := *a.opt.OTLP
+		if ocfg.Version == "" {
+			ocfg.Version = a.opt.Version
+		}
+		if ocfg.Form == "" {
+			ocfg.Form = string(plan.Form)
+		}
+		if ocfg.Engine == "" {
+			ocfg.Engine = string(plan.Engine)
+		}
+		if ocfg.InstanceID == "" && db != nil && db.Process() != nil {
+			ocfg.InstanceID = db.Process().Holder()
+		}
+		exp, err = otlp.NewExporter(ocfg, metrics)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var exportFn func(obs.SpanData)
+	if exp != nil {
+		exportFn = exp.Enqueue
+	}
+	tracer := obs.NewTracer(obs.TracerConfig{
+		Now:    clk.Now,
+		Export: exportFn,
+	})
+	store.AttachMetrics(db, metrics)
+	store.AttachTracer(db, tracer)
+	s, err = buildStack(ctx, db, keys, plan, a.cat, a.opt, install, metrics, tracer)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, exp.Close())
 	}
 	idp, err := a.identity(plan, db, s.Profiles, s.Clock)
 	if err == nil && desktop && idp.Local == nil {
@@ -76,12 +133,12 @@ func (a *Assembler) Assemble(ctx context.Context, plan hostdomain.DeploymentPlan
 	}
 	if err != nil {
 		s.releaseBlob()
-		return nil, err
+		return nil, errors.Join(err, exp.Close())
 	}
 	ReportKeyring(ctx, s.Model.Keyring)
 	if err := RegisterKinds(s.Kinds, s.Jobs, nil); err != nil {
 		s.releaseBlob()
-		return nil, err
+		return nil, errors.Join(err, exp.Close())
 	}
 	ids := identityapp.NewService(identityapp.Config{
 		Accounts: identitydata.NewAccounts(db),
@@ -109,7 +166,10 @@ func (a *Assembler) Assemble(ctx context.Context, plan hostdomain.DeploymentPlan
 	if desktop {
 		steps = append(steps, a.localMachineStep(l, s, ids, *idp.Local, install))
 	}
+	metricsHandler := metrics.Handler()
 	rt := NewRuntime(plan.Cfg.Listen, nil, l, steps...)
+	rt.metricsListen = plan.Cfg.MetricsAddr
+	rt.metricsHandler = metricsHandler
 	rt.caps = caps
 	rt.onListen = func(port uint16) {
 		s.PreviewOrigin.SetListenPort(port)
@@ -117,6 +177,9 @@ func (a *Assembler) Assemble(ctx context.Context, plan hostdomain.DeploymentPlan
 		rt.caps = deriveCaps()
 	}
 	rt.release = append(rt.release, s.closers()...)
+	if exp != nil {
+		rt.release = append(rt.release, exp)
+	}
 	if desktop {
 		rt.activeRuns = localRuns(s, ids, *idp.Local)
 	}
@@ -140,7 +203,14 @@ func (a *Assembler) Assemble(ctx context.Context, plan hostdomain.DeploymentPlan
 		Version:      a.opt.Version,
 		Frontend:     a.opt.Frontend,
 		Drain:        rt.DrainSignal(),
+		Metrics:      metrics,
+		Tracer:       tracer,
+		Clock:        s.Clock,
+		Log:          slog.Default(),
 	})
+	if a.opt.OnMetrics != nil {
+		a.opt.OnMetrics(metricsHandler)
+	}
 	return rt, nil
 }
 

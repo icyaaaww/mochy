@@ -37,6 +37,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
 	"github.com/mochyai/mochy/internal/model/data/protocol"
 	msgwire "github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/obs"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
@@ -143,6 +144,8 @@ type stack struct {
 
 	// deleteBranch is the old and native branch delete.
 	deleteBranch BranchDelete
+	metrics      *obs.Metrics
+	tracer       *obs.Tracer
 	drain        chan struct{}
 	drainOnce    sync.Once
 }
@@ -160,10 +163,10 @@ func (s *stack) RunBatcher(ctx context.Context) {
 // buildStack constructs the stores and use cases in dependency order.
 // Work's Terminal map is filled last: its consumers are
 // built on the work store, and work reads the maps only once it runs.
-func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.DeploymentPlan, cat app.ProviderCatalog, opt Options, install string) (*stack, error) {
+func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.DeploymentPlan, cat app.ProviderCatalog, opt Options, install string, metrics *obs.Metrics, tracer *obs.Tracer) (*stack, error) {
 	s := &stack{DB: db, Clock: wallclock.Clock{},
 		Registry: msgwire.NewRegistry(), Kinds: workapp.NewRegistry(), Batches: loopapp.NewBatches(),
-		drain: make(chan struct{})}
+		metrics: metrics, tracer: tracer, drain: make(chan struct{})}
 	if err := protocol.RegisterExtras(s.Registry); err != nil {
 		return nil, err
 	}
@@ -182,7 +185,11 @@ func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.Dep
 		Hooks: append(ends, execworker.PurgeChain(func() *workapp.Queue { return s.Queue })),
 		Own:   map[workdomain.KindName]workapp.AttemptEndHook{runapp.KindAttempt: workapp.Chain(ends...)}})
 	s.Queue = workapp.NewQueue(s.Work, s.Clock)
-	s.WorkProc = workapp.NewProcess(db.Process(), workOptions())
+	s.Queue.SetMetrics(metrics)
+	wopt := workOptions()
+	wopt.Metrics = metrics
+	wopt.Tracer = tracer
+	s.WorkProc = workapp.NewProcess(db.Process(), wopt)
 	if s.Exec, err = execapp.New(execapp.Deps{Tx: db, Bind: es.Bind, Leases: db.Leases(), Holds: db.Process(), Batcher: es.Batcher(), Tail: es, Hints: db.Hints(),
 		Work: s.Queue, Clock: s.Clock, Runs: es.Runs(), HiddenRunKinds: rundomain.LegacyHiddenRunKinds()}); err != nil {
 		return nil, err
@@ -219,7 +226,7 @@ func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.Dep
 		return nil, err
 	}
 	if s.Model, err = buildModel(db, keys, plan, s.Clock, opt.Deploy, opt.SiteURL, opt.ModelCatalogURL, s.Machine.Service, s.Machine.sender(s.Clock),
-		s.Files.Keys, s.Files.Keys.ModelURLReachable(), opt.RetryBackoff, s.Capture.Record); err != nil {
+		s.Files.Keys, s.Files.Keys.ModelURLReachable(), opt.RetryBackoff, s.Capture.Record, metrics, tracer); err != nil {
 		return nil, err
 	}
 	if s.Worlds, err = newExecRegistry(s.Machine.Provider, cat, plan); err != nil {
@@ -235,7 +242,8 @@ func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.Dep
 		Away: askPolicy(plan.Timings()), Conversation: s.Conv, FileRefs: s.Files.Keys.Refs(),
 		Runs: s.Runs, BindRuns: s.Runs.Bind, Exec: s.Exec, Inbox: s.InboxSvc, Work: s.Queue, Models: s.Model.Router,
 		Claim: s.localClaim(), Env: environmentdata.Binder(db), Agent: s.Agents.Bind,
-		EnvBranches: s.Env.Branches, HasSandbox: s.sandbox.Runs(), WorldHolds: s.Lifecycle.Bind, Activity: s.Activity.Bind}
+		EnvBranches: s.Env.Branches, HasSandbox: s.sandbox.Runs(), WorldHolds: s.Lifecycle.Bind, Activity: s.Activity.Bind,
+		Metrics: metrics}
 	s.deleteBranch = BranchDelete{Tx: runapp.NewDeleteBranch(tx.DeleteDeps())}
 	s.memoryDir = plan.Cfg.MemoryDir
 	if err = s.buildMemory(opt.Memory, plan.Cfg.MemoryDir, install, terminal); err != nil {

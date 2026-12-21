@@ -16,6 +16,7 @@ type KindReg struct {
 	Spec          domain.KindSpec
 	Handler       Handler
 	MaxConcurrent int
+	TraceParent   func(payload []byte) string
 }
 
 // Unbounded is the MaxConcurrent of a kind the old worker launched without

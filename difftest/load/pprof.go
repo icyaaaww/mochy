@@ -27,7 +27,7 @@ func profileSeconds() int {
 
 // profiler collects the profiles of one measured phase.
 type profiler struct {
-	base string // http://addr/debug
+	base string // http://addr
 	dir  string
 	wg   sync.WaitGroup
 	mu   sync.Mutex
@@ -38,25 +38,26 @@ func startProfiles(p *proc) *profiler {
 	if p.pprof == "" {
 		return nil
 	}
-	pr := &profiler{base: "http://" + p.pprof + "/debug", dir: filepath.Dir(p.log)}
+	pr := &profiler{base: "http://" + p.pprof, dir: filepath.Dir(p.log)}
 	secs := profileSeconds()
-	pr.fetch("cpu.pprof", "/pprof/profile?seconds="+strconv.Itoa(secs), time.Duration(secs+30)*time.Second)
+	pr.fetch("cpu.pprof", "/debug/pprof/profile?seconds="+strconv.Itoa(secs), time.Duration(secs+30)*time.Second)
 	pr.wg.Go(func() {
 		time.Sleep(time.Duration(secs) * time.Second / 2)
-		pr.get("goroutine.txt", "/pprof/goroutine?debug=1", 30*time.Second)
+		pr.get("goroutine.txt", "/debug/pprof/goroutine?debug=1", 30*time.Second)
 	})
 	return pr
 }
 
-// finish saves the cumulative block and mutex profiles and waits for the
-// CPU profile; errors only go to the log.
+// finish saves the cumulative block and mutex profiles and Prometheus metrics
+// and waits for the CPU profile; errors only go to the log.
 func (pr *profiler) finish(log func(string, ...any)) {
 	if pr == nil {
 		return
 	}
 	pr.wg.Wait()
-	pr.get("block.pprof", "/pprof/block", 30*time.Second)
-	pr.get("mutex.pprof", "/pprof/mutex", 30*time.Second)
+	pr.get("block.pprof", "/debug/pprof/block", 30*time.Second)
+	pr.get("mutex.pprof", "/debug/pprof/mutex", 30*time.Second)
+	pr.get("metrics.prom", "/metrics", 30*time.Second)
 	for _, err := range pr.errs {
 		log("pprof: %v", err)
 	}

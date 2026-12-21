@@ -23,10 +23,11 @@ var ErrBadPayload = errors.New("run: malformed payload")
 // StopWatch entry, empty in an item enqueued before it was added, which
 // only a recorded stop then reaches.
 type AttemptPayload struct {
-	Run    kernel.RunID    `json:"run"`
-	Exec   kernel.ExecID   `json:"exec"`
-	Branch kernel.BranchID `json:"branch"`
-	Owner  kernel.OwnerID  `json:"owner,omitempty"`
+	Run         kernel.RunID    `json:"run"`
+	Exec        kernel.ExecID   `json:"exec"`
+	Branch      kernel.BranchID `json:"branch"`
+	Owner       kernel.OwnerID  `json:"owner,omitempty"`
+	TraceParent string          `json:"traceparent,omitempty"`
 }
 
 func EncodeAttempt(p AttemptPayload) ([]byte, error) {
@@ -55,6 +56,16 @@ func AttemptFenceKey(payload []byte) string {
 		return ""
 	}
 	return kernel.WriterKey(p.Branch)
+}
+
+// AttemptTraceParent extracts the W3C traceparent carried by a run.attempt
+// payload, or "" if absent or undecodable.
+func AttemptTraceParent(payload []byte) string {
+	p, err := DecodeAttempt(payload)
+	if err != nil {
+		return ""
+	}
+	return p.TraceParent
 }
 
 // wakeJSON is the stored payload of a run.wake item.

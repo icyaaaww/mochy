@@ -19,6 +19,7 @@ import (
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/obs"
 	"github.com/mochyai/mochy/internal/run/domain"
 	loopdomain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/store"
@@ -361,7 +362,13 @@ func (s Stores) withEnv(ctx context.Context, tx store.Tx, b kernel.BranchID) (ke
 // enqueueAttempt enqueues run.attempt under the run's id; its fence key is
 // WriterKey(branch).
 func (s Stores) enqueueAttempt(ctx context.Context, tx store.Tx, r domain.Record) (workdomain.ItemID, error) {
-	payload, err := EncodeAttempt(AttemptPayload{Run: r.ID, Exec: r.Exec(), Branch: r.Branch, Owner: r.Owner})
+	payload, err := EncodeAttempt(AttemptPayload{
+		Run:         r.ID,
+		Exec:        r.Exec(),
+		Branch:      r.Branch,
+		Owner:       r.Owner,
+		TraceParent: obs.TraceParentOf(ctx),
+	})
 	if err != nil {
 		return "", err
 	}

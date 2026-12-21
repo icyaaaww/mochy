@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
@@ -181,7 +182,37 @@ func (s Stores) endIn(ctx context.Context, l *actapp.Listing, p RunEndPlan) erro
 		Source:           props.Source,
 		ConfigUnreadable: configUnreadable,
 	}
-	return s.ranEnded(ctx, tx, ev)
+	if err := s.ranEnded(ctx, tx, ev); err != nil {
+		return err
+	}
+	if s.Metrics != nil {
+		metrics := s.Metrics
+		clk := s.Clock
+		kind := string(r.Kind)
+		outcome := runOutcomeLabel(o.Status)
+		admittedAt := r.AdmittedAt
+		tx.OnCommit(func() {
+			var dur time.Duration
+			if !admittedAt.IsZero() && clk != nil {
+				dur = max(clk.Now().Sub(admittedAt), 0)
+			}
+			metrics.ObserveRunEnd(kind, outcome, dur)
+		})
+	}
+	return nil
+}
+
+func runOutcomeLabel(s execdomain.Status) string {
+	switch s {
+	case execdomain.Completed:
+		return "completed"
+	case execdomain.Cancelled:
+		return "cancelled"
+	case execdomain.TimedOut:
+		return "timed_out"
+	default:
+		return "failed"
+	}
 }
 
 // ranEnded calls the registered "run ended" reactions in tx, in order.

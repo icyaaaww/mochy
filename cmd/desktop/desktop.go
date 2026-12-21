@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -47,7 +48,7 @@ type desktop struct {
 // local machine's resolved shell and environment and ui the windows' screen
 // (nil headless). Only a page load carrying a ticket gets the launch cookie,
 // so nothing else on this host gets in by asking for the page.
-func newDesktop(cfg config, env func() localExecEnv, ui hostui.UI) (*desktop, error) {
+func newDesktop(cfg config, env func() localExecEnv, ui hostui.UI, onMetrics func(http.Handler)) (*desktop, error) {
 	stateDir, err := filepath.Abs(cfg.StateDir)
 	if err != nil {
 		return nil, err
@@ -119,6 +120,8 @@ func newDesktop(cfg config, env func() localExecEnv, ui hostui.UI) (*desktop, er
 		ModelCatalogURL:   cfg.ModelCatalogURL,
 		Frontend:          frontend(),
 		Version:           version,
+		OnMetrics:         onMetrics,
+		OTLP:              cfg.OTLP,
 	})
 	clk := wallclock.Clock{}
 	boot := app.NewBoot(cat, asm, clk)
@@ -132,6 +135,7 @@ func newDesktop(cfg config, env func() localExecEnv, ui hostui.UI) (*desktop, er
 				BlobDir:           filepath.Join(stateDir, "blob"),
 				ExperienceBlobDir: filepath.Join(stateDir, "experience-blobs"),
 				Listen:            listen,
+				MetricsAddr:       cfg.MetricsAddr,
 				Timings:           cfg.Timings,
 				MemoryDir:         memoriesDir,
 			},

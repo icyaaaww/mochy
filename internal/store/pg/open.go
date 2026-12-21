@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/mochyai/mochy/internal/obs"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/app"
 	storedata "github.com/mochyai/mochy/internal/store/data"
@@ -137,6 +138,21 @@ func instanceOf(ctx context.Context, pool *stdsql.DB) (instance, error) {
 		return instance{}, errors.New("store/pg: search_path names no existing schema")
 	}
 	return instance{db: db, schema: *schema}, nil
+}
+
+// PoolStats snapshots the PostgreSQL connection pool statistics.
+func (d *DB) PoolStats() []obs.PoolStat {
+	if d == nil || d.pool == nil {
+		return nil
+	}
+	st := d.pool.Stats()
+	return []obs.PoolStat{{
+		Name:         "pg",
+		InUse:        st.InUse,
+		Idle:         st.Idle,
+		WaitCount:    st.WaitCount,
+		WaitDuration: st.WaitDuration,
+	}}
 }
 
 // Close is safe to call more than once.

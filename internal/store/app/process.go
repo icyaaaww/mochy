@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/obs"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/query"
 )
@@ -32,12 +34,13 @@ func newIdent(parent context.Context, boot string) *ident {
 // Hold register and the one timer that renews, reconciles and self-stops
 // (renew.go).
 type process struct {
-	engine Engine
-	repo   ProcessRepo
-	bus    HintBus
-	ttl    time.Duration
-	maxTx  time.Duration
-	boot   string
+	engine  Engine
+	repo    ProcessRepo
+	bus     HintBus
+	ttl     time.Duration
+	maxTx   time.Duration
+	boot    string
+	metrics *atomic.Pointer[obs.Metrics]
 
 	life   context.Context
 	end    context.CancelCauseFunc
@@ -64,13 +67,21 @@ type process struct {
 	prev string
 }
 
-func newProcess(e Engine, repo ProcessRepo, bus HintBus, cfg Config) *process {
+func newProcess(e Engine, repo ProcessRepo, bus HintBus, cfg Config, metrics *atomic.Pointer[obs.Metrics]) *process {
 	life, end := context.WithCancelCause(context.Background())
 	return &process{
 		engine: e, repo: repo, bus: bus, ttl: cfg.LivenessTTL, maxTx: cfg.MaxTxDuration, boot: cfg.Boot,
-		life: life, end: end, kick: make(chan struct{}, 1), quit: make(chan struct{}), exited: make(chan struct{}),
+		metrics: metrics,
+		life:    life, end: end, kick: make(chan struct{}, 1), quit: make(chan struct{}), exited: make(chan struct{}),
 		cur: newIdent(life, cfg.Boot),
 	}
+}
+
+func (p *process) livenessMetrics() *obs.Metrics {
+	if p.metrics == nil {
+		return nil
+	}
+	return p.metrics.Load()
 }
 
 func (p *process) Holder() string {

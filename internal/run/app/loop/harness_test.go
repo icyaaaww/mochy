@@ -23,6 +23,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel/logicalclock"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/obs"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/runevent"
@@ -79,6 +80,10 @@ type harness struct {
 	linksImages bool
 	// bindFn, when set, overrides Bind.
 	bindFn func(context.Context, modelapp.CallSpec) (modelapp.Bound, error)
+	// tracer, when set, is wired into Driver Options.Tracer.
+	tracer *obs.Tracer
+	// metrics, when set, is wired into Driver Options.Metrics.
+	metrics *obs.Metrics
 }
 
 // harnessFactory builds the harness of one engine's leg of harnesses.
@@ -282,7 +287,7 @@ func (h *harness) driver() *app.Driver {
 	next := func() kernel.NodeID { return kernel.NodeID(fmt.Sprintf("n%d", h.ids.Add(1))) }
 	return app.NewDriver(p, h.stores(), h.contrib, h.exec, app.Options{NewNodeID: next, Clock: h.clock, Registry: h.mem.d.Registry,
 		Batches: h.batches, EpochContributors: h.epochContrib, RebakePolicy: h.rebake, OnPrefixDrift: onDrift, Log: h.log,
-		PathPolicy: h.pathPolicy})
+		PathPolicy: h.pathPolicy, Tracer: h.tracer, Metrics: h.metrics})
 }
 
 // drive runs one attempt under a new gen of the branch lease.

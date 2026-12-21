@@ -22,12 +22,13 @@ const payloadVersion = 1
 // and tagged here so the stored bytes do not depend on toolrt field names;
 // the Deferred keeps the tool package's own JSON form.
 type payloadWire struct {
-	V        int             `json:"v"`
-	Owner    kernel.OwnerID  `json:"owner"`
-	Run      kernel.RunID    `json:"run"`
-	RunExec  kernel.ExecID   `json:"run_exec,omitempty"`
-	Exec     kernel.ExecID   `json:"exec"`
-	Deferred json.RawMessage `json:"deferred"`
+	V           int             `json:"v"`
+	Owner       kernel.OwnerID  `json:"owner"`
+	Run         kernel.RunID    `json:"run"`
+	RunExec     kernel.ExecID   `json:"run_exec,omitempty"`
+	Exec        kernel.ExecID   `json:"exec"`
+	Deferred    json.RawMessage `json:"deferred"`
+	TraceParent string          `json:"traceparent,omitempty"`
 }
 
 // KindAwait is the work kind that continues one background tool call.
@@ -46,6 +47,7 @@ func EncodeAwait(p AwaitPayload) ([]byte, error) {
 	return json.Marshal(payloadWire{
 		V: payloadVersion, Owner: p.Scope.Owner, Run: p.Scope.Run,
 		RunExec: p.Scope.RunExec, Exec: p.Scope.Exec, Deferred: d,
+		TraceParent: p.TraceParent,
 	})
 }
 
@@ -66,6 +68,7 @@ func DecodeAwait(b []byte) (AwaitPayload, error) {
 		return AwaitPayload{}, fmt.Errorf("%w: deferred: %v", ErrBadPayload, err)
 	}
 	p.Scope.Owner, p.Scope.Run, p.Scope.RunExec, p.Scope.Exec = w.Owner, w.Run, w.RunExec, w.Exec
+	p.TraceParent = w.TraceParent
 	return p, nil
 }
 
@@ -79,4 +82,14 @@ func AwaitFenceKey(payload []byte) string {
 		return ""
 	}
 	return kernel.ExecFenceKey(p.Scope.Exec)
+}
+
+// AwaitTraceParent extracts the W3C traceparent carried by a tools.await
+// payload, or "" if absent or undecodable.
+func AwaitTraceParent(payload []byte) string {
+	p, err := DecodeAwait(payload)
+	if err != nil {
+		return ""
+	}
+	return p.TraceParent
 }

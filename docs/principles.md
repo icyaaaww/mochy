@@ -327,7 +327,7 @@ Mochy 是一个自己部署的 AI 聊天加 agent 应用。用户在网页或手
 | 桌面二进制不链接用不到的客户端（PG、Redis、S3、OIDC、docker）；为此分成 `cmd/server`、`cmd/desktop` 两个二进制，不用 build tag | 二进制链接什么只由 `main` 的 import 闭包决定；build tag 的两种结果没法在一次测试里同时测 | `go test ./internal/archtest`（`desktopBanned`） |
 | 只在测试里用的包（`testkit/*`、`execenv/fake`、`e2e` 等）不进生产代码 | 假实现不能被链接进二进制 | `go test ./internal/archtest` |
 | 测试按层选手段：`domain` 纯内存；`app` 和入口用手写假实现；`data` 连真库；每条接缝一套共享契约测试，所有提供方都跑。只用标准库写测试，不用断言库，不为 mock 专门造接口 | 替身和真实现必须跑同一套契约，否则测试和线上行为会分叉 | `go test ./internal/archtest`（测试文件只许额外用 eino 和本包的驱动，所以用不了断言库和 mock 库）；其余靠评审 |
-| 日志、指标只在入口和 `data` 里打点，`domain` 不打日志 | 规则层保持纯 | 靠评审 |
+| 日志、指标、追踪只在入口、`app` 用例生命周期边界和 `data` 里打点，`domain` 不打点、不打日志 | 规则层保持纯 | 靠评审 |
 
 ## 6. 接缝的三个角色
 

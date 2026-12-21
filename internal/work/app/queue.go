@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/obs"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/work/domain"
 )
@@ -14,12 +15,21 @@ import (
 // writes. A zero time means now; a ref names an item by ID or by
 // {Kind, Key}, which is the live item under that key.
 type Queue struct {
-	items Items
-	clock kernel.Clock
+	items   Items
+	clock   kernel.Clock
+	metrics *obs.Metrics
 }
 
 func NewQueue(items Items, clock kernel.Clock) *Queue {
 	return &Queue{items: items, clock: clock}
+}
+
+// SetMetrics attaches a process-wide metrics registry to record enqueued work
+// items after their enclosing transaction commits.
+func (q *Queue) SetMetrics(m *obs.Metrics) {
+	if q != nil {
+		q.metrics = m
+	}
 }
 
 // EnqueueTx creates an item, or returns the item already holding
@@ -32,7 +42,13 @@ func (q *Queue) EnqueueTx(ctx context.Context, tx store.Tx, req EnqueueReq) (dom
 	if req.Due.IsZero() {
 		req.Due = now
 	}
-	return q.items.EnqueueTx(ctx, tx, req, NewItemID(), now)
+	id, created, err := q.items.EnqueueTx(ctx, tx, req, NewItemID(), now)
+	if err == nil && created && q.metrics != nil && tx != nil {
+		kind := string(req.Kind)
+		m := q.metrics
+		tx.OnCommit(func() { m.IncWorkEnqueued(kind) })
+	}
+	return id, created, err
 }
 
 // WakeTx moves the item's Due or RerunAt earlier.

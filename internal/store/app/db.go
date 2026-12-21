@@ -5,9 +5,11 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/obs"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/domain"
 )
@@ -15,13 +17,15 @@ import (
 // DB implements store.DB except Isolate, which the provider adds by
 // embedding *DB.
 type DB struct {
-	engine Engine
-	bus    HintBus
-	leases LeaseRepo
-	logs   LogRepo
-	cfg    Config
-	proc   *process
-	ahead  []store.SchemaAhead
+	engine  Engine
+	bus     HintBus
+	leases  LeaseRepo
+	logs    LogRepo
+	cfg     Config
+	proc    *process
+	ahead   []store.SchemaAhead
+	metrics atomic.Pointer[obs.Metrics]
+	tracer  atomic.Pointer[obs.Tracer]
 }
 
 // redoBase is the first redo backoff, as the old Finish loop had it
@@ -36,13 +40,33 @@ var errAlreadyCommitted = errors.New("store: previous attempt already committed"
 // under Fenced. A commit whose outcome was unknown may have landed without
 // its Hints: every exit after ErrCommitUnknown sends every process a Resync.
 func (d *DB) InTx(ctx context.Context, fn func(ctx context.Context, tx store.Tx) error, opts ...store.TxOption) error {
+	start := time.Now()
+	outcome := "error"
+	var span *obs.Span
+	if obs.SpanContextOf(ctx).Valid() {
+		ctx, span = d.tracer.Load().Start(ctx, "store.tx", obs.SpanKindInternal,
+			obs.String("mochy.store.engine", string(d.engine.Engine())))
+	}
+	var redos int64
+	var txErr error
+	defer func() {
+		d.metrics.Load().ObserveStoreOp("tx", outcome, time.Since(start))
+		finishStoreTxSpan(span, outcome, redos, txErr)
+	}()
+	var engineErr bool
+	engineErr, txErr = d.inTx(ctx, start, &redos, fn, opts...)
+	outcome = storeOpOutcome(txErr, engineErr)
+	return txErr
+}
+
+func (d *DB) inTx(ctx context.Context, start time.Time, redos *int64, fn func(ctx context.Context, tx store.Tx) error, opts ...store.TxOption) (bool, error) {
 	if marked(ctx) {
-		return store.ErrNestedTx
+		return false, store.ErrNestedTx
 	}
 	fences := store.FencesOf(opts)
 	confirm := slices.Contains(opts, store.ConfirmCommit())
 	fenced := len(fences) > 0
-	start, backoff := time.Now(), redoBase
+	backoff := redoBase
 	budget, ceil := d.cfg.LivenessTTL*2/3, max(d.cfg.LivenessTTL/6, redoBase)
 	unknown, halt := false, d.proc.halt()
 	var prev *tx
@@ -55,27 +79,29 @@ func (d *DB) InTx(ctx context.Context, fn func(ctx context.Context, tx store.Tx)
 		}
 	}()
 	for {
-		err, redo := d.attempt(ctx, fn, fences, confirm, &prev)
+		redo, engineErr, err := d.attempt(ctx, fn, fences, confirm, &prev)
 		if errors.Is(err, store.ErrCommitUnknown) {
 			unknown = true
 			if !fenced {
-				return err
+				return engineErr, err
 			}
 		}
 		if err == nil || !redo {
-			return err
+			return engineErr, err
 		}
 		if time.Since(start)+backoff > budget {
-			return err
+			return engineErr, err
 		}
 		slog.Warn("store: redoing transaction", "err", err, "backoff", backoff)
 		select {
 		case <-ctx.Done():
-			return err
+			return engineErr, err
 		case <-halt:
-			return err
+			return engineErr, err
 		case <-time.After(backoff):
 		}
+		*redos++
+		d.metrics.Load().IncStoreTxRedo()
 		backoff = min(2*backoff, ceil)
 	}
 }
@@ -86,7 +112,7 @@ func (d *DB) InTx(ctx context.Context, fn func(ctx context.Context, tx store.Tx)
 // a fenced Tx whose COMMIT returned ErrCommitUnknown: once openFences
 // verifies every declared Gen unchanged, alreadyCommitted checks whether
 // prev's fenced append landed and, if so, finishes prev instead of running fn.
-func (d *DB) attempt(ctx context.Context, fn func(context.Context, store.Tx) error, fences []kernel.LeaseRef, confirm bool, prev **tx) (err error, redo bool) {
+func (d *DB) attempt(ctx context.Context, fn func(context.Context, store.Tx) error, fences []kernel.LeaseRef, confirm bool, prev **tx) (redo bool, engineErr bool, err error) {
 	tctx, cancel := context.WithTimeout(ctx, d.cfg.MaxTxDuration)
 	defer cancel()
 	tctx = context.WithValue(tctx, txMark{}, true)
@@ -97,7 +123,7 @@ func (d *DB) attempt(ctx context.Context, fn func(context.Context, store.Tx) err
 	var stopCancel func() bool
 	if confirm {
 		if err := tctx.Err(); err != nil {
-			return err, false
+			return false, false, err
 		}
 		deadline, _ := tctx.Deadline()
 		var cancelEngine context.CancelFunc
@@ -108,7 +134,7 @@ func (d *DB) attempt(ctx context.Context, fn func(context.Context, store.Tx) err
 	}
 	etx, err := d.engine.Begin(engineCtx)
 	if err != nil {
-		return err, errors.Is(err, store.ErrRetryable) && ctx.Err() == nil
+		return errors.Is(err, store.ErrRetryable) && ctx.Err() == nil, true, err
 	}
 	t := &tx{ctx: tctx, etx: etx, done: make(chan struct{})}
 	keepOpen := false
@@ -144,9 +170,9 @@ func (d *DB) attempt(ctx context.Context, fn func(context.Context, store.Tx) err
 		*prev = nil
 		d.afterCommit(p)
 		close(p.done)
-		return nil, false
+		return false, false, nil
 	} else if err != nil {
-		return err, t.retryable() && ctx.Err() == nil
+		return t.retryable() && ctx.Err() == nil, t.aborted != nil, err
 	}
 	if err := etx.Commit(); err != nil {
 		redo = (errors.Is(err, store.ErrRetryable) || errors.Is(err, store.ErrCommitUnknown)) && ctx.Err() == nil
@@ -154,10 +180,10 @@ func (d *DB) attempt(ctx context.Context, fn func(context.Context, store.Tx) err
 			*prev = t
 			keepOpen = true
 		}
-		return err, redo
+		return redo, true, err
 	}
 	d.afterCommit(t)
-	return nil, false
+	return false, false, nil
 }
 
 // alreadyCommitted checks, after openFences verified every declared Gen
@@ -258,18 +284,39 @@ func runCallback(fn func()) {
 // The bound covers the wait for a pooled connection too, so a read that
 // cannot get one ends instead of waiting for ever.
 func (d *DB) Read(ctx context.Context, fn func(ctx context.Context, s store.Snapshot) error) error {
+	start := time.Now()
+	outcome := "error"
+	var span *obs.Span
+	if obs.SpanContextOf(ctx).Valid() {
+		ctx, span = d.tracer.Load().Start(ctx, "store.read", obs.SpanKindInternal,
+			obs.String("mochy.store.engine", string(d.engine.Engine())))
+	}
+	var readErr error
+	defer func() {
+		d.metrics.Load().ObserveStoreOp("read", outcome, time.Since(start))
+		finishStoreReadSpan(span, outcome, readErr)
+	}()
+	var engineErr bool
+	readErr, engineErr = d.read(ctx, fn)
+	outcome = storeOpOutcome(readErr, engineErr)
+	return readErr
+}
+
+func (d *DB) read(ctx context.Context, fn func(ctx context.Context, s store.Snapshot) error) (error, bool) {
 	if marked(ctx) {
-		return store.ErrNestedTx
+		return store.ErrNestedTx, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, d.cfg.MaxTxDuration)
 	defer cancel()
 	ctx = context.WithValue(ctx, txMark{}, true)
 	etx, err := d.engine.BeginRead(ctx)
 	if err != nil {
-		return err
+		return err, true
 	}
 	defer func() { _ = etx.Rollback() }()
-	return fn(ctx, &tx{ctx: ctx, etx: etx})
+	t := &tx{ctx: ctx, etx: etx}
+	err = fn(ctx, t)
+	return err, t.aborted != nil
 }
 
 func (d *DB) Engine() store.Engine   { return d.engine.Engine() }

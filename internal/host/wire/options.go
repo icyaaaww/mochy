@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"io/fs"
+	"net/http"
 	"time"
 
 	filesapp "github.com/mochyai/mochy/internal/files/app"
@@ -11,6 +12,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	machineapp "github.com/mochyai/mochy/internal/machine/app"
 	memorydomain "github.com/mochyai/mochy/internal/memory/domain"
+	"github.com/mochyai/mochy/internal/obs/otlp"
 	titlesdomain "github.com/mochyai/mochy/internal/titles/domain"
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
 )
@@ -79,4 +81,12 @@ type Options struct {
 	// refresh of the built-in model catalog JSON (models.json). Empty disables
 	// remote fetches (tests stay offline).
 	ModelCatalogURL string
+	// OnMetrics, when non-nil, is called during Assemble with the process
+	// Prometheus metrics handler so binaries with a loopback pprof listener can
+	// serve /metrics alongside /debug/pprof/ without a global singleton.
+	OnMetrics func(http.Handler)
+	// OTLP, when non-nil, enables batched OTLP/HTTP JSON export of completed
+	// spans. Nil keeps tracing local-only (W3C traceparent propagation and
+	// trace_id/span_id log correlation with zero outbound export).
+	OTLP *otlp.Config
 }

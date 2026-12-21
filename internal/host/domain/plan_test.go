@@ -525,3 +525,75 @@ func TestPlanSandboxPolicyAndCapabilities(t *testing.T) {
 		t.Fatalf("single e2b elevated err = %v, want ErrAxisProviderNotAllowed", err)
 	}
 }
+
+func TestPlanMetricsAddr(t *testing.T) {
+	desktopBase := RawConfig{
+		Form: FormDesktop, DSN: "sqlite:/s/db", BlobDir: "/b", Listen: "127.0.0.1:8080", Timings: DefaultTimings(),
+	}
+	singleBase := RawConfig{
+		Form: FormSingle, DSN: "sqlite:/s/db", BlobDir: "/b", Listen: "127.0.0.1:8080", Timings: DefaultTimings(),
+	}
+	cloudBase := RawConfig{
+		Form: FormCloud, DSN: "postgres://h/db", BlobURL: "s3://bkt", Identity: IdentityOIDC,
+		Listen: "0.0.0.0:8080", Timings: DefaultTimings(),
+	}
+
+	tests := []struct {
+		name    string
+		bin     Binary
+		base    RawConfig
+		addr    string
+		wantErr error
+	}{
+		// Desktop: loopback only.
+		{"desktop empty", BinaryDesktop, desktopBase, "", nil},
+		{"desktop ipv4 loopback", BinaryDesktop, desktopBase, "127.0.0.1:9090", nil},
+		{"desktop ipv6 loopback", BinaryDesktop, desktopBase, "[::1]:9090", nil},
+		{"desktop localhost", BinaryDesktop, desktopBase, "localhost:9090", nil},
+		{"desktop any rejected", BinaryDesktop, desktopBase, "0.0.0.0:9090", ErrAxisProviderNotAllowed},
+		{"desktop empty host rejected", BinaryDesktop, desktopBase, ":9090", ErrAxisProviderNotAllowed},
+		{"desktop lan rejected", BinaryDesktop, desktopBase, "192.168.1.5:9090", ErrAxisProviderNotAllowed},
+		{"desktop bad syntax", BinaryDesktop, desktopBase, "127.0.0.1", ErrInvalidConfig},
+		{"desktop missing port", BinaryDesktop, desktopBase, "127.0.0.1:", ErrInvalidConfig},
+		{"desktop same as listen", BinaryDesktop, desktopBase, desktopBase.Listen, ErrInvalidConfig},
+
+		// Single: loopback only.
+		{"single empty", BinaryServer, singleBase, "", nil},
+		{"single ipv4 loopback", BinaryServer, singleBase, "127.0.0.1:9090", nil},
+		{"single ipv6 loopback", BinaryServer, singleBase, "[::1]:9090", nil},
+		{"single localhost", BinaryServer, singleBase, "localhost:9090", nil},
+		{"single any rejected", BinaryServer, singleBase, "0.0.0.0:9090", ErrAxisProviderNotAllowed},
+		{"single empty host rejected", BinaryServer, singleBase, ":9090", ErrAxisProviderNotAllowed},
+		{"single lan rejected", BinaryServer, singleBase, "10.0.0.2:9090", ErrAxisProviderNotAllowed},
+		{"single bad syntax", BinaryServer, singleBase, "9090", ErrInvalidConfig},
+		{"single missing port", BinaryServer, singleBase, "localhost:", ErrInvalidConfig},
+		{"single same as listen", BinaryServer, singleBase, singleBase.Listen, ErrInvalidConfig},
+		{"single ephemeral both port zero", BinaryServer, RawConfig{
+			Form: FormSingle, DSN: "sqlite:/s/db", BlobDir: "/b", Listen: "127.0.0.1:0", Timings: DefaultTimings(),
+		}, "127.0.0.1:0", nil},
+
+		// Cloud: any valid host:port.
+		{"cloud empty", BinaryServer, cloudBase, "", nil},
+		{"cloud loopback", BinaryServer, cloudBase, "127.0.0.1:9090", nil},
+		{"cloud any ipv4", BinaryServer, cloudBase, "0.0.0.0:9090", nil},
+		{"cloud empty host", BinaryServer, cloudBase, ":9090", nil},
+		{"cloud any ipv6", BinaryServer, cloudBase, "[::]:9090", nil},
+		{"cloud bad syntax", BinaryServer, cloudBase, "0.0.0.0", ErrInvalidConfig},
+		{"cloud missing port", BinaryServer, cloudBase, "0.0.0.0:", ErrInvalidConfig},
+		{"cloud same as listen", BinaryServer, cloudBase, cloudBase.Listen, ErrInvalidConfig},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := tt.base
+			cfg.MetricsAddr = tt.addr
+			p, err := Plan(tt.bin, cfg)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("Plan err = %v, want %v", err, tt.wantErr)
+			}
+			if tt.wantErr == nil && p.Cfg.MetricsAddr != tt.addr {
+				t.Fatalf("plan MetricsAddr = %q, want %q", p.Cfg.MetricsAddr, tt.addr)
+			}
+		})
+	}
+}

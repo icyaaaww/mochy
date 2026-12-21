@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -62,5 +63,46 @@ func TestEncodeAwaitNeedsExec(t *testing.T) {
 	p.Scope.Exec = ""
 	if _, err := app.EncodeAwait(p); !errors.Is(err, app.ErrBadPayload) {
 		t.Fatalf("EncodeAwait without exec: err = %v, want ErrBadPayload", err)
+	}
+}
+
+func TestAwaitPayloadTraceParentRoundTrip(t *testing.T) {
+	const tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+
+	p := awaitPayloadAt("r1", kernel.Pos{Path: "n1", Index: 1})
+	p.TraceParent = tp
+	raw, err := app.EncodeAwait(p)
+	if err != nil {
+		t.Fatalf("EncodeAwait(with traceparent): %v", err)
+	}
+	got, err := app.DecodeAwait(raw)
+	if err != nil {
+		t.Fatalf("DecodeAwait(with traceparent): %v", err)
+	}
+	if got.TraceParent != tp {
+		t.Fatalf("DecodeAwait TraceParent = %q, want %q", got.TraceParent, tp)
+	}
+	if gotTP := app.AwaitTraceParent(raw); gotTP != tp {
+		t.Fatalf("AwaitTraceParent = %q, want %q", gotTP, tp)
+	}
+
+	plain := awaitPayloadAt("r1", kernel.Pos{Path: "n1", Index: 2})
+	rawPlain, err := app.EncodeAwait(plain)
+	if err != nil {
+		t.Fatalf("EncodeAwait(without traceparent): %v", err)
+	}
+	if strings.Contains(string(rawPlain), "traceparent") {
+		t.Fatalf("empty TraceParent should be omitted, got %s", rawPlain)
+	}
+	if gotTP := app.AwaitTraceParent(rawPlain); gotTP != "" {
+		t.Fatalf("AwaitTraceParent(empty) = %q, want empty", gotTP)
+	}
+}
+
+func TestAwaitTraceParentBadPayload(t *testing.T) {
+	for _, b := range []string{"", "{", `{"v":2,"exec":"x1","deferred":{}}`, `{"v":1,"deferred":{}}`} {
+		if got := app.AwaitTraceParent([]byte(b)); got != "" {
+			t.Errorf("AwaitTraceParent(%q) = %q, want empty", b, got)
+		}
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/mochyai/mochy/internal/model/data/probe"
 	"github.com/mochyai/mochy/internal/model/data/protocol"
 	modelsql "github.com/mochyai/mochy/internal/model/data/sql"
+	"github.com/mochyai/mochy/internal/obs"
 	"github.com/mochyai/mochy/internal/store"
 	usageapp "github.com/mochyai/mochy/internal/usage/app"
 	usagedata "github.com/mochyai/mochy/internal/usage/data"
@@ -62,7 +63,7 @@ type modelStack struct {
 // sender the calls go through.
 func buildModel(db store.DB, keys Keys, plan hostdomain.DeploymentPlan, clk kernel.Clock, deploy *DeployConfig,
 	siteURL, modelCatalogURL string, machines modelapp.Machines, fromMachine egress.Sender, images modelapp.Images, publicURLs bool,
-	retryBackoff func(int) time.Duration, record func(egress.Sender) egress.Sender) (*modelStack, error) {
+	retryBackoff func(int) time.Duration, record func(egress.Sender) egress.Sender, metrics *obs.Metrics, tracer *obs.Tracer) (*modelStack, error) {
 	sealed, err := credsealed.New(keys.KeyID, map[string][]byte{keys.KeyID: keys.ChannelCred})
 	if err != nil {
 		return nil, err
@@ -102,6 +103,12 @@ func buildModel(db store.DB, keys Keys, plan hostdomain.DeploymentPlan, clk kern
 	usage := modelapp.UsageLog{Begin: usageapp.NewBegin(db, usagedata.Bind, clk), Finish: usageapp.NewFinish(db, usagedata.Bind, clk)}
 	site := modelapp.WithSiteURL(siteURL)
 	ropts := append(opts, site, modelapp.WithClock(clk))
+	if metrics != nil {
+		ropts = append(ropts, modelapp.WithMetrics(metrics))
+	}
+	if tracer != nil {
+		ropts = append(ropts, modelapp.WithTracer(tracer))
+	}
 	if deploy != nil && deploy.Retry != nil {
 		ropts = append(ropts, modelapp.WithRetryPolicy(*deploy.Retry))
 	}

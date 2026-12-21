@@ -14,6 +14,7 @@ import (
 	"github.com/mochyai/mochy/internal/host/wire"
 	"github.com/mochyai/mochy/internal/kernel"
 	memorydomain "github.com/mochyai/mochy/internal/memory/domain"
+	"github.com/mochyai/mochy/internal/obs/otlp"
 	titlesdomain "github.com/mochyai/mochy/internal/titles/domain"
 )
 
@@ -105,6 +106,16 @@ func TestParseConfig(t *testing.T) {
 		{name: "pprof all interfaces rejected", args: []string{"--state-dir", "/s", "--pprof-addr", ":6060"}, wantErr: ErrPprofNotLoopback},
 		{name: "pprof public rejected", args: []string{"--state-dir", "/s", "--pprof-addr", "10.0.0.1:6060"}, wantErr: ErrPprofNotLoopback},
 		{name: "pprof no port", args: []string{"--state-dir", "/s", "--pprof-addr", "127.0.0.1"}, anyErr: true},
+		{name: "metrics addr flag", args: []string{"--state-dir", "/s", "--metrics-addr", "127.0.0.1:9090"},
+			want: config{StateDir: "/s", Raw: domain.RawConfig{Form: domain.FormSingle, Timings: def,
+				BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen, MetricsAddr: "127.0.0.1:9090"}}},
+		{name: "metrics addr env", env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_METRICS_ADDR": "127.0.0.1:9091"},
+			want: config{StateDir: "/s", Raw: domain.RawConfig{Form: domain.FormSingle, Timings: def,
+				BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen, MetricsAddr: "127.0.0.1:9091"}}},
+		{name: "metrics addr flag overrides env", args: []string{"--state-dir", "/s", "--metrics-addr", "127.0.0.1:9092"},
+			env: map[string]string{"MOCHY_METRICS_ADDR": "127.0.0.1:9091"},
+			want: config{StateDir: "/s", Raw: domain.RawConfig{Form: domain.FormSingle, Timings: def,
+				BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen, MetricsAddr: "127.0.0.1:9092"}}},
 		{name: "bad duration env", env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_DRAIN_GRACE": "soon"}, anyErr: true},
 		{name: "bad duration flag", args: []string{"--state-dir", "/s", "--lease-ttl=x"}, anyErr: true},
 		{name: "probe delay not below grace", args: []string{"--state-dir", "/s", "--drain-grace=5s", "--drain-probe-delay=5s"},
@@ -482,4 +493,248 @@ func TestParseConfigModelEdgeAndCheckDelivery(t *testing.T) {
 	if _, err := parseConfig([]string{"--state-dir", dir, "--model-edge-time-bucket=bogus"}, func(string) string { return "" }, io.Discard); err == nil {
 		t.Fatal("invalid time bucket accepted")
 	}
+}
+
+func TestParseConfigOTLP(t *testing.T) {
+	tests := []struct {
+		name     string
+		args     []string
+		env      map[string]string
+		wantOTLP *otlp.Config
+		wantErr  error
+	}{
+		{
+			name: "disabled by default",
+			args: []string{"--state-dir", "/s"},
+		},
+		{
+			name: "flag base endpoint appends v1/traces and defaults service",
+			args: []string{"--state-dir", "/s", "--otlp-endpoint", "http://collector:4318"},
+			wantOTLP: &otlp.Config{
+				Endpoint:    "http://collector:4318/v1/traces",
+				ServiceName: "mochy-server",
+			},
+		},
+		{
+			name: "flag endpoint already ending in v1/traces kept as-is",
+			args: []string{"--state-dir", "/s", "--otlp-endpoint", "https://otlp.example.com/v1/traces"},
+			wantOTLP: &otlp.Config{
+				Endpoint:    "https://otlp.example.com/v1/traces",
+				ServiceName: "mochy-server",
+			},
+		},
+		{
+			name: "OTEL_EXPORTER_OTLP_ENDPOINT appends v1/traces to prefix path",
+			args: []string{"--state-dir", "/s"},
+			env:  map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "https://otlp.example.com/ingest/"},
+			wantOTLP: &otlp.Config{
+				Endpoint:    "https://otlp.example.com/ingest/v1/traces",
+				ServiceName: "mochy-server",
+			},
+		},
+		{
+			name: "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT preserves custom path and beats base OTEL env",
+			args: []string{"--state-dir", "/s"},
+			env: map[string]string{
+				"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://traces.example.com/custom/path",
+				"OTEL_EXPORTER_OTLP_ENDPOINT":        "https://ignored.example.com:4318",
+			},
+			wantOTLP: &otlp.Config{
+				Endpoint:    "https://traces.example.com/custom/path",
+				ServiceName: "mochy-server",
+			},
+		},
+		{
+			name: "MOCHY_OTLP_ENDPOINT beats OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+			args: []string{"--state-dir", "/s"},
+			env: map[string]string{
+				"MOCHY_OTLP_ENDPOINT":                "https://mochy.example.com/base",
+				"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://traces.example.com/custom/path",
+			},
+			wantOTLP: &otlp.Config{
+				Endpoint:    "https://mochy.example.com/base/v1/traces",
+				ServiceName: "mochy-server",
+			},
+		},
+		{
+			name: "flag otlp-endpoint beats OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+			args: []string{"--state-dir", "/s", "--otlp-endpoint", "https://flag.example.com/prefix"},
+			env: map[string]string{
+				"MOCHY_OTLP_ENDPOINT":                "https://mochy.example.com/base",
+				"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://traces.example.com/custom/path",
+			},
+			wantOTLP: &otlp.Config{
+				Endpoint:    "https://flag.example.com/prefix/v1/traces",
+				ServiceName: "mochy-server",
+			},
+		},
+		{
+			name: "explicit empty flag disables OTLP even when env is set",
+			args: []string{"--state-dir", "/s", "--otlp-endpoint="},
+			env: map[string]string{
+				"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://traces.example.com/custom/path",
+			},
+		},
+		{
+			name: "OTEL_EXPORTER_OTLP_HEADERS and OTEL_SERVICE_NAME",
+			args: []string{"--state-dir", "/s"},
+			env: map[string]string{
+				"OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:4318",
+				"OTEL_EXPORTER_OTLP_HEADERS":  "Authorization=Bearer%20tok-1, x-tenant=acme+corp",
+				"OTEL_SERVICE_NAME":           "mochy-prod",
+			},
+			wantOTLP: &otlp.Config{
+				Endpoint:    "http://127.0.0.1:4318/v1/traces",
+				Headers:     map[string]string{"Authorization": "Bearer tok-1", "x-tenant": "acme+corp"},
+				ServiceName: "mochy-prod",
+			},
+		},
+		{
+			name: "OTEL_EXPORTER_OTLP_TRACES_HEADERS beats OTEL_EXPORTER_OTLP_HEADERS",
+			args: []string{"--state-dir", "/s"},
+			env: map[string]string{
+				"OTEL_EXPORTER_OTLP_ENDPOINT":       "http://127.0.0.1:4318",
+				"OTEL_EXPORTER_OTLP_TRACES_HEADERS": "x-env=traces",
+				"OTEL_EXPORTER_OTLP_HEADERS":        "x-env=base",
+			},
+			wantOTLP: &otlp.Config{
+				Endpoint:    "http://127.0.0.1:4318/v1/traces",
+				Headers:     map[string]string{"x-env": "traces"},
+				ServiceName: "mochy-server",
+			},
+		},
+		{
+			name: "MOCHY_OTLP_HEADERS and MOCHY_OTLP_SERVICE_NAME override OTEL vars",
+			args: []string{"--state-dir", "/s"},
+			env: map[string]string{
+				"MOCHY_OTLP_ENDPOINT":               "http://127.0.0.1:4318",
+				"MOCHY_OTLP_HEADERS":                "x-env=mochy",
+				"OTEL_EXPORTER_OTLP_TRACES_HEADERS": "x-env=traces",
+				"MOCHY_OTLP_SERVICE_NAME":           "mochy-custom",
+				"OTEL_SERVICE_NAME":                 "otel-custom",
+			},
+			wantOTLP: &otlp.Config{
+				Endpoint:    "http://127.0.0.1:4318/v1/traces",
+				Headers:     map[string]string{"x-env": "mochy"},
+				ServiceName: "mochy-custom",
+			},
+		},
+		{
+			name: "flags override OTLP headers and service name env vars",
+			args: []string{
+				"--state-dir", "/s",
+				"--otlp-endpoint", "http://127.0.0.1:4318",
+				"--otlp-headers", "x-flag=yes",
+				"--otlp-service-name", "flag-svc",
+			},
+			env: map[string]string{
+				"MOCHY_OTLP_HEADERS":      "x-env=no",
+				"MOCHY_OTLP_SERVICE_NAME": "env-svc",
+			},
+			wantOTLP: &otlp.Config{
+				Endpoint:    "http://127.0.0.1:4318/v1/traces",
+				Headers:     map[string]string{"x-flag": "yes"},
+				ServiceName: "flag-svc",
+			},
+		},
+		{
+			name:    "credentials in flag endpoint rejected",
+			args:    []string{"--state-dir", "/s", "--otlp-endpoint", "http://user:pass@collector:4318"},
+			wantErr: domain.ErrInvalidConfig,
+		},
+		{
+			name:    "credentials in OTEL_EXPORTER_OTLP_TRACES_ENDPOINT rejected",
+			args:    []string{"--state-dir", "/s"},
+			env:     map[string]string{"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://user:pass@collector:4318/v1/traces"},
+			wantErr: domain.ErrInvalidConfig,
+		},
+		{
+			name:    "unsupported scheme rejected",
+			args:    []string{"--state-dir", "/s", "--otlp-endpoint", "grpc://collector:4317"},
+			wantErr: domain.ErrInvalidConfig,
+		},
+		{
+			name:    "malformed headers rejected",
+			args:    []string{"--state-dir", "/s", "--otlp-endpoint", "http://collector:4318", "--otlp-headers", "Authorization=Bearer ok,not-a-pair"},
+			wantErr: domain.ErrInvalidConfig,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseConfig(tt.args, func(k string) string { return tt.env[k] }, io.Discard)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseConfig: %v", err)
+			}
+			if !reflect.DeepEqual(got.OTLP, tt.wantOTLP) {
+				t.Fatalf("OTLP = %+v, want %+v", got.OTLP, tt.wantOTLP)
+			}
+		})
+	}
+
+	t.Run("deploy.yaml env feeds OTLP and is overridden by process env and flags", func(t *testing.T) {
+		deployPath := writeFile(t, `env:
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://file-otlp.example:4318/custom/traces
+  OTEL_EXPORTER_OTLP_HEADERS: x-src=file
+  OTEL_SERVICE_NAME: file-svc
+`)
+		// 1. deploy.yaml env applies when CLI flags and process env are unset.
+		gotFile, err := parseConfig([]string{"--state-dir", "/s", "--deploy-config", deployPath}, func(string) string { return "" }, io.Discard)
+		if err != nil {
+			t.Fatalf("deploy.yaml env parseConfig: %v", err)
+		}
+		wantFile := &otlp.Config{
+			Endpoint:    "http://file-otlp.example:4318/custom/traces",
+			Headers:     map[string]string{"x-src": "file"},
+			ServiceName: "file-svc",
+		}
+		if !reflect.DeepEqual(gotFile.OTLP, wantFile) {
+			t.Fatalf("deploy.yaml OTLP = %+v, want %+v", gotFile.OTLP, wantFile)
+		}
+
+		// 2. Process env overrides deploy.yaml env.
+		procEnv := map[string]string{
+			"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://env-otlp.example:4318/v1/traces",
+			"OTEL_EXPORTER_OTLP_HEADERS":         "x-src=env",
+			"OTEL_SERVICE_NAME":                  "env-svc",
+		}
+		gotEnv, err := parseConfig([]string{"--state-dir", "/s", "--deploy-config", deployPath}, func(k string) string { return procEnv[k] }, io.Discard)
+		if err != nil {
+			t.Fatalf("process env parseConfig: %v", err)
+		}
+		wantEnv := &otlp.Config{
+			Endpoint:    "http://env-otlp.example:4318/v1/traces",
+			Headers:     map[string]string{"x-src": "env"},
+			ServiceName: "env-svc",
+		}
+		if !reflect.DeepEqual(gotEnv.OTLP, wantEnv) {
+			t.Fatalf("process env OTLP = %+v, want %+v", gotEnv.OTLP, wantEnv)
+		}
+
+		// 3. CLI flags override both process env and deploy.yaml env.
+		gotFlag, err := parseConfig([]string{
+			"--state-dir", "/s",
+			"--deploy-config", deployPath,
+			"--otlp-endpoint", "http://flag-otlp.example:4318",
+			"--otlp-headers", "x-src=flag",
+			"--otlp-service-name", "flag-svc",
+		}, func(k string) string { return procEnv[k] }, io.Discard)
+		if err != nil {
+			t.Fatalf("flag override parseConfig: %v", err)
+		}
+		wantFlag := &otlp.Config{
+			Endpoint:    "http://flag-otlp.example:4318/v1/traces",
+			Headers:     map[string]string{"x-src": "flag"},
+			ServiceName: "flag-svc",
+		}
+		if !reflect.DeepEqual(gotFlag.OTLP, wantFlag) {
+			t.Fatalf("flag OTLP = %+v, want %+v", gotFlag.OTLP, wantFlag)
+		}
+	})
 }

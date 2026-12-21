@@ -11,6 +11,7 @@ import (
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
+	"github.com/mochyai/mochy/internal/obs"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/app"
 	storedata "github.com/mochyai/mochy/internal/store/data"
@@ -69,6 +70,34 @@ func (e *engine) BeginRead(ctx context.Context) (app.EngineTx, error) {
 }
 
 func (e *engine) Engine() store.Engine { return store.EngineSQLite }
+
+func (e *engine) poolStats() []obs.PoolStat {
+	if e == nil {
+		return nil
+	}
+	out := make([]obs.PoolStat, 0, 2)
+	if e.w != nil {
+		st := e.w.Stats()
+		out = append(out, obs.PoolStat{
+			Name:         "sqlite_write",
+			InUse:        st.InUse,
+			Idle:         st.Idle,
+			WaitCount:    st.WaitCount,
+			WaitDuration: st.WaitDuration,
+		})
+	}
+	if e.r != nil {
+		st := e.r.Stats()
+		out = append(out, obs.PoolStat{
+			Name:         "sqlite_read",
+			InUse:        st.InUse,
+			Idle:         st.Idle,
+			WaitCount:    st.WaitCount,
+			WaitDuration: st.WaitDuration,
+		})
+	}
+	return out
+}
 
 func (e *engine) Close() error { return errors.Join(e.r.Close(), e.w.Close()) }
 

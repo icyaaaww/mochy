@@ -44,7 +44,7 @@ func TestUnreadableKeyStartsAndSkipsChannel(t *testing.T) {
 			}
 		}
 
-		s, err := buildStack(t.Context(), db, mustKeys(t, "root-serving"), testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "root-serving"), catalogWith(nil), Options{}, "")
+		s, err := buildStack(t.Context(), db, mustKeys(t, "root-serving"), testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "root-serving"), catalogWith(nil), Options{}, "", nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

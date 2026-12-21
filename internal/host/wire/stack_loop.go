@@ -122,6 +122,8 @@ func (s *stack) buildDriver(tx runapp.Stores, world *envapp.ResolveWorld) *loopa
 		Batches:           s.Batches,
 		EpochContributors: s.epochContributors(),
 		HostScope:         s.memoryDir,
+		Metrics:           s.metrics,
+		Tracer:            s.tracer,
 	}
 	if s.Memory != nil {
 		opts.PathPolicy = s.Memory

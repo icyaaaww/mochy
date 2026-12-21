@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/obs"
 	"github.com/mochyai/mochy/internal/run/app"
 	"github.com/mochyai/mochy/internal/store"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
@@ -40,6 +41,9 @@ func AttemptHandler(a Attempts) func(context.Context, Claim) (app.AttemptResult,
 		p, err := app.DecodeAttempt(c.Payload)
 		if err != nil {
 			return app.AttemptResult{}, err
+		}
+		if p.Run != "" {
+			ctx = obs.WithRun(ctx, string(p.Run))
 		}
 		return a.RunAttempt(ctx, app.Attempt{Run: p.Run, Owner: p.Owner, Exec: p.Exec, Lease: c.Lease, WaitGen: c.WaitGen})
 	}

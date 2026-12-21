@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/lmittmann/tint"
+	"github.com/mochyai/mochy/internal/obs"
 )
 
 // newLogger writes the client's log to w: compact tint lines on a terminal
@@ -23,10 +24,13 @@ func newLogger(w *os.File, verbose bool) *slog.Logger {
 }
 
 func newLogHandler(w io.Writer, tty, color bool, level slog.Level) slog.Handler {
+	var h slog.Handler
 	if tty {
-		return tint.NewHandler(w, &tint.Options{Level: level, TimeFormat: time.DateTime, NoColor: !color, ReplaceAttr: redErrors})
+		h = tint.NewHandler(w, &tint.Options{Level: level, TimeFormat: time.DateTime, NoColor: !color, ReplaceAttr: redErrors})
+	} else {
+		h = slog.NewTextHandler(w, &slog.HandlerOptions{Level: level})
 	}
-	return slog.NewTextHandler(w, &slog.HandlerOptions{Level: level})
+	return obs.NewLogHandler(h)
 }
 
 // redErrors paints every error value red, whichever package logged it, so

@@ -74,11 +74,13 @@ func Bootstrap(ctx context.Context, p Ports, migs []store.Migrations, cfg Config
 	if err != nil {
 		return nil, err
 	}
-	proc := newProcess(p.Engine, p.Processes, p.Hints, cfg)
+	db := &DB{engine: p.Engine, bus: p.Hints, leases: p.Leases, logs: p.Logs, cfg: cfg, ahead: ahead}
+	proc := newProcess(p.Engine, p.Processes, p.Hints, cfg, &db.metrics)
 	if err := proc.start(ctx); err != nil {
 		return nil, err
 	}
-	return &DB{engine: p.Engine, bus: p.Hints, leases: p.Leases, logs: p.Logs, cfg: cfg, proc: proc, ahead: ahead}, nil
+	db.proc = proc
+	return db, nil
 }
 
 func locked(ctx context.Context, p Ports, migs []store.Migrations) ([]domain.SchemaAhead, error) {

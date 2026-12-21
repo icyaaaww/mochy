@@ -27,7 +27,6 @@ var clockDebt = []string{
 	"host/compat/containers/terminal.go time.Since",
 	"host/compat/questions/questions.go time.Now",
 	"host/compat/stream/sse.go time.Now",
-	"host/httpapi/api.go time.Now",
 	"host/wire/runtime.go time.Until",
 	"machine/hostexec/calls.go time.Now",
 	"machine/hostexec/calls.go time.Since",

@@ -48,6 +48,13 @@ func (a *attempt) usageBegin(lease kernel.LeaseRef) usageapp.BeginInput {
 	return in
 }
 
+// finishUsage closes the attempt's usage row and adds settled token counts to
+// the router's metrics registry.
+func (a *attempt) finishUsage(ctx context.Context, u usagedomain.TokenUsage, f *Failure) {
+	a.c.r.opts.metrics.AddModelTokens(string(a.cand.Format), u.Input, u.Output, u.Reasoning, u.CachedInput)
+	a.c.r.finishUsage(ctx, a.id, u, f)
+}
+
 // finishUsage closes the attempt's row; f nil means the call succeeded. A
 // failure records the tokens it reported, and usage is known when the call
 // succeeded or reported any. A failed write is logged; the row stays open

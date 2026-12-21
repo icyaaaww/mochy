@@ -18,6 +18,7 @@ import (
 	"github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/obs"
 	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	usagedomain "github.com/mochyai/mochy/internal/usage/domain"
@@ -71,6 +72,10 @@ type attempt struct {
 	// format's own.
 	maxOutput         int
 	startedAt         time.Time
+	mode              string
+	inflightDone      func()
+	span              *obs.Span
+	spanCtx           context.Context
 	waitMu            sync.Mutex
 	responseWaitStart time.Time
 	sendDurShifted    bool
@@ -103,21 +108,42 @@ func (m *candidateModel) open(ctx context.Context, input []*schema.Message, stre
 	if err != nil {
 		return nil, err
 	}
-	return m.start(ctx, cand, input, 0)
+	mode := "generate"
+	if streaming {
+		mode = "stream"
+	}
+	return m.start(ctx, cand, input, 0, mode)
 }
 
 // start is open for a chosen candidate, asking for maxOutput (zero: the
 // format's own budget).
-func (m *candidateModel) start(ctx context.Context, cand domain.Candidate, input []*schema.Message, maxOutput int) (opened *attempt, startErr error) {
+func (m *candidateModel) start(ctx context.Context, cand domain.Candidate, input []*schema.Message, maxOutput int, mode string) (opened *attempt, startErr error) {
 	c := m.c
 	r := c.r
-	a := &attempt{public: c.publicCandidate(cand), c: c, cand: cand, id: kernel.RequestID(mintID("req")), obs: new(egress.Observation), maxOutput: maxOutput}
+	c.mu.Lock()
+	c.tries++
+	tryNo := c.tries
+	c.mu.Unlock()
+	a := &attempt{public: c.publicCandidate(cand), c: c, cand: cand, id: kernel.RequestID(mintID("req")), obs: new(egress.Observation), maxOutput: maxOutput, mode: mode}
+	ctx, a.span = r.opts.tracer.Start(ctx, "model.attempt "+string(cand.Format), obs.SpanKindClient,
+		obs.String("gen_ai.system", string(cand.Format)),
+		obs.String("gen_ai.request.model", string(c.model)),
+		obs.String("mochy.model.location", string(cand.Location.Kind)),
+		obs.String("mochy.model.mode", mode),
+		obs.String("mochy.model.request_id", string(a.id)),
+		obs.String("mochy.model.channel", string(a.public.Channel)),
+		obs.Int("mochy.model.try", int64(tryNo)),
+	)
+	a.spanCtx = ctx
 	creds := r.creds
 	system := r.opts.system
 	if a.public.Channel != cand.Channel {
 		system = system.entry(a.public.Channel).group.sources
 		creds = system
 		a.sourceID = system.entry(cand.Channel).ID
+		if a.sourceID != "" {
+			a.span.SetAttrs(obs.String("mochy.model.source", a.sourceID))
+		}
 		if c.logicalID == "" {
 			c.logicalID = mintID("group")
 			c.sequence = 0
@@ -129,6 +155,7 @@ func (m *candidateModel) start(ctx context.Context, cand domain.Candidate, input
 	defer func() {
 		if opened == nil {
 			a.ended()
+			a.endSpan("failed", "", 0, usagedomain.TokenUsage{}, startErr)
 		}
 	}()
 	if err := context.Cause(a.watched); err != nil {
@@ -306,6 +333,65 @@ func ServedUpstream(m *schema.Message) string {
 	return up
 }
 
+func (a *attempt) beginInflight(mode string) {
+	a.mode = mode
+	format, loc := string(a.cand.Format), string(a.cand.Location.Kind)
+	a.c.r.opts.metrics.ModelInflightInc(format, loc)
+	a.inflightDone = sync.OnceFunc(func() {
+		a.c.r.opts.metrics.ModelInflightDec(format, loc)
+	})
+}
+
+func (a *attempt) endInflight() {
+	if a.inflightDone != nil {
+		a.inflightDone()
+	}
+}
+
+func (a *attempt) traceCtx(ctx context.Context) context.Context {
+	if a.spanCtx != nil {
+		return a.spanCtx
+	}
+	return ctx
+}
+
+func (a *attempt) endSpan(outcome, failureClass string, status int, u usagedomain.TokenUsage, err error) {
+	if a.span == nil {
+		return
+	}
+	attrs := make([]obs.Attr, 0, 5)
+	attrs = append(attrs, obs.String("mochy.model.outcome", outcome))
+	if failureClass != "" {
+		attrs = append(attrs, obs.String("mochy.model.failure_class", failureClass))
+	}
+	if status > 0 {
+		attrs = append(attrs, obs.Int("http.response.status_code", int64(status)))
+	}
+	if u.Input > 0 {
+		attrs = append(attrs, obs.Int("gen_ai.usage.input_tokens", u.Input))
+	}
+	if u.Output > 0 {
+		attrs = append(attrs, obs.Int("gen_ai.usage.output_tokens", u.Output))
+	}
+	a.span.SetAttrs(attrs...)
+	var spanErr error
+	if outcome == "failed" {
+		if err != nil {
+			spanErr = a.redact(err)
+		} else {
+			a.span.Fail(outcome)
+		}
+	}
+	a.span.End(spanErr)
+}
+
+func (a *attempt) attemptDuration() time.Duration {
+	if a.startedAt.IsZero() {
+		return 0
+	}
+	return max(a.c.r.opts.clock.Now().Sub(a.startedAt), 0)
+}
+
 // ended stops the watch and reports whether the user switched.
 func (a *attempt) ended() bool {
 	if a.end == nil {
@@ -427,7 +513,17 @@ func (a *attempt) failAsSplit(ctx context.Context, err error, f Failure, df doma
 			f.Message = err.Error()
 		}
 	}
-	a.c.r.finishUsage(ctx, a.id, u, &f)
+	a.endInflight()
+	outcome := "failed"
+	switch {
+	case f.Class == domain.FailCanceled:
+		outcome = "canceled"
+	case df.Skipped:
+		outcome = "skipped"
+	}
+	a.c.r.opts.metrics.ObserveModelAttempt(string(a.cand.Format), string(a.cand.Location.Kind), a.mode, outcome, string(f.Class), a.attemptDuration())
+	a.finishUsage(a.traceCtx(ctx), u, &f)
+	a.endSpan(outcome, string(f.Class), f.Status, u, err)
 	if f.Class == domain.FailCanceled {
 		return err
 	}
@@ -564,7 +660,10 @@ func (a *attempt) failure(ctx context.Context, err error) Failure {
 }
 
 func (a *attempt) finish(ctx context.Context, u usagedomain.TokenUsage) {
-	a.c.r.finishUsage(ctx, a.id, u, nil)
+	a.endInflight()
+	a.c.r.opts.metrics.ObserveModelAttempt(string(a.cand.Format), string(a.cand.Location.Kind), a.mode, "succeeded", "", a.attemptDuration())
+	a.finishUsage(a.traceCtx(ctx), u, nil)
+	a.endSpan("succeeded", "", a.obs.Status, u, nil)
 }
 
 func (m *candidateModel) Generate(ctx context.Context, input []*schema.Message, opts ...einomodel.Option) (*schema.Message, error) {
@@ -572,9 +671,14 @@ func (m *candidateModel) Generate(ctx context.Context, input []*schema.Message, 
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if a != nil {
+			a.endSpan("canceled", string(domain.FailCanceled), a.obs.Status, usagedomain.TokenUsage{}, nil)
+		}
+	}()
 	out, err := a.generate(ctx, opts)
 	if fit := fitOutput(a, err); fit > 0 {
-		if a, err = m.reopenFitted(ctx, a, err, input, fit); err != nil {
+		if a, err = m.reopenFitted(ctx, a, err, usagedomain.TokenUsage{}, input, fit); err != nil {
 			return nil, err
 		}
 		out, err = a.generate(ctx, opts)
@@ -624,6 +728,8 @@ func usageOf(m *schema.Message) usagedomain.TokenUsage {
 // timeout bounds it too, as it bounds a streamed one, until the result is in
 // hand; a tie between the two resolves as in begin.
 func (a *attempt) generate(ctx context.Context, opts []einomodel.Option) (*schema.Message, error) {
+	a.beginInflight("generate")
+	defer a.endInflight()
 	a.startedAt = a.c.r.opts.clock.Now()
 	image := a.c.caps.OutputsImage()
 	_, stop := a.startWaitTimers(image)

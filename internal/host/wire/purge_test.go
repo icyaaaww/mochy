@@ -44,7 +44,7 @@ func TestPurgeKindsRunOnBoot(t *testing.T) {
 		var stacks []*stack
 		clock := logicalclock.New(time.Now())
 		for range 2 {
-			s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), Options{}, "")
+			s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), Options{}, "", nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

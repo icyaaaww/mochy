@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	obspprof "github.com/mochyai/mochy/internal/obs/pprof"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -45,23 +47,28 @@ type runOptions struct {
 }
 
 func main() {
-	cmd, args := "", os.Args[1:]
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		cmd, args = args[0], args[1:]
-	}
 	if err := migrateLegacyConfig(); err != nil {
 		fmt.Fprintln(os.Stderr, "mochy:", err)
 		os.Exit(1)
 	}
 	ctx, stop := signalContext()
 	defer stop()
+	if code := runCLI(ctx, os.Args[1:]); code != 0 {
+		os.Exit(code)
+	}
+}
 
+func runCLI(ctx context.Context, args []string) int {
+	cmd := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		cmd, args = args[0], args[1:]
+	}
 	var err error
 	switch cmd {
 	case "":
 		if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
 			fmt.Print(usage)
-			return
+			return 0
 		}
 		fs := flag.NewFlagSet("mochy", flag.ExitOnError)
 		server := fs.String("server", "", "server URL; needed only the first time")
@@ -100,12 +107,25 @@ func main() {
 		fmt.Print(usage)
 	default:
 		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+		return 2
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		newUI(os.Stderr).fail(err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
+}
+
+func startPprofFromEnv(getenv func(string) string) (*obspprof.Server, error) {
+	addr := getenv("MOCHY_PPROF_ADDR")
+	if addr == "" {
+		return nil, nil
+	}
+	srv, err := obspprof.Start(addr)
+	if err != nil {
+		return nil, fmt.Errorf("MOCHY_PPROF_ADDR: %w", err)
+	}
+	return srv, nil
 }
 
 func pairFlags(fs *flag.FlagSet) *pairOptions {
@@ -163,6 +183,11 @@ func start(ctx context.Context, server string, popts pairOptions, ropts runOptio
 		return err
 	}
 	defer lock.Close()
+	pprofSrv, err := startPprofFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
+	defer pprofSrv.Close()
 	cfg, key, err := loadConfig()
 	switch {
 	case err == nil && (server == "" || server == cfg.Server):
@@ -190,6 +215,11 @@ func runCmd(ctx context.Context, opts runOptions) error {
 		return err
 	}
 	defer lock.Close()
+	pprofSrv, err := startPprofFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
+	defer pprofSrv.Close()
 	cfg, key, err := loadConfig()
 	if err != nil {
 		return err

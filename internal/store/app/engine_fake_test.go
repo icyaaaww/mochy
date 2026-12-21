@@ -25,6 +25,8 @@ type fakeEngine struct {
 	// apply, so the repo fakes undo that Tx's writes.
 	mark, discard func()
 	beginErr      error
+	beginReadErr  error
+	sqlErr        error
 	commits       int
 	rollbacks     int
 	sqls          []string
@@ -60,8 +62,21 @@ func (e *fakeEngine) Begin(ctx context.Context) (EngineTx, error) {
 func (e *fakeEngine) BeginRead(ctx context.Context) (EngineTx, error) {
 	e.mu.Lock()
 	e.beginReads++
+	err := e.beginReadErr
 	e.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 	return &fakeTx{e: e, ctx: ctx, writes: map[string]string{}}, nil
+}
+
+func (e *fakeEngine) failErr() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.sqlErr != nil {
+		return e.sqlErr
+	}
+	return errSQL
 }
 
 func (e *fakeEngine) Engine() store.Engine { return e.kind }
@@ -93,7 +108,7 @@ func (t *fakeTx) Exec(sql string, args ...any) (query.Result, error) {
 	t.e.mu.Unlock()
 	switch sql {
 	case "FAIL":
-		return nil, errSQL
+		return nil, t.e.failErr()
 	case "PUT":
 		t.writes[args[0].(string)] = args[1].(string)
 	}
@@ -102,9 +117,9 @@ func (t *fakeTx) Exec(sql string, args ...any) (query.Result, error) {
 
 func (t *fakeTx) Query(sql string, _ ...any) (query.Rows, error) {
 	if sql == "FAIL" {
-		return nil, errSQL
+		return nil, t.e.failErr()
 	}
-	return &fakeRows{err: map[bool]error{true: errSQL}[sql == "ROWSFAIL"]}, nil
+	return &fakeRows{err: map[bool]error{true: t.e.failErr()}[sql == "ROWSFAIL"]}, nil
 }
 
 func (t *fakeTx) QueryRow(sql string, args ...any) query.Row {

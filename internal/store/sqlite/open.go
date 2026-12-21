@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/obs"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/app"
 	storedata "github.com/mochyai/mochy/internal/store/data"
@@ -141,7 +142,7 @@ func openInstance(ctx context.Context, path string, cfg config, migs []store.Mig
 	if err := inner.ExpireOtherBoots(ctx); err != nil {
 		return nil, errors.Join(err, inner.Close())
 	}
-	return &DB{DB: inner, cfg: cfg, migs: migs, children: map[*DB]struct{}{}}, nil
+	return &DB{DB: inner, raw: raw, cfg: cfg, migs: migs, children: map[*DB]struct{}{}}, nil
 }
 
 // instanceBus is the bus of the instance at path: cfg.newBus's, else the
@@ -174,6 +175,7 @@ func (noLock) Lock(context.Context) (func(), error) { return func() {}, nil }
 // instance under isolates/.
 type DB struct {
 	*app.DB
+	raw      *engine
 	cfg      config
 	migs     []store.Migrations
 	parent   *DB          // set on an isolated instance only
@@ -186,6 +188,14 @@ type DB struct {
 }
 
 func (d *DB) isolated() bool { return d.parent != nil }
+
+// PoolStats snapshots the SQLite write and read connection pool statistics.
+func (d *DB) PoolStats() []obs.PoolStat {
+	if d == nil {
+		return nil
+	}
+	return d.raw.poolStats()
+}
 
 // Close closes the open isolated instances first: they rely on the
 // parent's directory lock. It is safe to call more than once.

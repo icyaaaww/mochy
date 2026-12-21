@@ -60,6 +60,7 @@ func (u ClaimLocal) In(tx store.Tx, c LocalClaim) error {
 	committed := false
 	tx.OnCommit(func() {
 		committed = true
+		u.Process.opts.Metrics.IncWorkClaim(string(c.Kind), "local")
 		go func() {
 			defer u.Process.untake(c.Kind, c.ItemID)
 			defer done()

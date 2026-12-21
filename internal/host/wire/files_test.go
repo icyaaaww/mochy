@@ -23,7 +23,7 @@ import (
 func filesOn(t *testing.T, db store.DB) *filesStack {
 	t.Helper()
 	plan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "")
-	s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), Options{}, "")
+	s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), Options{}, "", nil, nil)
 	if err != nil {
 		t.Fatalf("buildStack: %v", err)
 	}
@@ -176,7 +176,7 @@ func TestFilesLimitApplied(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), Options{}, "")
+		s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), Options{}, "", nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -203,7 +203,7 @@ func TestFilesModelEdgeWiringAndValidation(t *testing.T) {
 
 		// LocalFS plan must reject ModelEdgeMode != "".
 		localPlan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "")
-		if _, err := buildStack(t.Context(), db, testKeys(t), localPlan, catalogWith(nil), edgeOpt, ""); !errors.Is(err, hostdomain.ErrInvalidConfig) {
+		if _, err := buildStack(t.Context(), db, testKeys(t), localPlan, catalogWith(nil), edgeOpt, "", nil, nil); !errors.Is(err, hostdomain.ErrInvalidConfig) {
 			t.Fatalf("localfs with model edge = %v, want ErrInvalidConfig", err)
 		}
 
@@ -232,7 +232,7 @@ func TestFilesModelEdgeWiringAndValidation(t *testing.T) {
 			bp.KeyPrefix = "tenant/prod/"
 			return bp, nil
 		}
-		s, err := buildStack(t.Context(), db, testKeys(t), s3Plan, cat, edgeOpt, "")
+		s, err := buildStack(t.Context(), db, testKeys(t), s3Plan, cat, edgeOpt, "", nil, nil)
 		if err != nil {
 			t.Fatalf("s3 buildStack with model edge: %v", err)
 		}

@@ -37,6 +37,7 @@ func Kinds(a Attempts, w Wakes, aw Awaits, clock kernel.Clock) []workapp.KindReg
 	attempt, wake := AttemptHandler(a), WakeHandler(w)
 	return []workapp.KindReg{
 		{Name: app.KindAttempt, Spec: attemptSpec, MaxConcurrent: workapp.Unbounded,
+			TraceParent: app.AttemptTraceParent,
 			Handler: workapp.HandlerFunc(func(ctx context.Context, in workapp.AttemptInput) workdomain.Outcome {
 				r, err := attempt(ctx, Claim{Payload: in.Payload, Lease: in.Lease})
 				if err != nil {

@@ -9,6 +9,7 @@ import (
 	"github.com/mochyai/mochy/internal/host/data/logfile"
 	"github.com/mochyai/mochy/internal/host/domain"
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
+	"github.com/mochyai/mochy/internal/obs"
 )
 
 // parseLevel reads the old server.log_level names; empty is info.
@@ -42,12 +43,12 @@ func openLog(c logConfig, stderr io.Writer) (l *slog.Logger, file logfile.Config
 		return slog.NewTextHandler(w, opts)
 	}
 	if c.File.Path == "" {
-		return slog.New(handler(stderr)), file, func() error { return nil }, nil
+		return slog.New(obs.NewLogHandler(handler(stderr))), file, func() error { return nil }, nil
 	}
 	file = c.File.WithDefaults()
 	f, err := logfile.Open(file, wallclock.Clock{})
 	if err != nil {
 		return nil, file, nil, err
 	}
-	return slog.New(slog.NewMultiHandler(handler(stderr), handler(f))), file, f.Close, nil
+	return slog.New(obs.NewLogHandler(slog.NewMultiHandler(handler(stderr), handler(f)))), file, f.Close, nil
 }

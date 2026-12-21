@@ -21,13 +21,16 @@ func fitOutput(a *attempt, err error) int {
 	return fit.MaxOutput
 }
 
-// reopenFitted closes the rejected attempt's usage row and starts the same
-// candidate again asking for maxOutput, as the old adapter retried inside
-// one call: not announced, not the channel's outcome, nothing switches.
-func (m *candidateModel) reopenFitted(ctx context.Context, a *attempt, cause error, input []*schema.Message,
-	maxOutput int) (*attempt, error) {
+// reopenFitted closes the rejected attempt's usage row and span and starts
+// the same candidate again asking for maxOutput, as the old adapter retried
+// inside one call: not announced, not the channel's outcome, nothing switches.
+func (m *candidateModel) reopenFitted(ctx context.Context, a *attempt, cause error, u usagedomain.TokenUsage,
+	input []*schema.Message, maxOutput int) (*attempt, error) {
 	a.ended()
+	a.endInflight()
 	f := a.failure(ctx, cause)
-	m.c.r.finishUsage(ctx, a.id, usagedomain.TokenUsage{}, &f)
-	return m.start(ctx, a.cand, input, maxOutput)
+	a.c.r.opts.metrics.ObserveModelAttempt(string(a.cand.Format), string(a.cand.Location.Kind), a.mode, "failed", string(f.Class), a.attemptDuration())
+	a.finishUsage(a.traceCtx(ctx), u, &f)
+	a.endSpan("failed", string(f.Class), f.Status, u, cause)
+	return m.start(ctx, a.cand, input, maxOutput, a.mode)
 }

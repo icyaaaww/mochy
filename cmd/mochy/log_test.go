@@ -2,13 +2,19 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mochyai/mochy/internal/obs"
+	obspprof "github.com/mochyai/mochy/internal/obs/pprof"
 )
 
 func TestLogHandlerPlainHasNoEscapes(t *testing.T) {
@@ -123,5 +129,90 @@ func TestDurations(t *testing.T) {
 		if got := clock(d); got != want {
 			t.Errorf("clock(%s) = %q, want %q", d, got, want)
 		}
+	}
+}
+
+func TestLogHandlerPropagatesCorrelation(t *testing.T) {
+	const (
+		cliTraceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+		cliSpanID  = "00f067aa0ba902b7"
+	)
+	ctx := obs.WithSpanContext(context.Background(), obs.SpanContext{
+		TraceID: cliTraceID,
+		SpanID:  cliSpanID,
+		Flags:   obs.TraceFlagSampled,
+	})
+	ctx = obs.WithRun(ctx, "cli-run-1")
+	for _, tty := range []bool{false, true} {
+		var buf bytes.Buffer
+		slog.New(newLogHandler(&buf, tty, false, slog.LevelInfo)).InfoContext(ctx, "connected")
+		out := buf.String()
+		for _, want := range []string{"trace_id=" + cliTraceID, "span_id=" + cliSpanID, "run_id=cli-run-1"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("tty=%v log %q missing %q", tty, out, want)
+			}
+		}
+	}
+}
+
+func TestStartPprofFromEnv(t *testing.T) {
+	srv, err := startPprofFromEnv(func(string) string { return "" })
+	if err != nil || srv != nil {
+		t.Fatalf("empty env = (%v, %v), want (nil, nil)", srv, err)
+	}
+	for _, bad := range []string{":6060", "0.0.0.0:6060", "10.0.0.1:6060", "127.0.0.1"} {
+		_, err := startPprofFromEnv(func(k string) string {
+			if k == "MOCHY_PPROF_ADDR" {
+				return bad
+			}
+			return ""
+		})
+		if !errors.Is(err, obspprof.ErrNotLoopback) {
+			t.Fatalf("addr %q err = %v, want ErrNotLoopback", bad, err)
+		}
+	}
+	srv, err = startPprofFromEnv(func(k string) string {
+		if k == "MOCHY_PPROF_ADDR" {
+			return "127.0.0.1:0"
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatalf("loopback pprof start: %v", err)
+	}
+	addr := srv.Addr()
+	resp, err := http.Get("http://" + addr + "/debug/pprof/goroutine?debug=1")
+	if err != nil {
+		srv.Close()
+		t.Fatalf("GET pprof: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		srv.Close()
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if err := srv.Close(); err != nil {
+		t.Fatalf("close pprof: %v", err)
+	}
+}
+
+func TestPprofEnvDoesNotBreakShortLivedSubcommands(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	t.Setenv("MOCHY_PPROF_ADDR", ln.Addr().String())
+	t.Setenv("MOCHY_HOME", t.TempDir())
+	_ = captureStdout(t)
+
+	for _, args := range [][]string{{"version"}, {"help"}, {"-h"}, {"status"}} {
+		if code := runCLI(context.Background(), args); code != 0 {
+			t.Fatalf("runCLI(%v) with bound MOCHY_PPROF_ADDR = %d, want 0", args, code)
+		}
+	}
+	// Long-lived daemon subcommand must still fail when MOCHY_PPROF_ADDR is bound.
+	if err := runCmd(context.Background(), runOptions{workDir: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "MOCHY_PPROF_ADDR") {
+		t.Fatalf("runCmd with bound MOCHY_PPROF_ADDR = %v, want MOCHY_PPROF_ADDR error", err)
 	}
 }

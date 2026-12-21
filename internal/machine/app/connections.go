@@ -109,6 +109,13 @@ func (t *Connections) Held() map[kernel.MachineID]domain.Epoch {
 	return out
 }
 
+// Count returns the number of machines currently held by this process.
+func (t *Connections) Count() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.held)
+}
+
 func (t *Connections) addWaiter(id domain.CallID, w *waiter) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

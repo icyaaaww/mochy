@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -198,6 +199,7 @@ type RawConfig struct {
 	ExperienceRetention  time.Duration
 	ImportsPerMinute     int          // each owner's import requests; 0 is the default
 	Listen               string       // host:port
+	MetricsAddr          string       // optional Prometheus /metrics host:port; empty disables
 	Identity             IdentityKind // empty is local
 	Sandbox              SandboxProviderID
 	RootKey              kernel.Secret
@@ -399,6 +401,9 @@ func Plan(bin Binary, cfg RawConfig) (DeploymentPlan, error) {
 	if err := checkListen(cfg.Listen, rule.listen); err != nil {
 		return DeploymentPlan{}, err
 	}
+	if err := checkMetricsAddr(cfg.MetricsAddr, cfg.Listen, rule.listen); err != nil {
+		return DeploymentPlan{}, err
+	}
 	if err := cfg.Timings.Validate(); err != nil {
 		return DeploymentPlan{}, err
 	}
@@ -573,11 +578,38 @@ func checkListen(listen string, scope ListenScope) error {
 	if err != nil {
 		return fmt.Errorf("%w: listen %q: %v", ErrMissingConfig, listen, err)
 	}
-	if scope == ListenAny || host == "localhost" {
-		return nil
-	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+	if scope == ListenAny || isLoopbackHost(host) {
 		return nil
 	}
 	return fmt.Errorf("%w: listen %q is not loopback", ErrAxisProviderNotAllowed, listen)
+}
+
+// checkMetricsAddr validates the optional Prometheus listener address against
+// the form's listen scope and rejects sharing the main HTTP listen address.
+func checkMetricsAddr(addr, listen string, scope ListenScope) error {
+	if addr == "" {
+		return nil
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("%w: metrics addr %q: %v", ErrInvalidConfig, addr, err)
+	}
+	if port == "" {
+		return fmt.Errorf("%w: metrics addr %q: missing port", ErrInvalidConfig, addr)
+	}
+	if scope != ListenAny && !isLoopbackHost(host) {
+		return fmt.Errorf("%w: metrics addr %q is not loopback", ErrAxisProviderNotAllowed, addr)
+	}
+	if port != "0" && addr == listen {
+		return fmt.Errorf("%w: metrics addr %q must differ from listen address", ErrInvalidConfig, addr)
+	}
+	return nil
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.Unmap().IsLoopback()
 }
