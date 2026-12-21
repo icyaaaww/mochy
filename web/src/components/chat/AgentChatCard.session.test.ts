@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AgentChatCard from './AgentChatCard.vue'
 import ComposerResponder from './agent/ComposerResponder.vue'
+import SessionCapsule from './sessionPanel/SessionCapsule.vue'
 import SessionPanel from './sessionPanel/SessionPanel.vue'
 import SaveAgentDialog from './agent/SaveAgentDialog.vue'
 import { useChatStore } from '@/features/chat/stores/chatStore'
@@ -74,6 +75,7 @@ function mountCard(props: {
   messages: Message[]
   conversationId?: string | null
   draftKey?: string | null
+  fullBleed?: boolean
 }) {
   return mount(AgentChatCard, {
     props: {
@@ -215,4 +217,17 @@ it('leaves compaction to the server when the loaded page may hide older turns', 
   })
   expect(history.getComponent(SessionPanel).props('canCompact')).toBe(false)
   history.unmount()
+})
+
+it('clears the floating header buttons in both mobile immersive and card/desktop modes when opening session tiles', async () => {
+  const w = mountCard({ conversationId: 'c', messages: [message('u1', 'user')], fullBleed: true })
+  await w.getComponent(SessionCapsule).trigger('click')
+  const host = () => w.get('[role="dialog"]').element.parentElement as HTMLElement
+  expect(host().style.getPropertyValue('--header-clear')).toBe(
+    'calc(env(safe-area-inset-top) + 3.25rem)'
+  )
+
+  await w.setProps({ fullBleed: false })
+  expect(host().style.getPropertyValue('--header-clear')).toBe('3.5rem')
+  w.unmount()
 })

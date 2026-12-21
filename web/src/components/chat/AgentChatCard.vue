@@ -4,7 +4,7 @@ import { MessageSquare, ImagePlus, MapPinned, Loader2 } from '@/shared/icons'
 import { sha256Hex } from '@/shared/lib/sha256'
 import { lazyComponent } from '@/shared/lib/lazyComponent'
 import SubagentParentLink from './SubagentParentLink.vue'
-import ChatCard from './ChatCard.vue'
+import ChatCard, { chatHeaderClear } from './ChatCard.vue'
 import type ConversationMap from './ConversationMap.vue'
 import { useConversationMapSync } from '@/features/chat/composables/useConversationMapSync'
 import type { ConversationTreeTarget } from '@/features/chat/utils/conversationTree'
@@ -650,7 +650,7 @@ function manageFromPanel() {
 }
 </script>
 <template>
-  <div class="session-host">
+  <div class="session-host" :style="{ '--header-clear': chatHeaderClear(props.fullBleed) }">
     <div
       ref="surface"
       class="conversation-map-host"

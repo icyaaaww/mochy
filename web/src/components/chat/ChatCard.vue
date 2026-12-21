@@ -1,3 +1,9 @@
+<script lang="ts">
+export function chatHeaderClear(fullBleed?: boolean): string {
+  return fullBleed ? 'calc(env(safe-area-inset-top) + 3.25rem)' : '3.5rem'
+}
+</script>
+
 <script setup lang="ts">
 import {
   ref,
@@ -187,9 +193,7 @@ const previousScope = ref(scope.value)
 // 黏底状态机：阈值在移动端放宽，与 ChatLayout 的 isMobile 断点一致；用直接 media
 // query 而非 fullBleed，避免 sidebar 滑出动画期间阈值抖动。
 const isMobile = useMediaQuery('(max-width: 767.98px)')
-const headerClear = computed(() =>
-  props.fullBleed ? 'calc(env(safe-area-inset-top) + 3.25rem)' : '3.5rem'
-)
+const headerClear = computed(() => chatHeaderClear(props.fullBleed))
 const isGenerating = computed(() => props.isRunning === true || props.isStreaming === true)
 const chatStore = useChatStore()
 // Rows name their model by key (live) or catalog id (history).

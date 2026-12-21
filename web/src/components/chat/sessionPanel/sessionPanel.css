@@ -157,7 +157,7 @@
 /* --- Tiles: a control-center popover under the capsule. --- */
 .session-tiles {
   position: absolute;
-  top: calc(env(safe-area-inset-top) + 52px);
+  top: calc(var(--header-clear) + 8px);
   right: 12px;
   z-index: 60;
   width: 340px;
