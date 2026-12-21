@@ -13,10 +13,13 @@ import (
 // parent tree for independently resumed sub-agents.
 var taskSelect = `SELECT ` + prefixed("x.", readCols) + `, COALESCE(r.tree, pr.tree), COALESCE(r.run_kind, pr.run_kind, ''), COALESCE(r.config_body, pr.config_body)` + taskFrom
 
+// Keep the root-run guard inside CASE: standard SQL does not short-circuit
+// AND, and an unguarded equality lets the planner evaluate firstDelegation on
+// every background execution before checking whether x is a root run.
 var taskFrom = ` FROM execution_executions x
  LEFT JOIN execution_runs r ON r.id = x.parent
- LEFT JOIN execution_executions d ON x.parent IS NULL AND x.kind = 'run'
- AND d.id = (` + firstDelegation("x.branch") + `)
+ LEFT JOIN execution_executions d ON d.id = CASE
+ WHEN x.parent IS NULL AND x.kind = 'run' THEN (` + firstDelegation("x.branch") + `) END
  LEFT JOIN execution_runs pr ON pr.id = d.parent`
 
 func (r runRepo) Tasks(_ context.Context, o kernel.OwnerID, tree kernel.TreeID) ([]app.Task, error) {
@@ -44,13 +47,16 @@ func (r RunReader) ReadTasks(ctx context.Context, o kernel.OwnerID, tree kernel.
 
 // Anchor membership at the first delegation, but read the writer slot
 // independently: a resumed child need not have the same caller or delivery.
+// Keep firstDelegation inside a CASE referencing r.id so the planner cannot
+// push the correlated subquery down into a full scan of d before filtering r
+// by owner and tree.
 func taskAgents(q query.Q, o kernel.OwnerID, tree kernel.TreeID) ([]app.TaskAgent, error) {
 	rows, err := q.Query(`SELECT p.branch, p.id, d.branch, d.call_id, d.started_at, COALESCE(a.id, ''), r.run_kind, r.config_body
  FROM execution_runs r
  JOIN execution_executions p ON p.id = r.id
  JOIN execution_executions d ON d.parent = p.id AND d.kind = 'run'
  LEFT JOIN execution_executions a ON a.branch = d.branch AND a.kind = 'run' AND a.state IN ('live', 'stopping')
- WHERE r.owner = ? AND r.tree = ? AND d.id = (`+firstDelegation("d.branch")+`)
+ WHERE r.owner = ? AND r.tree = ? AND d.id = CASE WHEN d.parent = r.id THEN (`+firstDelegation("d.branch")+`) END
  ORDER BY d.started_at, d.id`, string(o), string(tree))
 	if err != nil {
 		return nil, err

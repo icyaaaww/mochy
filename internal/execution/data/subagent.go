@@ -12,11 +12,13 @@ import (
 )
 
 // Select the first delegation before joining its parent: deleting that parent
-// must not reassign the child to a later caller.
+// must not reassign the child to a later caller. State oe.kind = 'run' so the
+// partial index execution_executions_runs (WHERE kind = 'run') applies instead
+// of scanning every tool execution on the branch.
 func firstDelegation(branch string) string {
 	return `SELECT oe.id FROM execution_executions oe
  JOIN execution_runs orun ON orun.id = oe.id
- WHERE oe.branch = ` + branch + ` AND orun.run_kind = 'delegated' ORDER BY orun.seq LIMIT 1`
+ WHERE oe.branch = ` + branch + ` AND oe.kind = 'run' AND orun.run_kind = 'delegated' ORDER BY orun.seq LIMIT 1`
 }
 
 func origin(q query.Q, b kernel.BranchID) (*app.SubagentOrigin, error) {

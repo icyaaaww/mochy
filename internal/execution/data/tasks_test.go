@@ -28,6 +28,7 @@ func TestTaskViewMatrix(t *testing.T) {
 		t.Run("Keys", func(t *testing.T) { testTaskViewKeys(t, newRunFx(t, db)) })
 		t.Run("FailureReason", func(t *testing.T) { testTaskFailureReason(t, newRunFx(t, db)) })
 		t.Run("ListsBesideAnOpenWriter", func(t *testing.T) { testTaskListBesideWriter(t, newRunFx(t, db)) })
+		t.Run("DelegatedAndIndependentSubagents", func(t *testing.T) { testTaskDelegatedAndIndependentSubagents(t, newRunFx(t, db)) })
 	})
 }
 
@@ -251,5 +252,101 @@ func testTaskFailureReason(t *testing.T, f *runFx) {
 	}
 	if wire["failure_reason"] != got[0].FailureReason || wire["error"] != nil {
 		t.Fatalf("task response = %s", body)
+	}
+}
+
+func testTaskDelegatedAndIndependentSubagents(t *testing.T, f *runFx) {
+	parent := f.admit(f.row("o", "parent", "k-parent"))
+	p := kernel.Principal{Owner: parent.Owner}
+
+	// Foreground tool rows on both parent and child branches must not affect
+	// background task filtering or first-delegation lookups.
+	f.end(app.RunRow{ID: f.tool(parent, "fg-p1", "Shell", "c-fg-p1")})
+	bgTool := f.tool(parent, "bg-tool", "Shell", "c-bg-tool")
+	f.setRoot(bgTool, `delivery = 'background', work_item = 'w-bg-tool'`)
+
+	child1 := f.delegate(parent, "child", "spawn-1")
+	f.end(app.RunRow{ID: f.tool(child1, "fg-c1", "Shell", "c-fg-c1")})
+	f.end(child1)
+
+	// A second delegation on the same child branch must not create a second
+	// agent row; membership stays anchored at the first delegation (spawn-1).
+	child2 := f.row("o", "child", "k-child-2")
+	child2.Parent, child2.Root, child2.Kind = parent.ID, parent.ID, "delegated"
+	c2Start := startOf(child2)
+	c2Start.Label = domain.Label{Tool: "Agent", Call: "spawn-2"}
+	if err := f.db.InTx(t.Context(), func(ctx context.Context, tx store.Tx) error {
+		return f.svc.AdmitRunIn(ctx, f.st.Bind(tx), child2, c2Start)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.end(child2)
+
+	// An independently resumed run (parent IS NULL) on the delegated child
+	// branch that moved to background must still resolve to parent.Tree via
+	// the branch's first delegation and show as the active run of that agent.
+	resumedBg := f.row("o", "child", "k-resume-bg")
+	resumedBg.Tree = kernel.TreeID(f.name("t-child-own"))
+	f.admit(resumedBg)
+	f.setRoot(resumedBg.ID, `delivery = 'background'`)
+
+	// A non-delegated root run with parent IS NULL and delivery = 'background'
+	// has no parent tree (firstDelegation is NULL) and must not appear in any
+	// tree's task panel.
+	standalone := f.row("o", "standalone", "k-standalone")
+	standalone.Tree = kernel.TreeID(f.name("t-standalone"))
+	f.admit(standalone)
+	f.setRoot(standalone.ID, `delivery = 'background'`)
+
+	// Another tree of the same owner with its own background tool and sub-agent
+	// must stay isolated from parent.Tree.
+	sibling := f.row("o", "sibling", "k-sibling")
+	sibling.Tree = kernel.TreeID(f.name("t-sibling"))
+	f.admit(sibling)
+	sibBg := f.tool(sibling, "sib-bg", "Shell", "c-sib-bg")
+	f.setRoot(sibBg, `delivery = 'background', work_item = 'w-sib-bg'`)
+	sibChild := f.row("o", "sib-child", "k-sib-child")
+	sibChild.Tree = sibling.Tree
+	sibChild.Parent, sibChild.Root, sibChild.Kind = sibling.ID, sibling.ID, "delegated"
+	sibStart := startOf(sibChild)
+	sibStart.Label = domain.Label{Tool: "Agent", Call: "spawn-sib"}
+	if err := f.db.InTx(t.Context(), func(ctx context.Context, tx store.Tx) error {
+		return f.svc.AdmitRunIn(ctx, f.st.Bind(tx), sibChild, sibStart)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	panel, err := f.svc.TaskPanel(t.Context(), p, parent.Tree, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotIDs []kernel.ExecID
+	for _, v := range panel.Tasks {
+		gotIDs = append(gotIDs, v.ID)
+	}
+	wantIDs := []kernel.ExecID{bgTool, resumedBg.ID}
+	slices.Sort(gotIDs)
+	slices.Sort(wantIDs)
+	if !reflect.DeepEqual(gotIDs, wantIDs) {
+		t.Fatalf("parent Tasks = %v, want %v", gotIDs, wantIDs)
+	}
+	if len(panel.Agents) != 1 || panel.Agents[0].Call != "spawn-1" || panel.Agents[0].Session != child1.Branch || panel.Agents[0].Active != resumedBg.ID {
+		t.Fatalf("parent Agents = %+v, want single agent spawn-1 active=%s", panel.Agents, resumedBg.ID)
+	}
+
+	standalonePanel, err := f.svc.TaskPanel(t.Context(), p, standalone.Tree, true)
+	if err != nil || len(standalonePanel.Tasks) != 0 || len(standalonePanel.Agents) != 0 {
+		t.Fatalf("standalone panel = %+v, %v; want empty", standalonePanel, err)
+	}
+
+	sibPanel, err := f.svc.TaskPanel(t.Context(), p, sibling.Tree, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sibPanel.Tasks) != 1 || sibPanel.Tasks[0].ID != sibBg {
+		t.Fatalf("sibling Tasks = %+v, want [%s]", sibPanel.Tasks, sibBg)
+	}
+	if len(sibPanel.Agents) != 1 || sibPanel.Agents[0].Call != "spawn-sib" || sibPanel.Agents[0].Active != sibChild.ID {
+		t.Fatalf("sibling Agents = %+v, want single agent spawn-sib active=%s", sibPanel.Agents, sibChild.ID)
 	}
 }
