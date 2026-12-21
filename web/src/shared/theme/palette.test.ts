@@ -380,10 +380,13 @@ describe('palette', () => {
   it('keeps every status ink readable (4.5:1) on every surface and on its own soft fill', () => {
     // a soft fill marks a pill or a row on the glass, a card or a popover
     const softBacks = ['pane', 'paneLit', 'paneShaded', 'card', 'popover'] as const
+    const noticeBacks = ['canvas', 'pane', 'paneLit', 'paneShaded'] as const
     for (const scheme of SCHEMES) {
       const status = statusTokens(scheme)
       for (const preset of ACCENT_PRESETS) {
-        const backs = surfaces(tokens(preset, scheme))
+        const tk = tokens(preset, scheme)
+        const backs = surfaces(tk)
+        const noticeGlass = tk('--notice-glass')
         for (const name of ['ok', 'run', 'warn', 'danger']) {
           const tag = `${preset.id} ${scheme} ${name}`
           const ink = status[`--${name}-ink`] ?? ''
@@ -398,6 +401,11 @@ describe('palette', () => {
             expect(
               contrastRgb(inkRgb, layOver(soft, backs[surface])),
               `${tag} on its soft over ${surface}`
+            ).toBeGreaterThanOrEqual(4.5)
+          for (const surface of noticeBacks)
+            expect(
+              contrastRgb(inkRgb, layOver(soft, layOver(noticeGlass, backs[surface]))),
+              `${tag} on notice glass over ${surface}`
             ).toBeGreaterThanOrEqual(4.5)
         }
       }

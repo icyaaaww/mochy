@@ -7,7 +7,7 @@ import { useDraftStore } from '@/features/chat/stores/draftStore'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import ChatSidebar from '@/components/chat/ChatSidebar.vue'
 import { SHELL_CHROME } from '@/shared/theme/shell'
-import ActionToast from '@/components/ActionToast.vue'
+import ChatViewportNotice from '@/components/chat/notice/ChatViewportNotice.vue'
 import SidebarNavBar from '@/components/chat/SidebarNavBar.vue'
 import ChatCard from '@/components/chat/AgentChatCard.vue'
 import DesktopWorkspaceHost from './DesktopWorkspaceHost.vue'
@@ -648,7 +648,7 @@ watch(
 </script>
 
 <template>
-  <ActionToast v-model:message="sessionActionError" />
+  <ChatViewportNotice v-model:message="sessionActionError" />
   <div
     :ref="bindRoot"
     class="h-app w-full overflow-hidden text-ink relative z-[1]"

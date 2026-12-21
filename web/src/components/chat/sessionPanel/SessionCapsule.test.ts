@@ -50,7 +50,7 @@ describe('SessionCapsule: the header says what the session holds', () => {
   it('falls back to a plain panel icon with no computer and nothing running', async () => {
     api.fetchSessionMachine.mockResolvedValue('')
     const w = await render('thread-1', 0)
-    expect(capsule(w).classes()).toContain('is-bare')
+    expect(capsule(w).classes()).toContain('header-island-btn-icon')
     expect(capsule(w).find('.running').exists()).toBe(false)
     expect(capsule(w).attributes('aria-label')).toBe('会话面板')
   })
@@ -97,7 +97,7 @@ describe('SessionCapsule: the header says what the session holds', () => {
       sandbox: false,
     })
     const w = await render('thread-1', 0)
-    expect(capsule(w).classes()).toContain('is-bare')
+    expect(capsule(w).classes()).toContain('header-island-btn-icon')
     expect(capsule(w).attributes('aria-label')).toBe('会话面板')
   })
 
@@ -105,7 +105,6 @@ describe('SessionCapsule: the header says what the session holds', () => {
     const w = await render()
     await w.setProps({ open: true })
     expect(capsule(w).attributes('aria-expanded')).toBe('true')
-    expect(capsule(w).classes()).toContain('is-open')
   })
 
   it('shows calm locked state and focus name when envLocked is enabled', async () => {

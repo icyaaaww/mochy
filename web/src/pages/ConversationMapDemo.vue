@@ -459,12 +459,16 @@ function startTwo() {
           @send="send"
         >
           <template #header-actions>
-            <button v-if="viewingHistory" class="header-chip demo-map-toggle" @click="returnLive()">
+            <button
+              v-if="viewingHistory"
+              class="workspace-island header-island-btn"
+              @click="returnLive()"
+            >
               返回当前分支
             </button>
             <button
               data-map-toggle
-              class="header-chip demo-map-toggle"
+              class="workspace-island header-island-btn"
               :aria-expanded="mapTarget"
               @click="toggleMap"
             >
@@ -644,19 +648,6 @@ function startTwo() {
   border: 1px solid hsl(var(--border) / 0.6);
   border-radius: 20px;
   overflow: hidden;
-}
-.demo-map-toggle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  border-radius: 20px;
-  min-height: 34px;
-  padding: 0 10px;
-  font-size: 12px;
-}
-.demo-map-toggle:hover {
-  color: hsl(var(--primary));
-  background: hsl(var(--primary) / 0.08);
 }
 @media (max-width: 700px) {
   .map-demo-shell {

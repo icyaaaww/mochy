@@ -395,12 +395,30 @@ export function derivePalette(
   const thumb = rgbCss(raisedRgb, 0.45)
   const thumbHover = rgbCss(raisedRgb, 0.72)
 
+  // Floating glass islands over the pane (chat header modules, map pill):
+  // raised surface at translucent alpha so blurred message blobs read clearly through the glass.
+  const island = rgbCss(raisedRgb, dark ? 0.48 : 0.42)
+  const islandHover = rgbCss(over(s.fill1, raisedRgb), dark ? 0.66 : 0.62)
+  const islandActiveRgb = over(accentFill1, raisedRgb)
+  const islandActive = rgbCss(islandActiveRgb, dark ? 0.66 : 0.62)
+  const islandActiveSolid = rgbCss(islandActiveRgb)
+  // Tinted semantic notice capsules carry their own 10–15% status soft fill on top, so their
+  // neutral glass base stays lighter (~22% light / ~20% dark of the pane centre, ~30–32% total
+  // alpha once composited) instead of stacking on 42–48% --island and turning milky.
+  const noticeGlass = rgbCss(paneRgb, dark ? 0.2 : 0.22)
+  // Floating popovers and sheets over live content (menus, mobile bottom tab bar, session panel,
+  // save bar): distinct from the non-blurred 94% composer so blurred warmth reads through while
+  // multi-line caption ink stays ≥ 5:1.
+  const popoverGlass = rgbCss(raisedRgb, dark ? 0.8 : 0.74)
+
   // the danger paint is hue-independent (it lives in CSS); only its legacy triplet is emitted here
   const danger: Lch = dark ? { L: 0.68, C: 0.17, H: 25, a: 1 } : { L: 0.56, C: 0.19, H: 25, a: 1 }
   const onDanger: Lch = dark ? { L: 0.2, C: 0.03, H: 25, a: 1 } : { L: 0.99, C: 0, H: 25, a: 1 }
 
   const pane = ok(s.pane)
   const glassFilter = dark ? 'blur(20px) saturate(1.04)' : 'blur(20px) saturate(1.08)'
+  const popoverGlassFilter = dark ? 'blur(20px) saturate(1.15)' : 'blur(20px) saturate(1.25)'
+  const islandGlassFilter = dark ? 'blur(10px) saturate(1.55)' : 'blur(10px) saturate(1.7)'
 
   return {
     '--accent-color': ok(accent),
@@ -420,6 +438,9 @@ export function derivePalette(
     '--pane-glass-bg': pane,
     '--pane-glass-filter': glassFilter,
     '--glass-filter': glassFilter,
+    '--popover-glass': popoverGlass,
+    '--popover-glass-filter': popoverGlassFilter,
+    '--island-glass-filter': islandGlassFilter,
     '--tray': ok(s.tray),
     '--surface': ok(s.surface),
     '--surface-subtle': ok(s.surfaceSubtle),
@@ -457,7 +478,11 @@ export function derivePalette(
     '--bubble-assistant-border': 'transparent',
     '--bubble-user': ok(bubbleUser),
     '--bubble-user-border': 'transparent',
-    '--header-glass-bg': dark ? ok({ ...s.pane, a: 0.8 }) : ok({ ...s.pane, a: 0.78 }),
+    '--island': island,
+    '--island-hover': islandHover,
+    '--island-active': islandActive,
+    '--island-active-solid': islandActiveSolid,
+    '--notice-glass': noticeGlass,
     // Shadows are hueless and draw no hairline ring; a lit edge comes from the material's rim.
     '--elev-0': dark
       ? `0 1px 2px ${sh(0.22)}, 0 2px 6px -1px ${sh(0.14)}`
@@ -475,6 +500,10 @@ export function derivePalette(
     '--elev-bubble': dark
       ? `0 1px 2px ${shBubble(0.125)}, 0 4px 16px -8px ${shBubble(0.2)}`
       : `0 1px 2px ${shBubble(0.06)}, 0 4px 14px -8px ${shBubble(0.09)}`,
+    // floating 32px notice capsules: pane-scale -8/-16px spreads collapse on a 32px pill
+    '--elev-notice': dark
+      ? `0 2px 4px ${sh(0.28)}, 0 8px 20px -4px ${sh(0.42)}`
+      : `0 1px 2px ${sh(0.07)}, 0 6px 16px -4px ${sh(0.18)}`,
     // the mobile sheet resting over the list: a leftward cast
     '--elev-peek': `-12px 0 36px -12px ${sh(dark ? 0.5 : 0.1)}`,
     // A track sunk into the surface, lit from the top-left like everything else: its top-left
@@ -500,6 +529,12 @@ export function derivePalette(
     '--thumb-rim': dark
       ? `linear-gradient(135deg, oklch(1 0 0 / ${rimLit}) 0%, oklch(1 0 0 / 0.045) 42%, oklch(1 0 0 / 0) 76%)`
       : `linear-gradient(135deg, oklch(1 0 0 / ${rimLit}) 0%, oklch(1 0 0 / 0.24) 36%, oklch(0 0 0 / 0.03) 70%, oklch(0 0 0 / 0.07) 100%)`,
+    // Tinted notice capsules take a directional top-left specular highlight (`to bottom right`
+    // places top-right and bottom-left at 50% for any pill width), fading to zero alpha before
+    // 50% so the shadow side and bottom edge never get wrapped in a white outline.
+    '--notice-rim': dark
+      ? 'linear-gradient(to bottom right, oklch(1 0 0 / 0.24) 0%, oklch(1 0 0 / 0.08) 22%, oklch(1 0 0 / 0) 48%)'
+      : 'linear-gradient(to bottom right, oklch(1 0 0 / 0.68) 0%, oklch(1 0 0 / 0.26) 22%, oklch(1 0 0 / 0) 48%)',
     // no longer drawn; kept transparent for anything that still reads them
     '--rim-in': 'oklch(0 0 0 / 0)',
     '--rim-shade': 'oklch(0 0 0 / 0)',

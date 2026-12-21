@@ -20,7 +20,7 @@ import {
   type Range,
   type Virtualizer,
 } from '@tanstack/vue-virtual'
-import { Menu, Moon, Sun, Share2, Copy, Download, Loader2 } from '@/shared/icons'
+import { ChevronLeft, Moon, Sun, Share2, Copy, Download, Loader2 } from '@/shared/icons'
 import type { ImageAttachment, Message } from '@/features/chat'
 import type { AvatarItem, ComposerLimits, ContinueOptions } from '@/features/chat/types'
 import type { WorkMode } from '@/features/agent/sessionTypes'
@@ -188,7 +188,7 @@ const previousScope = ref(scope.value)
 // query 而非 fullBleed，避免 sidebar 滑出动画期间阈值抖动。
 const isMobile = useMediaQuery('(max-width: 767.98px)')
 const headerClear = computed(() =>
-  props.fullBleed ? 'calc(env(safe-area-inset-top) + 3rem)' : '3rem'
+  props.fullBleed ? 'calc(env(safe-area-inset-top) + 3.25rem)' : '3.5rem'
 )
 const isGenerating = computed(() => props.isRunning === true || props.isStreaming === true)
 const chatStore = useChatStore()
@@ -281,7 +281,6 @@ const {
   secondaryLongContentAutoCollapse,
   isDark,
   hideTimestamp,
-  headerFade,
 } = storeToRefs(usePreferenceStore())
 const sourceRenderKeys = new WeakMap<Message, number>()
 let nextRenderKey = 0
@@ -1524,36 +1523,29 @@ const chooseMenuAction = (action: MessageMenuAction) => {
         showSharePreview ? shareExportThemeClass : '',
       ]"
     >
-      <!-- Header: floats over the messages so content scrolls through behind the
-         translucent controls. Fully transparent strip; only controls carry backing. -->
+      <!-- Header: discontinuous floating glass modules over the conversation. -->
       <div
         class="chat-header-shell absolute top-0 inset-x-0 z-30 pointer-events-none"
         :style="fullBleed ? { paddingTop: 'env(safe-area-inset-top)' } : undefined"
       >
         <!-- Title bar -->
         <div
-          class="chat-header-bar relative flex items-center justify-between gap-2 px-2 md:px-3 h-12 [&>*]:pointer-events-auto"
+          class="chat-header-bar relative flex items-center justify-between gap-2 px-3 [&>*]:pointer-events-auto"
+          :class="fullBleed ? 'pt-2' : 'pt-3'"
         >
-          <!-- Glass only where messages pass under the bar: with the fade there is nothing. -->
           <div
-            v-if="!headerFade"
-            aria-hidden="true"
-            class="chat-header-backdrop"
-            :class="{ 'chat-header-backdrop--full-bleed': fullBleed }"
-          />
-          <div class="relative flex items-center gap-2 min-w-0">
+            v-if="!draftKey"
+            class="chat-header-title-shell workspace-island workspace-island-mobile flex items-center min-w-0 h-11 rounded-full"
+          >
             <button
-              class="chat-list-toggle header-chip md:hidden grid place-items-center w-11 h-11 rounded-full text-ink-2 hover:text-ink hover:bg-fill-1 transition-colors duration-150 shrink-0"
+              type="button"
+              class="chat-list-toggle chat-island-back grid place-items-center w-11 h-11 rounded-full text-ink-2 hover:text-ink transition-colors duration-150 shrink-0"
               aria-label="打开对话列表"
               @click="emit('back')"
             >
-              <Menu class="w-5 h-5" />
+              <ChevronLeft class="w-5 h-5" />
             </button>
-            <div
-              v-if="!draftKey"
-              data-header-title
-              class="header-chip flex items-center gap-1.5 min-w-0 h-9 pl-1 pr-3 rounded-full"
-            >
+            <div data-header-title class="flex items-center gap-2 min-w-0 h-full pl-0 md:pl-2 pr-4">
               <ModelAvatar :avatars="titleAvatars" size="title" class="shrink-0" />
               <h3
                 data-testid="conversation-title"
@@ -1563,13 +1555,23 @@ const chooseMenuAction = (action: MessageMenuAction) => {
               </h3>
             </div>
           </div>
+          <button
+            v-else
+            type="button"
+            class="chat-list-toggle workspace-island header-island-btn header-island-btn-icon shrink-0"
+            aria-label="打开对话列表"
+            @click="emit('back')"
+          >
+            <ChevronLeft class="w-5 h-5" />
+          </button>
 
-          <div class="relative flex items-center gap-1 text-ink-2">
+          <div class="relative ml-auto flex shrink-0 items-center gap-2 text-ink-2">
             <slot name="header-actions" />
             <!-- Sharing starts from the host's session panel; this is its way out. -->
             <button
               v-if="showSharePreview"
-              class="header-chip grid place-items-center w-11 h-11 rounded-full transition-colors duration-150 text-primary bg-accent-fill-1"
+              type="button"
+              class="workspace-island header-island-btn header-island-btn-icon is-active"
               aria-label="退出截图分享"
               title="退出截图分享"
               @click.stop="toggleSharePreview"
@@ -1606,15 +1608,13 @@ const chooseMenuAction = (action: MessageMenuAction) => {
               <slot name="empty-watermark" />
             </EmptyWatermark>
           </Transition>
-          <!-- Messages Area — the header and composer both float over it. Padding
-             clears them; the same 24px fade dissolves messages at both edges. -->
+          <!-- Messages Area — header islands and composer both float over it. Messages
+             scroll on behind the islands; the bottom 24px fade dissolves them at the composer. -->
           <div
             ref="scrollAreaRef"
             data-keyboard-scroll
             class="flex-1 min-h-0 overflow-y-auto px-4 md:px-6"
-            :class="
-              showSharePreview ? 'pb-4' : ['chat-scroll-fade', { 'is-under-header': !headerFade }]
-            "
+            :class="showSharePreview ? 'pb-4' : 'chat-scroll-fade'"
             :style="{
               '--header-clear': headerClear,
               paddingTop: showSharePreview ? 'calc(var(--header-clear) + 0.5rem)' : undefined,
@@ -2167,28 +2167,20 @@ const chooseMenuAction = (action: MessageMenuAction) => {
     opacity: 0;
   }
 }
-/* Header and composer both float over the conversation. Messages clear the
-   header, then fade in over 24px; at the bottom they rest above the dock and
-   finish fading out where the composer begins, so its glass has content to show. */
+/* Header islands and composer both float over the conversation. Messages start
+   clear of the header islands and scroll on behind their glass; at the bottom
+   they rest above the dock and finish fading out where the composer begins. */
 .chat-scroll-fade {
   --dock-height: inherit;
   --composer-height: inherit;
-  --fade-top: var(--header-clear);
   --fade-bottom: var(--composer-height, 0px);
   padding-top: calc(var(--header-clear) + 24px);
   /* 28px: growth may trail 24px into it (followRoom), and still clear the dock by 12. */
   padding-bottom: calc(var(--dock-height, 0px) + 28px);
   mask-image: linear-gradient(
-    transparent var(--fade-top),
-    #000 calc(var(--fade-top) + 24px),
     #000 calc(100% - var(--fade-bottom) - 24px),
     transparent calc(100% - var(--fade-bottom))
   );
-}
-/* Messages scroll on under the title bar, seen through its glass; only the composer
-   edge still fades. The top fade then starts above the scroll area. */
-.chat-scroll-fade.is-under-header {
-  --fade-top: -24px;
 }
 .chat-dock {
   position: absolute;
@@ -2210,39 +2202,126 @@ const chooseMenuAction = (action: MessageMenuAction) => {
   bottom: calc(var(--dock-height, 0px) + 8px);
 }
 
+@media (min-width: 768px) {
+  .chat-list-toggle {
+    display: none;
+  }
+  /* Desktop static title (44px tall): sits frameless on the pane at rest, with a 32px
+     solid frosted capsule core + 13px cosine feather band (58px total via inset: -7px)
+     whenever messages scroll underneath. */
+  .chat-header-title-shell {
+    isolation: isolate;
+  }
+  .chat-header-title-shell::before {
+    --cap-left: radial-gradient(
+      29px 29px at 29px 50%,
+      #000 16px,
+      rgb(0 0 0 / 0.9) 18.6px,
+      rgb(0 0 0 / 0.65) 21.2px,
+      rgb(0 0 0 / 0.35) 23.8px,
+      rgb(0 0 0 / 0.1) 26.4px,
+      transparent 29px
+    );
+    --cap-mid: linear-gradient(
+      to bottom,
+      transparent 0px,
+      rgb(0 0 0 / 0.1) 2.6px,
+      rgb(0 0 0 / 0.35) 5.2px,
+      rgb(0 0 0 / 0.65) 7.8px,
+      rgb(0 0 0 / 0.9) 10.4px,
+      #000 13px,
+      #000 calc(100% - 13px),
+      rgb(0 0 0 / 0.9) calc(100% - 10.4px),
+      rgb(0 0 0 / 0.65) calc(100% - 7.8px),
+      rgb(0 0 0 / 0.35) calc(100% - 5.2px),
+      rgb(0 0 0 / 0.1) calc(100% - 2.6px),
+      transparent 100%
+    );
+    --cap-right: radial-gradient(
+      29px 29px at 0px 50%,
+      #000 16px,
+      rgb(0 0 0 / 0.9) 18.6px,
+      rgb(0 0 0 / 0.65) 21.2px,
+      rgb(0 0 0 / 0.35) 23.8px,
+      rgb(0 0 0 / 0.1) 26.4px,
+      transparent 29px
+    );
+    --capsule-mask:
+      var(--cap-left) left top / 29px 100% no-repeat,
+      var(--cap-mid) 29px top / calc(100% - 58px) 100% no-repeat,
+      var(--cap-right) right top / 29px 100% no-repeat;
+    content: '';
+    position: absolute;
+    inset: -7px;
+    z-index: -1;
+    border-radius: 9999px;
+    pointer-events: none;
+    -webkit-backdrop-filter: var(--island-glass-filter);
+    backdrop-filter: var(--island-glass-filter);
+    -webkit-mask: var(--capsule-mask);
+    mask: var(--capsule-mask);
+  }
+}
+@media (min-width: 768px) and (prefers-reduced-transparency: reduce) {
+  .chat-header-title-shell::before {
+    background: var(--plate-solid);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@media (min-width: 768px) and (forced-colors: active) {
+  .chat-header-title-shell::before {
+    background: Canvas;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@supports not ((backdrop-filter: blur(8px)) or (-webkit-backdrop-filter: blur(8px))) {
+  @media (min-width: 768px) {
+    .chat-header-title-shell::before {
+      background: var(--plate-solid);
+    }
+  }
+}
+
+/* Concentric 36px hover/active disc inside the 44px mobile title capsule: keeps the
+   full 44x44 touch target with no straight inner edge and 4px clearance to the avatar. */
+.chat-island-back {
+  position: relative;
+  isolation: isolate;
+}
+.chat-island-back::before {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  z-index: -1;
+  border-radius: 9999px;
+  background-color: transparent;
+  transition: background-color 150ms ease;
+  pointer-events: none;
+}
+@media (hover: hover) {
+  .chat-island-back:hover::before {
+    background-color: var(--fill-1);
+  }
+}
+.chat-island-back:active::before {
+  background-color: var(--fill-2);
+}
+.chat-island-back:focus-visible {
+  outline: 2px solid var(--mark);
+  outline-offset: -4px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-island-back::before {
+    transition: none;
+  }
+}
+
 /* CJK ink sits low in its line box; lift it to the 28px avatar's optical center. */
 .chat-title-text {
   position: relative;
   top: -1px;
-}
-
-/* The header's glass: one strip across the whole bar, feathered along its bottom
- * edge only, so the title and every control read the same wherever they sit.
- * Without glass the strip is solid, in the colour of the surface beneath it. */
-.chat-header-backdrop {
-  position: absolute;
-  inset: 0 0 -16px;
-  pointer-events: none;
-  background: var(--header-solid, var(--plate-solid));
-  mask-image: linear-gradient(#000 calc(100% - 20px), transparent);
-}
-/* Full bleed, the bar sits below the status bar: the glass covers that too. */
-.chat-header-backdrop--full-bleed {
-  top: calc(-1 * env(safe-area-inset-top));
-}
-@supports ((backdrop-filter: blur(12px)) or (-webkit-backdrop-filter: blur(12px))) {
-  .chat-header-backdrop {
-    background: none;
-    -webkit-backdrop-filter: var(--glass-filter);
-    backdrop-filter: var(--glass-filter);
-  }
-}
-@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
-  .chat-header-backdrop {
-    background: var(--header-solid, var(--plate-solid));
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
 }
 
 /* The material owns the edge. Radius and shadow morph between the desktop panel
@@ -2302,13 +2381,6 @@ const chooseMenuAction = (action: MessageMenuAction) => {
   transform: scale(0.985);
 }
 
-/* On this scaled, edged card Chrome paints the title bar's backdrop filter square past
-   the rounded overflow (the panel clips it), so the strip carries the inner top radius. */
-.chat-window-core--sharing .chat-header-backdrop {
-  --header-solid: hsl(var(--background));
-  border-radius: calc(var(--share-card-radius) - 1px) calc(var(--share-card-radius) - 1px) 0 0;
-}
-
 .chat-window-core.is-share-exporting {
   transition: none;
   transform: none;
@@ -2362,12 +2434,10 @@ const chooseMenuAction = (action: MessageMenuAction) => {
    preset); the Tailwind aliases are inline, so they follow it with no redeclaration. */
 .chat-share-theme-light {
   color-scheme: light;
-  --chip-feather-op: 0.7;
 }
 
 .chat-share-theme-dark {
   color-scheme: dark;
-  --chip-feather-op: 0.28;
 }
 
 /* Export root = the gutter around the card. It stays transparent so the single

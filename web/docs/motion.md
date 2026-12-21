@@ -45,7 +45,7 @@
 
 **规则：组件里不写死缓动和时长。** 时长和曲线只从 motion token 取，不写 `cubic-bezier(...)`、`transition: all 0.3s` 这类字面量。为什么：只有一个来源才能保持统一，散落的字面量正是不统一的来源。
 
-- 现状偏离：大约 19 个非测试文件里还有 `cubic-bezier(` 字面量（`grep -rlE "cubic-bezier\(" src | grep -v test`），比如 `BaseDialog.vue` 的进出场、`.ui-switch` 的 `200ms ease`。改到时换成 token。不过要注意，换曲线会改变观感，属于改编排，先问。
+- 现状偏离：大约 18 个非测试文件里还有 `cubic-bezier(` 字面量（`grep -rlE "cubic-bezier\(" src | grep -v test`），比如 `.ui-switch` 的 `200ms ease`。改到时换成 token。不过要注意，换曲线会改变观感，属于改编排，先问。
 - 例外：`agentSymbolMotion.ts` 有自己的关键帧和曲线，它是 AgentSymbol 动效唯一的来源（见第 4 节）。
 
 ## 3. 原语
@@ -119,6 +119,7 @@
 - **运行中的工具灯呼吸**：`tool-tick-glow`，1.8s，灯核不动，只有柔光层透明度 0.25↔1（`tool-call.css`）；减少动效时柔光固定 0.6。调用结束时，柔光停在当时那一帧，再缓缓熄灭；刻度自己的透明度变化（比如转成已中止）也缓过去（`ToolCallHeader.vue`）。
 - **+N/−N 翻牌**：每段 `FLIP_DURATION_MS = 300`，翻完停一下再翻下一段，不改成连续滚动。这是机械计分板的拟物意图（`ToolCallFlipCount.vue`）。
 - **消息菜单**：从光标或箭头尖以 `scale 0.6 → 1` 的 pop 长出，透明度走 fade；关闭是立即的，和原生菜单一样（`MessageMenu.vue`）。
+- **弹窗与移动端底部抽屉**：遮罩在同级兄弟层上按 `--motion-fade` 淡入淡出，面板本身不跟遮罩变淡；移动端（`<768px`）从屏底按 `--motion-layout` 整体上滑入场、下滑退场，顶部横条与非交互标题区支持跟手下拉，松手按 `springValue`（`layout`）与 `PROJECTION_MS` 速度投射回弹或顺势滑出；桌面端面板与遮罩同步按 `--motion-fade` 淡入淡出（`BaseDialog.vue`）。
 - **工具内层折叠**：长文件面板、搜索结果、Grep、stdin 输入、无摘要 SendMessage 正文通过 `ToolInnerFold.vue` + `useHeightFold.ts` 走 layout 弹簧（Edit 成对折叠同样经 `useHeightFold.ts` 多目标模式同步走一条 `springDriver`），收起时只对被裁切的那半行渐隐，且额外列表行直到弹簧落定才卸载，避免中途跳变。其中 `Write` 面板通过 `pin="bottom"` 贴底对齐并使用顶部渐隐遮罩（展开按钮位于右上角），流式写入时始终露出正在生长的末尾。
 - **工具流式出字**：流式传入的工具参数（卡片头部查询词、文件 `Write`/`Edit`、命令/stdin 输入、待办、提问、会话消息、Monitor、子 Agent、生图提示词、搜索/访问摘要及原始视图）共用聊天流的临界阻尼弹簧节奏与 `STREAM_REVEAL_DURATION = 180`ms 行内字符渐显（`useToolStreamText.ts`、`ToolStreamText.vue`）；已定稿前缀保持纯文本节点，避免整行重建与闪动；命令与 stdin 输出采用 `pace: false` 同步更新文字并对新追加内容做行内渐显。
 - **按压下沉**：只有长按才下沉，轻点和从气泡上起手的滚动都不动它。按住满 `LONG_PRESS_MS = 400` 的那一刻，气泡走 stream 弹簧（最硬的一档，下一帧就看得到）沉下去，菜单同时弹出；手指不离开就一直沉着，抬起或被浏览器接管去滚动时回弹。以手指点为原点缩放，长边最多 8px、不超过 4%（`SINK_DEPTH`、`SINK_SCALE_MIN`，在 `sink.ts`）。回弹走 layout 弹簧，不用 pop，回到原位、不过冲。电脑上右键或 ⋮ 打开菜单时保持下沉，直到菜单关闭（`MessageMenu.vue`）。为什么：按下就开始沉的话，每次轻点、每次滚动起手气泡都会抖一下，误触明显。
@@ -161,4 +162,3 @@
 ## 8. 待核实
 
 - 移动中能放下的文字用 `text-overflow: clip` 而不用 `ellipsis`（省略号要等弹簧尾巴贴到目标才消失，字会被藏一段时间）。这条在当前代码里没有搜到对应的写法，待核实它是否仍然适用、落在哪里。
-- `BaseDialog.vue` 的进出场仍然是写死的 `cubic-bezier(0.19, 1, 0.22, 1)` 和 `cubic-bezier(0.34, 1.56, 0.64, 1)`，没有走 motion token。它到底是已定的编排还是待收口的遗留，待核实；改它之前先问。

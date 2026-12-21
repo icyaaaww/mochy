@@ -435,9 +435,28 @@ const arrowStyle = computed(() => {
    panel's fade does not make the panel the backdrop root of its blur. */
 .message-menu-arrow {
   position: fixed;
-  background-color: var(--workspace-popup);
-  -webkit-backdrop-filter: var(--glass-filter);
-  backdrop-filter: var(--glass-filter);
+  background-color: var(--popover-glass);
+  -webkit-backdrop-filter: var(--popover-glass-filter);
+  backdrop-filter: var(--popover-glass-filter);
+}
+@supports not ((backdrop-filter: blur(8px)) or (-webkit-backdrop-filter: blur(8px))) {
+  .message-menu-arrow {
+    background-color: var(--raised-solid);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .message-menu-arrow {
+    background-color: var(--raised-solid);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@media (forced-colors: active) {
+  .message-menu-arrow {
+    background-color: Canvas;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 .message-menu-arrow.is-down {
   clip-path: polygon(0 0, 100% 0, 50% 100%);

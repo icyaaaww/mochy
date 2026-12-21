@@ -13,7 +13,7 @@ const ICONS = { error: AlertCircle, connection: WifiOff, success: Check, warning
 
 <template>
   <div
-    class="chat-notice"
+    class="chat-notice workspace-island"
     :class="{
       'chat-notice--success': kind === 'success',
       'chat-notice--warning': kind === 'warning',
@@ -26,10 +26,15 @@ const ICONS = { error: AlertCircle, connection: WifiOff, success: Check, warning
 </template>
 
 <style scoped>
-/* One tone, in its soft fill and its ink: danger by default, ok for a success, warn for a warning. */
+/* One tone, in its soft fill and its ink: danger by default, ok for a success, warn for a warning.
+   Pairs --notice-soft with --notice-glass (~30–32% combined alpha), a top-left directional
+   specular highlight (--notice-rim, zero white on bottom/right), and capsule shadow --elev-notice. */
 .chat-notice {
   --notice-soft: var(--danger-soft);
   --notice-ink: var(--danger-ink);
+  --island-bg: linear-gradient(var(--notice-soft), var(--notice-soft)), var(--notice-glass);
+  --island-solid-bg: linear-gradient(var(--notice-soft), var(--notice-soft)), var(--raised-solid);
+  --island-shadow: var(--elev-notice);
   display: flex;
   align-items: flex-start;
   gap: 8px;
@@ -37,14 +42,13 @@ const ICONS = { error: AlertCircle, connection: WifiOff, success: Check, warning
   max-width: 100%;
   padding: 6px 16px;
   border-radius: 16px;
-  background: linear-gradient(var(--notice-soft), var(--notice-soft)), hsl(var(--background));
-  box-shadow:
-    0 1px 2px rgb(0 0 0 / 0.06),
-    0 6px 18px -8px rgb(0 0 0 / 0.2);
   color: var(--notice-ink);
   font-size: var(--text-xs);
   font-weight: 500;
   line-height: 20px;
+}
+.chat-notice::after {
+  background: var(--notice-rim);
 }
 .chat-notice--success {
   --notice-soft: var(--ok-soft);
@@ -64,20 +68,5 @@ const ICONS = { error: AlertCircle, connection: WifiOff, success: Check, warning
   min-width: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-@supports ((backdrop-filter: blur(12px)) or (-webkit-backdrop-filter: blur(12px))) {
-  .chat-notice {
-    background:
-      linear-gradient(var(--notice-soft), var(--notice-soft)), hsl(var(--background) / 0.3);
-    -webkit-backdrop-filter: blur(8px) saturate(1.4);
-    backdrop-filter: blur(8px) saturate(1.4);
-  }
-}
-@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
-  .chat-notice {
-    background: linear-gradient(var(--notice-soft), var(--notice-soft)), hsl(var(--background));
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
 }
 </style>

@@ -24,7 +24,7 @@ const hint = computed(() => `返回父会话：${label.value}`)
     v-if="parentId"
     type="button"
     data-parent-conversation
-    class="header-chip parent-link"
+    class="workspace-island header-island-btn header-island-btn-collapse max-w-64"
     :aria-label="hint"
     :title="hint"
     @click="router.push({ name: 'conversation', params: { id: parentId } })"
@@ -33,29 +33,3 @@ const hint = computed(() => `返回父会话：${label.value}`)
     <span class="truncate">{{ label }}</span>
   </button>
 </template>
-
-<style scoped>
-/* Same chip as the conversation map toggle beside it. */
-.parent-link {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  max-width: 16rem;
-  border-radius: 22px;
-  height: 36px;
-  padding: 0 12px;
-  font-size: 12px;
-}
-.parent-link:hover {
-  color: hsl(var(--primary));
-  background: var(--accent-fill-1);
-}
-@media (max-width: 600px) {
-  .parent-link {
-    padding: 0 8px;
-  }
-  .parent-link span {
-    display: none;
-  }
-}
-</style>

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { ref } from 'vue'
@@ -486,16 +488,17 @@ describe('断网提示', () => {
   })
 })
 
-// Settings → 标题栏下的消息: fade (default) or scroll on under the title bar's glass.
+// Floating glass header islands always let messages scroll through behind them;
+// only the bottom composer edge carries the scroll-fade mask.
 describe('标题栏下的消息', () => {
-  it('默认淡出；选透过毛玻璃后，消息区不再在顶部淡出', async () => {
+  it('悬浮玻璃顶栏下消息区仅保留底部输入框淡出遮罩，顶部无渐隐裁切', () => {
     const w = setup([user('u1'), assistant('a1')])
-    const area = () => w.get('[data-keyboard-scroll]')
-    expect(area().classes()).toContain('chat-scroll-fade')
-    expect(area().classes()).not.toContain('is-under-header')
-    usePreferenceStore().setHeaderFade(false)
-    await w.vm.$nextTick()
-    expect(area().classes()).toContain('is-under-header')
+    expect(w.get('[data-keyboard-scroll]').classes()).toContain('chat-scroll-fade')
+
+    const sfc = readFileSync(resolve(__dirname, 'ChatCard.vue'), 'utf8')
+    const block = sfc.match(/\.chat-scroll-fade\s*\{[^}]+\}/)?.[0] ?? ''
+    expect(block).not.toContain('--fade-top')
+    expect(block).toMatch(/mask-image:\s*linear-gradient\(\s*#000\b/)
   })
 })
 

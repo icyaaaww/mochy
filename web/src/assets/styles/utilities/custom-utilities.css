@@ -31,8 +31,8 @@
   }
 }
 
-/* --- Header controls draw no backing of their own: the chat title bar's one strip
- * (.chat-header-backdrop) is the only layer behind them. */
+/* --- Flat pane header controls draw no backing of their own (settings, preview,
+ * tool source); floating chat header modules use .workspace-island instead. */
 @utility header-chip {
   position: relative;
 }
@@ -51,5 +51,6 @@ html.no-shadow :is(.chat-share-theme-light, .chat-share-theme-dark, .media-theme
   --elev-1: 0 0 transparent;
   --elev-2: 0 0 transparent;
   --elev-bubble: 0 0 transparent;
+  --elev-notice: 0 0 transparent;
   --elev-peek: 0 0 transparent;
 }

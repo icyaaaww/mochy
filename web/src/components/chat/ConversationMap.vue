@@ -1338,7 +1338,7 @@ defineExpose({ open, close, toggle })
         <button
           v-if="scope"
           data-map-back
-          class="map-back"
+          class="map-back workspace-island"
           :disabled="busy"
           aria-label="返回会话总览"
           @click="leaveWork"
@@ -2055,13 +2055,16 @@ button:disabled {
   border-radius: 8px;
   padding: 6px 8px;
   margin-left: -8px;
-  background: hsl(var(--background) / 0.82);
-  backdrop-filter: blur(12px);
   cursor: pointer;
+  transition:
+    color 160ms ease,
+    background-color 160ms ease;
 }
-.map-back:hover {
-  color: var(--ink);
-  background: hsl(var(--muted));
+@media (hover: hover) {
+  .map-back:not(:disabled):hover {
+    color: var(--ink);
+    --island-bg: var(--island-hover);
+  }
 }
 .map-overview-count {
   color: var(--ink-3);

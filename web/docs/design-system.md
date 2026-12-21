@@ -144,28 +144,31 @@ Jakarta 的字体文件不直接用 `@fontsource-variable/plus-jakarta-sans`，�
 - `--shell-edge` 是窗格到窗口边的距离：移动端 12px，≥768px 时 8px。`--shell-seam` 是两个窗格之间的缝：12px。桌面端的 px 常量在 `src/shared/theme/shell.ts`（`SHELL_EDGE`、`SHELL_SEAM`、`RAIL_WIDTH = 40`），**两处要同步改**。
 - 移动端底栏的留白：滚动区底部留 `--mobile-nav-clearance`（5.5rem），贴底页脚留 `--mobile-nav-footer-clearance`（4.5rem）。两者跟着 56px 高的底栏走，底栏高度变了就一起改。
 - 移动端底栏的标签：48px 高，图标 20、间距 4、文字 `text-meta` 但行高收到 12px（和字形差不多高），三者在标签里居中。
-- 触控目标 44px（`w-11 h-11`）。聊天标题栏高 48px（`h-12`）。为什么：44px 是指尖的物理尺寸，再加高只是冗余。
+- 触控目标 44px（`w-11 h-11`）。聊天页顶栏由 44px 高的独立悬浮玻璃模块（`.workspace-island`）组成：全屏沉浸模式（`fullBleed`）顶距 8px（总占位 52px），面板/卡片模式顶距 12px（总占位 56px），左右距 12px。为什么：44px 是指尖的物理尺寸，再加高只是冗余。
 
 ## 5. 材质与玻璃
 
-材质只有一种，分三层（`src/assets/styles/utilities/workspace-material.css`）：
+材质按**信息密度与是否承载模糊**收口为一套清晰的分级（`src/shared/theme/palette.ts` 生成令牌，`src/assets/styles/utilities/workspace-material.css` 提供基础类）：
 
-| 类 | 是什么 | 模糊 |
-| --- | --- | --- |
-| `.workspace-material` | plate，工作区窗格 | 有 |
-| `.workspace-raised` | 输入框所在的层，`--raised` 近乎不透明（浅、深都是 0.94） | **无** |
-| `.workspace-popover` | 菜单、弹窗、移动端浮动 tab bar | 有 |
+| 档位 | 类 / 出处 | 用在哪里 | 底色不透明度（浅 / 深） | 模糊与饱和度滤镜 |
+| --- | --- | --- | --- | --- |
+| **1. 无框羽化档** | `.text-glass`、`ChatCard` 桌面左标题 | 压在滚动消息上的裸字（桌面左标题、计时行、上下文脚注） | **0%**（无底无框） | `--island-glass-filter`：`blur(10px) saturate(1.7 / 1.55)` |
+| **2. 灵动胶囊档** | `.workspace-island`、`ChatNotice`（含 `ChatHeaderNotice` / `ChatViewportNotice`）、地图 `.map-back` | 小面积悬浮控件与状态条（聊天顶栏胶囊/圆钮、地图返回钮、顶部与全局状态提示胶囊；媒体暗底角标与灯箱共用同滤镜） | 中性胶囊 `--island`：**0.42 / 0.48**（悬停/激活 **0.62 / 0.66**）；有色语义提示胶囊 `--notice-glass`（`--plate-solid` 的 **0.22 / 0.20**）叠 `--*-soft` 语义柔色（合算总透度约 **0.30 / 0.32**，避免双层叠厚发闷），配左上定向高光 `--notice-rim`（顶右与底左前收至全透明，不裹整圈白边）与胶囊投影 `--elev-notice` | `--island-glass-filter`：`blur(10px) saturate(1.7 / 1.55)` |
+| **3. 浮层面板档** | `.workspace-popover`（含 `MessageMenu` 箭头、`BaseDialog` 移动端悬浮底部抽屉） | 多行可读浮层（弹出菜单、手机底部悬浮导航栏、移动端底部半屏抽屉、会话面板、浮动保存条、地图控制条与小地图） | `--popover-glass`：**0.74 / 0.80**（独立于输入框；桌面端居中大弹窗 `BaseDialog` 与 `SaveAgentDialog` 经 `--popover-bg: var(--raised)` 保持 **0.94** 无模糊高遮蔽防串字） | `--popover-glass-filter`：`blur(20px) saturate(1.25 / 1.15)` |
+| **4. 工作区底板档** | `.workspace-material` | plate，整块工作区窗格（聊天框、设置面板） | `--plate`：**0.60 / 0.72** | `--glass-filter`：`blur(20px) saturate(1.08 / 1.04)` |
+| *特例：无模糊抬起层* | `.workspace-raised` | 输入框所在的层（不加模糊以免成为上方菜单的 backdrop root） | `--raised`：**0.94 / 0.94** | **无** |
 
-- 玻璃是磨砂，不做透明亚克力：`--glass-filter` 由 `palette.ts` 生成，浅色 `blur(20px) saturate(1.08)`，深色 `blur(20px) saturate(1.04)`，模糊半径是固定像素。玻璃上不叠 dither 纹理。
+- 玻璃是磨砂，不做透明亚克力，模糊半径是固定像素，玻璃上不叠 dither 纹理（已彻底移除旧的 `material-dither.svg`）。全站不得在业务组件里散写野生 `blur(...)` 或任意不透明度，新玻璃表面一律归入上表四档之一。
 - 边缘是一条在 135° 方向受光的连续 1px 亮边，画在 `::after` 上，不用原生 `border`：左上最亮（`--spec-start`，浅色白 0.86，深色白 0.14），到 45% 处降到 `--spec-mid`（0.32 / 0.05），一整圈不断开，右下角是透过玻璃回来的光 `--rim-far`。为什么画在 `::after` 上：原生 border 会把亮边往里推，圆角窗格上会露出第二条轮廓。为什么不断开：连续的一圈亮边读成玻璃板的切面；中段断开时，读成左上和右下两笔高光，更像一块被打了光的板子。
 - 沉在凹槽（`--track` + `--elev-well`）里的可拖动磨砂玻璃滑块走 `.glass-thumb`（同在 `workspace-material.css`）：纯材质类，不抢占调用方的定位（`relative` / `absolute`）与过渡；底色取 `--thumb`（输入层 `--raised-solid` 45% 透底，悬停 `--thumb-hover` 72%），让更暗的无彩凹槽透出来，从而在明暗上落在「凹槽 < 滑块 < 输入栏」之间、呈现齐平的磨砂玻璃感；不加模糊滤镜，共用同一套 `::after` 1px 切边遮罩，渐变取 `--thumb-rim`（左上同为 `--spec-start`，向右下方渐暗隐去，不显凸），配 `--elev-thumb` 贴面影。`prefers-reduced-transparency` 下退回不透明的 `--raised-solid`，强制色下画 1px `CanvasText` 内轮廓。
 - 三束窗光只画在 body 上（`base.css`），各窗格透出同一片光。左上主光、右上环境光、右下暗部共同塑造明暗渐变。换色保留渐变的位置、范围和强度。
 - 浅色下，同样的彩度更容易让暖色底面显得有色。画布和玻璃保留主题色相，右上环境光只取暖白（80°）到冷白（260°）轴上的分量。三者的彩度共用一个系数（`windowColors`）。默认「清透」从最暖处的 40% 连续过渡到最冷处的 100%，「经典」统一保留 100%。两种风格共用相同的气泡目标色和光影渐变。左上是白光，右下是无彩色的暗部。手机聊天页的不透明底色和系统状态栏也跟随画布。深色的主光和环境光沿用主题色相，暗部无色。石墨的玻璃和光都无色。
-- `prefers-reduced-transparency` 下关掉模糊和 body 的光：窗格退回 `--plate-solid`（和玻璃中心等亮），输入层和浮层退回 `--raised-solid`；浏览器不支持 `backdrop-filter` 时，窗格和浮层按同样的规则退回。`html.no-shadow` 只去掉外投影，焦点环不受影响（见下文「阴影」），亮边和底色不变。
+- `prefers-reduced-transparency` 下关掉模糊和 body 的光：窗格退回 `--plate-solid`（和玻璃中心等亮），输入层、浮层与灵动胶囊退回 `--raised-solid`（胶囊激活态退回 `--island-active-solid`）；浏览器不支持 `backdrop-filter` 时按同样的规则退回。`html.no-shadow` 只去掉外投影，焦点环不受影响（见下文「阴影」），亮边和底色不变。
 
 **带滤镜的祖先会变成 backdrop root**：祖先上有 `backdrop-filter`、`filter`、`opacity < 1`、`mask` 或 `clip-path` 时，它内部的玻璃只能模糊这个祖先自己画出来的内容。由此推出下面几条：
 
 - `.workspace-raised` 不加模糊。否则它托着的弹出菜单只糊得到输入框本身，后面的消息会清晰地透出来。回归测试：`e2e/composer-popover-glass.spec.ts`。
+- `BaseDialog` 把 4px 遮罩模糊（`.dialog-backdrop-layer`）放在与 `.dialog-panel` 同级的兄弟层上，不包裹面板，避免把外层变成 backdrop root，从而让移动端 8px 内缩的 `rounded-2xl` 底部悬浮抽屉正常采样第 3 档 `--popover-glass` 20px 磨砂玻璃；桌面端居中大弹窗与 `SaveAgentDialog` 经 `--popover-bg: var(--raised)` 保持 94% 无模糊高遮蔽防串字。
 - 要关掉某个窗格自己的玻璃，直接在它的玻璃层上写 `backdrop-filter: none`，不要在窗格上改写 `--glass-filter`：这个变量会继承，窗格里的标题栏和弹出菜单会一起失去模糊，后面的消息就透出来了（iOS 上会话页的滑动优化踩过这个坑）。回归测试同上（mobile）。
 - 内部还要放玻璃的容器，自己不带 `backdrop-filter`，而是加 `workspace-material-under`，把玻璃放到 `::before` 上（`isolation: isolate`，`z-index: -1`）。
 - `.text-glass`（压在滚动消息上的一行字）要淡入淡出时，改 `--text-glass-opacity` / `--text-glass-fade`，不要在宿主上写 `opacity`、`mask` 或 `filter`。要调它某个直接子元素的透明度，写到更内层的元素上（透明度会相乘），因为 `.text-glass > *` 的规则会盖掉你写的值。回归测试：`e2e/run-activity-fade.spec.ts`。
@@ -175,11 +178,11 @@ Jakarta 的字体文件不直接用 `@fontsource-variable/plus-jakarta-sans`，�
 **写法约束：**
 - `-webkit-backdrop-filter` 必须写在 `backdrop-filter` 前面。为什么：生产压缩只保留一对属性里的后一条，顺序反了，Chrome 就读不到。检查：`src/test/architecture.test.ts` 的 "backdrop-filter pairs" 会扫全部 css 和 vue。
 - 不要把 `backdrop-filter` 写进 Tailwind 的 `@utility`，要写在普通规则里（成对写）。为什么：前缀会在构建时丢掉，dev 下看不出来（待核实：以当前 Tailwind 版本的构建产物为准，可以用 `grep -roE "[^-]backdrop-filter:" dist/assets/*.css` 检查）。
-- 叠在画布上的透明度要分主题，不要硬编码。例如弹窗遮罩是 `--dialog-backdrop` / `--dialog-backdrop-op`（浅 0.22，深 0.45），标题栏羽化层是 `--chip-feather-op`（浅 0.7，深 0.28，在 `ChatCard.vue`）。亮色下发灰时，先调遮罩的深浅，再动玻璃。
-- 聊天标题栏的毛玻璃只有一层：整条 `.chat-header-backdrop`，用的是 `--glass-filter`。标题栏里的控件（`header-chip`）不自带底。降低透明度、强制色或浏览器不支持 `backdrop-filter` 时，这条带退回它下面那层的实色：聊天框里是 `--plate-solid`，分享预览里是分享卡的画布色（`ChatCard.vue` 的 `--header-solid`）。
+- 叠在画布上的透明度要分主题，不要硬编码。弹窗遮罩是 `--dialog-backdrop` / `--dialog-backdrop-op`（浅 0.22，深 0.45）；所有玻璃层的不透明度与滤镜统一由 `palette.ts` 派生（上表四档），亮色下发灰时先调遮罩深浅再动玻璃。
+- 聊天页顶栏不再画通栏底带，而是拆成独立的 `.workspace-island` 悬浮玻璃模块；桌面端（≥768px）静态左标题不带返回键，通过 `.workspace-island-mobile` 剥离硬边胶囊壳与阴影，由 `ChatCard.vue` 自己提供贴合 44px 高度的 13px 余弦羽化胶囊磨砂托底（归入第 1 档无框羽化，降透明度/无 `backdrop-filter`/强制色退回 `--plate-solid` / `Canvas`）。设置、预览、工具原文等平铺窗格顶栏的控件（`header-chip`）仍不自带底。
 - `prefers-reduced-transparency` 下，`.text-glass` 退回它下面聊天框的实色 `--plate-solid`，和聊天框同色；强制色下退回 `Canvas`。
 
-**阴影**（`--elev-*` 由 `palette.ts` 生成，不带色相，也不画发丝环）：`shadow-0` 是轻微的抬起，`shadow-1` 是面板，`shadow-2` 是浮层，`shadow-bubble` 是气泡，介于接触阴影和抬起层之间。另外还有 `--elev-contact`（贴在表面上、不离开表面的东西）、`--elev-well`（下沉的滑槽）、`--elev-peek`（移动端 sheet 压在列表上时向左投的影）。`html.no-shadow` 把 `--elev-0/card/1/2/bubble/peek` 清成空阴影（`custom-utilities.css`），根上和分享、深色媒体这几个重新声明阴影的调色板作用域（`chat-share-theme-*`、`media-theme-dark`）里都清，直接读这些 token 的地方也跟着没有投影，分享预览的卡片也一样。它只清 token，不在类上写 `box-shadow: none`；用空阴影而不是 `none`，是为了它放在阴影列表里（比如焦点环旁边）时整条声明仍然有效，焦点环照常显示。运行光、`--elev-well`、`--elev-contact`、`--elev-thumb` 不受影响。
+**阴影**（`--elev-*` 由 `palette.ts` 生成，不带色相，也不画发丝环）：`shadow-0` 是轻微的抬起，`shadow-1` 是面板，`shadow-2` 是浮层，`shadow-bubble` 是气泡，介于接触阴影和抬起层之间，`--elev-notice` 是 32px 悬浮提示胶囊（避免大面板的负扩散半径把矮胶囊压没）。另外还有 `--elev-contact`（贴在表面上、不离开表面的东西）、`--elev-well`（下沉的滑槽）、`--elev-peek`（移动端 sheet 压在列表上时向左投的影）。`html.no-shadow` 把 `--elev-0/card/1/2/bubble/notice/peek` 清成空阴影（`custom-utilities.css`），根上和分享、深色媒体这几个重新声明阴影的调色板作用域（`chat-share-theme-*`、`media-theme-dark`）里都清，直接读这些 token 的地方也跟着没有投影，分享预览的卡片也一样。它只清 token，不在类上写 `box-shadow: none`；用空阴影而不是 `none`，是为了它放在阴影列表里（比如焦点环旁边）时整条声明仍然有效，焦点环照常显示。运行光、`--elev-well`、`--elev-contact`、`--elev-thumb` 不受影响。
 
 手机文件空间的目录树和文件列表共用一层铺满屏幕的毛玻璃，切换目录时底层固定。底色、透明度和模糊与桌面文件窗格一致，四周没有留白、圆角、亮边或外阴影。
 
@@ -243,6 +246,7 @@ Jakarta 的字体文件不直接用 `@fontsource-variable/plus-jakarta-sans`，�
 | 角色 | 出处 | 用法 |
 | --- | --- | --- |
 | 文字按钮 | `.ms-btn`（`utilities/button.css`） | 色调 `-primary` `-quiet` `-ghost` `-ghost-danger` `-danger` `-danger-solid`；尺寸 `-sm` 28px、默认 32px、`-lg` 40px，粗指针下一律至少 40px，`-lg` 44px。淡红 `-danger` 是破坏性操作的入口，实心 `-danger-solid` 是不可撤销的终局确认 |
+| 顶栏悬浮按钮 | `.header-island-btn`（同上，配 `.workspace-island`） | 聊天页顶栏 44px 独立悬浮动作按钮；纯图标圆钮加 `-icon`，窄屏（≤600px）隐字收圆加 `-collapse`；通过 `--island-bg` / `--island-solid-bg` 把底色与降级交由 `.workspace-island` 统一绘制，禁用态仅调淡子元素以免玻璃宿主出现透明度穿透 |
 | 文字链接 | `.ms-link`（同上） | 12 号主题色文字，字色 `--accent-ink`（色板把它调到在会出现的每种底上 ≥ 4.65:1），点击区向外扩到 28px 高 |
 | 开关 | `.ui-switch`（`utilities/switch.css`） | 36×20，开关本身就是 `<button role="switch" :aria-checked>`。`.ui-switch--sm` 28×16 只用作整行 `<button role="switch">` 里的 `aria-hidden` 状态标记，是这一行的直接子元素，状态从这一行读，没有自己的触控扩展区。开启时，浅色模式统一用白色圆钮，香槟金轨道上靠位置和轨道颜色区分状态。深色模式沿用 `--on-accent` |
 | 状态灯 | `.ms-lamp`（`utilities/lamp.css`） | 6px，`-lg` 8px；`-ok` `-warn` `-err`，`-off` 是空心圈。运行灯写成 `ms-lamp ms-lamp-run`，光和呼吸来自 `tool-call.css`（和 `.tool-status-running` 同一条规则），不另写一种运行光。强制色下 `-ok` `-run` `-warn` `-err` 画成 CanvasText 实心点，`-off` 仍是 1.5px CanvasText 空心圈，开和关靠实心和空心区分 |
@@ -301,3 +305,4 @@ Jakarta 的字体文件不直接用 `@fontsource-variable/plus-jakarta-sans`，�
 - 不是 4 的倍数的间距（见第 4 节）。
 - `text-destructive`（旧的 shadcn 角色）还有约 25 处（`git grep -n "text-destructive" -- src`）。危险文字的出处是 `text-danger-ink`，改到时换过去，淡底 `bg-destructive/10` 换成 `bg-danger-soft`。
 - 不可撤销的终局确认应该走 `.ms-btn-danger-solid`（第 8 节「浮层、弹窗」一行）。`CloudSpaceSidebar.vue` 的确认按钮还是手写的实心 `bg-danger`。
+- 回底悬浮按钮 `BackToBottomButton.vue` 仍使用旧版 `hsl(var(--background) / 0.8)` + `color-mix` 彩色状态水滴底色与 `backdrop-blur-md`（改到回底按钮时再一并收口并给预览）。

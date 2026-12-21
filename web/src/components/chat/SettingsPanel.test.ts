@@ -32,7 +32,7 @@ it('refreshes grouped display toggles on entry and re-entry without runtime erro
   try {
     await flushPromises()
     // Theme plus the two-mode choices stay segmented; yes/no items are switches.
-    expect(wrapper.findAll('.settings-toggle')).toHaveLength(12)
+    expect(wrapper.findAll('.settings-toggle')).toHaveLength(11)
     expect(wrapper.findAll('[role="switch"]')).toHaveLength(5)
     expect(errorHandler).not.toHaveBeenCalled()
     await wrapper.setProps({ section: 'features' })
@@ -123,7 +123,7 @@ it('keeps two named modes as a segmented choice', async () => {
   }
 })
 
-it('offers fade or glass for messages under the title bar, fade by default', async () => {
+it('does not offer a title-bar message fade toggle', async () => {
   const pinia = createPinia()
   const wrapper = mount(SettingsPanel, {
     props: { section: 'display' },
@@ -131,10 +131,7 @@ it('offers fade or glass for messages under the title bar, fade by default', asy
   })
   try {
     await flushPromises()
-    const choice = wrapper.get('[aria-label="标题栏下的消息"]')
-    expect(choice.findAll('button').map((b) => b.text())).toEqual(['淡出', '透过毛玻璃'])
-    await choice.get('button:last-child').trigger('click')
-    expect(usePreferenceStore(pinia).headerFade).toBe(false)
+    expect(wrapper.find('[aria-label="标题栏下的消息"]').exists()).toBe(false)
   } finally {
     wrapper.unmount()
   }

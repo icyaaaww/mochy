@@ -66,11 +66,6 @@ const router = createRouter({
             component: () => import('@/pages/ScreenshotLab.vue'),
           },
           {
-            path: '/dev/session-actions-demo',
-            name: 'dev-session-actions-demo',
-            component: () => import('@/pages/SessionActionsDemo.vue'),
-          },
-          {
             path: '/dev/provider-fallback-demo',
             name: 'dev-provider-fallback-demo',
             component: () => import('@/pages/ProviderFallbackDemo.vue'),

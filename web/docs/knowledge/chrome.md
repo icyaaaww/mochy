@@ -31,8 +31,8 @@ Chrome 特有或 Chrome 率先实现的行为，主要涉及指针事件、毛�
 ### 真实 Chrome 下，带 backdrop-filter 的子层不会被祖先的圆角裁掉
 - 事实：真实 Chrome（GPU 合成）下，带 `backdrop-filter` 的子层不会被祖先的 `border-radius + overflow:hidden` 裁成圆角，角落露出直角。无头 Chromium 和 Playwright WebKit 都画不出这个现象。
 - 后果：卡片里的玻璃条两个角变尖。
-- 我们的处理：给玻璃层自己也写上卡片的内圆角，例子是 `src/components/chat/ChatCard.vue` 的 `.chat-window-core--sharing .chat-header-backdrop`。不用 `clip-path` 来裁，因为它会把卡片的阴影一起裁掉。
-- 复现与验证：Playwright project 配 `{ channel: 'chrome', headless: false, deviceScaleFactor: 2 }`，深色主题，把 localStorage 的 `eino_flow_ui:v1:header_fade` 设成 `false`。
+- 我们的处理：给贴近卡片外沿的玻璃层自己也写上卡片的内圆角（聊天页顶栏后来改为内缩的 `.workspace-island` 独立圆角胶囊后，自带圆角不再触及外框）。不用 `clip-path` 来裁，因为它会把卡片的阴影一起裁掉。
+- 复现与验证：Playwright project 配 `{ channel: 'chrome', headless: false, deviceScaleFactor: 2 }`，深色主题（曾经的通栏顶栏需把 localStorage 的 `eino_flow_ui:v1:header_fade` 设成 `false` 才会打开顶栏玻璃；现悬浮胶囊常驻毛玻璃且已移除顶部淡出）。
 - 观察：2026-10。
 
 ### Chrome 只认不带前缀的 `backdrop-filter`

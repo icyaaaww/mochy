@@ -48,8 +48,8 @@ const label = computed(() =>
     type="button"
     data-session-capsule
     :data-state="isLocked ? 'locked' : undefined"
-    class="header-chip session-capsule"
-    :class="{ 'is-open': open, 'is-bare': !isLocked && !mounted && !running }"
+    class="workspace-island header-island-btn session-capsule"
+    :class="{ 'header-island-btn-icon': !isLocked && !mounted && !running }"
     :aria-expanded="open"
     :aria-label="label"
     :title="label"
@@ -76,32 +76,8 @@ const label = computed(() =>
 
 <style scoped>
 .session-capsule {
-  display: flex;
-  align-items: center;
   gap: 6px;
-  height: 44px;
-  padding: 0 14px;
-  border-radius: 22px;
-  font-size: var(--text-xs);
-  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  transition:
-    color 160ms ease,
-    background-color 160ms ease;
-}
-.session-capsule.is-bare {
-  width: 44px;
-  padding: 0;
-  justify-content: center;
-}
-.session-capsule:hover,
-.session-capsule.is-open {
-  color: var(--ink);
-  background: var(--fill-1);
-}
-.session-capsule.is-open {
-  color: var(--accent-ink);
-  background: var(--accent-fill-1);
 }
 .divider {
   width: 1px;
@@ -115,11 +91,8 @@ const label = computed(() =>
 }
 .session-capsule[data-state='locked'] {
   color: var(--accent-ink);
-  background: var(--accent-fill-1);
-}
-.session-capsule[data-state='locked']:hover,
-.session-capsule[data-state='locked'].is-open {
-  background: var(--accent-fill-2);
+  --island-bg: var(--island-active);
+  --island-solid-bg: var(--island-active-solid);
 }
 .capsule-locked-text {
   white-space: nowrap;

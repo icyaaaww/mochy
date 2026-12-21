@@ -146,6 +146,9 @@ defineExpose({ open, close })
 </template>
 <style scoped>
 .save-agent-dialog {
+  --popover-bg: var(--raised);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   border-radius: 16px;
   padding: 23px;
   margin: auto;

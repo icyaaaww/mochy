@@ -119,17 +119,12 @@ describe('usePreferenceStore', () => {
     expect(readAppStorage('conversationRunningHalo')).toBe('true')
   })
 
-  it('fades messages under the title bar by default and restores the saved choice', () => {
+  it('ignores a retired header_fade storage entry and exposes no headerFade setting', () => {
+    localStorage.setItem('eino_flow_ui:v1:header_fade', 'true')
     const store = usePreferenceStore()
     store.initTheme()
-    expect(store.headerFade).toBe(true)
-    store.setHeaderFade(false)
-    setActivePinia(createPinia())
-    const reloaded = usePreferenceStore()
-    reloaded.initTheme()
-    expect(reloaded.headerFade).toBe(false)
-    reloaded.setHeaderFade(true)
-    expect(readAppStorage('headerFade')).toBe('true')
+    expect('headerFade' in store).toBe(false)
+    expect('setHeaderFade' in store).toBe(false)
   })
 
   it('peeks the open conversation by default and restores the saved choice', () => {

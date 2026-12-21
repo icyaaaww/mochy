@@ -32,11 +32,11 @@ defineProps<{ notice: ChatHeaderNoticeItem | null }>()
 </template>
 
 <style scoped>
-/* Over the messages, just below where they fade out under the title bar (24px,
-   .chat-scroll-fade), so they show through its frost; it takes no room. */
+/* Over the messages below the floating header row, so they show through its frost;
+   it takes no room. */
 .connection-banner {
   position: absolute;
-  top: calc(100% + 28px);
+  top: calc(100% + 8px);
   left: 50%;
   translate: -50% 0;
   max-width: calc(100% - 32px);

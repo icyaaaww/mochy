@@ -52,8 +52,6 @@ export const usePreferenceStore = defineStore('preference', () => {
   // Independent of the compact/classic style: whether a run of consecutive tool
   // calls + the first following text reply collapse into one bubble.
   const mergeToolCalls = ref(false)
-  // Messages fade out before they reach the title bar (on), or scroll on under its glass.
-  const headerFade = ref(true)
   const autoExpandStreamingTools = ref(true)
   // The session panel behind the header capsule: a side drawer, or a tile popover.
   const sessionPanelLayout = ref<SessionPanelLayout>('tiles')
@@ -194,8 +192,6 @@ export const usePreferenceStore = defineStore('preference', () => {
     const storedMergeToolCalls = readAppStorage('mergeToolCalls')
     mergeToolCalls.value = storedMergeToolCalls === 'true'
 
-    headerFade.value = readAppStorage('headerFade') !== 'false'
-
     autoExpandStreamingTools.value = readAppStorage('autoExpandStreamingTools') !== 'false'
 
     sessionPanelLayout.value =
@@ -287,11 +283,6 @@ export const usePreferenceStore = defineStore('preference', () => {
   const setMergeToolCalls = (value: boolean): void => {
     mergeToolCalls.value = value
     writeAppStorage('mergeToolCalls', String(value))
-  }
-
-  const setHeaderFade = (value: boolean): void => {
-    headerFade.value = value
-    writeAppStorage('headerFade', String(value))
   }
 
   const setAutoExpandStreamingTools = (value: boolean): void => {
@@ -518,7 +509,6 @@ export const usePreferenceStore = defineStore('preference', () => {
     showShadow,
     toolCallCompact,
     mergeToolCalls,
-    headerFade,
     autoExpandStreamingTools,
     sessionPanelLayout,
     fileInspectorStyle,
@@ -550,7 +540,6 @@ export const usePreferenceStore = defineStore('preference', () => {
     setShowShadow,
     setToolCallCompact,
     setMergeToolCalls,
-    setHeaderFade,
     setAutoExpandStreamingTools,
     setSessionPanelLayout,
     setFileInspectorStyle,

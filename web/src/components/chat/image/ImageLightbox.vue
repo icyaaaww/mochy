@@ -415,8 +415,8 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   background: var(--color-media-scrim);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: var(--island-glass-filter);
+  backdrop-filter: var(--island-glass-filter);
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
     env(safe-area-inset-left);
 }

@@ -298,7 +298,6 @@ const {
   showShadow,
   toolCallCompact,
   mergeToolCalls,
-  headerFade,
   autoExpandStreamingTools,
   sessionPanelLayout,
   fileInspectorStyle,
@@ -404,17 +403,6 @@ const displayItems = computed<ToggleItem[]>(() => [
     setter: preferenceStore.setImmersiveChat,
   },
   {
-    key: 'headerFade',
-    label: '标题栏下的消息',
-    description: '滚到标题栏下时淡出，或透过标题栏的毛玻璃继续可见',
-    value: headerFade,
-    options: [
-      { value: true, label: '淡出' },
-      { value: false, label: '透过毛玻璃' },
-    ],
-    setter: preferenceStore.setHeaderFade,
-  },
-  {
     key: 'conversationListCompact',
     label: '会话列表',
     description: '紧凑模式下，每项仅显示一行',
@@ -510,7 +498,6 @@ const displayGroups = computed(() =>
         'lightStyle',
         'shadow',
         'immersive',
-        'headerFade',
         'conversationListCompact',
         'hideSubagentConversations',
         'conversationRunningHalo',

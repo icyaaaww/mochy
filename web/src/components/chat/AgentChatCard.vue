@@ -694,7 +694,8 @@ function manageFromPanel() {
           <button
             v-if="conversationId && (messages.length || tree.nodes.length)"
             data-map-toggle
-            class="header-chip conversation-map-toggle"
+            class="workspace-island header-island-btn"
+            :class="mapTarget ? 'header-island-btn-collapse' : 'header-island-btn-icon'"
             :disabled="mapLoading"
             :aria-expanded="mapTarget"
             :aria-label="mapTarget ? '返回对话' : '会话地图'"
@@ -870,32 +871,5 @@ function manageFromPanel() {
 .session-host > .conversation-map-host {
   flex: 1;
   min-width: 0;
-}
-.conversation-map-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  border-radius: 22px;
-  min-width: 44px;
-  height: 44px;
-  padding: 0 12px;
-  font-size: 12px;
-}
-.conversation-map-toggle:hover {
-  color: hsl(var(--primary));
-  background: var(--accent-fill-1);
-}
-
-.conversation-map-toggle:disabled {
-  opacity: 0.45;
-}
-@media (max-width: 600px) {
-  .conversation-map-toggle {
-    padding: 0 8px;
-  }
-  .conversation-map-toggle span {
-    display: none;
-  }
 }
 </style>

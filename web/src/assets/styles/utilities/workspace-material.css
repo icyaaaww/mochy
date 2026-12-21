@@ -1,14 +1,15 @@
-/* One material in three tiers: plate (working regions), raised (composer), popover
- * (menus, dialogs, the floating mobile tab bar). Plate and popover are glass; raised is a
- * near-opaque fill without blur, because a backdrop-filter would make it the backdrop root
- * of the popovers it hosts, which could then blur only the composer and let the messages
- * show through sharp. A plate whose own content carries glass (the chat frame: its
- * connection banner) adds workspace-material-under: the same blur, on a layer beneath it. Colors come from the palette; the window light lives on the body
+/* One material in four tiers: plate (working regions), raised (composer), popover
+ * (menus, dialogs, the floating mobile tab bar), and island (floating chat header
+ * modules over the pane). Plate, popover and island are glass; raised is a near-opaque
+ * fill without blur, because a backdrop-filter would make it the backdrop root of the
+ * popovers it hosts, which could then blur only the composer and let the messages show
+ * through sharp. A plate whose own content carries glass (the chat frame: its header
+ * islands and connection banner) adds workspace-material-under: the same blur, on a
+ * layer beneath it. Colors come from the palette; the window light lives on the body
  * only, so every pane shows the same lit scene through its glass. */
 :root {
   --workspace-plate: var(--plate);
   --workspace-solid: var(--plate-solid);
-  --workspace-popup: var(--raised);
 }
 .workspace-material,
 .workspace-raised,
@@ -19,8 +20,7 @@
   border: 0 solid transparent;
   box-shadow: var(--elev-1);
 }
-.workspace-material,
-.workspace-popover {
+.workspace-material {
   -webkit-backdrop-filter: var(--glass-filter);
   backdrop-filter: var(--glass-filter);
 }
@@ -87,8 +87,8 @@
   z-index: -1;
   pointer-events: none;
   /* Blur only: a tint would show as a patch on the plate when nothing is behind. */
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: var(--island-glass-filter);
+  backdrop-filter: var(--island-glass-filter);
   -webkit-mask: var(--ramp-x), var(--ramp-y);
   -webkit-mask-composite: source-in;
   mask: var(--ramp-x), var(--ramp-y);
@@ -105,8 +105,18 @@
   background-color: var(--raised);
 }
 .workspace-popover {
-  background-color: var(--workspace-popup);
+  background-color: var(--popover-bg, var(--popover-glass));
   box-shadow: var(--elev-2);
+  -webkit-backdrop-filter: var(--popover-glass-filter);
+  backdrop-filter: var(--popover-glass-filter);
+}
+.workspace-island {
+  position: relative;
+  background: var(--island-bg, var(--island));
+  border: 0 solid transparent;
+  box-shadow: var(--island-shadow, var(--elev-0));
+  -webkit-backdrop-filter: var(--island-glass-filter);
+  backdrop-filter: var(--island-glass-filter);
 }
 /* One continuous 1px rim lit at 135°, rather than four differently colored borders: brightest
    at the lit top-left, dimmer but unbroken through the middle, and at the far corner the light
@@ -115,6 +125,7 @@
 .workspace-material::after,
 .workspace-raised::after,
 .workspace-popover::after,
+.workspace-island::after,
 .glass-thumb::after {
   content: '';
   box-sizing: border-box;
@@ -220,17 +231,21 @@
 @media (prefers-reduced-transparency: reduce) {
   .workspace-material,
   .workspace-raised,
-  .workspace-popover {
+  .workspace-popover,
+  .workspace-island {
     background: var(--workspace-solid) !important;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
-  /* A pane falls back to the glass's own centre; the composer, popovers and glass thumbs stay
-     solid at the raised tier above it. */
+  /* A pane falls back to the glass's own centre; the composer, popovers, islands and glass thumbs
+     stay solid at the raised tier above it. */
   .workspace-raised,
   .workspace-popover,
   .glass-thumb {
     background: var(--raised-solid) !important;
+  }
+  .workspace-island {
+    background: var(--island-solid-bg, var(--raised-solid)) !important;
   }
   .workspace-material-under::before {
     content: none;
@@ -243,18 +258,23 @@
   .workspace-popover {
     background: var(--raised-solid);
   }
+  .workspace-island {
+    background: var(--island-solid-bg, var(--raised-solid));
+  }
 }
 @media (forced-colors: active) {
   .workspace-material-under::before,
   .workspace-material::after,
   .workspace-raised::after,
   .workspace-popover::after,
+  .workspace-island::after,
   .glass-thumb::after {
     content: none;
   }
   .workspace-material,
   .workspace-raised,
-  .workspace-popover {
+  .workspace-popover,
+  .workspace-island {
     background: Canvas !important;
     border: 1px solid CanvasText;
     box-shadow: none;
@@ -272,5 +292,19 @@
   .workspace-raised:has(textarea:focus-visible) {
     outline: 2px solid Highlight;
     outline-offset: 2px;
+  }
+}
+/* Mobile-only island capsule: strips the island shell on desktop so the caller
+   can sit frameless on the pane (sized and feathered in its own component). */
+@media (min-width: 768px) {
+  .workspace-island.workspace-island-mobile {
+    background: none !important;
+    border: 0;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .workspace-island.workspace-island-mobile::after {
+    content: none;
   }
 }

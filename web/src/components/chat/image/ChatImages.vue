@@ -679,8 +679,8 @@ function openLightbox(index: number) {
   border: 0;
   border-radius: var(--radius-lg);
   background: var(--color-media-scrim);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: var(--island-glass-filter);
+  backdrop-filter: var(--island-glass-filter);
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18);
   color: var(--ink);
   font-size: var(--text-xs);

@@ -185,7 +185,7 @@ jsdom、vitest、Playwright、iOS 模拟器 / XCUITest，以及探针和本地�
 - 观察：2026-10。
 
 ### 前端的 localStorage 键带命名空间和版本前缀
-- 事实：`src/shared/lib/storage/appStorage.ts` 把键存成 `eino_flow_ui:v1:<键名>`，例如 `eino_flow_ui:v1:header_fade`、`eino_flow_ui:v1:immersive_chat`。
-- 后果：测试或复现时直接写 `header_fade` 不会生效。
+- 事实：`src/shared/lib/storage/appStorage.ts` 把键存成 `eino_flow_ui:v1:<键名>`，例如 `eino_flow_ui:v1:theme`、`eino_flow_ui:v1:immersive_chat`。
+- 后果：测试或复现时直接写 `immersive_chat` 不会生效。
 - 我们的处理：e2e 或手动复现时写完整的键。例如要进入非沉浸模式，设置 `eino_flow_ui:v1:immersive_chat=false`。
 - 观察：2026-11 核对代码。
