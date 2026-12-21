@@ -1,21 +1,37 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import type { UploadPlanFile, UploadPlanResponse } from '../types'
+import { createHttpStatusError } from '@/shared/api/errors'
+import { sha256Hex } from '@/shared/lib/sha256'
+import type { CloudSpaceCommitRequest, UploadPlanFile, UploadPlanResponse } from '../types'
 
 const requestUploadPlan =
   vi.fn<(path: string, files: UploadPlanFile[]) => Promise<UploadPlanResponse>>()
+const commitCloudSpaceUploads = vi.fn<(payload: CloudSpaceCommitRequest) => Promise<unknown>>()
 vi.mock('../api/cloudSpaceApi', () => ({
   UPLOAD_PLAN_BATCH: 3,
   requestUploadPlan: (path: string, files: UploadPlanFile[]) => requestUploadPlan(path, files),
+  commitCloudSpaceUploads: (payload: CloudSpaceCommitRequest) => commitCloudSpaceUploads(payload),
 }))
 
-const uploadToPresignedUrl = vi.fn<(url: string, file: Blob, ct: string) => Promise<void>>()
+const uploadToPresignedUrl =
+  vi.fn<
+    (
+      url: string,
+      file: Blob,
+      ct: string,
+      options?: { headers?: Record<string, string>; staged?: boolean }
+    ) => Promise<void>
+  >()
 const uploadViaBackendProxy =
   vi.fn<(file: File, path?: string, name?: string) => Promise<unknown>>()
 vi.mock('@/shared/api/fileUploadApi', () => ({
-  uploadToPresignedUrl: (url: string, file: Blob, ct: string) =>
-    uploadToPresignedUrl(url, file, ct),
+  uploadToPresignedUrl: (
+    url: string,
+    file: Blob,
+    ct: string,
+    options?: { headers?: Record<string, string>; staged?: boolean }
+  ) => uploadToPresignedUrl(url, file, ct, options),
   uploadViaBackendProxy: (file: File, path?: string, name?: string) =>
     uploadViaBackendProxy(file, path, name),
 }))
@@ -47,12 +63,13 @@ describe('useFolderUpload', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     requestUploadPlan.mockReset().mockImplementation(planAll)
+    commitCloudSpaceUploads.mockReset().mockResolvedValue({ files: [] })
     uploadToPresignedUrl.mockReset().mockResolvedValue(undefined)
     uploadViaBackendProxy.mockReset().mockResolvedValue({})
     reload.mockClear()
   })
 
-  it('sends hashed files relative to the current directory and PUTs each one', async () => {
+  it('sends hashed files (md5 and sha256) relative to the current directory and PUTs each one', async () => {
     useCloudSpaceStore().currentPath = 'docs'
     const { uploadItems } = useFolderUpload(reload)
     const result = await uploadItems([
@@ -68,12 +85,14 @@ describe('useFolderUpload', () => {
         rel: 'proj/a.txt',
         size: 5,
         md5: '5d41402abc4b2a76b9719d911017c592',
+        sha256: sha256Hex('hello'),
         content_type: 'text/plain',
       },
       {
         rel: 'proj/src/中文 b.md',
         size: 1,
         md5: await md5Hex(new Blob(['x'])),
+        sha256: sha256Hex('x'),
         content_type: undefined,
       },
     ])
@@ -81,7 +100,62 @@ describe('useFolderUpload', () => {
       ['https://put/proj/a.txt', 'text/plain'],
       ['https://put/proj/src/中文 b.md', 'application/octet-stream'],
     ])
+    expect(commitCloudSpaceUploads).not.toHaveBeenCalled()
     expect(result).toMatchObject({ total: 2, uploaded: 2, skipped: 0, failed: 0 })
+  })
+
+  it('PUTs staged direct entries with headers and batch-commits object_ids', async () => {
+    requestUploadPlan.mockImplementation(async (_p, files) => ({
+      expires_in: 600,
+      files: files.map((f, idx) => ({
+        rel: f.rel,
+        status: 'upload',
+        mode: 'direct',
+        object_id: `obj-${idx + 1}`,
+        upload_url: `https://s3.example.test/${f.rel}`,
+        headers: { 'x-amz-checksum-sha256': `sum-${idx + 1}` },
+        content_type: f.content_type || 'application/octet-stream',
+      })),
+    }))
+    const { uploadItems } = useFolderUpload(reload)
+    const result = await uploadItems([item('a.txt', 'a'), item('b.txt', 'b')])
+
+    expect(uploadToPresignedUrl).toHaveBeenCalledWith(
+      'https://s3.example.test/a.txt',
+      expect.any(File),
+      'text/plain',
+      { headers: { 'x-amz-checksum-sha256': 'sum-1' }, staged: true }
+    )
+    expect(commitCloudSpaceUploads).toHaveBeenCalledTimes(1)
+    expect(commitCloudSpaceUploads).toHaveBeenCalledWith({
+      object_ids: expect.arrayContaining(['obj-1', 'obj-2']),
+    })
+    expect(result).toMatchObject({ total: 2, uploaded: 2, skipped: 0, failed: 0 })
+  })
+
+  it('does not fall back to proxy on non-retryable direct PUT errors or commit failures', async () => {
+    requestUploadPlan.mockImplementation(async (_p, files) => ({
+      expires_in: 600,
+      files: files.map((f, idx) => ({
+        rel: f.rel,
+        status: 'upload',
+        mode: 'direct',
+        object_id: `obj-${idx + 1}`,
+        upload_url: `https://s3.example.test/${f.rel}`,
+        content_type: 'text/plain',
+      })),
+    }))
+    uploadToPresignedUrl
+      .mockRejectedValueOnce(createHttpStatusError(403, 'Forbidden'))
+      .mockResolvedValueOnce(undefined)
+    commitCloudSpaceUploads.mockRejectedValueOnce(createHttpStatusError(500, 'Commit failed'))
+
+    const { uploadItems } = useFolderUpload(reload)
+    const result = await uploadItems([item('denied.txt', 'a'), item('commit-fail.txt', 'b')])
+
+    expect(uploadViaBackendProxy).not.toHaveBeenCalled()
+    expect(commitCloudSpaceUploads).toHaveBeenCalledWith({ object_ids: ['obj-2'] })
+    expect(result).toMatchObject({ total: 2, uploaded: 0, skipped: 0, failed: 2 })
   })
 
   it('skips unchanged files and does not reload when nothing was uploaded', async () => {

@@ -23,3 +23,7 @@ export interface PreviewChunk {
   end: number
   total: number
 }
+
+export type PdfPreviewResult =
+  | { kind: 'blob'; blob: Blob }
+  | { kind: 'stream'; total: number; url: string }

@@ -1,6 +1,9 @@
 import { useCloudSpaceStore } from '../stores/cloudSpaceStore'
 import {
   fetchCloudFiles,
+  uploadCloudFile,
+  requestUploadPlan,
+  commitCloudSpaceUploads,
   deleteCloudFile,
   createCloudFolder,
   deleteCloudFolder,
@@ -13,8 +16,10 @@ import {
   type DeleteWithImpactOptions,
 } from '../api/cloudSpaceApi'
 import { downloadCloudFile } from '../lib/download'
-import { normalizeApiError } from '@/shared/api/errors'
-import { uploadFileToS3 } from '@/shared/composables/useFileUpload'
+import { ApiClientError, normalizeApiError } from '@/shared/api/errors'
+import { uploadToPresignedUrl } from '@/shared/api/fileUploadApi'
+import { canUseProxy } from '@/shared/composables/useFileUpload'
+import { sha256File } from '@/shared/lib/sha256'
 import type { CloudFile, DeleteImpact, FileReference } from '../types'
 
 export const cloudEntryKey = (file: Pick<CloudFile, 'id' | 'file_id' | 'is_dir'>): string =>
@@ -53,8 +58,59 @@ export function useCloudSpace() {
   const reload = () => loadFiles(store.searchQuery || undefined)
 
   const upload = async (file: File) => {
-    const path = store.currentPath || undefined
-    await uploadFileToS3(file, path)
+    const base = store.currentPath
+    const path = base || undefined
+    const contentType = file.type || 'application/octet-stream'
+    let stage: 'presign' | 'put' | 'commit' = 'presign'
+    let handledDirect = false
+
+    try {
+      const sha256 = await sha256File(file)
+      const plan = await requestUploadPlan(base, [
+        {
+          rel: file.name,
+          size: file.size,
+          sha256,
+          content_type: contentType,
+        },
+      ])
+      const entry = plan.files[0]
+      if (entry?.status === 'unchanged') {
+        handledDirect = true
+      } else if (entry?.status === 'rejected') {
+        throw new ApiClientError({
+          kind: 'http',
+          status: entry.error === 'access denied' ? 403 : 400,
+          message: entry.error || 'Upload rejected',
+        })
+      } else if (
+        entry?.status === 'upload' &&
+        entry.mode === 'direct' &&
+        entry.upload_url &&
+        entry.object_id
+      ) {
+        stage = 'put'
+        await uploadToPresignedUrl(entry.upload_url, file, entry.content_type || contentType, {
+          headers: entry.headers,
+          staged: true,
+        })
+        stage = 'commit'
+        await commitCloudSpaceUploads({ object_ids: [entry.object_id] })
+        handledDirect = true
+      }
+    } catch (error) {
+      const normalized = normalizeApiError(error)
+      if (stage === 'commit' || !canUseProxy(normalized, stage)) throw normalized
+      console.warn(
+        `[cloud-space upload] ${stage} failed, falling back to proxy`,
+        normalized.status ?? normalized.kind
+      )
+    }
+
+    if (!handledDirect) {
+      await uploadCloudFile(file, path)
+    }
+
     store.page = 1
     await reload()
   }

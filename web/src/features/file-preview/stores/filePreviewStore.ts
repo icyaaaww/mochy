@@ -1,10 +1,11 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import {
-  buildPreviewContentUrl,
-  fetchCloudDownloadUrl,
+  fetchCloudDownloadTarget,
   fetchPreviewBlob,
   fetchPreviewRange,
+  invalidateCloudPreviewUrl,
+  loadPdfPreview,
 } from '../api/filePreviewApi'
 import { decodePreviewText } from '../lib/decodeText'
 import { hostUi } from '@/shared/services/hostUi'
@@ -39,7 +40,7 @@ const extractError = (error: unknown): { code: string; message: string } => {
 
 export const downloadPreviewFile = async (file: PreviewFile): Promise<void> => {
   if (file.source === 'cloud-space') {
-    return downloadCloudContent(file.id, file.name, () => fetchCloudDownloadUrl(file))
+    return downloadCloudContent(file.id, file.name, () => fetchCloudDownloadTarget(file))
   }
   const blob = await fetchPreviewBlob(file, true)
   if (hostUi.available) {
@@ -158,11 +159,18 @@ function createFilePreview() {
       controller = new AbortController()
       isLoading.value = true
       try {
-        const probe = await fetchPreviewRange(file, 0, 0, controller.signal)
+        const pdf = await loadPdfPreview(file, MAX_BINARY_PREVIEW_BYTES, controller.signal)
         if (version !== requestVersion || currentFile.value !== file) return
-        contentUrl.value = buildPreviewContentUrl(file)
-        loadedBytes.value = Math.min(1, probe.total)
-        totalBytes.value = probe.total
+        if (pdf.kind === 'blob') {
+          blobUrl.value = URL.createObjectURL(pdf.blob)
+          contentUrl.value = blobUrl.value
+          loadedBytes.value = pdf.blob.size
+          totalBytes.value = pdf.blob.size
+        } else {
+          contentUrl.value = pdf.url
+          loadedBytes.value = Math.min(1, pdf.total)
+          totalBytes.value = pdf.total
+        }
       } catch (error) {
         if (version === requestVersion && !controller.signal.aborted) setError(error)
       } finally {
@@ -204,6 +212,9 @@ function createFilePreview() {
   const open = async (file: PreviewFile) => {
     requestVersion += 1
     resetContent()
+    if (file.source === 'cloud-space') {
+      invalidateCloudPreviewUrl(file.id)
+    }
     currentFile.value = file
     await loadCurrent()
   }
@@ -218,6 +229,9 @@ function createFilePreview() {
     if (!currentFile.value) return
     requestVersion += 1
     resetContent()
+    if (currentFile.value.source === 'cloud-space') {
+      invalidateCloudPreviewUrl(currentFile.value.id)
+    }
     await loadCurrent()
   }
 

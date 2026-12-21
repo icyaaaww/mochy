@@ -136,10 +136,11 @@ func (u *PlanUpload) Do(ctx context.Context, a domain.Actor, items []domain.Mani
 		return nil, err
 	}
 	now := u.clock.Now()
-	out := make([]PlanResult, len(items))
+	planned := domain.PlanUpload(a, items, current, u.cfg.grants, u.cfg.limits)
+	out := make([]PlanResult, len(planned))
 	var pending []domain.Object
-	var ch Changes
-	for i, pi := range domain.PlanUpload(a, items, current, u.cfg.grants, u.cfg.limits) {
+	var idx []int
+	for i, pi := range planned {
 		out[i].Item = pi
 		if pi.Verdict != domain.Upload {
 			continue
@@ -149,27 +150,45 @@ func (u *PlanUpload) Do(ctx context.Context, a domain.Actor, items []domain.Mani
 			return nil, err
 		}
 		pending = append(pending, o)
-		ch.Objects = append(ch.Objects, ObjectWrite{Obj: o})
-		ch.Reclaim = append(ch.Reclaim, u.cfg.pendingReclaim(o))
-		out[i].Upload = &Upload{ID: o.ID()}
+		idx = append(idx, i)
 	}
-	if len(pending) == 0 {
-		return out, nil
-	}
-	if err := u.tx.do(ctx, func(s Store) error { return s.Apply(ch) }); err != nil {
+	uploads, err := stagePendingUploads(ctx, u.tx, u.blobs, u.cfg, now, pending)
+	if err != nil {
 		return nil, err
 	}
-	j := 0
-	for i := range out {
-		if out[i].Upload == nil {
-			continue
-		}
-		if out[i].Upload.Signed, err = signPut(ctx, u.blobs, pending[j], u.cfg.policy.SignTTL, now); err != nil {
-			return nil, err
-		}
-		j++
+	for j, up := range uploads {
+		uCopy := up
+		out[idx[j]].Upload = &uCopy
 	}
 	return out, nil
+}
+
+// stagePendingUploads persists pending UseEntry rows in one transaction and
+// signs a direct PUT URL for each object.
+func stagePendingUploads(ctx context.Context, tx txRepos, blobs Blobs, cfg Config, now time.Time, pending []domain.Object) ([]Upload, error) {
+	if len(pending) == 0 {
+		return nil, nil
+	}
+	ch := Changes{
+		Objects: make([]ObjectWrite, len(pending)),
+		Reclaim: make([]ReclaimAt, len(pending)),
+	}
+	for i, o := range pending {
+		ch.Objects[i] = ObjectWrite{Obj: o}
+		ch.Reclaim[i] = cfg.pendingReclaim(o)
+	}
+	if err := tx.do(ctx, func(s Store) error { return s.Apply(ch) }); err != nil {
+		return nil, err
+	}
+	uploads := make([]Upload, len(pending))
+	for i, o := range pending {
+		signed, err := signPut(ctx, blobs, o, cfg.policy.SignTTL, now)
+		if err != nil {
+			return nil, err
+		}
+		uploads[i] = Upload{ID: o.ID(), Signed: signed}
+	}
+	return uploads, nil
 }
 
 // Named begins the old client's upload without a size or digest declaration.

@@ -1,8 +1,34 @@
-import type { AxiosResponse } from 'axios'
-import { chatApiClient } from '@/shared/api/base'
-import { getRuntimeApiOrigin } from '@/shared/api/base'
+import axios, { type AxiosResponse } from 'axios'
+import { chatApiClient, getRuntimeApiOrigin } from '@/shared/api/base'
+import { normalizeApiError } from '@/shared/api/errors'
 import { requestWithPolicy } from '@/shared/api/request'
-import type { PreviewChunk, PreviewFile } from '../types'
+import { transportAdapter } from '@/shared/api/transport'
+import {
+  isDirectSignedTarget,
+  parseSafeHttpUrl,
+  type SignedTransferTarget,
+} from '@/shared/utils/signedUrl'
+import type { PdfPreviewResult, PreviewChunk, PreviewFile } from '../types'
+
+interface CloudDownloadUrlResponse {
+  url?: string
+  expires_in?: number
+  mode?: 'direct' | 'proxy' | (string & {})
+  size?: number
+  content_type?: string
+}
+
+interface CloudPreviewUrlInfo {
+  url: string
+  expiresAt: number
+  mode: 'direct' | 'proxy'
+  size?: number
+  contentType?: string
+}
+
+const CLOUD_URL_REFRESH_MARGIN_MS = 30_000
+const PROXY_META_TTL_MS = 60_000
+const cloudPreviewUrlCache = new Map<string, CloudPreviewUrlInfo>()
 
 const contentPath = (file: PreviewFile): string => {
   if (file.source === 'cloud-space') {
@@ -24,14 +50,99 @@ const contentParams = (file: PreviewFile, download = false): Record<string, stri
   return params
 }
 
-// A cloud-space file's signed download URL, absolute: it needs no session,
-// so another program can fetch it.
-export const fetchCloudDownloadUrl = async (file: PreviewFile): Promise<string> => {
-  const { data } = await chatApiClient.get<{ url: string; expires_in?: number }>(
+const isAbortFailure = (error: unknown, signal?: AbortSignal): boolean =>
+  Boolean(signal?.aborted) || normalizeApiError(error).kind === 'abort'
+
+export const invalidateCloudPreviewUrl = (fileId?: string): void => {
+  if (fileId === undefined) {
+    cloudPreviewUrlCache.clear()
+    return
+  }
+  cloudPreviewUrlCache.delete(fileId)
+}
+
+const getCachedCloudPreviewUrl = (fileId: string): CloudPreviewUrlInfo | null => {
+  const cached = cloudPreviewUrlCache.get(fileId)
+  if (!cached) return null
+  if (cached.expiresAt - CLOUD_URL_REFRESH_MARGIN_MS <= Date.now()) {
+    cloudPreviewUrlCache.delete(fileId)
+    return null
+  }
+  return cached
+}
+
+const resolveCloudPreviewUrl = async (
+  fileId: string,
+  signal?: AbortSignal
+): Promise<CloudPreviewUrlInfo | null> => {
+  const cached = getCachedCloudPreviewUrl(fileId)
+  if (cached) return cached
+
+  let data: CloudDownloadUrlResponse | undefined
+  try {
+    data = await requestWithPolicy(
+      async (requestSignal) => {
+        const response = await chatApiClient.get<CloudDownloadUrlResponse>(
+          `/api/cloud-space/files/${encodeURIComponent(fileId)}/download-url`,
+          { signal: requestSignal }
+        )
+        return response.data
+      },
+      { retryCount: 0, timeoutMs: 10000 },
+      signal
+    )
+  } catch (error) {
+    const normalized = normalizeApiError(error)
+    if (
+      signal?.aborted ||
+      normalized.kind === 'abort' ||
+      normalized.kind === 'unauthorized' ||
+      normalized.kind === 'forbidden' ||
+      normalized.status === 404 ||
+      normalized.status === 410
+    ) {
+      throw normalized
+    }
+    return null
+  }
+
+  if (!data || typeof data !== 'object') return null
+
+  const rawUrl = typeof data.url === 'string' ? data.url : ''
+  const parsed = parseSafeHttpUrl(rawUrl)
+  const expiresIn = typeof data.expires_in === 'number' ? data.expires_in : undefined
+  const isDirect = isDirectSignedTarget({ url: rawUrl, mode: data.mode, expiresIn }, parsed)
+
+  const expiresAt = isDirect
+    ? Date.now() + (expiresIn && expiresIn > 0 ? expiresIn * 1000 : PROXY_META_TTL_MS)
+    : Date.now() + PROXY_META_TTL_MS
+
+  const info: CloudPreviewUrlInfo = {
+    url: parsed ? parsed.href : '',
+    expiresAt,
+    mode: isDirect ? 'direct' : 'proxy',
+    size: typeof data.size === 'number' ? data.size : undefined,
+    contentType: typeof data.content_type === 'string' ? data.content_type : undefined,
+  }
+
+  if (info.expiresAt - CLOUD_URL_REFRESH_MARGIN_MS > Date.now()) {
+    cloudPreviewUrlCache.set(fileId, info)
+  }
+  return info
+}
+
+export const fetchCloudDownloadTarget = async (
+  file: PreviewFile
+): Promise<SignedTransferTarget | undefined> => {
+  const { data } = await chatApiClient.get<CloudDownloadUrlResponse>(
     `/api/cloud-space/files/${encodeURIComponent(file.id)}/download-url`
   )
-  if (!data.url || (data.expires_in !== undefined && data.expires_in <= 0)) return ''
-  return new URL(data.url, window.location.href).href
+  if (!data?.url || (data.expires_in !== undefined && data.expires_in <= 0)) return undefined
+  return {
+    url: data.url,
+    mode: data.mode,
+    expiresIn: data.expires_in,
+  }
 }
 
 export const buildPreviewContentUrl = (file: PreviewFile): string => {
@@ -49,7 +160,8 @@ export const buildPreviewContentUrl = (file: PreviewFile): string => {
 
 const parseContentRange = (
   response: AxiosResponse<ArrayBuffer>,
-  requestedStart: number
+  requestedStart: number,
+  knownTotal?: number
 ): Pick<PreviewChunk, 'start' | 'end' | 'total'> => {
   const header = String(response.headers['content-range'] ?? '')
   const match = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(header)
@@ -62,15 +174,63 @@ const parseContentRange = (
   }
 
   const length = response.data.byteLength
-  const total = Number(response.headers['content-length'] ?? length)
+  const contentLength = Number(response.headers['content-length'] ?? length)
   return {
     start: requestedStart,
     end: length === 0 ? requestedStart - 1 : requestedStart + length - 1,
-    total: Math.max(total, requestedStart + length),
+    total: Math.max(contentLength, requestedStart + length, knownTotal ?? 0),
   }
 }
 
-export const fetchPreviewRange = async (
+const toPreviewChunk = (
+  response: AxiosResponse<ArrayBuffer>,
+  file: PreviewFile,
+  start: number,
+  end: number,
+  knownTotal?: number
+): PreviewChunk => {
+  const rawBytes = new Uint8Array(response.data)
+  const contentType = String(response.headers['content-type'] ?? file.contentType)
+  const hasContentRange = /^bytes\s+\d+-\d+\/\d+$/i.test(
+    String(response.headers['content-range'] ?? '')
+  )
+  if (response.status !== 206 && !hasContentRange) {
+    const total = rawBytes.byteLength
+    const sliceStart = Math.min(start, total)
+    const sliceEnd = Math.min(end + 1, total)
+    const sliced = rawBytes.slice(sliceStart, sliceEnd)
+    return {
+      bytes: sliced,
+      contentType,
+      start: sliceStart,
+      end: sliced.byteLength === 0 ? sliceStart - 1 : sliceStart + sliced.byteLength - 1,
+      total,
+    }
+  }
+  const range = parseContentRange(response, start, knownTotal)
+  return {
+    bytes: rawBytes,
+    contentType,
+    ...range,
+  }
+}
+
+const toDirectBlob = (
+  response: AxiosResponse<ArrayBuffer>,
+  cloudInfo: CloudPreviewUrlInfo,
+  file: PreviewFile
+): Blob => {
+  const headerType = String(response.headers['content-type'] ?? '')
+    .split(';')[0]
+    ?.trim()
+  const contentType =
+    headerType && headerType !== 'application/octet-stream'
+      ? headerType
+      : cloudInfo.contentType || file.contentType || 'application/octet-stream'
+  return new Blob([response.data], { type: contentType })
+}
+
+const fetchContentRange = async (
   file: PreviewFile,
   start: number,
   end: number,
@@ -87,34 +247,43 @@ export const fetchPreviewRange = async (
           headers: { Range: `bytes=${start}-${end}` },
         }
       )
-      const rawBytes = new Uint8Array(response.data)
-      const contentType = String(response.headers['content-type'] ?? file.contentType)
-      const hasContentRange = /^bytes\s+\d+-\d+\/\d+$/i.test(
-        String(response.headers['content-range'] ?? '')
-      )
-      if (response.status !== 206 && !hasContentRange) {
-        const total = rawBytes.byteLength
-        const sliceStart = Math.min(start, total)
-        const sliceEnd = Math.min(end + 1, total)
-        const sliced = rawBytes.slice(sliceStart, sliceEnd)
-        return {
-          bytes: sliced,
-          contentType,
-          start: sliceStart,
-          end: sliced.byteLength === 0 ? sliceStart - 1 : sliceStart + sliced.byteLength - 1,
-          total,
-        }
-      }
-      const range = parseContentRange(response, start)
-      return {
-        bytes: rawBytes,
-        contentType,
-        ...range,
-      }
+      return toPreviewChunk(response, file, start, end)
     },
     { retryCount: 1, timeoutMs: 30000 },
     signal
   )
+}
+
+export const fetchPreviewRange = async (
+  file: PreviewFile,
+  start: number,
+  end: number,
+  signal?: AbortSignal
+): Promise<PreviewChunk> => {
+  if (file.source === 'cloud-space') {
+    const cloudInfo = await resolveCloudPreviewUrl(file.id, signal)
+    if (cloudInfo?.mode === 'direct' && cloudInfo.url) {
+      try {
+        const directResponse = await requestWithPolicy(
+          async (requestSignal) =>
+            axios.get<ArrayBuffer>(cloudInfo.url, {
+              adapter: transportAdapter,
+              signal: requestSignal,
+              responseType: 'arraybuffer',
+              headers: { Range: `bytes=${start}-${end}` },
+            }),
+          { retryCount: 0, timeoutMs: 30000 },
+          signal
+        )
+        return toPreviewChunk(directResponse, file, start, end, cloudInfo.size ?? file.size)
+      } catch (error) {
+        if (isAbortFailure(error, signal)) throw normalizeApiError(error)
+        invalidateCloudPreviewUrl(file.id)
+      }
+    }
+  }
+
+  return fetchContentRange(file, start, end, signal)
 }
 
 export const fetchPreviewBlob = async (
@@ -122,6 +291,28 @@ export const fetchPreviewBlob = async (
   download = false,
   signal?: AbortSignal
 ): Promise<Blob> => {
+  if (file.source === 'cloud-space' && !download) {
+    const cloudInfo = await resolveCloudPreviewUrl(file.id, signal)
+    if (cloudInfo?.mode === 'direct' && cloudInfo.url) {
+      try {
+        const directResponse = await requestWithPolicy(
+          async (requestSignal) =>
+            axios.get<ArrayBuffer>(cloudInfo.url, {
+              adapter: transportAdapter,
+              signal: requestSignal,
+              responseType: 'arraybuffer',
+            }),
+          { retryCount: 0, timeoutMs: 120000 },
+          signal
+        )
+        return toDirectBlob(directResponse, cloudInfo, file)
+      } catch (error) {
+        if (isAbortFailure(error, signal)) throw normalizeApiError(error)
+        invalidateCloudPreviewUrl(file.id)
+      }
+    }
+  }
+
   return requestWithPolicy(
     async (requestSignal) => {
       const response: AxiosResponse<ArrayBuffer> = await chatApiClient.get<ArrayBuffer>(
@@ -138,4 +329,41 @@ export const fetchPreviewBlob = async (
     { retryCount: 1, timeoutMs: 120000 },
     signal
   )
+}
+
+/**
+ * Loads a PDF preview: for cloud-space PDFs up to maxBlobBytes in direct
+ * storage mode, downloads raw bytes directly into a Blob so the browser renders
+ * it without hitting storage's attachment disposition or sandbox CSP; otherwise
+ * probes the authenticated Range-capable content URL directly.
+ */
+export const loadPdfPreview = async (
+  file: PreviewFile,
+  maxBlobBytes: number,
+  signal?: AbortSignal
+): Promise<PdfPreviewResult> => {
+  if (file.source === 'cloud-space' && file.size <= maxBlobBytes) {
+    const cloudInfo = await resolveCloudPreviewUrl(file.id, signal)
+    if (cloudInfo?.mode === 'direct' && cloudInfo.url) {
+      try {
+        const directResponse = await requestWithPolicy(
+          async (requestSignal) =>
+            axios.get<ArrayBuffer>(cloudInfo.url, {
+              adapter: transportAdapter,
+              signal: requestSignal,
+              responseType: 'arraybuffer',
+            }),
+          { retryCount: 0, timeoutMs: 120000 },
+          signal
+        )
+        return { kind: 'blob', blob: toDirectBlob(directResponse, cloudInfo, file) }
+      } catch (error) {
+        if (isAbortFailure(error, signal)) throw normalizeApiError(error)
+        invalidateCloudPreviewUrl(file.id)
+      }
+    }
+  }
+
+  const probe = await fetchContentRange(file, 0, 0, signal)
+  return { kind: 'stream', total: probe.total, url: buildPreviewContentUrl(file) }
 }

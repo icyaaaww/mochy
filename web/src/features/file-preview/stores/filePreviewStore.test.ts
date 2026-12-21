@@ -6,7 +6,13 @@ import {
   TEXT_CHUNK_BYTES,
 } from './filePreviewStore'
 import type { PreviewFile } from '../types'
-import { fetchCloudDownloadUrl, fetchPreviewBlob, fetchPreviewRange } from '../api/filePreviewApi'
+import {
+  fetchCloudDownloadTarget,
+  fetchPreviewBlob,
+  fetchPreviewRange,
+  invalidateCloudPreviewUrl,
+  loadPdfPreview,
+} from '../api/filePreviewApi'
 import { hostUi } from '@/shared/services/hostUi'
 import { ApiClientError } from '@/shared/api/errors'
 
@@ -19,8 +25,9 @@ vi.mock('../api/filePreviewApi', async (importOriginal) => {
     ...actual,
     fetchPreviewRange: vi.fn(),
     fetchPreviewBlob: vi.fn(),
-    fetchCloudDownloadUrl: vi.fn(),
-    buildPreviewContentUrl: vi.fn(() => '/protected.pdf'),
+    fetchCloudDownloadTarget: vi.fn(),
+    invalidateCloudPreviewUrl: vi.fn(),
+    loadPdfPreview: vi.fn(),
   }
 })
 
@@ -39,6 +46,9 @@ describe('file preview store', () => {
   beforeEach(() => {
     vi.mocked(fetchPreviewRange).mockReset()
     vi.mocked(fetchPreviewBlob).mockReset()
+    vi.mocked(fetchCloudDownloadTarget).mockReset()
+    vi.mocked(invalidateCloudPreviewUrl).mockReset()
+    vi.mocked(loadPdfPreview).mockReset()
     Object.defineProperty(URL, 'createObjectURL', {
       configurable: true,
       value: vi.fn(() => 'blob:test'),
@@ -50,6 +60,7 @@ describe('file preview store', () => {
     const store = useFilePreviewStore()
     await store.open(textFile(0))
 
+    expect(invalidateCloudPreviewUrl).toHaveBeenCalledWith('file-1')
     expect(fetchPreviewRange).not.toHaveBeenCalled()
     expect(store.text).toBe('')
     expect(store.encoding).toBe('utf-8')
@@ -114,13 +125,11 @@ describe('file preview store', () => {
     expect(store.currentFile).toBeNull()
   })
 
-  it('uses the protected Range-capable URL for PDF instead of fetching the whole file', async () => {
-    vi.mocked(fetchPreviewRange).mockResolvedValue({
-      bytes: new Uint8Array([0x25]),
-      contentType: 'application/pdf',
-      start: 0,
-      end: 0,
+  it('uses the stream URL when loadPdfPreview returns a Range-capable stream', async () => {
+    vi.mocked(loadPdfPreview).mockResolvedValue({
+      kind: 'stream',
       total: 1024,
+      url: '/protected.pdf',
     })
     const store = useFilePreviewStore()
     await store.open({
@@ -130,15 +139,38 @@ describe('file preview store', () => {
       previewKind: 'pdf',
     })
 
-    expect(fetchPreviewBlob).not.toHaveBeenCalled()
-    expect(fetchPreviewRange).toHaveBeenCalledWith(
+    expect(loadPdfPreview).toHaveBeenCalledWith(
       expect.objectContaining({ previewKind: 'pdf' }),
-      0,
-      0,
+      MAX_BINARY_PREVIEW_BYTES,
       expect.any(AbortSignal)
     )
     expect(store.contentUrl).toBe('/protected.pdf')
+    expect(store.blobUrl).toBe('')
     store.close()
+    expect(store.contentUrl).toBe('')
+  })
+
+  it('creates and revokes a blob URL when loadPdfPreview returns a direct Blob', async () => {
+    vi.mocked(loadPdfPreview).mockResolvedValue({
+      kind: 'blob',
+      blob: new Blob(['%PDF-1.7'], { type: 'application/pdf' }),
+    })
+    const store = useFilePreviewStore()
+    await store.open({
+      ...textFile(1024),
+      name: 'report.pdf',
+      contentType: 'application/pdf',
+      previewKind: 'pdf',
+    })
+
+    expect(store.blobUrl).toBe('blob:test')
+    expect(store.contentUrl).toBe('blob:test')
+    expect(store.loadedBytes).toBe(8)
+    expect(store.totalBytes).toBe(8)
+
+    store.close()
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:test')
+    expect(store.blobUrl).toBe('')
     expect(store.contentUrl).toBe('')
   })
 
@@ -158,8 +190,8 @@ describe('file preview store', () => {
     expect(store.errorMessage).toBe('This file is too large to preview.')
   })
 
-  it('does not expose a PDF URL when the protected preflight fails', async () => {
-    vi.mocked(fetchPreviewRange).mockRejectedValue(
+  it('does not expose a PDF URL when PDF preview loading fails', async () => {
+    vi.mocked(loadPdfPreview).mockRejectedValue(
       new ApiClientError({
         kind: 'forbidden',
         status: 403,
@@ -179,6 +211,7 @@ describe('file preview store', () => {
     expect(store.errorCode).toBe('forbidden')
     expect(store.errorMessage).toBe('access denied')
   })
+
   it("has the server keep a downloaded file in its host's downloads folder", async () => {
     const blob = new Blob(['data'], { type: 'text/plain' })
     vi.mocked(fetchPreviewBlob).mockResolvedValue(blob)
@@ -201,24 +234,45 @@ describe('file preview store', () => {
     expect(hostApi.saveOnHost).toHaveBeenCalledTimes(2)
     click.mockRestore()
   })
-  it('streams a cloud download in the browser without signing or building a Blob', async () => {
+
+  it('downloads a cloud file directly when signed URL is direct and falls back to content stream on proxy', async () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     const store = useFilePreviewStore()
     store.currentFile = { ...textFile(100_000_000), id: 'file/1' }
     try {
+      vi.mocked(fetchCloudDownloadTarget).mockResolvedValueOnce({
+        url: 'https://storage.example.test/bucket/file-1?sig=1',
+        mode: 'direct',
+        expiresIn: 300,
+      })
       await store.download()
       expect(fetchPreviewBlob).not.toHaveBeenCalled()
-      expect(fetchCloudDownloadUrl).not.toHaveBeenCalled()
-      expect(click).toHaveBeenCalledOnce()
-      const link = click.mock.instances[0] as unknown as HTMLAnchorElement
-      expect(link.href).toContain('/api/cloud-space/files/file%2F1/content?download=1')
-      expect(link.download).toBe('notes.txt')
+      expect(fetchCloudDownloadTarget).toHaveBeenCalledTimes(1)
+      expect(click).toHaveBeenCalledTimes(1)
+      const directLink = click.mock.instances[0] as unknown as HTMLAnchorElement
+      expect(directLink.href).toBe('https://storage.example.test/bucket/file-1?sig=1')
+      expect(directLink.download).toBe('notes.txt')
+
+      vi.mocked(fetchCloudDownloadTarget).mockResolvedValueOnce({
+        url: 'http://localhost/api/blob/file-1?sig=1',
+        mode: 'proxy',
+        expiresIn: 300,
+      })
+      await store.download()
+      expect(click).toHaveBeenCalledTimes(2)
+      const fallbackLink = click.mock.instances[1] as unknown as HTMLAnchorElement
+      expect(fallbackLink.href).toContain('/api/cloud-space/files/file%2F1/content?download=1')
     } finally {
       click.mockRestore()
     }
   })
+
   it("hands a cloud-space file's signed URL to the host's browser", async () => {
-    vi.mocked(fetchCloudDownloadUrl).mockResolvedValue('http://127.0.0.1:2000/blob/f?sig=1')
+    vi.mocked(fetchCloudDownloadTarget).mockResolvedValue({
+      url: 'http://127.0.0.1:2000/blob/f?sig=1',
+      mode: 'proxy',
+      expiresIn: 60,
+    })
     hostApi.openOnHost.mockReset().mockResolvedValue(undefined)
     hostApi.saveOnHost.mockReset()
     const store = useFilePreviewStore()

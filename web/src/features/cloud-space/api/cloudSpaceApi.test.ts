@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { chatApiClient } from '@/shared/api/base'
 import {
+  commitCloudSpaceUploads,
   createCloudFolder,
   deleteCloudFile,
   deleteCloudFolder,
@@ -62,6 +63,14 @@ describe('cloudSpaceApi', () => {
     })
     expect(get).toHaveBeenLastCalledWith(
       '/api/cloud-space/files/file-id/download-url',
+      expect.any(Object)
+    )
+
+    post.mockResolvedValueOnce({ data: { files: [] } } as never)
+    await commitCloudSpaceUploads({ object_ids: ['obj-1', 'obj-2'] })
+    expect(post).toHaveBeenLastCalledWith(
+      '/api/cloud-space/commit',
+      { object_ids: ['obj-1', 'obj-2'] },
       expect.any(Object)
     )
   })

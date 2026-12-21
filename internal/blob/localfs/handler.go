@@ -30,7 +30,11 @@ func (s *Store) serve(w http.ResponseWriter, r *http.Request) {
 	var want string
 	switch r.Method {
 	case http.MethodGet:
-		want = s.mac(r.Method, key, q.Get("exp"), q.Get("fn"))
+		if dl := q.Get("dl"); dl != "" {
+			want = s.mac(r.Method, key, q.Get("exp"), q.Get("fn"), dl)
+		} else {
+			want = s.mac(r.Method, key, q.Get("exp"), q.Get("fn"))
+		}
 	case http.MethodPut:
 		want = s.mac(r.Method, key, q.Get("exp"), r.Header.Get("Content-Type"),
 			strconv.FormatInt(r.ContentLength, 10), r.Header.Get(shaHeader), r.Header.Get("If-None-Match"))
@@ -49,7 +53,7 @@ func (s *Store) serve(w http.ResponseWriter, r *http.Request) {
 		s.servePut(w, r, key)
 		return
 	}
-	s.serveGet(w, r, key, q.Get("fn"))
+	s.serveGet(w, r, key, q.Get("fn"), q.Get("dl") == "1")
 }
 
 // servePut goes through Put, so a signed upload is verified and created
@@ -82,7 +86,7 @@ func (s *Store) servePut(w http.ResponseWriter, r *http.Request, key string) {
 // serveGet never lets user content run under the app's origin: types outside
 // blob.InlineSafe download as octet-stream, and every response carries
 // nosniff and a CSP sandbox.
-func (s *Store) serveGet(w http.ResponseWriter, r *http.Request, key, filename string) {
+func (s *Store) serveGet(w http.ResponseWriter, r *http.Request, key, filename string, attachment bool) {
 	f, info, err := s.open(key)
 	switch {
 	case errors.Is(err, blob.ErrNotFound):
@@ -94,7 +98,7 @@ func (s *Store) serveGet(w http.ResponseWriter, r *http.Request, key, filename s
 		return
 	}
 	defer f.Close()
-	ct, disp := blob.Download(info.ContentType, filename)
+	ct, disp := blob.Download(info.ContentType, filename, attachment)
 	h := w.Header()
 	h.Set("Content-Type", ct)
 	h.Set("Content-Disposition", disp)

@@ -41,19 +41,74 @@ describe('downloadCloudFile', () => {
     expect(api.saveOnHost).not.toHaveBeenCalled()
   })
 
-  it('hands the browser the authenticated link without signing or buffering the file', async () => {
+  it('triggers a direct browser download when signing returns a direct URL', async () => {
+    api.getCloudFileDownloadUrl.mockResolvedValue({
+      url: 'https://storage.example.test/bucket/obj?sig=1',
+      expires_in: 300,
+      mode: 'direct',
+    })
     const click = clickSpy()
     const get = vi.spyOn(chatApiClient, 'get').mockRejectedValue(new Error('unnecessary read'))
     await downloadCloudFile('f/1', 'report.pdf')
-    expect(api.getCloudFileDownloadUrl).not.toHaveBeenCalled()
+    expect(api.getCloudFileDownloadUrl).toHaveBeenCalledWith('f/1')
     expect(api.openOnHost).not.toHaveBeenCalled()
     expect(get).not.toHaveBeenCalled()
     expect(click).toHaveBeenCalledOnce()
     const anchor = click.mock.instances[0] as unknown as HTMLAnchorElement
     expect(anchor.getAttribute('download')).toBe('report.pdf')
-    expect(anchor.href).toBe(new URL(getRuntimeApiUrl(path), window.location.href).href)
+    expect(anchor.href).toBe('https://storage.example.test/bucket/obj?sig=1')
+    expect(anchor.rel).toBe('noopener noreferrer')
     expect(anchor.isConnected).toBe(false)
   })
+
+  it.each(['proxy', 'expired', 'network'])(
+    'falls back to the authenticated content stream in a browser when signing is %s',
+    async (issue) => {
+      if (issue === 'proxy') {
+        api.getCloudFileDownloadUrl.mockResolvedValue({
+          url: '/api/blob/f1?sig=1',
+          expires_in: 300,
+          mode: 'proxy',
+        })
+      } else if (issue === 'expired') {
+        api.getCloudFileDownloadUrl.mockResolvedValue({
+          url: 'https://storage.example.test/bucket/obj?sig=1',
+          expires_in: 0,
+          mode: 'direct',
+        })
+      } else {
+        api.getCloudFileDownloadUrl.mockRejectedValueOnce(new TypeError('offline'))
+      }
+      const click = clickSpy()
+      const get = vi.spyOn(chatApiClient, 'get').mockRejectedValue(new Error('unnecessary read'))
+      await downloadCloudFile('f/1', 'report.pdf')
+      expect(get).not.toHaveBeenCalled()
+      expect(click).toHaveBeenCalledOnce()
+      const anchor = click.mock.instances[0] as unknown as HTMLAnchorElement
+      expect(anchor.getAttribute('download')).toBe('report.pdf')
+      expect(anchor.href).toBe(new URL(getRuntimeApiUrl(path), window.location.href).href)
+      expect(anchor.isConnected).toBe(false)
+    }
+  )
+
+  it.each([
+    ['unauthorized', 401],
+    ['forbidden', 403],
+    ['http', 404],
+    ['http', 410],
+  ] as const)(
+    'never falls back on HTTP %s (%d) from download-url in a browser',
+    async (kind, status) => {
+      const click = clickSpy()
+      const get = vi.spyOn(chatApiClient, 'get').mockRejectedValue(new Error('unexpected read'))
+      api.getCloudFileDownloadUrl.mockRejectedValueOnce(
+        new ApiClientError({ kind, status, message: `status ${status}` })
+      )
+      await expect(downloadCloudFile('f/1', 'report.pdf')).rejects.toThrow(`status ${status}`)
+      expect(get).not.toHaveBeenCalled()
+      expect(click).not.toHaveBeenCalled()
+    }
+  )
 
   it.each(['offline', 'expired', 'invalid'])(
     'saves on the host when signing is %s',
@@ -87,13 +142,17 @@ describe('downloadCloudFile', () => {
     expect(api.openOnHost).not.toHaveBeenCalled()
   })
 
-  it('keeps header authentication on the API and propagates failed reads', async () => {
+  it('keeps header authentication on fallback reads when signing returns proxy mode', async () => {
     chatApiClient.defaults.headers.common.Authorization = 'Bearer test-api-only'
+    api.getCloudFileDownloadUrl.mockResolvedValue({
+      url: '/api/blob/f1?sig=1',
+      expires_in: 60,
+      mode: 'proxy',
+    })
     const click = clickSpy()
     const get = vi.spyOn(chatApiClient, 'get').mockRejectedValue(new Error('unavailable'))
     await expect(downloadCloudFile('f/1', 'report.pdf')).rejects.toThrow('unavailable')
     expect(get.mock.calls).toEqual([[path, { responseType: 'blob' }]])
-    expect(api.getCloudFileDownloadUrl).not.toHaveBeenCalled()
     expect(click).not.toHaveBeenCalled()
   })
 

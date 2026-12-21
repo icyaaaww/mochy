@@ -33,6 +33,7 @@ type planFile struct {
 	Rel         string `json:"rel"`
 	Size        int64  `json:"size"`
 	MD5         string `json:"md5,omitempty"`
+	SHA256      string `json:"sha256,omitempty"`
 	ContentType string `json:"content_type,omitempty"`
 }
 
@@ -42,12 +43,15 @@ type planRequest struct {
 }
 
 type planEntry struct {
-	Rel         string `json:"rel"`
-	Status      string `json:"status"`
-	S3Key       string `json:"s3_key,omitempty"`
-	UploadURL   string `json:"upload_url,omitempty"`
-	ContentType string `json:"content_type,omitempty"`
-	Error       string `json:"error,omitempty"`
+	Rel         string            `json:"rel"`
+	Status      string            `json:"status"`
+	S3Key       string            `json:"s3_key,omitempty"`
+	ObjectID    string            `json:"object_id,omitempty"`
+	UploadURL   string            `json:"upload_url,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
+	Mode        string            `json:"mode,omitempty"`
+	ContentType string            `json:"content_type,omitempty"`
+	Error       string            `json:"error,omitempty"`
 }
 
 type planResponse struct {
@@ -156,6 +160,11 @@ func (d *deps) uploadPlan(w http.ResponseWriter, r *http.Request) {
 		}
 		_, pathErr := domain.ParsePath(rel)
 		sum, err := domain.ParseMD5(f.MD5)
+		var sha domain.ContentHash
+		var shaErr error
+		if f.SHA256 != "" {
+			sha, shaErr = domain.ParseContentHash(f.SHA256)
+		}
 		switch {
 		case pathErr != nil || strings.HasPrefix(f.Rel, "/"):
 			out[i].Error = "invalid path"
@@ -163,6 +172,8 @@ func (d *deps) uploadPlan(w http.ResponseWriter, r *http.Request) {
 			out[i].Error = fmt.Sprintf("file too large: max %d bytes", d.maxSize)
 		case err != nil:
 			out[i].Error = "md5 must be 32 hex characters"
+		case shaErr != nil:
+			out[i].Error = "sha256 must be 64 hex characters"
 		case len(keyOf(p.Owner, rel)) > maxKeyBytes:
 			out[i].Error = "path too long"
 		default:
@@ -170,10 +181,11 @@ func (d *deps) uploadPlan(w http.ResponseWriter, r *http.Request) {
 			if ct == "" {
 				ct = "application/octet-stream"
 			}
-			items = append(items, domain.ManifestItem{Path: rel, Size: f.Size, MD5: sum, MediaType: ct})
+			items = append(items, domain.ManifestItem{Path: rel, Size: f.Size, Hash: sha, MD5: sum, MediaType: ct})
 			at = append(at, i)
 		}
 	}
+	expiresIn := int(d.space.GrantTTL() / time.Second)
 	if len(items) > 0 {
 		plans, err := d.space.PlanServerUpload(r.Context(), p.Owner, items)
 		if err != nil {
@@ -181,25 +193,43 @@ func (d *deps) uploadPlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "storage_error", "failed to plan upload")
 			return
 		}
+		publicReachable := d.space.PublicURLReachable()
+		directMin := 0
 		for j, pl := range plans {
-			out[at[j]] = planOut(p.Owner, req.Files[at[j]].Rel, items[j], pl)
+			out[at[j]] = planOut(p.Owner, req.Files[at[j]].Rel, items[j], pl, publicReachable)
+			if pl.Upload != nil {
+				if exp := d.expiresIn(pl.Upload.Signed); exp > 0 && (directMin == 0 || exp < directMin) {
+					directMin = exp
+				}
+			}
+		}
+		if directMin > 0 && (expiresIn <= 0 || directMin < expiresIn) {
+			expiresIn = directMin
 		}
 	}
 	writeJSON(w, http.StatusOK, planResponse{
 		Files:     out,
-		ExpiresIn: int(d.space.GrantTTL() / time.Second),
+		ExpiresIn: expiresIn,
 	})
 }
 
-func planOut(owner kernel.OwnerID, rel string, it domain.ManifestItem, pl app.ServerPlan) planEntry {
+func planOut(owner kernel.OwnerID, rel string, it domain.ManifestItem, pl app.ServerPlan, publicReachable bool) planEntry {
 	e := planEntry{Rel: rel, S3Key: keyOf(owner, it.Path)}
 	switch pl.Item.Verdict {
 	case domain.Unchanged:
 		e.Status = planUnchanged
 	case domain.Upload:
 		e.Status = planUpload
-		e.UploadURL = PutPath + pl.Grant
 		e.ContentType = it.MediaType
+		if pl.Upload != nil {
+			e.ObjectID = string(pl.Upload.ID)
+			e.UploadURL = pl.Upload.Signed.URL
+			e.Headers = flattenHeaders(pl.Upload.Signed.Headers)
+			e.Mode = transferMode(publicReachable, pl.Upload.Signed.URL)
+		} else {
+			e.UploadURL = PutPath + pl.Grant
+			e.Mode = "proxy"
+		}
 	default:
 		e.Status = planRejected
 		e.S3Key = ""

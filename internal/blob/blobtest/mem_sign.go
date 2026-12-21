@@ -52,7 +52,12 @@ func (m *Mem) SignedURL(_ context.Context, key string, o blob.SignOpts) (blob.Si
 		}
 	} else {
 		q.Set("fn", o.Filename)
-		q.Set("sig", m.mac(o.Method, key, exp, o.Filename))
+		if o.Attachment {
+			q.Set("dl", "1")
+			q.Set("sig", m.mac(o.Method, key, exp, o.Filename, "1"))
+		} else {
+			q.Set("sig", m.mac(o.Method, key, exp, o.Filename))
+		}
 	}
 	sg.ExpiresAt = expires
 	sg.URL = m.baseURL + "/b/" + url.PathEscape(key) + "?" + q.Encode()
@@ -70,7 +75,11 @@ func (m *Mem) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var want string
 	switch r.Method {
 	case http.MethodGet:
-		want = m.mac(r.Method, key, q.Get("exp"), q.Get("fn"))
+		if dl := q.Get("dl"); dl != "" {
+			want = m.mac(r.Method, key, q.Get("exp"), q.Get("fn"), dl)
+		} else {
+			want = m.mac(r.Method, key, q.Get("exp"), q.Get("fn"))
+		}
 	case http.MethodPut:
 		want = m.mac(r.Method, key, q.Get("exp"), r.Header.Get("Content-Type"),
 			strconv.FormatInt(r.ContentLength, 10), r.Header.Get(shaHeader), r.Header.Get("If-None-Match"))
@@ -86,7 +95,7 @@ func (m *Mem) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.servePut(w, r, key)
 		return
 	}
-	m.serveGet(w, r, key, q.Get("fn"))
+	m.serveGet(w, r, key, q.Get("fn"), q.Get("dl") == "1")
 }
 
 func (m *Mem) servePut(w http.ResponseWriter, r *http.Request, key string) {
@@ -118,14 +127,14 @@ func (m *Mem) servePut(w http.ResponseWriter, r *http.Request, key string) {
 	}
 }
 
-func (m *Mem) serveGet(w http.ResponseWriter, r *http.Request, key, filename string) {
+func (m *Mem) serveGet(w http.ResponseWriter, r *http.Request, key, filename string, attachment bool) {
 	rc, info, err := m.Get(r.Context(), key, blob.Whole)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
 	defer rc.Close()
-	ct, disp := blob.Download(info.ContentType, filename)
+	ct, disp := blob.Download(info.ContentType, filename, attachment)
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", disp)
 	w.Header().Set("Content-Length", fmt.Sprint(info.Size))

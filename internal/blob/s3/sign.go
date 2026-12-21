@@ -67,7 +67,7 @@ func (s *Store) SignedURL(ctx context.Context, key string, o blob.SignOpts) (blo
 		if info, err = s.Stat(ctx, key); err != nil {
 			return blob.Signed{}, err
 		}
-		ct, disp := blob.Download(info.ContentType, o.Filename)
+		ct, disp := blob.Download(info.ContentType, o.Filename, o.Attachment)
 		req, err = s.signer.PresignGetObject(ctx, &s3api.GetObjectInput{
 			Bucket: aws.String(s.bucket), Key: s.key(key),
 			ResponseContentType: aws.String(ct), ResponseContentDisposition: aws.String(disp),

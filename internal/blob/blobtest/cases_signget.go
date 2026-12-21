@@ -42,6 +42,28 @@ func testSignedGet(t *testing.T, s Subject) {
 			t.Fatalf("inline-safe type forced to download: %q", cd)
 		}
 	})
+	t.Run("force attachment on inline type", func(t *testing.T) {
+		sg, err := s.Store.SignedURL(ctx, "sg/img", blob.SignOpts{
+			Method:     http.MethodGet,
+			TTL:        time.Hour,
+			Filename:   "photo.png",
+			Attachment: true,
+		})
+		if err != nil {
+			t.Fatalf("SignedURL GET attachment: %v", err)
+		}
+		r := send(t, s, sg.Method, sg.URL, sg, nil, nil)
+		if !r.ok() || !bytes.Equal(r.body, img) {
+			t.Fatalf("GET status %d, %d bytes; want 2xx and the object", r.status, len(r.body))
+		}
+		if ct := r.header.Get("Content-Type"); ct != "image/png" {
+			t.Fatalf("Content-Type %q, want image/png", ct)
+		}
+		cd := r.header.Get("Content-Disposition")
+		if !strings.HasPrefix(cd, "attachment") || !strings.Contains(cd, "photo.png") {
+			t.Fatalf("Content-Disposition %q, want attachment naming photo.png", cd)
+		}
+	})
 	t.Run("unsafe type downloads", func(t *testing.T) {
 		sg := signGet(t, s, "sg/page", time.Hour, "report.html")
 		r := send(t, s, sg.Method, sg.URL, sg, nil, nil)

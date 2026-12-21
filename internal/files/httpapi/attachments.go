@@ -124,14 +124,8 @@ func (d *deps) presign(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, codeUploadFailed, "failed to generate presigned upload URL")
 		return
 	}
-	headers := make(map[string]string, len(pre.Signed.Headers))
-	for k := range pre.Signed.Headers {
-		headers[k] = pre.Signed.Headers.Get(k)
-	}
-	mode := "proxy"
-	if d.keys.PublicURLReachable() && !strings.HasPrefix(pre.Signed.URL, "/api/blob/") {
-		mode = "direct"
-	}
+	headers := flattenHeaders(pre.Signed.Headers)
+	mode := transferMode(d.keys.PublicURLReachable(), pre.Signed.URL)
 	objID := string(pre.ObjectID)
 	writeJSON(w, http.StatusOK, presignResponse{
 		UploadURL: pre.Signed.URL,

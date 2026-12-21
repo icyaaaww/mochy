@@ -100,6 +100,7 @@ func Register(mux *http.ServeMux, cfg Config) {
 		mux.HandleFunc("GET /cloud-space/entries/{id}/delete-impact", d.entryDeleteImpact)
 		mux.HandleFunc("GET /cloud-space/files/{id}/download-url", d.spaceDownloadURL)
 		mux.HandleFunc("GET /cloud-space/files/{id}/content", d.fileContent)
+		mux.HandleFunc("POST /cloud-space/commit", d.spaceCommitUpload)
 		mux.HandleFunc("POST /cloud-space/upload-plan", d.uploadPlan)
 		mux.HandleFunc("POST /cloud-space/folders", d.createFolder)
 		mux.HandleFunc("POST /cloud-space/folders/{id}/move", d.moveFolder)

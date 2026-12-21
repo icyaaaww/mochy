@@ -151,20 +151,22 @@ func with(o SignOpts, f func(*SignOpts)) SignOpts {
 func TestDownload(t *testing.T) {
 	tests := []struct {
 		name, ct, filename string
+		attachment         bool
 		wantCT, wantDisp   string
 	}{
-		{"inline type keeps its type", "image/png", "", "image/png", "inline"},
-		{"inline type with a name", "text/plain; charset=utf-8", "a.txt", "text/plain; charset=utf-8", `inline; filename=a.txt`},
-		{"unsafe type downloads", "text/html", "report.html", "application/octet-stream", `attachment; filename=report.html`},
-		{"unsafe type without a name", "image/svg+xml", "", "application/octet-stream", "attachment"},
-		{"empty type downloads", "", "", "application/octet-stream", "attachment"},
-		{"utf-8 name", "application/pdf", "报告.pdf", "application/octet-stream", `attachment; filename*=utf-8''%E6%8A%A5%E5%91%8A.pdf`},
+		{"inline type keeps its type", "image/png", "", false, "image/png", "inline"},
+		{"inline type with a name", "text/plain; charset=utf-8", "a.txt", false, "text/plain; charset=utf-8", `inline; filename=a.txt`},
+		{"inline type forced attachment", "image/png", "pic.png", true, "image/png", `attachment; filename=pic.png`},
+		{"unsafe type downloads", "text/html", "report.html", false, "application/octet-stream", `attachment; filename=report.html`},
+		{"unsafe type without a name", "image/svg+xml", "", false, "application/octet-stream", "attachment"},
+		{"empty type downloads", "", "", false, "application/octet-stream", "attachment"},
+		{"utf-8 name", "application/pdf", "报告.pdf", false, "application/octet-stream", `attachment; filename*=utf-8''%E6%8A%A5%E5%91%8A.pdf`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ct, disp := Download(tt.ct, tt.filename)
+			ct, disp := Download(tt.ct, tt.filename, tt.attachment)
 			if ct != tt.wantCT || disp != tt.wantDisp {
-				t.Fatalf("Download(%q, %q) = %q, %q; want %q, %q", tt.ct, tt.filename, ct, disp, tt.wantCT, tt.wantDisp)
+				t.Fatalf("Download(%q, %q, %v) = %q, %q; want %q, %q", tt.ct, tt.filename, tt.attachment, ct, disp, tt.wantCT, tt.wantDisp)
 			}
 		})
 	}

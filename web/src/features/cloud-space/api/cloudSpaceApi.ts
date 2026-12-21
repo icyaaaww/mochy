@@ -1,6 +1,8 @@
 import type {
   CloudFile,
   CloudFileListResponse,
+  CloudSpaceCommitRequest,
+  CloudSpaceCommitResponse,
   DeleteImpact,
   DownloadUrlResponse,
   FileReference,
@@ -72,6 +74,24 @@ export const getCloudFileDownloadUrl = async (id: string): Promise<DownloadUrlRe
       return response.data
     },
     { retryCount: 0, timeoutMs: 10000 }
+  )
+}
+
+export const commitCloudSpaceUploads = async (
+  payload: CloudSpaceCommitRequest,
+  signal?: AbortSignal
+): Promise<CloudSpaceCommitResponse> => {
+  return requestWithPolicy(
+    async (requestSignal) => {
+      const response = await chatApiClient.post<CloudSpaceCommitResponse>(
+        '/api/cloud-space/commit',
+        payload,
+        { signal: requestSignal }
+      )
+      return response.data
+    },
+    { retryCount: 0, timeoutMs: 30000 },
+    signal
   )
 }
 

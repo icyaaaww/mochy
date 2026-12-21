@@ -53,12 +53,24 @@ export interface CloudFileListResponse {
 export interface DownloadUrlResponse {
   url: string
   expires_in: number
+  mode?: 'direct' | 'proxy' | (string & {})
+  size?: number
+  content_type?: string
+}
+
+export interface CloudSpaceCommitRequest {
+  object_ids: string[]
+}
+
+export interface CloudSpaceCommitResponse {
+  files: CloudFile[]
 }
 
 export interface UploadPlanFile {
   rel: string
   size: number
   md5?: string
+  sha256?: string
   content_type?: string
 }
 
@@ -68,7 +80,10 @@ export interface UploadPlanEntry {
   rel: string
   status: UploadPlanStatus
   s3_key?: string
+  object_id?: string
   upload_url?: string
+  headers?: Record<string, string>
+  mode?: 'direct' | 'proxy' | (string & {})
   content_type?: string
   error?: string
 }

@@ -3,33 +3,53 @@ import { normalizeApiError } from '@/shared/api/errors'
 import { openOnHost, saveOnHost } from '@/shared/api/hostUiApi'
 import { hostUi } from '@/shared/services/hostUi'
 import { triggerBlobDownload } from './saveImage'
+import { isDirectSignedTarget, parseSafeHttpUrl, type SignedTransferTarget } from './signedUrl'
+
+const triggerAnchorDownload = (href: string, name: string) => {
+  const anchor = document.createElement('a')
+  anchor.href = href
+  anchor.download = name
+  anchor.rel = 'noopener noreferrer'
+  document.body.append(anchor)
+  try {
+    anchor.click()
+  } finally {
+    anchor.remove()
+  }
+}
 
 export async function downloadCloudContent(
   id: string,
   name: string,
-  sign: () => Promise<string | undefined>
+  sign: () => Promise<SignedTransferTarget | undefined>
 ): Promise<void> {
   const host = hostUi.available
   const path = `/api/cloud-space/files/${encodeURIComponent(id)}/content?download=1`
-  // Only an external browser needs a signed URL. It cannot use the app session.
-  if (host) {
-    try {
-      const signed = await sign()
-      if (signed) {
-        const url = new URL(signed, window.location.href)
-        if (/^https?:$/.test(url.protocol) && !url.username && !url.password) {
-          await openOnHost(url.href)
+
+  try {
+    const target = await sign()
+    if (target?.url && (target.expiresIn === undefined || target.expiresIn > 0)) {
+      const parsed = parseSafeHttpUrl(target.url)
+      if (parsed) {
+        if (host) {
+          await openOnHost(parsed.href)
+          return
+        }
+        if (isDirectSignedTarget(target, parsed)) {
+          triggerAnchorDownload(parsed.href, name)
           return
         }
       }
-    } catch (error) {
-      const { kind, status } = normalizeApiError(error)
-      if (kind === 'abort') return
-      if (kind === 'unauthorized' || kind === 'forbidden' || status === 404) throw error
+    }
+  } catch (error) {
+    const { kind, status } = normalizeApiError(error)
+    if (kind === 'abort') return
+    if (kind === 'unauthorized' || kind === 'forbidden' || status === 404 || status === 410) {
+      throw error
     }
   }
 
-  // Native browser downloads carry session cookies but no client-supplied header.
+  // Fallback to authenticated API content stream when direct signing is unavailable or proxy-only.
   const { common, get } = chatApiClient.defaults.headers
   const requiresHeader = Object.keys({ ...common, ...get }).some(
     (key) => key.toLowerCase() === 'authorization'
@@ -40,16 +60,5 @@ export async function downloadCloudContent(
     else triggerBlobDownload(data, name)
     return
   }
-  // A signed link's transfer failure is invisible to the page. Hand off the
-  // authenticated stream directly and leave progress and errors to the browser.
-  const anchor = document.createElement('a')
-  anchor.href = getRuntimeApiUrl(path)
-  anchor.download = name
-  anchor.rel = 'noopener noreferrer'
-  document.body.append(anchor)
-  try {
-    anchor.click()
-  } finally {
-    anchor.remove()
-  }
+  triggerAnchorDownload(getRuntimeApiUrl(path), name)
 }

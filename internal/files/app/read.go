@@ -50,13 +50,19 @@ func NewEntryURL(t Transactor, bind Binder, b Blobs, cfg Config) *EntryURL {
 	return &EntryURL{tx: txRepos{t, bind}, blobs: b, cfg: cfg}
 }
 
+// Do signs a download URL for p, forcing Content-Disposition: attachment so
+// cross-origin browser downloads save the file instead of navigating away.
 func (u *EntryURL) Do(ctx context.Context, a domain.Actor, p domain.Path) (Signed, domain.EntryView, error) {
 	e, err := readableEntry(ctx, u.tx, u.cfg, a, p)
 	if err != nil {
 		return Signed{}, domain.EntryView{}, err
 	}
-	s, err := u.blobs.SignedURL(ctx, e.Key(), blob.SignOpts{Method: http.MethodGet,
-		TTL: u.cfg.policy.SignGetTTL, Filename: p.Base()})
+	s, err := u.blobs.SignedURL(ctx, e.Key(), blob.SignOpts{
+		Method:     http.MethodGet,
+		TTL:        u.cfg.policy.SignGetTTL,
+		Filename:   p.Base(),
+		Attachment: true,
+	})
 	if err != nil {
 		return Signed{}, domain.EntryView{}, err
 	}

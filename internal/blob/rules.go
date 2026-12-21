@@ -68,11 +68,14 @@ func InlineSafe(contentType string) bool {
 // Download is the Content-Type and Content-Disposition a signed GET serves
 // for an object of contentType, named filename when it is not empty. Types
 // outside InlineSafe download as application/octet-stream attachments, so
-// user content never renders under the serving origin.
-func Download(contentType, filename string) (ct, disposition string) {
+// user content never renders under the serving origin. When attachment is
+// true, Content-Disposition is forced to attachment even for InlineSafe types.
+func Download(contentType, filename string, attachment bool) (ct, disposition string) {
 	disposition, ct = "inline", contentType
 	if !InlineSafe(contentType) {
 		disposition, ct = "attachment", "application/octet-stream"
+	} else if attachment {
+		disposition = "attachment"
 	}
 	if filename != "" {
 		if v := mime.FormatMediaType(disposition, map[string]string{"filename": filename}); v != "" {

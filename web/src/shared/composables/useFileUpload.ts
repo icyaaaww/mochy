@@ -20,7 +20,7 @@ export interface UploadFileOptions extends UploadOptions {
   measured?: boolean
 }
 
-function canUseProxy(
+export function canUseProxy(
   { kind, status, code, cause }: ApiClientError,
   stage: 'presign' | 'put' | 'commit'
 ) {

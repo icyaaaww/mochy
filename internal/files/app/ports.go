@@ -184,6 +184,7 @@ type Blobs interface {
 	Stat(ctx context.Context, key string) (blob.Info, error)
 	Delete(ctx context.Context, key string) error
 	SignedURL(ctx context.Context, key string, o blob.SignOpts) (blob.Signed, error)
+	Capabilities() blob.Caps
 }
 
 var _ Blobs = blob.Store(nil)

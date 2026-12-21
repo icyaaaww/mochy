@@ -30,13 +30,14 @@ type PutGrants struct {
 	key   []byte
 	ttl   time.Duration
 	tx    txRepos
+	blobs Blobs
 	clock Clock
 	cfg   Config
 	put   *PutEntry
 }
 
 func NewPutGrants(key []byte, ttl time.Duration, t Transactor, bind Binder, b Blobs, c Clock, cfg Config) *PutGrants {
-	return &PutGrants{key: key, ttl: ttl, tx: txRepos{t, bind}, clock: c, cfg: cfg, put: NewPutEntry(t, bind, b, c, cfg)}
+	return &PutGrants{key: key, ttl: ttl, tx: txRepos{t, bind}, blobs: b, clock: c, cfg: cfg, put: NewPutEntry(t, bind, b, c, cfg)}
 }
 
 // grant is a put grant's signed body.
@@ -113,19 +114,23 @@ func (g *PutGrants) Put(ctx context.Context, token, mediaType string, body io.Re
 	return g.put.Do(ctx, WriteRequest{Actor: domain.Actor{Owner: gr.Owner}, Path: p, Data: data, MediaType: gr.MediaType})
 }
 
-// ServerPlan is the decision for one item of a server upload plan; Grant
-// is set when the verdict is domain.Upload.
+// ServerPlan is the decision for one item of a server upload plan. When the
+// verdict is domain.Upload, either Upload is set (direct presigned PUT when
+// external object storage is reachable and SHA-256 was declared) or Grant is
+// set (legacy server-relayed PUT grant).
 type ServerPlan struct {
-	Item  domain.PlanItem
-	Grant string
+	Item   domain.PlanItem
+	Grant  string
+	Upload *Upload
 }
 
 // ErrPlanSize: a plan holds no items or more than domain.MaxPlanItems.
 var ErrPlanSize = fmt.Errorf("files: a plan holds 1 to %d items", domain.MaxPlanItems)
 
-// PlanServerUpload decides an MD5 manifest against the present entries
-// (domain.PlanServerUpload) and mints a put grant for every item to
-// upload. A manifest with no valid path reads nothing.
+// PlanServerUpload decides an MD5/SHA-256 manifest against the present entries
+// (domain.PlanServerUpload). When direct object storage uploads are supported
+// and an item declares SHA-256, it batch-creates pending UseEntry rows in one
+// transaction and signs direct PUT URLs; otherwise it mints legacy put grants.
 func (g *PutGrants) PlanServerUpload(ctx context.Context, a domain.Actor, items []domain.ManifestItem) ([]ServerPlan, error) {
 	if len(items) == 0 || len(items) > domain.MaxPlanItems {
 		return nil, ErrPlanSize
@@ -139,6 +144,7 @@ func (g *PutGrants) PlanServerUpload(ctx context.Context, a domain.Actor, items 
 	current := map[domain.Path]domain.EntryView{}
 	if len(paths) > 0 {
 		err := g.tx.do(ctx, func(s Store) (err error) {
+			current = nil
 			current, err = s.Entries(a.Owner, paths)
 			return err
 		})
@@ -146,10 +152,23 @@ func (g *PutGrants) PlanServerUpload(ctx context.Context, a domain.Actor, items 
 			return nil, err
 		}
 	}
+	now := g.clock.Now()
+	direct := g.blobs.Capabilities().PublicURLReachable
 	out := make([]ServerPlan, len(items))
+	var pending []domain.Object
+	var idx []int
 	for i, pi := range domain.PlanServerUpload(a, items, current, g.cfg.grants, g.cfg.limits) {
 		out[i].Item = pi
 		if pi.Verdict != domain.Upload {
+			continue
+		}
+		if direct && !pi.Declared.Hash.IsZero() {
+			o, err := domain.NewPending(a.Owner, domain.UseEntry, pi.Declared, pi.Target, now, g.cfg.limits)
+			if err != nil {
+				return nil, err
+			}
+			pending = append(pending, o)
+			idx = append(idx, i)
 			continue
 		}
 		tok, err := g.Mint(a.Owner, pi.Target, pi.Declared.MediaType)
@@ -157,6 +176,14 @@ func (g *PutGrants) PlanServerUpload(ctx context.Context, a domain.Actor, items 
 			return nil, err
 		}
 		out[i].Grant = tok
+	}
+	uploads, err := stagePendingUploads(ctx, g.tx, g.blobs, g.cfg, now, pending)
+	if err != nil {
+		return nil, err
+	}
+	for j, up := range uploads {
+		uCopy := up
+		out[idx[j]].Upload = &uCopy
 	}
 	return out, nil
 }

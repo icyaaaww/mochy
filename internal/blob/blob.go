@@ -103,6 +103,10 @@ type SignOpts struct {
 	Size        int64
 	SHA256      SHA256
 	Filename    string
+	// Attachment forces Content-Disposition: attachment on a GET even when the
+	// object's Content-Type is InlineSafe, so cross-origin downloads never
+	// navigate the browser tab inline.
+	Attachment bool
 	// Unmeasured permits a legacy PUT without a declared size or digest.
 	// It is restricted to StagingKey. Whether a second PUT to the URL
 	// replaces the temporary object or is refused is up to the provider, so

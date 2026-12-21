@@ -259,7 +259,7 @@ func (d *deps) spaceDownloadURL(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s, _, err := d.space.URL(r.Context(), p.Owner, fp)
+	s, ev, err := d.space.URL(r.Context(), p.Owner, fp)
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
 		writeError(w, http.StatusNotFound, "file_not_found", "file not found")
@@ -269,7 +269,17 @@ func (d *deps) spaceDownloadURL(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, codeDownloadURL, "failed to generate download URL")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"url": s.URL, "expires_in": d.expiresIn(s)})
+	ct := ev.MediaType
+	if ct == "" {
+		ct = domain.PreviewFromName(fp.Base()).ContentType
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"url":          s.URL,
+		"expires_in":   d.expiresIn(s),
+		"mode":         transferMode(d.space.PublicURLReachable(), s.URL),
+		"size":         ev.Size,
+		"content_type": ct,
+	})
 }
 
 var errChanged = errors.New("file changed while preparing preview; retry the request")

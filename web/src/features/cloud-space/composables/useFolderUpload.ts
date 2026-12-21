@@ -1,11 +1,14 @@
 import { reactive, ref } from 'vue'
 import { useCloudSpaceStore } from '../stores/cloudSpaceStore'
-import { requestUploadPlan, UPLOAD_PLAN_BATCH } from '../api/cloudSpaceApi'
+import { commitCloudSpaceUploads, requestUploadPlan, UPLOAD_PLAN_BATCH } from '../api/cloudSpaceApi'
 import type { UploadPlanEntry, UploadPlanFile } from '../types'
 import type { UploadItem } from '../lib/collectFiles'
 import { md5Hex } from '../lib/hashFile'
 import { runPool } from '../lib/pool'
+import { normalizeApiError } from '@/shared/api/errors'
 import { uploadToPresignedUrl, uploadViaBackendProxy } from '@/shared/api/fileUploadApi'
+import { canUseProxy } from '@/shared/composables/useFileUpload'
+import { sha256File } from '@/shared/lib/sha256'
 
 /** Parallel direct-to-storage PUTs; browsers cap ~6 connections per host. */
 export const UPLOAD_CONCURRENCY = 6
@@ -48,7 +51,7 @@ export function useFolderUpload(reload: () => Promise<void>) {
     await uploadViaBackendProxy(item.file, joinPath(base, dir) || undefined, name)
   }
 
-  const putOne = async (base: string, item: UploadItem, entry: UploadPlanEntry) => {
+  const putLegacyOne = async (base: string, item: UploadItem, entry: UploadPlanEntry) => {
     const ct = entry.content_type || 'application/octet-stream'
     try {
       await uploadToPresignedUrl(entry.upload_url as string, item.file, ct)
@@ -61,6 +64,54 @@ export function useFolderUpload(reload: () => Promise<void>) {
     }
   }
 
+  const putDirectOne = async (
+    base: string,
+    item: UploadItem,
+    entry: UploadPlanEntry
+  ): Promise<'staged' | 'proxied'> => {
+    const ct = entry.content_type || 'application/octet-stream'
+    const putOpts = { headers: entry.headers, staged: true }
+    try {
+      await uploadToPresignedUrl(entry.upload_url as string, item.file, ct, putOpts)
+      return 'staged'
+    } catch (firstErr) {
+      const err1 = normalizeApiError(firstErr)
+      if (!canUseProxy(err1, 'put')) throw err1
+      try {
+        await uploadToPresignedUrl(entry.upload_url as string, item.file, ct, putOpts)
+        return 'staged'
+      } catch (secondErr) {
+        const err2 = normalizeApiError(secondErr)
+        if (!canUseProxy(err2, 'put')) throw err2
+        await fallbackUpload(base, item)
+        return 'proxied'
+      }
+    }
+  }
+
+  const commitStagedBatch = async (objectIds: string[]) => {
+    if (!objectIds.length) return
+    try {
+      await commitCloudSpaceUploads({ object_ids: objectIds })
+      progress.uploaded += objectIds.length
+      return
+    } catch {
+      if (objectIds.length === 1) {
+        progress.failed += 1
+        return
+      }
+    }
+    // Batch commit failed: commit individually so one bad object does not fail the rest.
+    await runPool(objectIds, UPLOAD_CONCURRENCY, async (objectId) => {
+      try {
+        await commitCloudSpaceUploads({ object_ids: [objectId] })
+        progress.uploaded++
+      } catch {
+        progress.failed++
+      }
+    })
+  }
+
   const hashBatch = async (batch: UploadItem[]): Promise<UploadPlanFile[]> => {
     const files: UploadPlanFile[] = batch.map((item) => ({
       rel: item.rel,
@@ -68,8 +119,10 @@ export function useFolderUpload(reload: () => Promise<void>) {
       content_type: item.file.type || undefined,
     }))
     await runPool(batch, HASH_CONCURRENCY, async (item, i) => {
+      const target = files[i] as UploadPlanFile
       // An unreadable hash just means "always upload".
-      ;(files[i] as UploadPlanFile).md5 = await md5Hex(item.file)
+      target.md5 = await md5Hex(item.file)
+      target.sha256 = await sha256File(item.file)
     })
     return files
   }
@@ -98,14 +151,36 @@ export function useFolderUpload(reload: () => Promise<void>) {
         pending.push({ item: batch[i] as UploadItem, entry })
       else progress.failed++
     })
+    // Flush staged direct objects in small chunks so progress advances smoothly
+    // during large folder uploads while keeping commit requests batched.
+    let commitChain = Promise.resolve()
+    let stagedQueue: string[] = []
+    const flushStaged = () => {
+      if (!stagedQueue.length) return
+      const chunk = stagedQueue
+      stagedQueue = []
+      commitChain = commitChain.then(() => commitStagedBatch(chunk))
+    }
     await runPool(pending, UPLOAD_CONCURRENCY, async ({ item, entry }) => {
       try {
-        await putOne(base, item, entry)
-        progress.uploaded++
+        if (entry.object_id) {
+          const outcome = await putDirectOne(base, item, entry)
+          if (outcome === 'staged') {
+            stagedQueue.push(entry.object_id)
+            if (stagedQueue.length >= UPLOAD_CONCURRENCY) flushStaged()
+          } else {
+            progress.uploaded++
+          }
+        } else {
+          await putLegacyOne(base, item, entry)
+          progress.uploaded++
+        }
       } catch {
         progress.failed++
       }
     })
+    flushStaged()
+    await commitChain
   }
 
   const uploadItems = async (items: UploadItem[]): Promise<UploadProgress> => {

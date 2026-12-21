@@ -53,7 +53,12 @@ func (s *Store) SignedURL(_ context.Context, key string, o blob.SignOpts) (blob.
 		}
 	} else {
 		q.Set("fn", o.Filename)
-		q.Set("sig", s.mac(o.Method, key, exp, o.Filename))
+		if o.Attachment {
+			q.Set("dl", "1")
+			q.Set("sig", s.mac(o.Method, key, exp, o.Filename, "1"))
+		} else {
+			q.Set("sig", s.mac(o.Method, key, exp, o.Filename))
+		}
 	}
 	sec, _ := strconv.ParseInt(exp, 10, 64)
 	sg.ExpiresAt = time.Unix(sec, 0)
