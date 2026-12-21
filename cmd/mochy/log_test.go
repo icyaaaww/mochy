@@ -212,7 +212,7 @@ func TestPprofEnvDoesNotBreakShortLivedSubcommands(t *testing.T) {
 		}
 	}
 	// Long-lived daemon subcommand must still fail when MOCHY_PPROF_ADDR is bound.
-	if err := runCmd(context.Background(), runOptions{workDir: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "MOCHY_PPROF_ADDR") {
+	if err := runCmd(context.Background(), runOptions{workDir: t.TempDir(), allowRoot: true}); err == nil || !strings.Contains(err.Error(), "MOCHY_PPROF_ADDR") {
 		t.Fatalf("runCmd with bound MOCHY_PPROF_ADDR = %v, want MOCHY_PPROF_ADDR error", err)
 	}
 }
