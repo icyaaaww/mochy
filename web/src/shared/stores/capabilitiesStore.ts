@@ -1,12 +1,18 @@
 import { onScopeDispose, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { fetchCapabilities, type PreviewMode } from '@/shared/api/capabilitiesApi'
-import { getRuntimeApiOrigin, onRuntimeApiOriginChange } from '@/shared/api/base'
+import {
+  getRuntimeApiOrigin,
+  onRuntimeApiOriginChange,
+  runtimeIdentity,
+  setRuntimeIdentity,
+} from '@/shared/api/base'
 
 // What each API origin answered last, so a reload draws the navigation it ends
 // up with from the first frame instead of growing tabs a round trip later.
 const LAST_KNOWN_PREFIX = 'eino_flow_ui:v1:capabilities:'
 interface LastKnown {
+  identity?: string
   cloudSpace: boolean
   sandboxes: string[]
   machinesEnabled?: boolean
@@ -16,7 +22,8 @@ const lastKnownKey = (origin: string) => `${LAST_KNOWN_PREFIX}${origin}`
 const readLastKnown = (origin: string): LastKnown | null => {
   try {
     const value = JSON.parse(localStorage.getItem(lastKnownKey(origin)) ?? 'null')
-    return typeof value?.cloudSpace === 'boolean' &&
+    return (value?.identity === undefined || typeof value.identity === 'string') &&
+      typeof value?.cloudSpace === 'boolean' &&
       Array.isArray(value.sandboxes) &&
       value.sandboxes.every((s: unknown) => typeof s === 'string') &&
       (value.machinesEnabled === undefined || typeof value.machinesEnabled === 'boolean')
@@ -39,6 +46,7 @@ export const useCapabilitiesStore = defineStore('capabilities', () => {
   // Hidden until this origin has answered once, so desktop never flashes
   // unavailable nav entries on its first boot.
   const lastKnown = readLastKnown(getRuntimeApiOrigin())
+  setRuntimeIdentity(lastKnown?.identity ?? '')
   const cloudSpace = ref(lastKnown?.cloudSpace ?? false)
   const sandboxes = ref<string[]>(lastKnown?.sandboxes ?? [])
   const machinesEnabled = ref(lastKnown?.machinesEnabled ?? false)
@@ -58,6 +66,7 @@ export const useCapabilitiesStore = defineStore('capabilities', () => {
     version++
     inflight = null
     const cached = readLastKnown(origin)
+    setRuntimeIdentity(cached?.identity ?? '')
     cloudSpace.value = cached?.cloudSpace ?? false
     sandboxes.value = cached?.sandboxes ?? []
     machinesEnabled.value = cached?.machinesEnabled ?? false
@@ -81,6 +90,7 @@ export const useCapabilitiesStore = defineStore('capabilities', () => {
       try {
         const caps = await fetchCapabilities()
         if (current !== version || getRuntimeApiOrigin() !== origin) return
+        setRuntimeIdentity(caps.identity)
         cloudSpace.value = caps.cloudSpace
         sandboxes.value = caps.sandboxes
         machinesEnabled.value = caps.machinesEnabled === true
@@ -92,6 +102,7 @@ export const useCapabilitiesStore = defineStore('capabilities', () => {
         memory.value = caps.memory
         loaded.value = true
         writeLastKnown(origin, {
+          identity: caps.identity,
           cloudSpace: caps.cloudSpace,
           sandboxes: caps.sandboxes,
           machinesEnabled: caps.machinesEnabled === true,
@@ -108,6 +119,7 @@ export const useCapabilitiesStore = defineStore('capabilities', () => {
   }
 
   return {
+    identity: runtimeIdentity,
     cloudSpace,
     sandboxes,
     machinesEnabled,

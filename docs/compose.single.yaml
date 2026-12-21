@@ -1,0 +1,26 @@
+# 单机或个人服务器免编译一键启动（SQLite + 本地目录 + 访问密码）。见 quickstart.md。
+services:
+  mochy:
+    image: ghcr.io/mochyai/mochy:latest
+    restart: unless-stopped
+    environment:
+      MOCHY_FORM: single
+      MOCHY_DSN: sqlite:/app/data/db
+      MOCHY_PASSWORD: ${MOCHY_PASSWORD:?set MOCHY_PASSWORD}
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:52538/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  web:
+    image: ghcr.io/mochyai/mochy-web:latest
+    restart: unless-stopped
+    depends_on:
+      mochy:
+        condition: service_healthy
+    ports:
+      - "${MOCHY_BIND:-0.0.0.0}:${MOCHY_PORT:-52538}:8080"

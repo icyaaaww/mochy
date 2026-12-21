@@ -50,6 +50,197 @@ type smokeRun struct {
 	step              func(t *testing.T, base, token string)
 }
 
+// TestSmokeBuiltinPassword drives a real server process configured with
+// MOCHY_PASSWORD on a non-loopback listener: no launch token is emitted or
+// planted, /api/capabilities advertises identity "builtin", password login
+// issues mochy_session for the admin owner, logout revokes it, and the
+// password never reaches stdout, stderr, or the log file.
+func TestSmokeBuiltinPassword(t *testing.T) {
+	t.Parallel()
+	const pw = "test-smoke-pass"
+	dir := t.TempDir()
+	web := filepath.Join(dir, "web")
+	if err := os.MkdirAll(web, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(web, "index.html"), []byte("<html>app</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "server.log")
+	cmd := exec.Command(os.Args[0], "--dsn", "sqlite:"+filepath.Join(dir, "db"),
+		"--state-dir", filepath.Join(dir, "state"), "--listen", "0.0.0.0:0",
+		"--frontend-dir", web, "--log-file", logPath)
+	cmd.Env = append(os.Environ(), childEnv+"=1", "MOCHY_DRAIN_PROBE_DELAY=0s", PasswordEnv+"="+pw)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	done := false
+	stop := func() {
+		if !done {
+			_ = cmd.Process.Kill()
+			<-exited
+			done = true
+		}
+	}
+	t.Cleanup(stop)
+	lines := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(out)
+		if sc.Scan() {
+			lines <- sc.Text()
+		}
+		_, _ = io.Copy(io.Discard, out)
+		exited <- cmd.Wait()
+	}()
+
+	var rawLine string
+	var a announcement
+	select {
+	case rawLine = <-lines:
+		if err := json.Unmarshal([]byte(rawLine), &a); err != nil {
+			t.Fatalf("announcement %q: %v", rawLine, err)
+		}
+	case err := <-exited:
+		done = true
+		t.Fatalf("server exited before serving: %v\n%s", err, stderr.String())
+	case <-time.After(60 * time.Second):
+		stop()
+		t.Fatalf("no announcement\n%s", stderr.String())
+	}
+	if a.Addr == "" || a.LaunchToken != "" {
+		t.Fatalf("announcement %+v: want non-empty addr and empty launch_token", a)
+	}
+	_, port, err := net.SplitHostPort(a.Addr)
+	if err != nil {
+		t.Fatalf("split addr %q: %v", a.Addr, err)
+	}
+	base := "http://127.0.0.1:" + port
+
+	// /api/capabilities is readable before login and reports identity="builtin".
+	resp, err := testClient.Get(base + "/api/capabilities")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var caps struct {
+		Identity string `json:"identity"`
+	}
+	err = json.NewDecoder(resp.Body).Decode(&caps)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusOK || caps.Identity != "builtin" {
+		t.Fatalf("GET /api/capabilities = %d %+v (%v)", resp.StatusCode, caps, err)
+	}
+
+	// SPA routes do not plant a launch cookie when builtin auth is active.
+	resp, err = testClient.Get(base + "/chat/abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(resp.Cookies()) != 0 {
+		t.Fatalf("GET /chat/abc = %d cookies %v, want 200 and no cookies", resp.StatusCode, resp.Cookies())
+	}
+
+	if code := get(t, base+"/api/auth/userinfo"); code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated /api/auth/userinfo = %d, want 401", code)
+	}
+
+	// Wrong password fails with 401; right password issues mochy_session.
+	badResp, err := testClient.Post(base+"/api/auth/login", "application/json", strings.NewReader(`{"password":"wrong"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong password = %d, want 401", badResp.StatusCode)
+	}
+
+	loginResp, err := testClient.Post(base+"/api/auth/login", "application/json", strings.NewReader(`{"password":"`+pw+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginResp.Body.Close()
+	if loginResp.StatusCode != http.StatusOK || len(loginResp.Cookies()) != 1 {
+		t.Fatalf("POST /api/auth/login = %d cookies %v", loginResp.StatusCode, loginResp.Cookies())
+	}
+	sessionCookie := loginResp.Cookies()[0]
+
+	infoReq, err := http.NewRequest(http.MethodGet, base+"/api/auth/userinfo", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	infoReq.AddCookie(sessionCookie)
+	infoResp, err := testClient.Do(infoReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info struct {
+		Sub     string `json:"sub"`
+		Name    string `json:"name"`
+		IsAdmin bool   `json:"is_admin"`
+	}
+	err = json.NewDecoder(infoResp.Body).Decode(&info)
+	infoResp.Body.Close()
+	if err != nil || infoResp.StatusCode != http.StatusOK || info.Sub == "" || info.Name != "Owner" || !info.IsAdmin {
+		t.Fatalf("authenticated /api/auth/userinfo = %d %+v (%v)", infoResp.StatusCode, info, err)
+	}
+
+	logoutReq, err := http.NewRequest(http.MethodPost, base+"/api/auth/logout", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logoutReq.AddCookie(sessionCookie)
+	logoutResp, err := testClient.Do(logoutReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logoutResp.Body.Close()
+	if logoutResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/auth/logout = %d, want 200", logoutResp.StatusCode)
+	}
+
+	afterReq, err := http.NewRequest(http.MethodGet, base+"/api/auth/userinfo", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterReq.AddCookie(sessionCookie)
+	afterResp, err := testClient.Do(afterReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterResp.Body.Close()
+	if afterResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("post-logout /api/auth/userinfo = %d, want 401", afterResp.StatusCode)
+	}
+
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-exited; err != nil {
+		done = true
+		t.Fatalf("exit after SIGTERM: %v\n%s", err, stderr.String())
+	}
+	done = true
+	logged, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(logged), "identity=builtin") {
+		t.Errorf("log lacks identity=builtin:\n%s", logged)
+	}
+	for name, text := range map[string]string{"stdout": rawLine, "stderr": stderr.String(), "log": string(logged)} {
+		if strings.Contains(text, pw) {
+			t.Errorf("%s leaked MOCHY_PASSWORD", name)
+		}
+	}
+}
+
 // TestSmokeSearchCapability: a configured search backend is advertised to
 // the frontend as web_search, not only registered as a tool.
 func TestSmokeSearchCapability(t *testing.T) {

@@ -112,7 +112,7 @@ func runImport(ctx context.Context, cfg config, v0DSN, blobURL string, oldKey []
 		return fail(1, "state dir", err)
 	}
 	clk := wallclock.Clock{}
-	cat := catalog(app.IdentityProvider{Provider: local.New()}, oidcProvider(cfg, clk, slog.Default()))
+	cat := catalog(app.IdentityProvider{Provider: local.New()}, builtinProvider(cfg, clk, slog.Default()), oidcProvider(cfg, clk, slog.Default()))
 	asm := wire.New(cat, sd, sd, wire.Options{Version: version, Deploy: cfg.Deploy, SkillsDirs: cfg.SkillsDirs, Memory: cfg.Memory})
 	// An import runs no command: it plans without the sandbox the deploy
 	// config's runner.enabled names, which this process does not link.

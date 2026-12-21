@@ -6,7 +6,7 @@ const fetchCapabilities = vi.hoisted(() => vi.fn<() => Promise<DeploymentCapabil
 vi.mock('@/shared/api/capabilitiesApi', () => ({ fetchCapabilities }))
 
 import { useCapabilitiesStore } from './capabilitiesStore'
-import { getRuntimeApiOrigin, setBaseUrl } from '@/shared/api/base'
+import { getRuntimeApiOrigin, isAuthEnabled, setBaseUrl } from '@/shared/api/base'
 
 const cloud: DeploymentCapabilities = {
   form: 'cloud',
@@ -54,6 +54,8 @@ describe('useCapabilitiesStore', () => {
 
   it('starts hidden on a first visit so desktop never flashes unavailable destinations', () => {
     const store = useCapabilitiesStore()
+    expect(store.identity).toBe('')
+    expect(isAuthEnabled).toBe(true)
     expect(store.cloudSpace).toBe(false)
     expect(store.sandboxes).toEqual([])
     expect(store.machinesEnabled).toBe(false)
@@ -72,6 +74,8 @@ describe('useCapabilitiesStore', () => {
     const store = useCapabilitiesStore()
     await Promise.all([store.load(), store.load()])
     expect(fetchCapabilities).toHaveBeenCalledTimes(1)
+    expect(store.identity).toBe('oidc')
+    expect(isAuthEnabled).toBe(true)
     expect(store.cloudSpace).toBe(true)
     expect(store.sandboxes).toEqual(['docker'])
     expect(store.machinesEnabled).toBe(true)
@@ -89,6 +93,8 @@ describe('useCapabilitiesStore', () => {
     fetchCapabilities.mockResolvedValue({ ...desktop })
     await store.load(true)
     expect(fetchCapabilities).toHaveBeenCalledTimes(2)
+    expect(store.identity).toBe('local')
+    expect(isAuthEnabled).toBe(false)
     expect(store.cloudSpace).toBe(false)
     expect(store.sandboxes).toEqual([])
     expect(store.machinesEnabled).toBe(true)
@@ -137,6 +143,8 @@ describe('useCapabilitiesStore', () => {
 
     // The newer answer is the one a reload starts from.
     const next = reload()
+    expect(next.identity).toBe('local')
+    expect(isAuthEnabled).toBe(false)
     expect(next.cloudSpace).toBe(false)
     expect(next.sandboxes).toEqual([])
   })

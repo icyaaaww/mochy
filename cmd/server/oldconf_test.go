@@ -81,10 +81,13 @@ func TestValidateMachinesConfig(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := validateMachinesConfig(&tt.cfg); (err != nil) != tt.wantErr {
+			if err := validateMachinesConfig(&tt.cfg, tt.cfg.Auth.Enabled); (err != nil) != tt.wantErr {
 				t.Fatalf("error = %v, wantErr=%v", err, tt.wantErr)
 			}
 		})
+	}
+	if err := validateMachinesConfig(&deployFile{Server: public, Machines: ok}, true); err != nil {
+		t.Fatalf("builtin password auth should allow machines: %v", err)
 	}
 }
 

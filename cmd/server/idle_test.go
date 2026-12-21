@@ -74,7 +74,7 @@ func idle(t *testing.T, dsn string, window time.Duration) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cat := catalog(app.IdentityProvider{Provider: local.New()}, nil)
+	cat := catalog(app.IdentityProvider{Provider: local.New()}, nil, nil)
 	engine, err := domain.ParseEngine(dsn)
 	if err != nil {
 		t.Fatal(err)

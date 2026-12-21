@@ -21,6 +21,7 @@ import (
 	"github.com/mochyai/mochy/internal/host/data/logfile"
 	"github.com/mochyai/mochy/internal/host/domain"
 	"github.com/mochyai/mochy/internal/host/wire"
+	"github.com/mochyai/mochy/internal/identity/builtin"
 	identitydomain "github.com/mochyai/mochy/internal/identity/domain"
 	"github.com/mochyai/mochy/internal/identity/oidc"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -100,10 +101,12 @@ type config struct {
 	// Env is the file's env section, which run puts in the process
 	// environment for the names the process left unset.
 	Env map[string]string
-	// OIDC is the OIDC provider's config when the file's auth block is
-	// enabled; nil serves the local identity. Admins is its allowlist.
-	OIDC   *oidc.Config
-	Admins []identitydomain.SubjectRef
+	// Builtin is the single-password builtin identity config when
+	// MOCHY_PASSWORD is set; OIDC is the OIDC provider's config when the
+	// file's auth block is enabled; both nil serves the local identity.
+	Builtin *builtin.Config
+	OIDC    *oidc.Config
+	Admins  []identitydomain.SubjectRef
 	// Search and Fetch are the web search and fetch backends' settings;
 	// run builds them.
 	Search searchConfig
@@ -344,6 +347,7 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	if !given["deploy-config"] && !given["conf"] {
 		c.DeployConfig = defaultConf(getenv)
 	}
+	procEnv := getenv
 	var file *deployFile
 	if c.DeployConfig != "" {
 		file = &deployFile{}
@@ -395,11 +399,14 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	if c.OTLP, err = otlp.ResolveConfig(otlpRaw); err != nil {
 		return config{}, fmt.Errorf("%w: %w", domain.ErrInvalidConfig, err)
 	}
+	if c.Builtin, err = builtinConfig(file, c.SiteURL, procEnv); err != nil {
+		return config{}, err
+	}
 	if file != nil {
 		c.Warnings = append(c.Warnings, retryWarnings(file)...)
 		c.Warnings = append(c.Warnings, memoryWarnings(file)...)
 		c.Warnings = append(c.Warnings, titlesWarnings(file)...)
-		if err := applyOldSections(file, c.BaseURL, getenv); err != nil {
+		if err := applyOldSections(file, c.BaseURL, c.Builtin != nil, getenv); err != nil {
 			return config{}, err
 		}
 		c.Disabled = disabled(file)
@@ -449,8 +456,11 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 		c.ModelEdge = edgeCfg
 	}
 	var identity domain.IdentityKind
-	if c.OIDC != nil {
+	switch {
+	case c.OIDC != nil:
 		identity = domain.IdentityOIDC
+	case c.Builtin != nil:
+		identity = domain.IdentityBuiltin
 	}
 	sb, err := planSandbox(sandbox, file)
 	if err != nil {

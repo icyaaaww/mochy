@@ -21,9 +21,11 @@ const RESPONSE_BODY_KIND = 2
 const SOCKET_OPEN = 1
 const RECONNECT_DELAYS_MS = [500, 1_000, 2_000, 4_000, 8_000, 15_000] as const
 
-export const isClientExecutorEnabled =
+export const isClientExecutorAllowed = (authEnabled: boolean = isAuthEnabled): boolean =>
   import.meta.env.VITE_ENABLE_CLIENT_EXECUTOR === 'true' &&
-  (isAuthEnabled || import.meta.env.VITE_ALLOW_UNAUTHENTICATED_CLIENT_EXECUTOR === 'true')
+  (authEnabled || import.meta.env.VITE_ALLOW_UNAUTHENTICATED_CLIENT_EXECUTOR === 'true')
+
+export const isClientExecutorEnabled = isClientExecutorAllowed()
 
 interface ReadyMessage {
   type: 'ready'
@@ -509,7 +511,7 @@ const initLogoutChannel = (): void => {
 }
 
 export const getClientExecutorContext = (): ClientExecutorContext => {
-  if (!isClientExecutorEnabled) return {}
+  if (!isClientExecutorAllowed()) return {}
   return {
     clientInstanceId: getClientInstanceId(),
     ...(clientExecutorId && { clientExecutorId }),
@@ -517,10 +519,14 @@ export const getClientExecutorContext = (): ClientExecutorContext => {
 }
 
 export const startClientExecutor = (): void => {
-  if (!isClientExecutorEnabled || shouldRun) return
+  if (!isClientExecutorAllowed() || shouldRun) return
   shouldRun = true
   initLogoutChannel()
   unsubscribeOriginChange ??= onRuntimeApiOriginChange(() => {
+    if (!isClientExecutorAllowed()) {
+      stopClientExecutor()
+      return
+    }
     if (socket) {
       const staleSocket = socket
       socket = null

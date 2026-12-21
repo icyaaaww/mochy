@@ -1,3 +1,4 @@
+import { computed, readonly, ref } from 'vue'
 import axios, { type AxiosInstance } from 'axios'
 import { transportAdapter } from '@/shared/api/transport'
 import { ApiClientError } from '@/shared/api/errors'
@@ -35,8 +36,19 @@ const API_BASE_ORIGIN =
 let runtimeApiOrigin = API_BASE_ORIGIN
 const runtimeOriginListeners = new Set<(origin: string) => void>()
 
-// 检查是否启用认证
-export const isAuthEnabled = import.meta.env.VITE_ENABLE_AUTH === 'true'
+// Single source of truth for the deployment's runtime identity ('local' | 'builtin' | 'oidc' | '').
+// Unknown ('') defaults to auth enabled so unverified requests fail closed until capabilities load.
+const runtimeIdentityRef = ref('')
+export const runtimeIdentity = readonly(runtimeIdentityRef)
+export const isAuthEnabledRef = computed(() => runtimeIdentityRef.value !== 'local')
+export let isAuthEnabled = true
+
+export const setRuntimeIdentity = (identity: string): void => {
+  runtimeIdentityRef.value = identity
+  isAuthEnabled = identity !== 'local'
+}
+
+export const getRuntimeIdentity = (): string => runtimeIdentityRef.value
 
 type UnauthorizedHandler = () => void | Promise<void>
 let unauthorizedHandler: UnauthorizedHandler | null = null
@@ -57,10 +69,16 @@ const runUnauthorizedHandler = async (): Promise<void> => {
 export const chatApiClient: AxiosInstance = axios.create({
   adapter: transportAdapter,
   baseURL: runtimeApiOrigin,
-  withCredentials: isAuthEnabled, // 仅在认证启用时发送 cookies
   headers: {
     'Content-Type': 'application/json',
   },
+})
+
+chatApiClient.interceptors.request.use((config) => {
+  if (config.withCredentials === undefined) {
+    config.withCredentials = isAuthEnabled
+  }
+  return config
 })
 
 // A JSON call is never answered with a web page: a 2xx HTML body is some proxy's page or
@@ -115,17 +133,15 @@ export const notifyUnauthorized = (): void => {
   void runUnauthorizedHandler()
 }
 
-// 添加 401 响应拦截器（仅在认证启用时）
-if (isAuthEnabled) {
-  const handle401 = async (error: unknown) => {
-    if (error && typeof error === 'object' && 'response' in error) {
-      const axiosError = error as { response?: { status: number } }
-      if (axiosError.response?.status === 401) {
-        await runUnauthorizedHandler()
-      }
+// 认证启用时遇到 401 统一触发未授权回调
+const handle401 = async (error: unknown) => {
+  if (isAuthEnabled && error && typeof error === 'object' && 'response' in error) {
+    const axiosError = error as { response?: { status: number } }
+    if (axiosError.response?.status === 401) {
+      await runUnauthorizedHandler()
     }
-    return Promise.reject(error)
   }
-
-  chatApiClient.interceptors.response.use((response) => response, handle401)
+  return Promise.reject(error)
 }
+
+chatApiClient.interceptors.response.use((response) => response, handle401)

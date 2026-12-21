@@ -62,6 +62,8 @@ type IdentityKind string
 
 const (
 	IdentityLocal IdentityKind = "local"
+	// IdentityBuiltin is the single-password login configured via MOCHY_PASSWORD.
+	IdentityBuiltin IdentityKind = "builtin"
 	// IdentityOIDC is the multi-user login against the deployment's IdP
 	// (the old auth.enabled).
 	IdentityOIDC IdentityKind = "oidc"
@@ -320,7 +322,7 @@ var forms = map[Form]formRule{
 		blobs: []BlobKind{BlobLocalFS}, identities: []IdentityKind{IdentityLocal},
 		recordings: []BlobKind{BlobLocalFS}, listen: ListenLoopback},
 	FormSingle: {binary: BinaryServer, engines: []EngineKind{EngineSQLite, EnginePG},
-		blobs: []BlobKind{BlobLocalFS, BlobS3}, identities: []IdentityKind{IdentityLocal, IdentityOIDC},
+		blobs: []BlobKind{BlobLocalFS, BlobS3}, identities: []IdentityKind{IdentityLocal, IdentityBuiltin, IdentityOIDC},
 		sandboxes:       []SandboxProviderID{SandboxDocker, SandboxE2B},
 		buses:           map[EngineKind][]HintTransport{EnginePG: {HintRedis}},
 		recordings:      []BlobKind{BlobLocalFS, BlobS3},
@@ -398,7 +400,14 @@ func Plan(bin Binary, cfg RawConfig) (DeploymentPlan, error) {
 	if !hints.Builtin() && !slices.Contains(rule.buses[engine], hints) {
 		return DeploymentPlan{}, fmt.Errorf("%w: %s on %s with hint bus %s", ErrAxisProviderNotAllowed, cfg.Form, engine, hints)
 	}
-	if err := checkListen(cfg.Listen, rule.listen); err != nil {
+	listen := rule.listen
+	if listen == ListenLoopback && id != IdentityLocal {
+		// Once real authentication (builtin or oidc) guards the server, single
+		// may bind container or host interfaces; unauthenticated local stays
+		// strictly loopback-only, and metrics keeps rule.listen.
+		listen = ListenAny
+	}
+	if err := checkListen(cfg.Listen, listen); err != nil {
 		return DeploymentPlan{}, err
 	}
 	if err := checkMetricsAddr(cfg.MetricsAddr, cfg.Listen, rule.listen); err != nil {
@@ -420,7 +429,7 @@ func Plan(bin Binary, cfg RawConfig) (DeploymentPlan, error) {
 		Sandbox:        cfg.Sandbox,
 		SandboxPolicy:  sbPolicy,
 		Hints:          hints,
-		Listen:         rule.listen,
+		Listen:         listen,
 		Egress:         rule.egress,
 		SingleProcess:  engine == EngineSQLite || blob == BlobLocalFS,
 		Flush:          streamFlush(engine),

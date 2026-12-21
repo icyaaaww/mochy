@@ -1,5 +1,6 @@
-# The server image: the cloud form (PostgreSQL, S3, OIDC, optionally the
-# Docker sandbox through the host's docker.sock). Build from this directory:
+# The server image: serves both the single form (SQLite + localfs + MOCHY_PASSWORD)
+# and the cloud form (PostgreSQL + S3 + OIDC), optionally with the Docker sandbox
+# through the host's docker.sock. Build from this directory:
 #
 #   docker build --build-arg VERSION=$(git rev-parse HEAD) -t mochy .
 #
@@ -45,8 +46,8 @@ COPY --from=builder --chown=root:root /build/sandbox-helper.arm64 /usr/local/lib
 COPY --chown=root:root scripts/docker-entrypoint.sh /app/docker-entrypoint.sh
 RUN chmod 755 /app/docker-entrypoint.sh /usr/local/libexec/mochy/sandbox-helper.amd64 /usr/local/libexec/mochy/sandbox-helper.arm64
 
-# Inside a container the server is reached through a port mapping, so it
-# listens on every address; that is the cloud form's.
+# Inside a container the server is reached across the container network, so it
+# listens on :52538; cloud is the default form unless MOCHY_FORM=single is set.
 ENV MOCHY_FORM=cloud \
     MOCHY_LISTEN=:52538 \
     MOCHY_STATE_DIR=/app/data/state
@@ -59,4 +60,4 @@ LABEL org.opencontainers.image.revision="${VERSION}" \
       org.opencontainers.image.description="Mochy server"
 
 ENTRYPOINT ["/app/docker-entrypoint.sh"]
-CMD ["/app/server", "-conf", "/app/configs/config.yaml"]
+CMD ["/app/server"]

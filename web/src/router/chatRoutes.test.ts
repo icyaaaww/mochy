@@ -28,9 +28,9 @@ vi.mock('@/components/chat/SettingsList.vue', async () => {
   return { default: { render: () => null } }
 })
 vi.mock('@/layout/NotFoundLayout.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/layout/LoginLayout.vue', () => ({ default: { render: () => null } }))
 vi.mock('@/layout/ExperienceLab.vue', () => ({ default: { render: () => null } }))
 vi.mock('@/layout/ForbiddenLayout.vue', () => ({ default: { render: () => null } }))
-vi.stubEnv('VITE_ENABLE_AUTH', 'true')
 
 import { chatRoutes, isChatRoute } from '@/router/chatRoutes'
 
@@ -129,6 +129,7 @@ describe('chat routes shared by the app and the replay frame', () => {
       expect(isChatRoute(frame.currentRoute.value), path).toBe(true)
     }
     const main = (await import('@/router')).default
+    expect(isChatRoute(main.resolve('/login'))).toBe(false)
     expect(isChatRoute(main.resolve('/chat/experience'))).toBe(false)
     expect(isChatRoute(main.resolve('/chat/forbidden'))).toBe(false)
   })

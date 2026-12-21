@@ -248,8 +248,10 @@ func TestPlanIdentity(t *testing.T) {
 	}{
 		{"single default", BinaryServer, FormSingle, "", IdentityLocal, nil},
 		{"single local", BinaryServer, FormSingle, IdentityLocal, IdentityLocal, nil},
+		{"single builtin", BinaryServer, FormSingle, IdentityBuiltin, IdentityBuiltin, nil},
 		{"single oidc", BinaryServer, FormSingle, IdentityOIDC, IdentityOIDC, nil},
 		{"desktop default", BinaryDesktop, FormDesktop, "", IdentityLocal, nil},
+		{"desktop builtin", BinaryDesktop, FormDesktop, IdentityBuiltin, "", ErrAxisProviderNotAllowed},
 		{"desktop oidc", BinaryDesktop, FormDesktop, IdentityOIDC, "", ErrAxisProviderNotAllowed},
 		{"single unknown", BinaryServer, FormSingle, "ldap", "", ErrAxisProviderNotAllowed},
 	} {
@@ -383,6 +385,7 @@ func TestPlanCloud(t *testing.T) {
 		{"sqlite", edit(func(c *RawConfig) { c.DSN = "sqlite:/s/db" }), ErrFormEngineMismatch},
 		{"localfs blobs", edit(func(c *RawConfig) { c.BlobURL, c.BlobDir = "", "/b" }), ErrAxisProviderNotAllowed},
 		{"local identity", edit(func(c *RawConfig) { c.Identity = "" }), ErrAxisProviderNotAllowed},
+		{"builtin identity", edit(func(c *RawConfig) { c.Identity = IdentityBuiltin }), ErrAxisProviderNotAllowed},
 		{"no port", edit(func(c *RawConfig) { c.Listen = "0.0.0.0" }), ErrMissingConfig},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -404,8 +407,23 @@ func TestPlanCloud(t *testing.T) {
 			}
 		})
 	}
-	if _, err := Plan(BinaryServer, edit(func(c *RawConfig) { c.Form = FormSingle })); !errors.Is(err, ErrAxisProviderNotAllowed) {
-		t.Fatalf("single on 0.0.0.0: %v, want the loopback refusal", err)
+	if _, err := Plan(BinaryServer, edit(func(c *RawConfig) { c.Form = FormSingle; c.Identity = IdentityLocal })); !errors.Is(err, ErrAxisProviderNotAllowed) {
+		t.Fatalf("single local on 0.0.0.0: %v, want the loopback refusal", err)
+	}
+	for _, id := range []IdentityKind{IdentityBuiltin, IdentityOIDC} {
+		p, err := Plan(BinaryServer, RawConfig{
+			Form: FormSingle, DSN: "sqlite:/s/db", BlobDir: "/b", Identity: id,
+			Listen: ":52538", Timings: DefaultTimings(),
+		})
+		if err != nil || p.Listen != ListenAny {
+			t.Fatalf("single %s on :52538: plan=%+v, err=%v; want ListenAny", id, p, err)
+		}
+		if _, err := Plan(BinaryServer, RawConfig{
+			Form: FormSingle, DSN: "sqlite:/s/db", BlobDir: "/b", Identity: id,
+			Listen: ":52538", MetricsAddr: ":9090", Timings: DefaultTimings(),
+		}); !errors.Is(err, ErrAxisProviderNotAllowed) {
+			t.Fatalf("single %s metrics on :9090: err=%v, want loopback refusal", id, err)
+		}
 	}
 }
 

@@ -137,7 +137,14 @@ func (p *Provider) Authenticate(ctx context.Context, r *http.Request) (identity.
 	if err != nil {
 		return identity.External{}, err
 	}
-	return p.sessions.Verify(ctx, tok)
+	ext, err := p.sessions.Verify(ctx, tok)
+	if err != nil {
+		return identity.External{}, err
+	}
+	if ext.Issuer != p.cfg.Issuer {
+		return identity.External{}, rejected("session belongs to another provider")
+	}
+	return ext, nil
 }
 
 func undetermined(what string, err error) error {

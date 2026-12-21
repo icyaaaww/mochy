@@ -45,6 +45,21 @@ export const login = (): void => {
   navigation.assign(getRuntimeApiUrl('/api/auth/login'))
 }
 
+/**
+ * 提交极简内建登录密码，由服务端校验并写入 httpOnly 会话 Cookie
+ */
+export const loginWithPassword = async (password: string): Promise<void> => {
+  await requestWithPolicy(
+    async (signal) => {
+      await authClient.post(getRuntimeApiUrl('/api/auth/login'), { password }, { signal })
+    },
+    {
+      retryCount: 0,
+      timeoutMs: 10000,
+    }
+  )
+}
+
 export const getUserAvatarUrl = (sub: string): string =>
   `${getRuntimeApiOrigin()}/api/user/${encodeURIComponent(sub)}/avatar`
 

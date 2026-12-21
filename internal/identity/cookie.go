@@ -33,24 +33,32 @@ func Credential(r *http.Request, cookie, site string) (string, error) {
 
 // SameOrigin reports whether r comes from the deployment's own pages:
 // Sec-Fetch-Site, when sent, is same-origin, and Origin, when sent, is the
-// request's own scheme and Host or site. A request with neither header
-// counts as same-origin: a same-origin GET may omit Origin and older iOS
-// Safari sends no Sec-Fetch-Site, while the SameSite=Strict cookie already
-// keeps cross-site requests from carrying the credential. A WebSocket
-// handshake is checked the same way.
+// request's own scheme and Host or site (or https://Host behind a plain-HTTP
+// TLS-terminating proxy when Sec-Fetch-Site confirms same-origin and no site
+// is configured). A request with neither header counts as same-origin: a
+// same-origin GET may omit Origin and older iOS Safari sends no Sec-Fetch-Site,
+// while the SameSite=Strict cookie already keeps cross-site requests from
+// carrying the credential. A WebSocket handshake is checked the same way.
 func SameOrigin(r *http.Request, site string) bool {
-	if s, ok := r.Header["Sec-Fetch-Site"]; ok && (len(s) != 1 || s[0] != "same-origin") {
+	s, hasSecFetch := r.Header["Sec-Fetch-Site"]
+	if hasSecFetch && (len(s) != 1 || s[0] != "same-origin") {
 		return false
 	}
 	o, ok := r.Header["Origin"]
 	if !ok {
 		return true
 	}
+	if len(o) != 1 {
+		return false
+	}
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	return len(o) == 1 && (strings.EqualFold(o[0], scheme+"://"+r.Host) || site != "" && strings.EqualFold(o[0], site))
+	if strings.EqualFold(o[0], scheme+"://"+r.Host) || site != "" && strings.EqualFold(o[0], site) {
+		return true
+	}
+	return site == "" && r.TLS == nil && hasSecFetch && strings.EqualFold(o[0], "https://"+r.Host)
 }
 
 // SiteOrigin is the scheme://host of a configured public URL, "" when it

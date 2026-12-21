@@ -150,3 +150,14 @@ func TestAuthenticateSameOriginOnly(t *testing.T) {
 		t.Fatalf("the old server's id_token cookie: %v; want rejected", err)
 	}
 }
+
+func TestRejectsForeignProviderSession(t *testing.T) {
+	g := newRig(t)
+	tok, _, err := g.sessions.Start(t.Context(), identity.External{Issuer: "single", Subject: "owner"})
+	if err != nil {
+		t.Fatalf("Start foreign session: %v", err)
+	}
+	if _, err := g.p.Authenticate(t.Context(), bearer(tok)); err == nil || !strings.Contains(err.Error(), identity.ErrRejected.Error()) {
+		t.Fatalf("foreign session err = %v; want ErrRejected", err)
+	}
+}

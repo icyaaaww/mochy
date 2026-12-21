@@ -1,15 +1,27 @@
-# 已有 PostgreSQL、S3 和 OIDC 时，从源码启动一个 cloud 实例。见 quickstart.md。
+# 已有 PostgreSQL、S3 和 OIDC 时，使用官方预编译镜像启动一个 cloud 实例。见 quickstart.md。
 services:
   mochy:
-    build: ..
+    image: ghcr.io/mochyai/mochy:latest
+    restart: unless-stopped
     env_file: ../configs/cloud.env
-    environment:
-      MOCHY_FRONTEND_DIR: /app/web
-    ports:
-      - "127.0.0.1:52538:52538"
     volumes:
       - ../configs/config.yaml:/app/configs/config.yaml:ro
-      - ../web/dist:/app/web:ro
       - data:/app/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:52538/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  web:
+    image: ghcr.io/mochyai/mochy-web:latest
+    restart: unless-stopped
+    depends_on:
+      mochy:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:52538:8080"
+
 volumes:
   data:

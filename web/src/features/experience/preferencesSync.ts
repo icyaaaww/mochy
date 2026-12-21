@@ -1,5 +1,5 @@
 import { watch } from 'vue'
-import { isAuthEnabled, onRuntimeApiOriginChange } from '@/shared/api/base'
+import { onRuntimeApiOriginChange } from '@/shared/api/base'
 import { getTimeZone, setTimeZone } from '@/shared/api/timeZoneApi'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { browserTimeZone, canonicalTimeZone } from '@/shared/utils/timeZone'
@@ -40,7 +40,7 @@ export async function syncTimeZone(isCurrent: () => boolean = () => true) {
  */
 export function startPreferencesSync() {
   const prefs = usePreferenceStore()
-  const { user } = useAuth()
+  const { user, isAuthEnabled } = useAuth()
   let generation = 0
   let inFlight = false
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -70,7 +70,7 @@ export function startPreferencesSync() {
     inFlight = false
     delay = PREFERENCES_RETRY_MS
     clearTimeout(timer)
-    if (!isAuthEnabled || user.value) {
+    if (!isAuthEnabled.value || user.value) {
       const token = generation
       void load(token)
       void syncTimeZone(() => token === generation)
@@ -87,9 +87,10 @@ export function startPreferencesSync() {
   }
 
   const stopWatch = watch(
-    () => user.value?.sub,
-    (next, previous) => {
-      if (previous !== undefined && next !== previous) prefs.resetServerPreferences()
+    () => [user.value?.sub, isAuthEnabled.value] as const,
+    ([next], previous) => {
+      const prevSub = previous?.[0]
+      if (prevSub !== undefined && next !== prevSub) prefs.resetServerPreferences()
       reconnect()
     },
     { immediate: true }

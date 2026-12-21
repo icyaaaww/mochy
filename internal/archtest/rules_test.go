@@ -23,7 +23,7 @@ var formProviders = []string{
 // desktopBanned are the server-only providers cmd/desktop never links, and
 // desktopBannedExt their drivers; the AWS SDK only the S3 provider links.
 var (
-	desktopBanned    = []string{"store/pg", redisBus, "blob/s3", "identity/oidc", "execenv/docker", "execenv/e2b"}
+	desktopBanned    = []string{"store/pg", redisBus, "blob/s3", "identity/builtin", "identity/oidc", "execenv/docker", "execenv/e2b"}
 	desktopBannedExt = []string{"github.com/jackc/pgx/v5", goRedis, "github.com/aws/aws-sdk-go-v2", goJose, dockerSDK}
 )
 

@@ -102,3 +102,34 @@ func TestAuthEnabledNeedsIssuerAndClient(t *testing.T) {
 		}
 	}
 }
+
+func TestBuiltinPasswordConfig(t *testing.T) {
+	c, err := parseConfig([]string{"--state-dir", "/s", "--site-url", "https://chat.example"},
+		func(k string) string { return map[string]string{"MOCHY_PASSWORD": "my-secret-password"}[k] }, io.Discard)
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	if c.Raw.Identity != domain.IdentityBuiltin || c.Builtin == nil || c.Builtin.Password.Reveal() != "my-secret-password" || c.Builtin.SiteURL != "https://chat.example" {
+		t.Fatalf("builtin config = %+v, identity = %q", c.Builtin, c.Raw.Identity)
+	}
+
+	// Blank MOCHY_PASSWORD is rejected rather than silently falling back to local.
+	if _, err := parseConfig([]string{"--state-dir", "/s"},
+		func(k string) string { return map[string]string{"MOCHY_PASSWORD": "   "}[k] }, io.Discard); !errors.Is(err, domain.ErrInvalidConfig) {
+		t.Fatalf("blank MOCHY_PASSWORD err = %v, want ErrInvalidConfig", err)
+	}
+
+	// Both OIDC and MOCHY_PASSWORD configured is rejected explicitly, even if OIDC fields are incomplete.
+	oidcFile := writeFile(t, `auth: {enabled: true}`)
+	if _, err := parseConfig([]string{"--state-dir", "/s", "-conf", oidcFile},
+		func(k string) string { return map[string]string{"MOCHY_PASSWORD": "my-secret-password"}[k] }, io.Discard); !errors.Is(err, domain.ErrInvalidConfig) {
+		t.Fatalf("OIDC + MOCHY_PASSWORD err = %v, want ErrInvalidConfig", err)
+	}
+
+	// Putting MOCHY_PASSWORD in the YAML file's env block is rejected so secrets stay in process env only.
+	envFile := writeFile(t, "env:\n  MOCHY_PASSWORD: file-password\n")
+	if _, err := parseConfig([]string{"--state-dir", "/s", "-conf", envFile},
+		func(string) string { return "" }, io.Discard); !errors.Is(err, domain.ErrInvalidConfig) {
+		t.Fatalf("file env MOCHY_PASSWORD err = %v, want ErrInvalidConfig", err)
+	}
+}

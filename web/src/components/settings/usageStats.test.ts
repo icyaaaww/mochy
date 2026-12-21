@@ -21,7 +21,6 @@ afterEach(() => {
 
 it('only offers usage to admins and waits for the report to be opened before fetching', async () => {
   vi.stubGlobal('__COMMIT_HASH__', 'test')
-  vi.stubEnv('VITE_ENABLE_AUTH', 'true')
   const pinia = createPinia()
   const auth = useAuthStore(pinia)
   auth.setAuthResult({ isAuthenticated: true, user: { sub: 'member' } })

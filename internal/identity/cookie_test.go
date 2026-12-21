@@ -28,6 +28,8 @@ func TestSameOrigin(t *testing.T) {
 		{"own origin", false, "", map[string]string{"Origin": "http://api.example"}, true},
 		{"own origin over TLS", true, "", map[string]string{"Origin": "https://api.example"}, true},
 		{"https origin, plain request, no site", false, "", map[string]string{"Origin": "https://api.example"}, false},
+		{"https origin behind a TLS proxy, same-origin fetch, no site", false, "", map[string]string{"Origin": "https://api.example", "Sec-Fetch-Site": "same-origin"}, true},
+		{"http origin on TLS request, same-origin fetch, no site", true, "", map[string]string{"Origin": "http://api.example", "Sec-Fetch-Site": "same-origin"}, false},
 		{"the site behind a proxy", false, site, map[string]string{"Origin": site, "Sec-Fetch-Site": "same-origin"}, true},
 		{"the site, case", false, site, map[string]string{"Origin": "HTTPS://DEVOPS.EXAMPLE"}, true},
 		{"another origin", false, site, map[string]string{"Origin": "https://evil.example"}, false},

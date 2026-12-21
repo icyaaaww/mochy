@@ -47,6 +47,7 @@ func TestBootErrorsRedactSecrets(t *testing.T) {
 		// The password-bearing redis:// URL that fails to dial is TestRunHintBusRefused's, on PG.
 		{name: "redis", args: []string{"--hint-bus-url", "nats://:" + secret + "@127.0.0.1:1"}, failure: "hint bus URL scheme"},
 		{name: "root key", args: []string{"--listen", taken.Addr().String()}, env: map[string]string{"MOCHY_ROOT_KEY": secret}, failure: bindFailure},
+		{name: "builtin password", args: []string{"--listen", taken.Addr().String()}, env: map[string]string{"MOCHY_PASSWORD": secret}, failure: bindFailure},
 		{name: "channel", args: []string{"--listen", taken.Addr().String()}, failure: bindFailure,
 			deploy: "eino:\n  channels:\n    - id: private\n      format: openai\n      base_url: https://example.com\n      api_key: " + secret + "\n"},
 		{name: "otlp headers", args: []string{"--listen", taken.Addr().String(), "--otlp-endpoint", "http://127.0.0.1:4318",

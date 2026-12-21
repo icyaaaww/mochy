@@ -1,10 +1,20 @@
 import { computed, readonly } from 'vue'
 import { storeToRefs } from 'pinia'
-import { getUserInfo as fetchUserInfo, logout as logoutApi } from '@/features/auth/api/authApi'
+import {
+  getUserInfo as fetchUserInfo,
+  loginWithPassword as loginWithPasswordApi,
+  logout as logoutApi,
+} from '@/features/auth/api/authApi'
 import { useAuthStore } from '@/features/auth/stores/authStore'
 import { getRuntimeApiUrl, isApiClientError, setUnauthorizedHandler } from '@/shared/api'
+import { getRuntimeIdentity, isAuthEnabledRef } from '@/shared/api/base'
 import type { AuthState, UserInfo } from '@/shared/types'
-import { browserLoginPath } from '@/shared/lib/loginReturn'
+import {
+  browserLoginPath,
+  spaLoginHref,
+  spaLoginLocation,
+  type SpaLoginLocation,
+} from '@/shared/lib/loginReturn'
 import { getNavigation } from '@/shared/composables/useNavigation'
 import { notifyAccountReset } from '@/shared/lib/accountReset'
 import {
@@ -22,9 +32,8 @@ import { revokeClientExecutor } from '@/shared/services/clientExecutor'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { useDraftStore } from '@/features/chat/stores/draftStore'
 
-// 组件通过 ref 读取，内部直接检查开关，方便打包器裁掉未启用的分支。
-const authEnabled = () => import.meta.env.VITE_ENABLE_AUTH === 'true'
-const isAuthEnabled = computed(authEnabled)
+// 认证模式由后端 /api/capabilities 的 identity 动态驱动（仅 'local' 关闭登录态）。
+const authEnabled = () => isAuthEnabledRef.value
 
 // 上次确认登录的身份。有它就乐观放行首帧，/userinfo 校验转后台：
 // 首帧不再卡在网络上（后台久置回来时连接常是死的，最坏要等满超时+重试）。
@@ -50,12 +59,44 @@ const endSession = () => {
   removeAppStorage('authUser')
 }
 
+type BuiltinLoginNavigator = (location: SpaLoginLocation) => void | Promise<unknown>
+let builtinLoginNavigator: BuiltinLoginNavigator | null = null
+
+export const setBuiltinLoginNavigator = (navigator: BuiltinLoginNavigator | null): void => {
+  builtinLoginNavigator = navigator
+}
+
 // The route guard and a late 401 can both request login in the same turn.
 let isRedirecting = false
 export const redirectToLogin = (target?: string): void => {
   if (!authEnabled() || isRedirecting || typeof window === 'undefined') return
+  const href = target ?? window.location.href
+  if (getRuntimeIdentity() === 'builtin') {
+    // Already sitting on /login: a late 401 from an earlier in-flight call must not
+    // overwrite the current /login?return_to=... query.
+    if (!target && window.location.pathname === '/login') return
+    isRedirecting = true
+    initPromise = null
+    try {
+      useAuthStore().setAuthResult({ isAuthenticated: false, user: null, error: null })
+    } catch {
+      // Pinia may not be mounted in isolated unit tests.
+    }
+    if (builtinLoginNavigator) {
+      Promise.resolve(builtinLoginNavigator(spaLoginLocation(href))).finally(() => {
+        isRedirecting = false
+      })
+    } else {
+      try {
+        getNavigation().replace(spaLoginHref(href))
+      } finally {
+        isRedirecting = false
+      }
+    }
+    return
+  }
   isRedirecting = true
-  getNavigation().replace(getRuntimeApiUrl(browserLoginPath(target ?? window.location.href)))
+  getNavigation().replace(getRuntimeApiUrl(browserLoginPath(href)))
 }
 
 setUnauthorizedHandler(() => {
@@ -196,6 +237,20 @@ export function useAuth() {
   }
 
   /**
+   * 极简内建密码登录：校验成功后刷新当前会话身份，不触发整页刷新
+   */
+  const loginWithPassword = async (password: string): Promise<void> => {
+    await loginWithPasswordApi(password)
+    signedOut = false
+    isRedirecting = false
+    initPromise = null
+    await initAuth()
+    if (!isAuthenticated.value && !isUndetermined.value) {
+      throw new Error(error.value || '登录状态确认失败')
+    }
+  }
+
+  /**
    * 清除错误状态
    */
   const clearError = (): void => {
@@ -213,7 +268,7 @@ export function useAuth() {
   // 管理员标志：来自后端 /userinfo 注入的 is_admin。认证关闭时为单租户本地部署，
   // 当前用户即所有者（管理员），与后端 requireAdmin 的判断保持一致。
   const isAdmin = computed<boolean>(() => {
-    if (!authEnabled()) return true
+    if (!isAuthEnabledRef.value) return true
     return user.value?.is_admin === true
   })
 
@@ -224,13 +279,14 @@ export function useAuth() {
     isUndetermined: readonly(isUndetermined),
     user: readonly(user),
     error: readonly(error),
-    isAuthEnabled: readonly(isAuthEnabled),
+    isAuthEnabled: isAuthEnabledRef,
     isAdmin: readonly(isAdmin),
     authState: readonly(authState),
 
     // 操作方法
     initAuth,
     login,
+    loginWithPassword,
     logout,
     clearError,
   }

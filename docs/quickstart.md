@@ -1,33 +1,32 @@
-# 从源码启动 Mochy
+# 快速开始
 
-只想在本机试用，选单机版。三种方式任选一种，命令都从仓库根目录执行。
+无需安装 Go、Bun 或 Node 从头编译，按使用场景任选一种方式即可直接启动。需要本地开发或自行编译时，见文末[从源码构建](#从源码构建)。
 
 | 使用场景 | 启动方式 | 登录和存储 |
 | --- | --- | --- |
-| 在 Mac 上用独立窗口，让 Agent 操作本机 | [桌面版](#桌面版) | 本机单用户，SQLite |
-| 在本机浏览器使用 | [单机版](#单机版) | 默认单用户，SQLite。也可接 OIDC |
-| 已有数据库、对象存储和统一登录 | [云端部署](#接入-oidc) | OIDC、PostgreSQL、S3 |
+| 在 Mac 上用独立桌面窗口，让 Agent 直接操作本机 | [Mac 桌面版](#桌面版) | 本机免登，SQLite |
+| 在个人服务器、NAS 或本机用 Docker 一键体验 | [单机版（Docker Compose）](#单机版) | 单密码登录（`MOCHY_PASSWORD`），SQLite + 本地目录 |
+| 已有数据库、对象存储和统一身份服务 | [云端部署](#接入-oidc) | OIDC、PostgreSQL、S3 |
 
-准备一份干净的源码，安装 Bun 1.3.14 和 Node.js 22.12 或更高版本。桌面和单机还需要 Go 1.26 或更高版本，云端示例需要 Docker 和 Compose。
-
-打开页面不需要模型密钥。开始对话前，在「设置 → 渠道 → 添加渠道」选择服务，填写连接信息，勾选模型并保存。
+打开页面不需要预先准备模型密钥。启动后进入「设置 → 渠道 → 添加渠道」选择模型服务、填写密钥并勾选要启用的模型即可开始对话。
 
 ## 桌面版
 
-在 macOS 上构建并打开应用。Intel Mac 把两处 `arm64` 换成 `amd64`。
+在 macOS 终端执行下面一行命令，自动识别 Apple Silicon / Intel 芯片、校验 `SHA256SUMS` 文件摘要、清理系统隔离标记（免 Gatekeeper 拦截弹窗），将 `Mochy.app` 装入 `/Applications`（无写权限时退回 `~/Applications`）并启动：
 
 ```sh
-scripts/desktop/build.sh dev dist/desktop darwin/arm64
-open dist/desktop/Mochy-arm64.app
+curl -fsSL https://github.com/mochyai/mochy/releases/latest/download/install-desktop.sh | sh
 ```
 
-应用已内嵌网页，无需另起服务。需要用浏览器时，在菜单栏的 Mochy 图标下选择「Open in Browser」。
+也可以前往 [GitHub Releases](https://github.com/mochyai/mochy/releases/latest) 手动下载对应芯片架构的 `Mochy-darwin-arm64.tar.gz` 或 `Mochy-darwin-amd64.tar.gz`。
+
+桌面应用已内嵌前端页面与本机服务，无需另起进程。需要在浏览器中打开时，点击菜单栏的 Mochy 图标并选择「Open in Browser」。
 
 ### 卸载与保留数据
 
 **关窗只会隐藏窗口。** 卸载、备份或恢复前，等任务完成，从菜单栏的 Mochy 图标选择「Quit Mochy」，等应用完全退出。
 
-卸载时，只把使用的 `.app` 移到废纸篓。上面构建的应用在 `dist/desktop/`，用安装脚本安装的 `Mochy.app` 默认在 `/Applications` 或 `~/Applications`。本地对话和附件会保留，重装后沿用原数据目录即可。
+卸载时，只把使用的 `Mochy.app` 移到废纸篓（安装脚本默认放在 `/Applications` 或 `~/Applications`，源码构建产物在 `dist/desktop/`）。本地对话和附件会保留，重装后沿用原数据目录即可。
 
 在访达按 `⇧⌘G`，输入 `~/Library/Application Support/mochy/desktop` 打开默认数据目录。用 `--state-dir` 或 `MOCHY_STATE_DIR` 改过位置的，以实际目录为准。**以下步骤只适用于桌面版独占的数据目录。请勿整体移动或替换共用目录。**
 
@@ -38,31 +37,29 @@ open dist/desktop/Mochy-arm64.app
 
 ## 单机版
 
-在 macOS 或 Linux 上构建网页和服务端。服务端会自动读取环境变量和 `configs/config.yaml`，请在没有其他部署配置的环境中操作。
+适合在个人服务器、NAS 或本机用预编译容器快速跑起来，无需克隆代码仓库。只需安装 Docker 和 Docker Compose（官方预编译镜像目前构建为 `linux/amd64`：x86_64 主机与开启 Rosetta/QEMU 的 Apple Silicon Mac 可直接运行；未启用 `amd64` 模拟的纯 ARM64 Linux 主机请参考文末[从源码构建](#从源码构建)）。
+
+新建一个空目录，下载 [`compose.single.yaml`](compose.single.yaml)，写入访问密码 `MOCHY_PASSWORD` 并启动：
 
 ```sh
-(cd web && bun install --frozen-lockfile && VITE_API_BASE_URL= VITE_ENABLE_AUTH=false bun run build)
-GOWORK=off go build -o ./server ./cmd/server
+mkdir mochy && cd mochy
+curl -fsSLO https://raw.githubusercontent.com/mochyai/mochy/main/docs/compose.single.yaml
+umask 077 && printf 'MOCHY_PASSWORD=%s\n' '换成你自己的强密码' > .env
+docker compose -f compose.single.yaml up -d
 ```
 
-首次启动选一个空目录，重启沿用同一目录。
+打开 `http://服务器或本机地址:52538`（可通过在 `.env` 中加 `MOCHY_PORT=端口` 修改映射端口），输入刚才设置的访问密码即可进入。
 
-```sh
-DATA="$HOME/.mochy-single"
-mkdir -p "$DATA" && ./server --dsn="sqlite:$DATA/db" --state-dir="$DATA/state" \
-  --frontend-dir=web/dist --model-catalog-url=off
-```
-
-打开 <http://127.0.0.1:52538/>。服务会给直连的本机浏览器设置登录 Cookie，所有人共用同一个身份。只在自己信任的电脑上使用，不要转发这个端口。示例关闭了远程模型目录更新，调用远程模型仍需联网。
-
-按 `Ctrl+C` 停止服务。停机后备份整个 `$DATA`，其中 `db` 存数据库，`state` 存根密钥和上传的文件。要开发前端，见 [Web 开发指南](../web/README.md)。
+- **单目录持久化**：SQLite 数据库、自动生成的根密钥和上传附件全部保存在当前目录的 `./data` 下。执行 `docker compose -f compose.single.yaml down` 停机后，备份整个 `./data` 目录与 `.env` 即完成完整备份。
+- **升级镜像**：在同一目录下执行 `docker compose -f compose.single.yaml pull && docker compose -f compose.single.yaml up -d`。
+- **公网与远程访问安全**：若通过公网远程访问（例如手机在外面连接云服务器），请在 `.env` 中加入 `MOCHY_BIND=127.0.0.1` 关闭公网明文直连端口，再通过同机 Caddy、Nginx 或 Cloudflare Tunnel 等 HTTPS 反向代理将域名转发到 `127.0.0.1:52538`（同源 HTTPS 反代开箱即用，无需额外配置域名变量）；若使用 Tailscale 等私网组网访问，可将 `MOCHY_BIND` 设为私网网卡地址，避免在公网上用明文 HTTP 传输密码与会话。
 
 ## 接入 OIDC
 
-单机多用户和云端部署都从这里开始。若正在试用单用户版，先停止服务。以下示例让页面和 API 共用一个 HTTPS 地址。把示例域名和客户端 ID 换成自己的值。
+多用户部署（单机接 OIDC 或多实例云端）从这里开始。以下示例让页面和 API 共用一个 HTTPS 地址，请把示例域名和客户端 ID 换成自己的值。
 
 1. 在身份服务中注册应用，启用授权码流程和 PKCE（S256），允许 `openid profile email`。登记回调地址 `https://chat.example.com/api/auth/callback`。
-2. 在仓库根目录创建 `configs` 目录，新建 `configs/config.yaml`。`provider` 必须与身份服务发现文档里的 `issuer` 完全一致。服务端默认在 `base_url` 后拼接 `/api/auth/callback`。
+2. 创建 `configs` 目录并新建 `configs/config.yaml`。`provider` 必须与身份服务发现文档里的 `issuer` 完全一致；服务端默认在 `base_url` 后拼接 `/api/auth/callback`。
 
 ```yaml
 server:
@@ -75,18 +72,11 @@ auth:
   cookie_secure: true
 ```
 
-构建启用登录的网页。登录开关在构建时生效，这一步会替换 `web/dist`。
-
-```sh
-(cd web && bun install --frozen-lockfile && VITE_API_BASE_URL= VITE_ENABLE_AUTH=true bun run build)
-```
-
-- **单机多用户**执行 `GOWORK=off go build -o ./server ./cmd/server` 编译服务端。若有客户端密钥，用环境变量 `OIDC_CLIENT_SECRET` 传入。按[单机版](#单机版)的启动命令运行，把 `DATA` 换成新目录。启动后直接[检查服务](#检查服务)。
-- **云端部署**继续下一节。
+> 注意：OIDC（`auth.enabled: true`）与单密码模式（`MOCHY_PASSWORD`）二选一，请勿同时设置。前端会自动根据后端 `/api/capabilities` 识别登录方式，无需单独重新打包网页。
 
 ## 云端部署
 
-[Compose 示例](compose.yaml) 用仓库里的 Dockerfile 构建服务端，挂载[接入 OIDC](#接入-oidc)时准备的网页和配置。先用一个实例跑通，准备好容器可访问的 PostgreSQL 数据库和可读写的 S3 存储桶。
+[`docs/compose.yaml`](compose.yaml) 直接使用官方预编译镜像 `ghcr.io/mochyai/mochy:latest` 与 `ghcr.io/mochyai/mochy-web:latest`，挂载上一节准备好的 `configs/config.yaml`。先准备好容器可访问的 PostgreSQL 数据库和可读写的 S3 存储桶。
 
 在 `configs/cloud.env` 中填写下列值。只允许部署用户读取这个文件，不要提交到仓库。
 
@@ -103,7 +93,7 @@ OIDC_CLIENT_SECRET=YOUR_CLIENT_SECRET
 - 使用 S3 兼容服务时，按需在存储地址后加 `&endpoint=https://s3.example.com&use_path_style=true`。使用无密钥的 OIDC 客户端时，删除最后一行。
 
 ```sh
-docker compose -p mochy -f docs/compose.yaml up -d --build
+docker compose -p mochy -f docs/compose.yaml up -d
 ```
 
 停止服务用 `docker compose -p mochy -f docs/compose.yaml down`，命名卷 `data` 会保留。
@@ -124,13 +114,53 @@ SDK 默认按 `blob_url` 指定的存储签名。原有的 `presign_endpoint` �
 
 ## 检查服务
 
-单机和云端都可以在服务所在机器上执行以下命令。
+单机和云端都可以在服务所在机器上执行以下命令：
 
 ```sh
 curl -fsS http://127.0.0.1:52538/readyz
 curl -fsS http://127.0.0.1:52538/api/capabilities
 ```
 
-第一条应返回 `"ready":true`。第二条的 `form` 和 `identity` 在单机单用户时为 `single` 和 `local`，单机多用户时为 `single` 和 `oidc`，云端为 `cloud` 和 `oidc`。
+第一条应返回 `"ready":true`。第二条的 `form` 和 `identity` 按模式区分：
+- 本机免登单机版：`form` 为 `single`，`identity` 为 `local`；
+- 密码登录单机版（设了 `MOCHY_PASSWORD`）：`form` 为 `single`，`identity` 为 `builtin`；
+- 单机接 OIDC：`form` 为 `single`，`identity` 为 `oidc`；
+- 云端多实例：`form` 为 `cloud`，`identity` 为 `oidc`。
 
-使用 OIDC 时，先确认 `identity` 为 `oidc`，再通过同机 HTTPS 反向代理将整个站点转发到 `http://127.0.0.1:52538`，保留路径，支持流式响应和 WebSocket。打开站点，确认能跳转到身份服务、登录后回到 Mochy，再上传并下载一个测试文件。
+使用 OIDC 时，先确认 `identity` 为 `oidc`，再通过同机 HTTPS 反向代理将整个站点转发到 `http://127.0.0.1:52538`，保留路径，支持流式响应和 WebSocket（若还额外配置了独立沙箱预览通配符域名 `preview_domain`，将该通配符域名的反向代理直接指向 `mochy` 容器的 `52538` 端口）。打开站点，确认能跳转到身份服务、登录后回到 Mochy，再上传并下载一个测试文件。
+
+## 从源码构建
+
+需要自行修改代码或从源码运行 Mochy 时，准备一份干净的源码，安装 Go 1.26+、Bun 1.3.14 和 Node.js 22.12+。以下命令均在仓库根目录执行。
+
+### 源码构建桌面版
+
+在 macOS 上构建并打开桌面应用（Intel Mac 将两处 `arm64` 换成 `amd64`）：
+
+```sh
+scripts/desktop/build.sh dev dist/desktop darwin/arm64
+open dist/desktop/Mochy-arm64.app
+```
+
+### 源码启动单机服务
+
+同一份前端构建产物适用于本机免登、`MOCHY_PASSWORD` 与 OIDC 所有模式，只需构建一次：
+
+```sh
+(cd web && bun install --frozen-lockfile && VITE_API_BASE_URL= bun run build)
+GOWORK=off go build -o ./server ./cmd/server
+```
+
+服务端会自动读取环境变量及工作目录下的 `configs/config.yaml`，首次试用请在未放其他部署配置的环境中启动，并选一个空数据目录：
+
+```sh
+DATA="$HOME/.mochy-single"
+mkdir -p "$DATA" && ./server --dsn="sqlite:$DATA/db" --state-dir="$DATA/state" \
+  --frontend-dir=web/dist
+```
+
+打开 <http://127.0.0.1:52538/> 即可使用（纯离线环境无法拉取在线模型目录时，可在启动参数末尾追加 `--model-catalog-url=off`）。
+
+> **安全边界提示**：不设 `MOCHY_PASSWORD` 的本机免登模式严格锁定回环地址 `127.0.0.1`，仅供本机自己使用。若部署到远端服务器供手机或其他电脑远程连接，请设置环境变量 `MOCHY_PASSWORD`（并配合 `--listen` 或使用上面的 Docker Compose 单机方案）、配合 Tailscale 等私网组网，或按上文接入 OIDC + HTTPS 反向代理，**切勿将无认证免登端口转发或裸开到公网**。
+
+若在单机源码模式下接入 OIDC，准备好 `configs/config.yaml`（若有客户端密钥则传入 `OIDC_CLIENT_SECRET`）后，换一个新 `DATA` 目录并指定监听地址直接运行 `./server` 即可。按 `Ctrl+C` 停止服务；要开发前端，见 [Web 开发指南](../web/README.md)。

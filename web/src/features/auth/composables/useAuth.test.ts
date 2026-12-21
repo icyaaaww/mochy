@@ -4,26 +4,19 @@ import { setActivePinia, createPinia } from 'pinia'
 
 // fetchUserInfo is imported by useAuth from authApi; mock at that boundary.
 const fetchUserInfo = vi.fn()
+const loginWithPasswordApi = vi.fn()
 const logoutApi = vi.fn()
 vi.mock('@/features/auth/api/authApi', () => ({
   getUserInfo: () => fetchUserInfo(),
+  loginWithPassword: (pw: string) => loginWithPasswordApi(pw),
   logout: () => logoutApi(),
 }))
 
-// Auth is enabled so initAuth actually performs the fetch + classification.
-beforeEach(() => {
-  vi.stubEnv('VITE_ENABLE_AUTH', 'true')
-})
-afterEach(() => {
-  vi.unstubAllEnvs()
-})
-
-// useAuth keeps a module-level promise; reset modules per test so
-// each initAuth() runs fresh. ApiClientError must come from the SAME (reset)
-// module graph as useAuth — otherwise instanceof checks across two copies fail.
-const replaceSpy = vi.fn()
-const loadUseAuth = async () => {
+let currentIdentity = 'oidc'
+const loadUseAuth = async (identity = currentIdentity) => {
   vi.resetModules()
+  const base = await import('@/shared/api/base')
+  base.setRuntimeIdentity(identity)
   const errors = await import('@/shared/api/errors')
   const nav = await import('@/shared/composables/useNavigation')
   nav.setNavigationService({ getOrigin: () => '', assign: vi.fn(), replace: replaceSpy })
@@ -31,11 +24,22 @@ const loadUseAuth = async () => {
   const mod = await import('@/features/auth/composables/useAuth')
   return {
     useAuth: mod.useAuth,
+    redirectToLogin: mod.redirectToLogin,
     ApiClientError: errors.ApiClientError,
     readJsonCache: storage.readJsonCache,
     writeJsonCache: storage.writeJsonCache,
   }
 }
+
+// useAuth keeps a module-level promise; reset modules per test so
+// each initAuth() runs fresh. ApiClientError must come from the SAME (reset)
+// module graph as useAuth — otherwise instanceof checks across two copies fail.
+const replaceSpy = vi.fn()
+
+beforeEach(() => {
+  currentIdentity = 'oidc'
+  loginWithPasswordApi.mockReset()
+})
 
 it('跨源或含用户信息的返回地址只跳到无参数登录入口', async () => {
   const { browserLoginPath } = await import('@/shared/lib/loginReturn')
@@ -400,8 +404,7 @@ describe('account changes', () => {
   })
 
   it('keeps local caches usable when authentication is disabled', async () => {
-    vi.stubEnv('VITE_ENABLE_AUTH', 'false')
-    const { useAuth } = await loadUseAuth()
+    const { useAuth } = await loadUseAuth('local')
     const storage = await import('@/shared/lib/storage/appStorage')
     storage.writeAppStorage('conversationList', 'local')
     await useAuth().initAuth()
@@ -411,6 +414,43 @@ describe('account changes', () => {
     storage.removeAppStorage('conversationList')
     expect(storage.readAppStorage('conversationList')).toBeNull()
     expect(fetchUserInfo).not.toHaveBeenCalled()
+  })
+
+  it('supports builtin password login and routes late 401s to /login preserving pairing state', async () => {
+    loginWithPasswordApi.mockResolvedValueOnce(undefined)
+    fetchUserInfo.mockResolvedValueOnce({ sub: 'single-owner', name: 'Owner', is_admin: true })
+    const { useAuth, redirectToLogin } = await loadUseAuth('builtin')
+    const auth = useAuth()
+    expect(auth.isAuthEnabled.value).toBe(true)
+
+    await auth.loginWithPassword('secret-pw')
+    expect(loginWithPasswordApi).toHaveBeenCalledWith('secret-pw')
+    expect(auth.isAuthenticated.value).toBe(true)
+    expect(auth.isAdmin.value).toBe(true)
+
+    redirectToLogin('/chat/environments?pair=secret-pair')
+    expect(replaceSpy).toHaveBeenCalledTimes(1)
+    const redirected = String(replaceSpy.mock.calls[0]?.[0])
+    expect(redirected.startsWith('/login?return_to=')).toBe(true)
+    expect(redirected).not.toContain('secret-pair')
+
+    // A second late 401 arriving while already on /login must not clobber return_to.
+    window.history.replaceState(null, '', redirected)
+    redirectToLogin()
+    expect(replaceSpy).toHaveBeenCalledTimes(1)
+    expect(window.location.pathname + window.location.search).toBe(redirected)
+
+    const { consumeSpaLoginReturn, takeLoginPair } = await import('@/shared/lib/loginReturn')
+    const returnTo = new URL(redirected, window.location.origin).searchParams.get('return_to')!
+    expect(consumeSpaLoginReturn(returnTo)).toBe('/chat/environments')
+    expect(takeLoginPair()).toBe('secret-pair')
+
+    // Once back in the app, a future 401 redirects again (isRedirecting was reset).
+    window.history.replaceState(null, '', '/chat/c/later')
+    redirectToLogin()
+    expect(replaceSpy).toHaveBeenCalledTimes(2)
+    expect(replaceSpy.mock.calls[1]?.[0]).toBe('/login?return_to=%2Fchat%2Fc%2Flater')
+    window.history.replaceState(null, '', '/')
   })
 
   it('keeps a pending draft write with the account that owns this tab', async () => {

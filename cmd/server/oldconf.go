@@ -190,7 +190,7 @@ var validLabelPrefix = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 // applyOldSections applies the old loader's env overrides and defaults to
 // the fields it validates or reports, then validates them. Every error wraps
 // domain.ErrInvalidConfig.
-func applyOldSections(f *deployFile, baseURL string, getenv func(string) string) error {
+func applyOldSections(f *deployFile, baseURL string, builtinAuth bool, getenv func(string) string) error {
 	f.Server.BaseURL = baseURL
 	applyAuth(&f.Auth, getenv)
 	for k, dst := range map[string]*bool{
@@ -217,7 +217,7 @@ func applyOldSections(f *deployFile, baseURL string, getenv func(string) string)
 	if !validLabelPrefix.MatchString(f.Runner.LabelPrefix) {
 		errs = append(errs, fmt.Errorf("runner.label_prefix contains invalid characters: %q (allowed: letters, digits, '.', '-', '_')", f.Runner.LabelPrefix))
 	}
-	errs = append(errs, validateMachinesConfig(f), validateClientExecutorConfig(f))
+	errs = append(errs, validateMachinesConfig(f, f.Auth.Enabled || builtinAuth), validateClientExecutorConfig(f))
 	if e := f.Executions; e.BackgroundPerTree < 0 || e.BackgroundTotal < 0 || e.SubagentsPerRoot < 0 {
 		errs = append(errs, fmt.Errorf("executions limits cannot be negative"))
 	}
@@ -268,15 +268,15 @@ func trimAll(ss []string) []string {
 	return ss
 }
 
-func validateMachinesConfig(cfg *deployFile) error {
+func validateMachinesConfig(cfg *deployFile, authEnabled bool) error {
 	m := cfg.Machines
 	if !m.Enabled {
 		return nil
 	}
-	if !cfg.Auth.Enabled && !m.AllowUnauthenticatedLoopback {
+	if !authEnabled && !m.AllowUnauthenticatedLoopback {
 		return fmt.Errorf("machines.enabled requires auth.enabled")
 	}
-	if !cfg.Auth.Enabled && !isLoopbackURL(cfg.Server.BaseURL) {
+	if !authEnabled && !isLoopbackURL(cfg.Server.BaseURL) {
 		// Behind a reverse proxy every request arrives from loopback, so the
 		// dev identity would be handed to the whole internet.
 		return fmt.Errorf("machines.allow_unauthenticated_loopback requires a loopback server.base_url")

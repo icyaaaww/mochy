@@ -7,14 +7,18 @@ import { useAuth } from '@/features/auth/composables/useAuth'
 import './assets/styles/index.css'
 import { loadCjkWebFont } from '@/shared/lib/cjkWebFont'
 
-import { createApp } from 'vue'
+import { createApp, watch } from 'vue'
 import { createPinia } from 'pinia'
 import { config } from 'md-editor-v3'
 import { useApiConfigStore } from '@/shared/stores/apiConfigStore'
 import { useCapabilitiesStore } from '@/shared/stores/capabilitiesStore'
 import { initVisualViewportFix } from '@/shared/composables/useVisualViewport'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
-import { isClientExecutorEnabled, startClientExecutor } from '@/shared/services/clientExecutor'
+import {
+  isClientExecutorAllowed,
+  startClientExecutor,
+  stopClientExecutor,
+} from '@/shared/services/clientExecutor'
 import { installStaleBuildRecovery } from '@/shared/lib/staleBuildRecovery'
 import { installSystemNotifications } from '@/shared/services/systemNotification'
 import { loadHostUi } from '@/shared/services/hostUi'
@@ -128,16 +132,33 @@ app.mount('#app')
 // 在 mount 之后初始化，直接更新应用容器的可视高度
 initVisualViewportFix()
 void router.isReady().then(() => {
-  // The chat store reads drafts once, so let the route guard bind their owner first.
-  watchRunEnds(loadedAt)
   startPreferencesSync()
+  // The chat store reads drafts once, so wait until the account owner is bound
+  // (never while sitting unauthenticated on the in-app /login page).
+  let watchingRuns = false
+  watch(
+    () => !auth.isAuthEnabled.value || auth.isAuthenticated.value || auth.isUndetermined.value,
+    (ready) => {
+      if (ready && !watchingRuns) {
+        watchingRuns = true
+        watchRunEnds(loadedAt)
+      }
+    },
+    { immediate: true }
+  )
+  // Start the client executor only once capabilities and authentication allow it,
+  // and stop it whenever authentication is lost or disabled on a switched origin.
+  watch(
+    () =>
+      isClientExecutorAllowed(auth.isAuthEnabled.value) &&
+      (!auth.isAuthEnabled.value || auth.isAuthenticated.value),
+    (active) => {
+      if (active) startClientExecutor()
+      else stopClientExecutor()
+    },
+    { immediate: true }
+  )
 })
-
-// Start only after the initial auth guard has completed. The WebSocket then uses the
-// same authenticated runtime origin as REST and SSE requests.
-if (isClientExecutorEnabled) {
-  void router.isReady().then(() => startClientExecutor())
-}
 
 void router.isReady().then(() =>
   whenIdle(() => {

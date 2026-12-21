@@ -65,7 +65,8 @@ import {
   useMachineStore,
   type UserMachine,
 } from '@/features/machines'
-import { isClientExecutorEnabled } from '@/shared/services/clientExecutor'
+import { useAuth } from '@/features/auth'
+import { isClientExecutorAllowed } from '@/shared/services/clientExecutor'
 import { rovingKey } from '../ui/roving'
 import { useRefreshOnOpen } from '../ui/useRefreshOnOpen'
 import {
@@ -77,13 +78,15 @@ import {
 const draft = defineModel<ChannelDraft>({ required: true })
 
 const machineStore = useMachineStore()
+const { isAuthEnabled } = useAuth()
+const clientSendingAvailable = computed(() => isClientExecutorAllowed(isAuthEnabled.value))
 useRefreshOnOpen()
 
 // Browser sending is offered where the deployment runs it, a computer once one is
 // paired; a channel already on either keeps it showing.
 const modeOptions = computed(() => {
   const modes: ProviderExecutionMode[] = ['server']
-  if (isClientExecutorEnabled || draft.value.executionMode === 'client') modes.push('client')
+  if (clientSendingAvailable.value || draft.value.executionMode === 'client') modes.push('client')
   if (machineStore.machines.length || draft.value.executionMode === 'machine') modes.push('machine')
   return modes.map((value) => ({ value, label: executionModeLabel[value] }))
 })
@@ -95,7 +98,7 @@ const modeHints: Record<ProviderExecutionMode, string> = {
     '由所选电脑上的 mochy 发送，可访问其本机及局域网内的模型服务。电脑离线时改用下一个渠道，不会转由服务器发送。',
 }
 const modeHint = computed(() =>
-  draft.value.executionMode === 'client' && !isClientExecutorEnabled
+  draft.value.executionMode === 'client' && !clientSendingAvailable.value
     ? '本站未启用浏览器发送，服务器将拒绝此方式；可保留原配置或改为服务器发送。'
     : modeHints[draft.value.executionMode]
 )

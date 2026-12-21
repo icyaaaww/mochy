@@ -27,7 +27,7 @@ node scripts/verify-experience-roundtrip.mjs
 `MOTION_LAB_URL` 可指定实验室地址；`SCENARIO` 可单独验证场景。前者检查全部 26 组构造场景、真实 ChatLayout、API 隔离、场景包按普通客户端录制回放、导入时缺少读取提示后继续、构造场景遇到未录制的写请求时报差异并停止，以及桌面和 390px 下的提问状态、实际提交、倒计时展开/收起中间帧；后者检查录制导入回放、暂停及一小时跨度的定位。
 
 ```sh
-VITE_ENABLE_AUTH=false VITE_API_BASE_URL='' bunx vite build --config vite.motion-lab.config.ts
+VITE_API_BASE_URL='' bunx vite build --config vite.motion-lab.config.ts
 ```
 
 静态产物为 `dist-motion-lab/`，含回放 iframe，不包含主应用 Service Worker。

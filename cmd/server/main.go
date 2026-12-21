@@ -29,6 +29,7 @@ import (
 	"github.com/mochyai/mochy/internal/host/signal"
 	"github.com/mochyai/mochy/internal/host/wire"
 	"github.com/mochyai/mochy/internal/identity"
+	"github.com/mochyai/mochy/internal/identity/builtin"
 	"github.com/mochyai/mochy/internal/identity/local"
 	"github.com/mochyai/mochy/internal/identity/oidc"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -52,7 +53,7 @@ func main() {
 
 // announcement is the one line written to stdout once the server serves;
 // the launch token is the bearer every request must carry, empty when
-// users log in through OIDC.
+// users log in through OIDC or a builtin password.
 type announcement struct {
 	Addr        string `json:"addr"`
 	LaunchToken string `json:"launch_token"`
@@ -120,7 +121,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		}
 	}
 	clk := wallclock.Clock{}
-	cat := catalog(app.IdentityProvider{Provider: idp, BootID: idp.BootID()}, oidcProvider(cfg, clk, logger))
+	cat := catalog(app.IdentityProvider{Provider: idp, BootID: idp.BootID()}, builtinProvider(cfg, clk, logger), oidcProvider(cfg, clk, logger))
 	switch cfg.Raw.Sandbox {
 	case domain.SandboxDocker:
 		cat.Exec = map[domain.SandboxProviderID]func(domain.DeploymentPlan) (execenv.Provisioner, error){
@@ -162,7 +163,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 			"default_model", cfg.Deploy.DefaultModel, "deploy_channels", len(cfg.Deploy.Channels), "skills_dirs", cfg.SkillsDirs,
 			"frontend", cfg.FrontendDir, "log_file", logFile.Path, "pprof", pprofAddr, "metrics", metricsAddr, "otlp", cfg.OTLP.RedactedEndpoint())
 		a := announcement{Addr: r.RT.Addr()}
-		if cfg.OIDC == nil {
+		if cfg.OIDC == nil && cfg.Builtin == nil {
 			a.LaunchToken = idp.LaunchToken().Reveal()
 		}
 		line, _ := json.Marshal(a)
@@ -186,6 +187,21 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	return 0
 }
 
+// builtinProvider builds the single-password identity provider over the
+// store's sessions once the store opens; nil when MOCHY_PASSWORD is unset.
+func builtinProvider(cfg config, clk kernel.Clock, log *slog.Logger) func(domain.RawConfig, identity.BuiltinDeps) (app.IdentityProvider, error) {
+	if cfg.Builtin == nil {
+		return nil
+	}
+	return func(_ domain.RawConfig, d identity.BuiltinDeps) (app.IdentityProvider, error) {
+		p, err := builtin.New(*cfg.Builtin, builtin.Deps{Sessions: d.Sessions, Clock: clk, Log: log})
+		if err != nil {
+			return app.IdentityProvider{}, err
+		}
+		return app.IdentityProvider{Provider: p}, nil
+	}
+}
+
 // oidcProvider builds the OIDC identity over the store's sessions and login
 // states once the store opens; nil when the config serves the local identity.
 func oidcProvider(cfg config, clk kernel.Clock, log *slog.Logger) func(domain.RawConfig, identity.BuiltinDeps) (app.IdentityProvider, error) {
@@ -204,7 +220,7 @@ func oidcProvider(cfg config, clk kernel.Clock, log *slog.Logger) func(domain.Ra
 // catalog registers the providers this binary links: both store engines,
 // the Redis hint bus, localfs, s3, the prebuilt local identity and, when
 // configured, OIDC; run adds the Docker sandbox when it is configured.
-func catalog(idp app.IdentityProvider, oidcp func(domain.RawConfig, identity.BuiltinDeps) (app.IdentityProvider, error)) app.ProviderCatalog {
+func catalog(idp app.IdentityProvider, builtinp, oidcp func(domain.RawConfig, identity.BuiltinDeps) (app.IdentityProvider, error)) app.ProviderCatalog {
 	cat := app.ProviderCatalog{
 		Store: map[domain.EngineKind]func(hintbus.New) func(context.Context, string, []store.Migrations) (store.DB, error){
 			domain.EngineSQLite: sqlite.OpenWith,
@@ -239,6 +255,9 @@ func catalog(idp app.IdentityProvider, oidcp func(domain.RawConfig, identity.Bui
 				return idp, nil
 			},
 		},
+	}
+	if builtinp != nil {
+		cat.Identity[domain.IdentityBuiltin] = builtinp
 	}
 	if oidcp != nil {
 		cat.Identity[domain.IdentityOIDC] = oidcp

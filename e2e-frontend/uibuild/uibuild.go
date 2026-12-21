@@ -110,8 +110,8 @@ func writable(dir string) error {
 
 // Build installs the locked dependencies when the clone has none (a
 // checkout without node_modules), runs the package's build script in dir
-// with auth off and a same origin API base, and returns dir/dist. bun is
-// the frontend's package manager.
+// with a same-origin API base, and returns dir/dist. bun is the frontend's
+// package manager.
 func Build(ctx context.Context, dir, commit, logPath string) (string, error) {
 	log, err := os.Create(logPath)
 	if err != nil {
@@ -125,7 +125,7 @@ func Build(ctx context.Context, dir, commit, logPath string) (string, error) {
 	for _, step := range steps {
 		cmd := exec.CommandContext(ctx, step[0], step[1:]...)
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "VITE_ENABLE_AUTH=false", "VITE_API_BASE_URL=", "VITE_COMMIT_HASH="+commit)
+		cmd.Env = append(os.Environ(), "VITE_API_BASE_URL=", "VITE_COMMIT_HASH="+commit)
 		cmd.Stdout, cmd.Stderr = log, log
 		if err := cmd.Run(); err != nil {
 			return "", fmt.Errorf("uibuild: %v: %w (log %s)", step[1:], err, logPath)

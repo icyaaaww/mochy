@@ -3,16 +3,36 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises } from '@vue/test-utils'
 
 const fetchUserInfo = vi.fn()
+const fetchCapabilities = vi.fn()
 vi.mock('@/features/auth/api/authApi', () => ({
   getUserInfo: () => fetchUserInfo(),
+  loginWithPassword: vi.fn(),
   logout: vi.fn(),
 }))
+vi.mock('@/shared/api/capabilitiesApi', () => ({
+  fetchCapabilities: () => fetchCapabilities(),
+}))
 vi.mock('@/layout/ChatLayout.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/layout/LoginLayout.vue', () => ({ default: { render: () => null } }))
 vi.mock('@/layout/NotFoundLayout.vue', () => ({ default: { render: () => null } }))
 vi.mock('@/layout/ExperienceLab.vue', () => ({ default: { render: () => null } }))
 vi.mock('@/layout/ForbiddenLayout.vue', () => ({ default: { render: () => null } }))
 
-vi.stubEnv('VITE_ENABLE_AUTH', 'true')
+const defaultCaps = (identity = 'oidc') => ({
+  form: identity === 'local' ? 'single' : 'cloud',
+  identity,
+  sandboxes: [],
+  sandboxTiers: [],
+  sandboxProfiles: [],
+  previewMode: 'disabled' as const,
+  isolationAvailable: false,
+  strongIsolation: false,
+  webSearch: false,
+  blobPublicUrl: false,
+  cloudSpace: identity === 'oidc',
+  machinesEnabled: false,
+  memory: false,
+})
 
 const replaceSpy = vi.fn()
 
@@ -34,6 +54,8 @@ describe('router 首次导航的认证守卫', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     fetchUserInfo.mockReset()
+    fetchCapabilities.mockReset()
+    fetchCapabilities.mockResolvedValue(defaultCaps('oidc'))
     replaceSpy.mockReset()
     localStorage.clear()
     window.history.replaceState(null, '', '/')
@@ -167,12 +189,71 @@ describe('router 首次导航的认证守卫', () => {
 
     expect(fetchUserInfo).toHaveBeenCalledTimes(1)
   })
+
+  it('identity=local：本机免登模式不请求 /userinfo，访问 /login 直接回 /chat', async () => {
+    fetchCapabilities.mockResolvedValue(defaultCaps('local'))
+    const { router } = await loadRouter()
+
+    await router.push('/chat/c/abc')
+    expect(router.currentRoute.value.name).toBe('conversation')
+    expect(fetchUserInfo).not.toHaveBeenCalled()
+
+    await router.push('/login')
+    expect(router.currentRoute.value.name).toBe('chat')
+    expect(replaceSpy).not.toHaveBeenCalled()
+  })
+
+  it('identity=builtin：未登录导航进入应用内 /login，已登录访问 /login 回目标页', async () => {
+    fetchCapabilities.mockResolvedValue(defaultCaps('builtin'))
+    const { router, ApiClientError } = await loadRouter()
+    fetchUserInfo.mockRejectedValueOnce(
+      new ApiClientError({ kind: 'unauthorized', message: 'Unauthorized', status: 401 })
+    )
+
+    await router.push('/chat/c/abc')
+    expect(router.currentRoute.value.name).toBe('login')
+    expect(router.currentRoute.value.query.return_to).toBe('/chat/c/abc')
+    expect(replaceSpy).not.toHaveBeenCalled()
+
+    fetchUserInfo.mockResolvedValueOnce({ sub: 'single-owner', is_admin: true })
+    const { useAuth } = await import('@/features/auth')
+    await useAuth().loginWithPassword('secret')
+    await router.push('/login?return_to=' + encodeURIComponent('/chat/c/abc?x=1#top'))
+    expect(router.currentRoute.value.name).toBe('conversation')
+    expect(router.currentRoute.value.params.id).toBe('abc')
+    expect(router.currentRoute.value.query).toEqual({ x: '1' })
+    expect(router.currentRoute.value.hash).toBe('#top')
+  })
+
+  it('同一源由缓存的 local 切换为 builtin：能力刷新后立即补验并跳转 /login', async () => {
+    const { getRuntimeApiOrigin } = await import('@/shared/api/base')
+    localStorage.setItem(
+      `eino_flow_ui:v1:capabilities:${getRuntimeApiOrigin()}`,
+      JSON.stringify({ identity: 'local', cloudSpace: false, sandboxes: [] })
+    )
+    fetchCapabilities.mockResolvedValue(defaultCaps('builtin'))
+    const { router, ApiClientError } = await loadRouter()
+    fetchUserInfo.mockRejectedValue(
+      new ApiClientError({ kind: 'unauthorized', message: 'Unauthorized', status: 401 })
+    )
+
+    await router.push('/chat/c/abc')
+    const { useCapabilitiesStore } = await import('@/shared/stores/capabilitiesStore')
+    await useCapabilitiesStore().load()
+    await flushPromises()
+    await flush()
+
+    expect(router.currentRoute.value.name).toBe('login')
+    expect(router.currentRoute.value.query.return_to).toBe('/chat/c/abc')
+  })
 })
 
 describe('/chat/experience 仅管理员可见', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     fetchUserInfo.mockReset()
+    fetchCapabilities.mockReset()
+    fetchCapabilities.mockResolvedValue(defaultCaps('oidc'))
     replaceSpy.mockReset()
     localStorage.clear()
     window.history.replaceState(null, '', '/')
