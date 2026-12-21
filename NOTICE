@@ -21,9 +21,10 @@ This product includes test data from the AG-UI protocol
 
 This product includes software derived from OpenAI Codex
 (https://github.com/openai/codex, Apache License 2.0):
-  internal/memories, whose templates are copied from and whose queries and
-  behavior are ported from openai/codex@6ae8b8aa7c608730d4315d59c5c081897ae02780
-  (see internal/memories/UPSTREAM.md; its license is kept in
-  internal/memories/LICENSE.codex).
+  internal/memory and internal/msg/redact retain workspace path scoping,
+  middle-truncation, legacy pipeline schema/migration state and secret-redaction
+  rules ported from openai/codex@6ae8b8aa7c608730d4315d59c5c081897ae02780
+  (see internal/memory/domain/UPSTREAM.md; its license is kept in
+  internal/memory/domain/LICENSE.codex).
   OpenAI Codex
   Copyright 2025 OpenAI

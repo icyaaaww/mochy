@@ -9,13 +9,16 @@ ShieldX combines the shield from Hugeicons SecurityCheckIcon with the cross from
 SquareUnread keeps the frame of Hugeicons NotificationSquareIcon, removes both horizontal lines and replaces the ring with a solid dot.
 ConversationMapPointer.vue uses the unchanged Hugeicons Cursor02Icon path with a tighter viewBox, a fill and an optional rocking animation.
 DeviceOsTag.vue draws the Apple device mark with the Simple Icons apple path, unchanged (CC0 1.0).
-logo_channel_bailian.svg uses all seven paths from LobeHub's bailian-color.svg unchanged, with a custom viewBox and CSS variables for three fill colors.
+logo_channel_bailian.svg, logo_channel_xai.svg, logo_kimi.svg and logo_qwen.svg use the paths from LobeHub's bailian-color.svg, xai.svg, kimi-color.svg and qwen-color.svg unchanged, with custom viewBox/data-avatar-viewbox attributes and currentColor or CSS variables for dark-mode fills.
+logo_GPT.svg, logo_claude2.svg, logo_gemini.svg, logo_grok.svg, logo_deepseek.svg, logo_doubao.svg, logo_minimax.svg and logo_zhipuai.svg adapt LobeHub's openai.svg, claude.svg, gemini-color.svg, grok.svg, deepseek.svg, doubao-color.svg, minimax-color.svg and zhipu.svg into a 48px coordinate frame with custom viewBox/data-avatar-viewbox attributes and currentColor or CSS variables for dark-mode fills/gradients.
+logo_meta.svg adapts the public-domain Meta Platforms mark from Wikimedia Commons (File:Meta_Platforms_Inc._logo_(cropped).svg) with custom viewBox/data-avatar-viewbox attributes and CSS variables for its gradient stops.
 
 MingCute: https://github.com/mingcute-design/mingcute-icons
 Hugeicons: https://github.com/hugeicons/hugeicons
 Phosphor: https://github.com/phosphor-icons/vue
 Simple Icons: https://github.com/simple-icons/simple-icons
-LobeHub (Bailian artwork): https://github.com/lobehub/lobe-icons/blob/c71762f85b4eb965f369de91a1063cd5cebbd623/packages/static-svg/icons/bailian-color.svg
+LobeHub (lobe-icons): https://github.com/lobehub/lobe-icons/tree/c71762f85b4eb965f369de91a1063cd5cebbd623/packages/static-svg/icons
+Wikimedia Commons (Meta mark, public domain): https://commons.wikimedia.org/wiki/File:Meta_Platforms_Inc._logo_(cropped).svg
 
 
 hugeicons

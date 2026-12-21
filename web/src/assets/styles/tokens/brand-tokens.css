@@ -33,6 +33,7 @@
   --brand-aihubmix-fg: oklch(1 0 0);
   --brand-claude-fg: oklch(0.6724 0.1308 38.76);
   --brand-deepseek-fg: oklch(0.5915 0.2202 269.6);
+  --brand-qwen-fg: oklch(0.4794 0.2946 264.64);
   --brand-zhipu-fg: oklch(0.5518 0.2465 267.93);
   --brand-siliconflow-fg: oklch(0.5194 0.2684 288.18);
   /* unset, so a light export inside a dark page falls back to the SVG's own stops */
@@ -42,8 +43,6 @@
   --icon-doubao-blue: initial;
   --icon-minimax-0: initial;
   --icon-minimax-1: initial;
-  --icon-qwen-0: initial;
-  --icon-qwen-1: initial;
   --icon-bailian-blue: initial;
   --icon-bailian-violet: initial;
   --icon-bailian-deep: initial;
@@ -62,6 +61,7 @@
   --brand-openrouter-ground: var(--brand-paper);
   --brand-claude-fg: oklch(0.73 0.126 38.76);
   --brand-deepseek-fg: oklch(0.72 0.143 269.6);
+  --brand-qwen-fg: oklch(0.72 0.142 264.64);
   --brand-zhipu-fg: oklch(0.72 0.143 267.93);
   --brand-siliconflow-fg: oklch(0.72 0.153 288.18);
   --icon-meta-0: #469dff;
@@ -70,8 +70,6 @@
   --icon-doubao-blue: #6482ff;
   --icon-minimax-0: #fa6ea8;
   --icon-minimax-1: #ff946e;
-  --icon-qwen-0: #b8baff;
-  --icon-qwen-1: #9693fa;
   --icon-bailian-blue: #648eff;
   --icon-bailian-violet: #9e7fff;
   --icon-bailian-deep: #547cff;

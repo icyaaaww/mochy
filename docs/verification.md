@@ -219,7 +219,7 @@ Redis bus 的真 Redis 用例要 docker（D-h3-2）：
 
 Docker 沙箱 `execenv/docker` 的真容器用例也要 docker（D-mp41-2）：
 
-- 用例：`execenv/docker` 的 `TestContract`（整套 `execenvtest`，含 `KillTree`）、`TestProcess*`、`TestRecovery*`。都经 `execenv/docker/dockertest.New` 连本机 daemon（`DOCKER_HOST` 或 docker CLI 当前 context），镜像是部署默认的 `ghcr.io/vickko/alpine-toolbox:latest`，标签前缀 `mochytest`，用完删容器。
+- 用例：`execenv/docker` 的 `TestContract`（整套 `execenvtest`，含 `KillTree`）、`TestProcess*`、`TestRecovery*`。都经 `execenv/docker/dockertest.New` 连本机 daemon（`DOCKER_HOST` 或 docker CLI 当前 context），镜像是默认的 `debian:bookworm-slim`，标签前缀 `mochytest`，用完删容器。
 - 连不上 daemon 时，这些用例跳过，原因写在跳过信息里（**可跳过**）；假 client 上的用例（`TestWaitExec*`、`TestReadTarFile_*`、文件浏览路径、`limitedWriter`）照常跑。
 - 设了 `MOCHY_REQUIRE_DOCKER=1`：连不上时 `t.Fatalf("docker is not available and MOCHY_REQUIRE_DOCKER=1 ...")`，测试失败（**已强制**）。只认值 `1`。`dockertest.TestRequireDocker` 用子进程（`DOCKER_HOST` 指向不存在的 socket）验证三种情况。
 - 和 Redis、S3 一样，`make verify` 不自动设它，要的时候显式传：`make verify MOCHY_REQUIRE_DOCKER=1`。CI 的 `backend` 工作流设它，第一次跑要能拉到镜像。
@@ -637,7 +637,7 @@ scripts/guard/ratchet.sh --baseline process_refs  # 打印某条规则的当前�
 
 后端 CI 的自动检查面向 main 的 PR 和 main 推送，其他分支可手动触发。同一 PR 新推送会取消旧运行。
 
-自动检查中，根目录的 `README.md`、`CONTRIBUTING.md`、`AGENTS.md`、`CLAUDE.md` 和直接放在 `docs/`、`docs/architecture/`、`docs/knowledge/` 下的 Markdown 按说明文档处理。例外是本文，测试名引用由 `TestVerificationDocTestsExist` 核对，仍走后端检查。测试清单、部署配置、嵌入程序的提示词和 `web/` 下的文件也保留原检查。
+自动检查中，根目录的 `README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`AGENTS.md`、`CLAUDE.md` 和直接放在 `docs/`、`docs/architecture/`、`docs/knowledge/` 下的 Markdown 按说明文档处理。例外是本文，测试名引用由 `TestVerificationDocTestsExist` 核对，仍走后端检查。测试清单、部署配置、嵌入程序的提示词和 `web/` 下的文件也保留原检查。
 
 只改说明文档时，PR 和 main 都检查提交格式、敏感信息、文件大小和编译产物，跳过后端、前端、浏览器和镜像发布。混合提交按其余路径选择检查，同时保留文档的提交检查。发布前判断是否已有更新版本时也忽略说明文档，避免挡住先前的镜像。
 
@@ -695,7 +695,7 @@ CI 设 `DIFFTEST_PG_ADMIN_DSN` 和 `TEST_DATABASE_DSN`（都指这个 PG），`D
 - **压测**：`make -C difftest load`、`load-multi`、`load-stream` 等（2.8 节）。
 - **浏览器流程**：见下一段。
 
-浏览器类流程接不进 CI，11-13 实测过：workflow 的 `GITHUB_TOKEN` 只能读运行它的仓库，用它检出 `Vickko/eino-flow-ui-private` 返回 `Repository not found`（探测 workflow `probe-frontend.yml`，run 43382481970，已删）。仓库设置里的 Actions 访问级别管的是别的仓库能否调用本仓库的 action，和 token 能读哪些库无关，改它没用。`e2e-frontend` 的浏览器驱动要检出 `eino-flow-ui` 并装 Playwright 浏览器，单靠 workflow 的 token 拿不到这个检出。所以 browser、chaos、long-mixed-session、resilience 这几组流程（`driver/flows.cjs` 及 `flows_chaos.cjs`、`flows_long.cjs`、`flows_resilience.cjs`）仍只在本地跑。要接进 CI 得另配一把 deploy key 或 PAT，在那之前放行不靠 CI，靠最终提交上的本地真实报告。最后一步在最终提交上、干净工作区里做，提交一变就作废，重做：
+`e2e-frontend` 的浏览器兼容流程（`driver/flows.cjs` 及 `flows_chaos.cjs`、`flows_long.cjs`、`flows_resilience.cjs`）用固定提交的旧前端检出（`eino-flow-ui` `41b42c99`）和旧后端并排核对兼容层行为。当前 `web/` 前端已并入本仓库（其浏览器联调由 `live.yml` 在 CI 运行），而本仓库不带已归档的旧前后端源码，因此 `e2e-frontend` 的浏览器流程只在本地跑，需要核对兼容层放行时在最终提交、干净工作区上产出真实报告（提交一变就作废，重做）：
 
 ```sh
 make -C e2e-frontend old run multi                      # 旧前端跑旧后端，跑新系统的单实例（SQLite）和 multi，三份报告（2.7 节）；不要带 -skip-build

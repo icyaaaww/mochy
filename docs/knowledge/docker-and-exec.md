@@ -126,6 +126,7 @@
 
 - 事实：不同用户可能自带任意 Linux 基础镜像（Alpine、Debian、Ubuntu 等），不保证容器内预装 `rg`、GNU `find` 或 `socat`。
 - 我们的处理：默认沙箱镜像切为中性 Debian 基础镜像，并配套极简静态编译二进制 `cmd/sandbox-helper`（内置 `execenv/fsearch` 文件搜索、有界目录列举 `ls`、以及供预览代理转发容器回环端口的 5 字节帧式 `dial`）。Docker 与 E2B 提供方按架构自动投递该辅助二进制，容器内 `rg` 不可用时无缝回退到 `mochy-helper grep`。
+- 现状与待评估：`sandbox-helper.amd64` 与 `sandbox-helper.arm64` 目前作为外部文件旁路携带（官方服务端镜像打进 `/usr/local/libexec/mochy/`，源码直编 `cmd/server` 时需另跑 `make sandbox-helper` 生成到 `dist/`，未内嵌进服务端单二进制），运行时按容器镜像自身的架构经 `CopyToContainer` 写入 Linux 容器的 `/tmp/.mochy-execenv/mochy-helper`（仅支持 `amd64`/`arm64` 的 Linux 容器）。后续可重新评估更整洁的携带与注入方式。
 - 适用：`cmd/sandbox-helper`、`internal/execenv/fsearch`、`internal/execenv/docker`、`internal/execenv/e2b`。
 
 ### Docker 托管网桥 `mochy-sandbox` 与宿主机防火墙

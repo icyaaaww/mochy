@@ -3,7 +3,7 @@
 // edit classification, token budgets, increment scheduling, and the
 // deployment configuration. Extraction evidence and secret redaction keep
 // Codex memory's rules (openai/codex@6ae8b8aa7c608730d4315d59c5c081897ae02780,
-// Apache-2.0, LICENSE.codex).
+// Apache-2.0; see UPSTREAM.md and LICENSE.codex).
 package domain
 
 // The memory root, relative to the owner's cloud space, and the files the

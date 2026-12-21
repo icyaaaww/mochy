@@ -30,7 +30,7 @@ class ScopeTest(unittest.TestCase):
                 self.assertEqual({k for k, v in scope(paths).items() if v}, expected)
 
     def test_prose_keeps_commit_checks_without_selecting_an_image(self):
-        for path in ["README.md", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md",
+        for path in ["README.md", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "SECURITY.md",
                      "docs/quickstart.md", "docs/architecture/00-overview.md", "docs/knowledge/go-runtime.md"]:
             for deferred in (False, True):
                 with self.subTest(path=path, deferred=deferred):

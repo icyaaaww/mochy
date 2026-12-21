@@ -72,7 +72,7 @@ const iconKeywords = {
   qwen: {
     label: 'Qwen',
     keywords: ['qwen', '千问', '通义', 'alibaba', '阿里', 'tongyi'],
-    icon: { svg: logoQwen },
+    icon: { svg: logoQwen, ink: 'var(--brand-qwen-fg)' },
   },
   zhipu: {
     label: 'GLM',

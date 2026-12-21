@@ -132,7 +132,7 @@ jobs:
       # of the cases' 30s budget; the provider still pulls on first Ensure.
       - name: Pull the sandbox image
         run: |
-          for i in 1 2 3; do docker pull ghcr.io/vickko/alpine-toolbox:latest && exit 0; sleep 10; done
+          for i in 1 2 3; do docker pull debian:bookworm-slim && exit 0; sleep 10; done
           exit 1
 
       # The native search's tests compare it with ripgrep and skip when rg is
@@ -211,7 +211,7 @@ jobs:
       # e2e S41 runs on the sandbox's default image; see the unit job.
       - name: Pull the sandbox image
         run: |
-          for i in 1 2 3; do docker pull ghcr.io/vickko/alpine-toolbox:latest && exit 0; sleep 10; done
+          for i in 1 2 3; do docker pull debian:bookworm-slim && exit 0; sleep 10; done
           exit 1
 
       - name: End-to-end
