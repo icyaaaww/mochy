@@ -114,6 +114,7 @@ contract internal/egress/egresstest TestSuiteAgainstReferenceSender/.* the refer
 contract internal/execenv/fake TestContract/.* the fake's declared absences
 contract internal/execenv/docker TestContract/.* the Docker environment's declared absences
 contract internal/execenv/e2b TestContract/.* the E2B environment's declared absences
+contract internal/identity/builtin TestContract/.* the builtin password provider's declared absences
 contract internal/identity/identitytest Test(RunFake|RunSessionCookie)/.* the fake provider's and the cookie session's declared absences
 contract internal/identity/local TestContract(SharedToken)?/.* the launch-token provider's declared absences
 contract internal/identity/oidc TestContract/.* the OIDC provider's declared absences

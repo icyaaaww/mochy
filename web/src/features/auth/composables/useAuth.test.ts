@@ -450,6 +450,8 @@ describe('account changes', () => {
     redirectToLogin()
     expect(replaceSpy).toHaveBeenCalledTimes(2)
     expect(replaceSpy.mock.calls[1]?.[0]).toBe('/login?return_to=%2Fchat%2Fc%2Flater')
+    const { spaLoginHref } = await import('@/shared/lib/loginReturn')
+    expect(spaLoginHref('/chat')).toBe('/login')
     window.history.replaceState(null, '', '/')
   })
 
