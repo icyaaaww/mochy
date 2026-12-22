@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
+	"sync/atomic"
 	"testing"
 
+	"github.com/cloudwego/eino/adk"
+	einomodel "github.com/cloudwego/eino/components/model"
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 )
@@ -95,5 +99,105 @@ func TestInternalRunUsageSurvivesLaterCancellation(t *testing.T) {
 	}
 	if ev := e.usage.events; len(ev) < 2 || ev[0] != "begin:a" || ev[1] != "finish:a:ok" {
 		t.Fatalf("usage %v", ev)
+	}
+}
+
+type loopStubModel struct {
+	limit int32
+	calls atomic.Int32
+}
+
+func (m *loopStubModel) Generate(context.Context, []*schema.Message, ...einomodel.Option) (*schema.Message, error) {
+	n := m.calls.Add(1)
+	if n <= m.limit {
+		return schema.AssistantMessage("", []schema.ToolCall{{
+			ID:       "tc",
+			Type:     "function",
+			Function: schema.FunctionCall{Name: "step", Arguments: `{}`},
+		}}), nil
+	}
+	return schema.AssistantMessage("done", nil), nil
+}
+
+func (m *loopStubModel) Stream(ctx context.Context, in []*schema.Message, opts ...einomodel.Option) (*schema.StreamReader[*schema.Message], error) {
+	msg, err := m.Generate(ctx, in, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return schema.StreamReaderFromArray([]*schema.Message{msg}), nil
+}
+
+func (m *loopStubModel) WithTools([]*schema.ToolInfo) (einomodel.ToolCallingChatModel, error) {
+	return m, nil
+}
+
+// ADKMaxIterations maps non-positive limits to math.MaxInt so eino ADK never
+// falls back to its 20-round default, while InternalMaxIterations remains 200.
+func TestADKMaxIterationsAndInternalBound(t *testing.T) {
+	if got := ADKMaxIterations(0); got != math.MaxInt {
+		t.Fatalf("ADKMaxIterations(0) = %d, want math.MaxInt", got)
+	}
+	if got := ADKMaxIterations(-3); got != math.MaxInt {
+		t.Fatalf("ADKMaxIterations(-3) = %d, want math.MaxInt", got)
+	}
+	if got := ADKMaxIterations(1); got != 1 {
+		t.Fatalf("ADKMaxIterations(1) = %d, want 1", got)
+	}
+	if got := ADKMaxIterations(InternalMaxIterations); got != 200 {
+		t.Fatalf("ADKMaxIterations(InternalMaxIterations) = %d, want 200", got)
+	}
+
+	// Unbounded (0 -> math.MaxInt) runs well past eino's 20-round zero fallback.
+	ctx := context.Background()
+	unboundedModel := &loopStubModel{limit: 25}
+	cfg := &adk.ChatModelAgentConfig{
+		Name:          "unbounded",
+		Description:   "unbounded",
+		Model:         unboundedModel,
+		MaxIterations: ADKMaxIterations(0),
+	}
+	cfg.ToolsConfig.Tools = []einotool.BaseTool{recordTool{"step"}}
+	ag, err := adk.NewChatModelAgent(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := adk.NewRunner(ctx, adk.RunnerConfig{Agent: ag}).Run(ctx, []*schema.Message{schema.UserMessage("go")})
+	var last *schema.Message
+	for {
+		ev, ok := it.Next()
+		if !ok {
+			break
+		}
+		if ev.Err != nil {
+			t.Fatalf("unbounded agent failed at call %d: %v", unboundedModel.calls.Load(), ev.Err)
+		}
+		if ev.Output != nil && ev.Output.MessageOutput != nil {
+			m, err := ev.Output.MessageOutput.GetMessage()
+			if err != nil {
+				t.Fatal(err)
+			}
+			last = m
+		}
+	}
+	if unboundedModel.calls.Load() != 26 || last == nil || last.Content != "done" {
+		t.Fatalf("calls = %d, last = %+v; want 26 calls ending with done", unboundedModel.calls.Load(), last)
+	}
+
+	// Router.RunInternal enforces InternalMaxIterations = 200 on non-direct runs.
+	e := newBindEnv(t, "a")
+	e.chats.toolCalls = []schema.ToolCall{{
+		ID:       "tc",
+		Type:     "function",
+		Function: schema.FunctionCall{Name: "step", Arguments: `{}`},
+	}}
+	e.chats.toolCallLimit = InternalMaxIterations + 5
+	_, err = e.router.RunInternal(ctx, []*schema.Message{schema.UserMessage("go")}, InternalRun{
+		Spec:  e.spec,
+		Name:  "internal_loop",
+		Tools: []einotool.BaseTool{recordTool{"step"}},
+	})
+	if !errors.Is(err, adk.ErrExceedMaxIterations) || len(e.chats.inputs) != InternalMaxIterations {
+		t.Fatalf("RunInternal err = %v after %d calls, want ErrExceedMaxIterations at %d",
+			err, len(e.chats.inputs), InternalMaxIterations)
 	}
 }

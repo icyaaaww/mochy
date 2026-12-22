@@ -77,6 +77,9 @@ func TestSelect(t *testing.T) {
 	if s := traits[app.ToolDeleteFile]; s.Idempotent != tool.No || s.Yieldable != tool.No || s.ConcurrentSafe != tool.No {
 		t.Fatalf("Delete traits = %+v", s)
 	}
+	if s := traits[app.ToolWriteFile]; s.Idempotent != tool.No || s.Yieldable != tool.No || s.ConcurrentSafe != tool.No {
+		t.Fatalf("Write traits = %+v", s)
+	}
 	if s := traits[app.ToolEditFile]; s.Idempotent != tool.No || s.Yieldable != tool.No {
 		t.Fatalf("Edit traits = %+v", s)
 	}
@@ -88,7 +91,7 @@ func TestSelect(t *testing.T) {
 	}
 	for name, tr := range traits {
 		wantIdem := tool.Yes
-		if name == app.ToolEditFile || name == app.ToolDeleteFile || name == app.ToolWriteStdin || name == domain.ToolMove {
+		if name == app.ToolWriteFile || name == app.ToolEditFile || name == app.ToolDeleteFile || name == app.ToolWriteStdin || name == domain.ToolMove {
 			wantIdem = tool.No
 		}
 		if tr.Idempotent != wantIdem {

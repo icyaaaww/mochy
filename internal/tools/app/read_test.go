@@ -66,8 +66,8 @@ func TestReadBinaryWording(t *testing.T) {
 }
 
 // Any Read (unranged or ranged) whose output exceeds 120 KiB truncates cleanly
-// on whole lines with the unified continuation banner and marks Truncated=true;
-// a range that fits returns uncut and authorizes Edit.
+// on whole lines with the unified continuation banner, marks Truncated=true,
+// and blocks Write; a range that fits returns uncut.
 func TestReadSizeLimits(t *testing.T) {
 	s := newSession(t)
 	row := strings.Repeat("y", 199)
@@ -89,7 +89,7 @@ func TestReadSizeLimits(t *testing.T) {
 			}
 		})
 	}
-	wantText(t, s.call(t, app.ToolEditFile, args("file_path", "f", "old_string", row, "new_string", "z", "replace_all", true)), true, "was cut short")
+	wantText(t, s.call(t, app.ToolWriteFile, args("file_path", "f", "content", "z\n")), true, "was cut short")
 
 	o := s.call(t, app.ToolReadFile, args("file_path", "f", "limit", 500))
 	if o.IsError || strings.Count(text(o), "\n") != 499 || strings.Contains(text(o), "Truncated") || o.File == nil || o.File.Truncated {
@@ -98,7 +98,7 @@ func TestReadSizeLimits(t *testing.T) {
 }
 
 // A Read cut at 120KB appends the unified continuation banner, does not back
-// Edit, and following offset=N+1 pages through to the end.
+// Write, and following offset=N+1 pages through to the end.
 func TestReadPagesFollowHints(t *testing.T) {
 	s := newSession(t)
 	row := strings.Repeat("y", 199)
@@ -108,7 +108,7 @@ func TestReadPagesFollowHints(t *testing.T) {
 	if o.IsError || !strings.HasSuffix(text(o), banner) || o.File == nil || !o.File.Truncated || o.Spill != nil {
 		t.Fatalf("got %q... (File %+v)", text(o)[max(0, len(text(o))-220):], o.File)
 	}
-	wantText(t, s.call(t, app.ToolEditFile, args("file_path", "g", "old_string", "s\ns", "new_string", "t")), true, "was cut short")
+	wantText(t, s.call(t, app.ToolWriteFile, args("file_path", "g", "content", "t\n")), true, "was cut short")
 	next := s.call(t, app.ToolReadFile, args("file_path", "g", "offset", 798))
 	if next.IsError || !strings.HasPrefix(text(next), "798\t"+row) || !strings.HasSuffix(text(next), "1200\t"+row) ||
 		strings.Contains(text(next), "Truncated") || next.File == nil || next.File.Truncated {

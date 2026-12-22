@@ -80,10 +80,11 @@ func (s *session) content(t *testing.T, name string) string {
 // land and then report a transport error; beforeRead runs before a read.
 type countingWorld struct {
 	execenv.World
-	mu         sync.Mutex
-	writes     int
-	failAfter  bool
-	beforeRead func()
+	mu          sync.Mutex
+	writes      int
+	failAfter   bool
+	beforeRead  func()
+	beforeWrite func()
 }
 
 func (w *countingWorld) FS() execenv.FS { return countingFS{w.World.FS(), w} }
@@ -112,6 +113,12 @@ func (f countingFS) Read(ctx context.Context, t execenv.Target, off, max int64) 
 }
 
 func (f countingFS) Write(ctx context.Context, t execenv.Target, data []byte, g execenv.Guard) (execenv.Version, error) {
+	f.w.mu.Lock()
+	hook := f.w.beforeWrite
+	f.w.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	f.w.mu.Lock()
 	f.w.writes++
 	fail := f.w.failAfter

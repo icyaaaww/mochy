@@ -14,11 +14,12 @@ import (
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
-// Port of TestFileSemanticsTruncatedDefaultRead: a default Read cut short
-// authorises nothing; an explicit range does.
+// A default Read cut short still refuses full-file Write (protecting the
+// unread tail) while allowing exact-match Edit; an explicit ranged Read
+// authorizes Write.
 func TestTruncatedReadRefused(t *testing.T) {
 	s := newSession(t)
-	big := strings.Repeat("foo\n", 40_000)
+	big := "header\n" + strings.Repeat("foo\n", 40_000)
 	s.put(t, "f", big)
 	w := &countingWorld{World: s.world}
 	s.world = w
@@ -26,16 +27,32 @@ func TestTruncatedReadRefused(t *testing.T) {
 	if o.File == nil || !o.File.Truncated {
 		t.Fatalf("default Read not marked truncated: %+v", o.File)
 	}
-	wantText(t, s.call(t, app.ToolEditFile, args("file_path", "f", "old_string", "foo", "new_string", "bar")), true, domain.ErrTruncatedRead.Error())
 	wantText(t, s.call(t, app.ToolWriteFile, args("file_path", "f", "content", "bar")), true, domain.ErrTruncatedRead.Error())
 	if w.count() != 0 || s.content(t, "f") != big {
-		t.Fatal("refused call wrote the file")
+		t.Fatal("refused Write wrote the file")
 	}
+
+	// Exact-match Edit is allowed after a truncated Read and still reports external changes.
+	s.put(t, "f", big+"tail\n")
+	ed := s.call(t, app.ToolEditFile, args("file_path", "f", "old_string", "header", "new_string", "HEADER"))
+	wantText(t, ed, false, "has been updated successfully")
+	wantText(t, ed, false, domain.FileChangedNote)
+	if !strings.HasPrefix(s.content(t, "f"), "HEADER\nfoo\n") || !strings.HasSuffix(s.content(t, "f"), "tail\n") {
+		t.Fatal("Edit after truncated Read did not preserve tail")
+	}
+
+	// Another truncated Read leaves Truncated=true as newest state; Write stays blocked until a ranged Read.
+	o2 := s.call(t, app.ToolReadFile, args("file_path", "f"))
+	if o2.File == nil || !o2.File.Truncated {
+		t.Fatalf("second default Read not marked truncated: %+v", o2.File)
+	}
+	wantText(t, s.call(t, app.ToolWriteFile, args("file_path", "f", "content", "bar")), true, domain.ErrTruncatedRead.Error())
 	s.call(t, app.ToolReadFile, args("file_path", "f", "offset", 40_000, "limit", 1))
 	wantText(t, s.call(t, app.ToolWriteFile, args("file_path", "f", "content", "bar")), false, "has been updated")
 }
 
-// A default Read cut at the size limit is truncated too.
+// A default Read cut at the size limit marks Truncated=true: Write is refused,
+// while Edit with replace_all succeeds.
 func TestReadCutAtSizeLimit(t *testing.T) {
 	s := newSession(t)
 	s.put(t, "wide", strings.Repeat(strings.Repeat("x", 99)+"\n", 2000))
@@ -43,8 +60,10 @@ func TestReadCutAtSizeLimit(t *testing.T) {
 	if o.File == nil || !o.File.Truncated || len(text(o)) > domain.MaxReadContent+8<<10 || o.Spill != nil {
 		t.Fatalf("truncated=%v len=%d spill=%v", o.File != nil && o.File.Truncated, len(text(o)), o.Spill)
 	}
-	wantText(t, s.call(t, app.ToolEditFile, args("file_path", "wide", "old_string", "x", "new_string", "y", "replace_all", true)), true,
+	wantText(t, s.call(t, app.ToolWriteFile, args("file_path", "wide", "content", "overwrite\n")), true,
 		domain.ErrTruncatedRead.Error())
+	wantText(t, s.call(t, app.ToolEditFile, args("file_path", "wide", "old_string", "x", "new_string", "y", "replace_all", true)), false,
+		"has been updated")
 }
 
 // Port of TestReadFile_RepeatedReadPointsBack.
@@ -89,8 +108,9 @@ func TestUnconfirmedWriteVoidsBaseline(t *testing.T) {
 		t.Fatalf("unconfirmed write state = %+v", o.File)
 	}
 	s.put(t, "f", "old")
-	wantText(t, s.call(t, app.ToolEditFile, args("file_path", "f", "old_string", "old_string", "new_string", "x")), true, notRead)
 	w.failAfter = false
+	wantText(t, s.call(t, app.ToolWriteFile, args("file_path", "f", "content", "retry")), true, notRead)
+	wantText(t, s.call(t, app.ToolEditFile, args("file_path", "f", "old_string", "old", "new_string", "x")), true, notRead)
 	s.call(t, app.ToolReadFile, args("file_path", "f"))
 	wantText(t, s.call(t, app.ToolWriteFile, args("file_path", "f", "content", "new")), false, "has been updated")
 }

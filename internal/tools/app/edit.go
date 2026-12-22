@@ -20,8 +20,7 @@ func editDesc(hasSpace bool) string {
 		target = "in a file in the active environment or File Space."
 	}
 	return "Perform exact string replacements " + target + `
-- For an existing file, a Read, Edit or Write of it must remain in the current context. A partial Read is sufficient; replacements are not restricted to its range.
-- If the file changed on disk since then, the edit still applies when old_string matches, and the result shows the external changes.
+- Prefer reading a file first when you are unsure of its exact text; if you already have a baseline in context and the file changed on disk since then, the edit still applies when old_string matches, and the result shows the external changes.
 - When editing text from Read tool output, ensure you preserve the exact indentation (tabs/spaces) as it appears AFTER the line number prefix. The line number prefix format is: line number + tab. Everything after that is the actual file content to match. Never include any part of the line number prefix in the old_string or new_string.
 - The edit will FAIL if old_string is not unique in the file. Either provide a larger string with more surrounding context to make it unique or use replace_all to change every instance of old_string.
 - Use replace_all for renaming variables or replacing all occurrences of a string.`
@@ -115,13 +114,13 @@ func (f worldFile) create(ctx context.Context, a editArgs) (string, *tool.FileSt
 	return withNotice(editedText(f.t.DisplayPath, false, ""), warn), s, nil
 }
 
-// edit applies a to the file's current content when the model has a
-// baseline of it. A file that moved past the baseline is still edited
-// where old_string matches, and the result says it changed and how, when
-// the baseline's text is known (910e189 edit_file.go:132-170,
-// file_cache.go:127-146). The write is guarded by the version read here, so
-// a change during the edit is refused. The file keeps its CRLF; an empty
-// old_string fills a blank file.
+// edit applies a to the file's current content. When the model already holds a
+// baseline in context and the file moved past it, the edit still applies where
+// old_string matches and reports the external changes when the baseline text is
+// known (910e189 edit_file.go:132-170, file_cache.go:127-146). When no baseline
+// exists in context, no external-change notice is shown. The write is guarded
+// by the version read here, so a change during the edit is refused. The file
+// keeps its CRLF; an empty old_string fills a blank file.
 func (f worldFile) edit(ctx context.Context, sc toolrt.Scope, a editArgs) (string, *tool.FileState, error) {
 	raw, v, exists, err := f.readRaw(ctx)
 	switch {
@@ -129,6 +128,8 @@ func (f worldFile) edit(ctx context.Context, sc toolrt.Scope, a editArgs) (strin
 		return "", nil, err
 	case !exists:
 		return "", nil, f.notExist(ctx)
+	case int64(len(raw)) > domain.MaxFileBytes:
+		return "", nil, domain.EditTooLargeError(int64(len(raw)))
 	case domain.IsUTF16(raw):
 		return "", nil, domain.EditUTF16Error(f.t.DisplayPath)
 	case domain.IsBinary(raw):
@@ -138,12 +139,12 @@ func (f worldFile) edit(ctx context.Context, sc toolrt.Scope, a editArgs) (strin
 	if a.OldString == "" && strings.TrimSpace(content) != "" {
 		return "", nil, domain.ErrFileExists
 	}
-	w, err := f.witness(sc)
+	w, hasBaseline, err := domain.EditWitness(sc.Files, f.world, f.t.Path)
 	if err != nil {
 		return "", nil, err
 	}
 	notice := ""
-	if w.Version != string(v) {
+	if hasBaseline && w.Version != string(v) {
 		notice = domain.ChangedNotice(f.seenAt(w.Version), content)
 	}
 	out := a.NewString
@@ -157,7 +158,12 @@ func (f worldFile) edit(ctx context.Context, sc toolrt.Scope, a editArgs) (strin
 			return "", nil, err
 		}
 		if out == content {
-			return withNotice(domain.NoChangesText(f.t.DisplayPath), notice), nil, nil
+			var st *tool.FileState
+			if !hasBaseline {
+				f.saw(v, content)
+				st = f.state(v)
+			}
+			return withNotice(domain.NoChangesText(f.t.DisplayPath), notice), st, nil
 		}
 		out = domain.WithLineEndings(string(raw), out)
 	}

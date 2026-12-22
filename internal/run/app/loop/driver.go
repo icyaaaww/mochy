@@ -61,6 +61,9 @@ type AttemptSpec struct {
 	Hidden     bool
 	SourceKind string
 	SourceID   string
+	// MaxRounds optionally bounds the run's total model rounds across attempts;
+	// <= 0 means unbounded (the default).
+	MaxRounds int
 	// CompactOnly marks a manual compaction run that summarizes history up to
 	// PrevCut and finishes without claiming inbox inputs or calling the model.
 	CompactOnly bool

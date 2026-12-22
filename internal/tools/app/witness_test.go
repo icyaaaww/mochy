@@ -3,9 +3,12 @@
 package app_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/mochyai/mochy/internal/tool"
+	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/app"
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
@@ -20,34 +23,128 @@ func args(kv ...any) map[string]any {
 	return m
 }
 
-// Port of TestWriteFile_NotReadYet and TestEditFile_NotReadYet: a blind
-// write of an existing file sends nothing; after a Read it lands.
-func TestWriteNeedsRead(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		tool string
-		args map[string]any
-		want string
-	}{
-		{"write", app.ToolWriteFile, args("file_path", "f.txt", "content", "new\n"), "new\n"},
-		{"edit", app.ToolEditFile, args("file_path", "f.txt", "old_string", "old", "new_string", "new"), "new\n"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			s := newSession(t)
-			s.put(t, "f.txt", "old\n")
-			w := &countingWorld{World: s.world}
-			s.world = w
-			wantText(t, s.call(t, c.tool, c.args), true, notRead)
-			if w.count() != 0 || s.content(t, "f.txt") != "old\n" {
-				t.Fatalf("blind %s wrote %d times", c.name, w.count())
+// Without a FileState in context, Edit and Write on an existing file still
+// preserve CRLF, guard write-back with IfVersion against concurrent changes,
+// omit external-change notices, and return a fresh FileState baseline so later
+// external edits are detected.
+func TestUnreadEditAndWriteEstablishGuardedBaseline(t *testing.T) {
+	t.Run("edit", func(t *testing.T) {
+		s := newSession(t)
+		s.put(t, "f.txt", "old\r\nkeep\r\n")
+		w := &countingWorld{World: s.world}
+		s.world = w
+
+		// Concurrent change between readRaw and Write is caught by IfVersion(v).
+		w.beforeWrite = func() {
+			w.mu.Lock()
+			w.beforeWrite = nil
+			w.mu.Unlock()
+			s.put(t, "f.txt", "raced\r\nkeep\r\n")
+		}
+		wantText(t, s.call(t, app.ToolEditFile, args("file_path", "f.txt", "old_string", "old", "new_string", "new")),
+			true, domain.ErrModifiedSinceRead.Error())
+		if got := s.content(t, "f.txt"); got != "raced\r\nkeep\r\n" {
+			t.Fatalf("raced unread Edit clobbered disk: %q", got)
+		}
+
+		// Clean unread Edit succeeds, keeps CRLF, omits ChangedNotice, and returns a baseline.
+		ed := s.call(t, app.ToolEditFile, args("file_path", "f.txt", "old_string", "raced", "new_string", "edited"))
+		wantText(t, ed, false, "has been updated successfully."+domain.FileStateCurrent)
+		if strings.Contains(text(ed), domain.FileChangedNote) {
+			t.Fatalf("unread Edit emitted bogus external-change note: %q", text(ed))
+		}
+		if ed.File == nil || ed.File.Invalid || ed.File.Truncated || ed.File.Version == "" {
+			t.Fatalf("unread Edit FileState = %+v", ed.File)
+		}
+		if got := s.content(t, "f.txt"); got != "edited\r\nkeep\r\n" {
+			t.Fatalf("content = %q", got)
+		}
+
+		// Because unread Edit returned a baseline, a subsequent external edit blocks Write.
+		s.put(t, "f.txt", "external\r\nkeep\r\n")
+		wantText(t, s.call(t, app.ToolWriteFile, args("file_path", "f.txt", "content", "clobber\n")),
+			true, domain.ErrModifiedSinceRead.Error())
+	})
+
+	t.Run("write", func(t *testing.T) {
+		s := newSession(t)
+		s.put(t, "f.txt", "one\r\ntwo\r\n")
+		w := &countingWorld{World: s.world}
+		s.world = w
+
+		// Unread no-op Write does not touch disk and still establishes a baseline.
+		noop := s.call(t, app.ToolWriteFile, args("file_path", "f.txt", "content", "one\ntwo\n"))
+		wantExact(t, noop, false, domain.NoChangesText("f.txt"))
+		if w.count() != 0 || noop.File == nil || noop.File.Version == "" {
+			t.Fatalf("unread no-op writes=%d FileState=%+v", w.count(), noop.File)
+		}
+		s.put(t, "f.txt", "external\r\ntwo\r\n")
+		wantText(t, s.call(t, app.ToolWriteFile, args("file_path", "f.txt", "content", "stale\n")),
+			true, domain.ErrModifiedSinceRead.Error())
+
+		// Fresh unread file: concurrent write race is rejected by IfVersion(v), then clean overwrite preserves CRLF.
+		s.put(t, "g.txt", "alpha\r\nbeta\r\n")
+		w.beforeWrite = func() {
+			w.mu.Lock()
+			w.beforeWrite = nil
+			w.mu.Unlock()
+			s.put(t, "g.txt", "winner\r\nbeta\r\n")
+		}
+		wantText(t, s.call(t, app.ToolWriteFile, args("file_path", "g.txt", "content", "loser\n")),
+			true, domain.ErrModifiedSinceRead.Error())
+		if got := s.content(t, "g.txt"); got != "winner\r\nbeta\r\n" {
+			t.Fatalf("raced unread Write clobbered disk: %q", got)
+		}
+
+		wr := s.call(t, app.ToolWriteFile, args("file_path", "g.txt", "content", "gamma\ndelta\n"))
+		wantExact(t, wr, false, "The file g.txt has been updated successfully."+domain.FileStateCurrent)
+		if wr.File == nil || wr.File.Invalid || wr.File.Truncated || wr.File.Version == "" {
+			t.Fatalf("unread Write FileState = %+v", wr.File)
+		}
+		if got := s.content(t, "g.txt"); got != "gamma\r\ndelta\r\n" {
+			t.Fatalf("CRLF not preserved on unread Write: %q", got)
+		}
+
+		// Unread binary, UTF-16, and image paths are refused so plain text never
+		// blindly overwrites non-text files.
+		for _, tc := range []struct{ name, raw string }{
+			{"bin.dat", "hdr\x00payload"},
+			{"utf16.txt", "\xff\xfeh\x00i\x00"},
+			{"icon.gif", "GIF89a..."},
+		} {
+			s.put(t, tc.name, tc.raw)
+			wantText(t, s.call(t, app.ToolWriteFile, args("file_path", tc.name, "content", "clobber")), true, notRead)
+			if got := s.content(t, tc.name); got != tc.raw {
+				t.Fatalf("unread non-text %s was modified: %q", tc.name, got)
 			}
-			s.call(t, app.ToolReadFile, args("file_path", "f.txt"))
-			wantText(t, s.call(t, c.tool, c.args), false, "has been updated")
-			if got := s.content(t, "f.txt"); got != c.want {
-				t.Fatalf("content = %q", got)
-			}
-		})
-	}
+		}
+
+		// When the file changes between Stat and readRaw, validateWrite receives
+		// the OldSize matching the readRaw snapshot and CAS version.
+		s.put(t, "skew.txt", strings.Repeat("x", 20_000))
+		w.beforeRead = func() {
+			w.mu.Lock()
+			w.beforeRead = nil
+			w.mu.Unlock()
+			s.put(t, "skew.txt", "compact\n")
+		}
+		var gotEv toolrt.WriteValidation
+		inv := s.e.inv(app.ToolWriteFile, jsonArgs(args("file_path", "skew.txt", "content", "updated\n")))
+		inv.World = w
+		inv.Files = tool.Collect(s.results)
+		inv.PathPolicy = &toolrt.PathPolicy{
+			ValidateWrite: func(_ context.Context, ev toolrt.WriteValidation) (string, error) {
+				gotEv = ev
+				return "", nil
+			},
+		}
+		skewOut := s.e.exec(t, inv)
+		wantText(t, skewOut, false, "has been updated successfully.")
+		if !gotEv.OldExists || gotEv.OldSize != int64(len("compact\n")) || string(gotEv.OldData) != "compact\n" {
+			t.Fatalf("WriteValidation after Stat/Read skew = (%v, %d, %q), want (true, %d, %q)",
+				gotEv.OldExists, gotEv.OldSize, string(gotEv.OldData), len("compact\n"), "compact\n")
+		}
+	})
 }
 
 // A missing file is created with no witness; the create is a baseline.
@@ -96,16 +193,35 @@ func TestPartialReadAllowsAllTargets(t *testing.T) {
 	}
 }
 
-// Port of TestFileReadWitnessExpiresOnMidRunCompaction in tool form: a
-// Read the context no longer holds does not authorise.
-func TestForgottenReadDoesNotAuthorise(t *testing.T) {
+// After context compaction clears earlier FileStates, Delete still requires a
+// fresh Read, whereas Edit and Write proceed against the current version and
+// establish a new baseline without bogus external-change notes.
+func TestCompactedContextAllowsEditAndWriteWhileGuardingDelete(t *testing.T) {
 	s := newSession(t)
-	s.put(t, "f.txt", "first\n")
+	s.put(t, "f.txt", "first\nsecond\n")
 	s.call(t, app.ToolReadFile, args("file_path", "f.txt"))
 	s.forget()
-	o := s.call(t, app.ToolEditFile, args("file_path", "f.txt", "old_string", "first", "new_string", "FIRST"))
-	wantText(t, o, true, notRead)
-	if !strings.Contains(text(o), "context compaction") || s.content(t, "f.txt") != "first\n" {
-		t.Fatalf("result %q, content %q", text(o), s.content(t, "f.txt"))
+	s.put(t, "f.txt", "first\nexternal\n")
+
+	del := s.call(t, app.ToolDeleteFile, args("file_path", "f.txt"))
+	wantText(t, del, true, notRead)
+	if !strings.Contains(text(del), "context compaction") {
+		t.Fatalf("Delete after compaction = %q", text(del))
+	}
+
+	ed := s.call(t, app.ToolEditFile, args("file_path", "f.txt", "old_string", "first", "new_string", "FIRST"))
+	wantText(t, ed, false, "has been updated successfully."+domain.FileStateCurrent)
+	if strings.Contains(text(ed), domain.FileChangedNote) || ed.File == nil || ed.File.Version == "" {
+		t.Fatalf("Edit after compaction = %q, FileState = %+v", text(ed), ed.File)
+	}
+	if got := s.content(t, "f.txt"); got != "FIRST\nexternal\n" {
+		t.Fatalf("content = %q", got)
+	}
+
+	s.forget()
+	wr := s.call(t, app.ToolWriteFile, args("file_path", "f.txt", "content", "rewritten\n"))
+	wantExact(t, wr, false, "The file f.txt has been updated successfully."+domain.FileStateCurrent)
+	if wr.File == nil || wr.File.Version == "" || s.content(t, "f.txt") != "rewritten\n" {
+		t.Fatalf("Write after compaction FileState=%+v content=%q", wr.File, s.content(t, "f.txt"))
 	}
 }

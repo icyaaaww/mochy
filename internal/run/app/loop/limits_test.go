@@ -30,27 +30,99 @@ func seedRounds(h *harness, n int) {
 	h.mem.Seed(ns...)
 }
 
-func TestBudget(t *testing.T) {
+func TestForegroundRunHasNoRoundCap(t *testing.T) {
 	t.Parallel()
-	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
-		t.Run("exhausted before a call", func(t *testing.T) {
-			h := newHarness(t)
-			seedRounds(h, domain.MaxRounds)
+	const rounds = 205
+	for _, hidden := range []bool{false, true} {
+		label := "foreground"
+		if hidden {
+			label = "hidden"
+		}
+		t.Run(label+" sustains over 205 rounds by default", func(t *testing.T) {
+			turns := make([]turn, 0, rounds+1)
+			for i := range rounds {
+				turns = append(turns, turn{
+					calls: []schema.ToolCall{call(fmt.Sprintf("r%d", i), "read", "{}")},
+					stop:  "tool_calls",
+				})
+			}
+			turns = append(turns, turn{text: "all done", stop: "stop"})
+			h := newMemHarness(t, turns...)
+			h.spec = func(s *app.AttemptSpec) { s.Hidden = hidden }
+			h.tool("read", idem, reply("file"))
 			res := h.mustDrive(app.Ended)
-			if res.Outcome.Kind != domain.OutcomeBudgetExhausted || h.model.calls() != 0 {
-				t.Fatalf("outcome %+v after %d model calls", res.Outcome, h.model.calls())
+			if res.Outcome.Kind != domain.OutcomeDone || h.model.calls() != rounds+1 || h.execCount("read") != rounds {
+				t.Fatalf("outcome = %+v, model calls = %d, read = %d", res.Outcome, h.model.calls(), h.execCount("read"))
 			}
 		})
-		t.Run("last round runs its tools then ends", func(t *testing.T) {
-			h := newHarness(t, turn{calls: []schema.ToolCall{call("r", "read", "{}")}, stop: "tool_calls"})
+	}
+	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+		t.Run("continues and claims pending input past 205 committed rounds", func(t *testing.T) {
+			h := newHarness(t,
+				turn{calls: []schema.ToolCall{call("r", "read", "{}")}, stop: "tool_calls"},
+				turn{text: "done", stop: "stop"},
+			)
 			h.tool("read", idem, reply("file"))
-			seedRounds(h, domain.MaxRounds-1)
+			seedRounds(h, rounds)
+			h.mem.AddInput("follow-up", 1)
 			res := h.mustDrive(app.Ended)
-			if res.Outcome.Kind != domain.OutcomeBudgetExhausted || res.Outcome.Failure != runevent.FailureBudgetExhausted {
-				t.Fatalf("outcome = %+v", res.Outcome)
+			if res.Outcome.Kind != domain.OutcomeDone || h.model.calls() != 2 || h.execCount("read") != 1 {
+				t.Fatalf("outcome = %+v, model calls = %d, read = %d", res.Outcome, h.model.calls(), h.execCount("read"))
 			}
-			if h.model.calls() != 1 || h.execCount("read") != 1 {
-				t.Fatalf("model %d, read %d", h.model.calls(), h.execCount("read"))
+		})
+	})
+}
+
+func TestOptionalMaxRoundsCap(t *testing.T) {
+	t.Parallel()
+	const capRounds = 25
+	t.Run("stops at configured MaxRounds in one drive", func(t *testing.T) {
+		turns := make([]turn, 0, capRounds+5)
+		for i := range capRounds + 5 {
+			turns = append(turns, turn{
+				calls: []schema.ToolCall{call(fmt.Sprintf("c%d", i), "read", "{}")},
+				stop:  "tool_calls",
+			})
+		}
+		h := newMemHarness(t, turns...)
+		h.spec = func(s *app.AttemptSpec) { s.MaxRounds = capRounds }
+		h.tool("read", idem, reply("file"))
+		res := h.mustDrive(app.Ended)
+		if res.Outcome.Kind != domain.OutcomeBudgetExhausted ||
+			res.Outcome.Failure != runevent.FailureBudgetExhausted ||
+			h.model.calls() != capRounds ||
+			h.execCount("read") != capRounds {
+			t.Fatalf("outcome = %+v, model calls = %d, read = %d", res.Outcome, h.model.calls(), h.execCount("read"))
+		}
+	})
+	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+		t.Run("subtracts committed rounds across takeover", func(t *testing.T) {
+			h := newHarness(t,
+				turn{calls: []schema.ToolCall{call("r1", "read", "{}")}, stop: "tool_calls"},
+				turn{calls: []schema.ToolCall{call("r2", "read", "{}")}, stop: "tool_calls"},
+				turn{text: "too late", stop: "stop"},
+			)
+			h.spec = func(s *app.AttemptSpec) { s.MaxRounds = capRounds }
+			h.tool("read", idem, reply("file"))
+			seedRounds(h, capRounds-1)
+			h.mem.AddInput("resume", 1)
+			res := h.mustDrive(app.Ended)
+			if res.Outcome.Kind != domain.OutcomeBudgetExhausted || h.model.calls() != 1 || h.execCount("read") != 1 {
+				t.Fatalf("outcome = %+v, model calls = %d, read = %d; want 1 remaining round", res.Outcome, h.model.calls(), h.execCount("read"))
+			}
+		})
+		t.Run("exhausted cap stops at boundary without claiming pending input", func(t *testing.T) {
+			h := newHarness(t, turn{text: "never", stop: "stop"})
+			h.spec = func(s *app.AttemptSpec) { s.MaxRounds = capRounds }
+			seedRounds(h, capRounds)
+			h.mem.AddInput("queued", 1)
+			res := h.mustDrive(app.Ended)
+			if res.Outcome.Kind != domain.OutcomeBudgetExhausted || h.model.calls() != 0 {
+				t.Fatalf("outcome = %+v, model calls = %d; want immediate budget exhaustion", res.Outcome, h.model.calls())
+			}
+			pending, err := h.mem.d.Stores.Inbox.Claimable(t.Context(), h.mem.branch, inboxdomain.RoundBoundary)
+			if err != nil || len(pending) != 1 {
+				t.Fatalf("pending = %v, %v; want queued item untouched", pending, err)
 			}
 		})
 	})

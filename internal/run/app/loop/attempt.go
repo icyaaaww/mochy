@@ -126,7 +126,7 @@ type attempt struct {
 
 func (d *Driver) newAttempt(in DriveInput) *attempt {
 	return &attempt{d: d, spec: in.Spec, in: in,
-		view:               domain.AttemptView{Run: in.Spec.Run},
+		view:               domain.AttemptView{Run: in.Spec.Run, MaxRounds: in.Spec.MaxRounds},
 		snapshots:          map[string]wire.ToolSnapshot{},
 		activeTraits:       map[string]tool.Traits{},
 		calls:              map[domain.CallKey]callInfo{},

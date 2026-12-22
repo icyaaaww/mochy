@@ -90,13 +90,10 @@ func isDrivePath(p string) bool {
 		(p[0] >= 'a' && p[0] <= 'z' || p[0] >= 'A' && p[0] <= 'Z')
 }
 
-// Witness returns the newest state the model can see for path in world,
-// the baseline an Edit or Write of an existing file needs. Notices never
-// authorize. The newest state decides: an Invalid one voids older reads
-// and a Truncated one does not count.
-func Witness(files *tool.FileContext, world, p string) (tool.FileState, error) {
+// latestState returns the newest state recorded in files for path p in world.
+func latestState(files *tool.FileContext, world, p string) (tool.FileState, bool) {
 	if files == nil {
-		return tool.FileState{}, ErrNotRead
+		return tool.FileState{}, false
 	}
 	p = CleanPath(p)
 	for i := len(files.States) - 1; i >= 0; i-- {
@@ -104,15 +101,58 @@ func Witness(files *tool.FileContext, world, p string) (tool.FileState, error) {
 		if s.World != world || CleanPath(s.Path) != p {
 			continue
 		}
-		switch {
-		case s.Invalid:
-			return tool.FileState{}, ErrNotRead
-		case s.Truncated:
-			return tool.FileState{}, ErrTruncatedRead
-		}
-		return s, nil
+		return s, true
 	}
-	return tool.FileState{}, ErrNotRead
+	return tool.FileState{}, false
+}
+
+// Witness returns the newest complete baseline the model can see for path in
+// world. Notices never authorize. The newest state decides: an Invalid one
+// voids older reads and a Truncated one does not count.
+func Witness(files *tool.FileContext, world, p string) (tool.FileState, error) {
+	s, ok, err := WriteWitness(files, world, p)
+	if err != nil {
+		return tool.FileState{}, err
+	}
+	if !ok {
+		return tool.FileState{}, ErrNotRead
+	}
+	return s, nil
+}
+
+// WriteWitness returns any active baseline for a full-file Write. When the
+// context holds no FileState for path in world, ok is false and err is nil so
+// Write may proceed guarded by the file's current version. An Invalid state
+// (after an unconfirmed write or deletion) refuses with ErrNotRead until Read
+// re-verifies the file, and a Truncated state refuses with ErrTruncatedRead so
+// a partial view never overwrites unread tail content.
+func WriteWitness(files *tool.FileContext, world, p string) (tool.FileState, bool, error) {
+	s, ok, err := EditWitness(files, world, p)
+	if err != nil || !ok {
+		return s, ok, err
+	}
+	if s.Truncated {
+		return tool.FileState{}, false, ErrTruncatedRead
+	}
+	return s, true, nil
+}
+
+// EditWitness returns any active baseline for an exact-match Edit. When the
+// context holds no FileState for path in world, ok is false and err is nil so
+// Edit may proceed via exact string matching and current-version CAS. An
+// Invalid state refuses with ErrNotRead until Read re-verifies the file; a
+// Truncated state is allowed and still supplies its Version as baseline for
+// external-change notices.
+func EditWitness(files *tool.FileContext, world, p string) (tool.FileState, bool, error) {
+	s, ok := latestState(files, world, p)
+	switch {
+	case !ok:
+		return tool.FileState{}, false, nil
+	case s.Invalid:
+		return tool.FileState{}, false, ErrNotRead
+	default:
+		return s, true, nil
+	}
 }
 
 // RepeatRead reports whether a Read of offset and limit at version repeats

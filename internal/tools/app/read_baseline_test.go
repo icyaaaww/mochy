@@ -50,9 +50,16 @@ func TestReadBaselineRules(t *testing.T) {
 		if read.IsError || read.File != nil {
 			t.Fatalf("out-of-range read: %+v %s", read.File, text(read))
 		}
+		del := s.call(t, app.ToolDeleteFile, args("file_path", "file.txt"))
+		wantText(t, del, true, notRead)
+		if s.content(t, "file.txt") != "old\n" {
+			t.Fatalf("delete without baseline mutated content: %q", s.content(t, "file.txt"))
+		}
+		// Because out-of-range Read recorded no baseline, an external change does not trip ErrModifiedSinceRead on Edit.
+		s.put(t, "file.txt", "old\nadded\n")
 		edit := s.call(t, app.ToolEditFile, args("file_path", "file.txt", "old_string", "old", "new_string", "new"))
-		if !edit.IsError || s.content(t, "file.txt") != "old\n" {
-			t.Fatalf("edit without baseline: %s", text(edit))
+		if edit.IsError || strings.Contains(text(edit), "changed on disk") || s.content(t, "file.txt") != "new\nadded\n" {
+			t.Fatalf("edit after past-end read: %s", text(edit))
 		}
 	})
 	t.Run("empty", func(t *testing.T) {

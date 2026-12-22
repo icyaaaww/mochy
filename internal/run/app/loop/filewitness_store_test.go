@@ -49,9 +49,11 @@ func fileCall(id, name, args string) fakeoai.Reply {
 	return fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: id, Name: name, ArgPieces: []string{args}}}}
 }
 
-// TestReadWitnessRestoredFromHistory: a later attempt, in a process with
-// its own catalog and no memory of the first, restores the witness from
-// the persisted NodeMeta.File, so its Edit is allowed.
+// TestReadWitnessRestoredFromHistory: a later attempt, in a process with its
+// own catalog and no memory of the first, restores the persisted NodeMeta.File
+// baseline: an external disk edit blocks Write and triggers an external-change
+// notice on Edit, unread files still block Delete, and the updated Edit
+// baseline persists for a subsequent attempt's Delete.
 func TestReadWitnessRestoredFromHistory(t *testing.T) {
 	matrix.Fresh(t, migrations, func(t *testing.T, fresh func(t *testing.T) store.DB) {
 		testWitnessRestored(t, fresh(t))
@@ -73,6 +75,10 @@ func testWitnessRestored(t *testing.T, db store.DB) {
 	if err != nil || os.WriteFile(target.Path, []byte("first\nsecond\n"), 0o644) != nil {
 		t.Fatal(err)
 	}
+	unreadTarget, err := w.FS().Resolve(t.Context(), "unread.txt")
+	if err != nil || os.WriteFile(unreadTarget.Path, []byte("keep\n"), 0o644) != nil {
+		t.Fatal(err)
+	}
 	// Each input is a run of its own, as a message sent after a finished
 	// run is.
 	drive := func(run kernel.RunID, input string, steps ...fakeoai.Reply) {
@@ -88,18 +94,56 @@ func testWitnessRestored(t *testing.T, db store.DB) {
 		}
 	}
 	drive(subjectRun, "read it", fileCall("r1", toolsapp.ToolReadFile, `{"file_path":"f.txt","limit":1}`), fakeoai.Text("read"))
-	drive("run2", "edit it", fileCall("e1", toolsapp.ToolEditFile, `{"file_path":"f.txt","old_string":"second","new_string":"SECOND"}`),
-		fakeoai.Text("done"))
+
+	// External edit after subjectRun's Read: run2 must detect the version drift
+	// from the restored NodeMeta.File baseline (blocking Write and annotating Edit).
+	if err := os.WriteFile(target.Path, []byte("first\nexternal\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	drive("run2", "check baseline",
+		fileCall("w1", toolsapp.ToolWriteFile, `{"file_path":"f.txt","content":"clobber\n"}`),
+		fileCall("e1", toolsapp.ToolEditFile, `{"file_path":"f.txt","old_string":"first","new_string":"FIRST"}`),
+		fileCall("d0", toolsapp.ToolDeleteFile, `{"file_path":"unread.txt"}`),
+		fakeoai.Text("edited"),
+	)
 	got, err := os.ReadFile(target.Path)
-	if err != nil || string(got) != "first\nSECOND\n" {
-		h, _ := s.ReadMessages(t.Context(), subjectBranch)
-		var results []string
-		for _, n := range messagesOf(t, h) {
-			if n.Msg.Role == "tool" {
-				results = append(results, n.Msg.Content)
-			}
+	if err != nil || string(got) != "FIRST\nexternal\n" {
+		t.Fatalf("f.txt after run2 = %q, %v", got, err)
+	}
+	if unreadGot, err := os.ReadFile(unreadTarget.Path); err != nil || string(unreadGot) != "keep\n" {
+		t.Fatalf("unread.txt after run2 = %q, %v", unreadGot, err)
+	}
+
+	// run3 restores run2's persisted Edit baseline and can Delete f.txt without re-reading.
+	drive("run3", "delete edited",
+		fileCall("d1", toolsapp.ToolDeleteFile, `{"file_path":"f.txt"}`),
+		fakeoai.Text("deleted"),
+	)
+	if _, err := os.Stat(target.Path); !os.IsNotExist(err) {
+		t.Fatalf("f.txt still exists after run3 Delete: err=%v", err)
+	}
+
+	h, err := s.ReadMessages(t.Context(), subjectBranch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byCall := map[string]string{}
+	for _, n := range messagesOf(t, h) {
+		if n.Msg.Role == "tool" {
+			byCall[n.Msg.ToolCallID] = n.Msg.Content
 		}
-		t.Fatalf("file = %q, %v; results %s", got, err, strings.Join(results, " | "))
+	}
+	if !strings.Contains(byCall["w1"], "modified since read") {
+		t.Fatalf("w1 Write = %q, want modified-since-read refusal from restored witness", byCall["w1"])
+	}
+	if !strings.Contains(byCall["e1"], "changed on disk") {
+		t.Fatalf("e1 Edit = %q, want external change note from restored witness", byCall["e1"])
+	}
+	if !strings.Contains(byCall["d0"], "not been read") {
+		t.Fatalf("d0 unread Delete = %q, want not-read refusal", byCall["d0"])
+	}
+	if !strings.Contains(byCall["d1"], "File deleted successfully") {
+		t.Fatalf("d1 Delete = %q, want deletion authorized by restored Edit baseline", byCall["d1"])
 	}
 }
 

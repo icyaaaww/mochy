@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/blob"
@@ -220,6 +222,69 @@ func TestKeysReadBoundedIsTheCallersLimit(t *testing.T) {
 		m, err := k.Stat(f.ctx, user.Owner, key)
 		if err != nil || m.MediaType != "image/png" || m.Size != int64(len(data)) {
 			t.Fatalf("Stat(untyped legacy) = %+v, %v; want image/png sniffed", m, err)
+		}
+	})
+}
+
+func TestKeysPutImageConcurrentSameOwner(t *testing.T) {
+	runStore(t, func(t *testing.T, f *fx) {
+		k := f.keys(false)
+		const workers = 8
+
+		// 1. Concurrent PutImage calls for the same owner with distinct image payloads.
+		distinctKeys := make([]string, workers)
+		distinctErrs := make([]error, workers)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range workers {
+			payload := fmt.Sprintf("img-distinct-%d", i)
+			wg.Go(func() {
+				<-start
+				distinctKeys[i], distinctErrs[i] = k.PutImage(f.ctx, user.Owner, "image/png", strings.NewReader(payload))
+			})
+		}
+		close(start)
+		wg.Wait()
+
+		seen := make(map[string]bool, workers)
+		for i := range workers {
+			if distinctErrs[i] != nil {
+				t.Fatalf("distinct PutImage[%d] failed: %v", i, distinctErrs[i])
+			}
+			if seen[distinctKeys[i]] {
+				t.Fatalf("distinct PutImage[%d] collided on key %q", i, distinctKeys[i])
+			}
+			seen[distinctKeys[i]] = true
+			want := fmt.Sprintf("img-distinct-%d", i)
+			got, mime, err := k.Read(f.ctx, user.Owner, distinctKeys[i])
+			if err != nil || string(got) != want || mime != "image/png" {
+				t.Fatalf("Read(%q) = %q %q, %v; want %q image/png", distinctKeys[i], got, mime, err, want)
+			}
+		}
+
+		// 2. Concurrent PutImage calls for the same owner with identical image bytes.
+		sameKeys := make([]string, workers)
+		sameErrs := make([]error, workers)
+		startSame := make(chan struct{})
+		for i := range workers {
+			wg.Go(func() {
+				<-startSame
+				sameKeys[i], sameErrs[i] = k.PutImage(f.ctx, user.Owner, "image/png", strings.NewReader("img-identical"))
+			})
+		}
+		close(startSame)
+		wg.Wait()
+
+		for i := range workers {
+			if sameErrs[i] != nil {
+				t.Fatalf("identical PutImage[%d] failed: %v", i, sameErrs[i])
+			}
+			if sameKeys[i] != sameKeys[0] {
+				t.Fatalf("identical PutImage[%d] key = %q, want %q", i, sameKeys[i], sameKeys[0])
+			}
+		}
+		if got, mime, err := k.Read(f.ctx, user.Owner, sameKeys[0]); err != nil || string(got) != "img-identical" || mime != "image/png" {
+			t.Fatalf("Read(%q) = %q %q, %v", sameKeys[0], got, mime, err)
 		}
 	})
 }

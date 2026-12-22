@@ -83,17 +83,19 @@ func TestCloudReadWitnessAndSpaceBinding(t *testing.T) {
 		t.Fatalf("repeat Read FileState = %+v, want nil", repeat.File)
 	}
 
-	// Switching to a different cloud space invalidates the prior space's Witness.
+	// Switching to a different cloud space invalidates the prior space's Witness:
+	// Delete is refused and Read does not short-circuit as a repeat of space-1.
 	sp.setSpaceID("space-2")
-	blocked := s.callNoWorld(t, app.ToolWriteFile, args("file_path", resourceuri.FormatSpace("docs/note.md"), "content", "new\n"))
+	blocked := s.callNoWorld(t, app.ToolDeleteFile, args("file_path", resourceuri.FormatSpace("docs/note.md")))
 	wantText(t, blocked, true, notRead)
 	if got, _ := sp.contentOf("docs/note.md"); got != "alpha\nbeta\n" {
-		t.Fatalf("cross-space write mutated file: %q", got)
+		t.Fatalf("cross-space delete mutated file: %q", got)
 	}
 
-	// Reading in space-2 binds a fresh Witness to space-2 and authorizes Write.
+	// Reading in space-2 returns full text (not RepeatReadText) and binds a fresh Witness to space-2.
 	o2 := s.callNoWorld(t, app.ToolReadFile, args("file_path", resourceuri.FormatSpace("docs/note.md")))
-	if o2.IsError || o2.File == nil || o2.File.World != "space:space-2" {
+	wantExact(t, o2, false, "1\talpha\n2\tbeta")
+	if o2.File == nil || o2.File.World != "space:space-2" {
 		t.Fatalf("space-2 Read = %+v", o2.File)
 	}
 	wantText(t, s.callNoWorld(t, app.ToolWriteFile, args("file_path", resourceuri.FormatSpace("docs/note.md"), "content", "updated\n")),
@@ -103,11 +105,11 @@ func TestCloudReadWitnessAndSpaceBinding(t *testing.T) {
 	}
 }
 
-// A truncated cloud Read (> 120KB without limit) records Truncated=true and
-// does not authorize Write or Edit until an explicit ranged Read succeeds.
+// A truncated cloud Read (> 120KB without limit) records Truncated=true, blocks
+// full-file Write until an explicit ranged Read succeeds, and permits Edit.
 func TestCloudTruncatedReadDoesNotAuthorize(t *testing.T) {
 	sp := newMemSpace()
-	big := strings.Repeat("line\n", 30_000) // ~150KB
+	big := "header\n" + strings.Repeat("line\n", 30_000) // ~150KB
 	sp.seed("big.txt", big)
 	s := newCloudSession(t, sp)
 
@@ -118,13 +120,27 @@ func TestCloudTruncatedReadDoesNotAuthorize(t *testing.T) {
 	putsBefore := sp.puts.Load()
 	wantText(t, s.callNoWorld(t, app.ToolWriteFile, args("file_path", resourceuri.FormatSpace("big.txt"), "content", "small\n")),
 		true, domain.ErrTruncatedRead.Error())
-	wantText(t, s.callNoWorld(t, app.ToolEditFile, args("file_path", resourceuri.FormatSpace("big.txt"), "old_string", "line", "new_string", "row")),
-		true, domain.ErrTruncatedRead.Error())
 	if sp.puts.Load() != putsBefore {
-		t.Fatalf("refused writes called PutExpected %d times", sp.puts.Load()-putsBefore)
+		t.Fatalf("refused Write called PutExpected %d times", sp.puts.Load()-putsBefore)
 	}
 
-	// Explicit range Read authorizes subsequent Write.
+	// Exact-match Edit is allowed after a truncated cloud Read and preserves the tail.
+	sp.seed("big.txt", big+"tail\n")
+	ed := s.callNoWorld(t, app.ToolEditFile, args("file_path", resourceuri.FormatSpace("big.txt"), "old_string", "header", "new_string", "HEADER"))
+	wantText(t, ed, false, "has been updated successfully")
+	wantText(t, ed, false, domain.FileChangedNote)
+	if got, _ := sp.contentOf("big.txt"); !strings.HasPrefix(got, "HEADER\nline\n") || !strings.HasSuffix(got, "tail\n") {
+		t.Fatal("cloud Edit after truncated Read did not preserve tail")
+	}
+
+	// Another truncated Read leaves Truncated=true; Write stays blocked until an explicit ranged Read.
+	o2 := s.callNoWorld(t, app.ToolReadFile, args("file_path", resourceuri.FormatSpace("big.txt")))
+	if o2.IsError || o2.File == nil || !o2.File.Truncated {
+		t.Fatalf("expected second truncated FileState, got %+v", o2.File)
+	}
+	wantText(t, s.callNoWorld(t, app.ToolWriteFile, args("file_path", resourceuri.FormatSpace("big.txt"), "content", "small\n")),
+		true, domain.ErrTruncatedRead.Error())
+
 	ranged := s.callNoWorld(t, app.ToolReadFile, args("file_path", resourceuri.FormatSpace("big.txt"), "offset", 1, "limit", 5))
 	if ranged.IsError || ranged.File == nil || ranged.File.Truncated {
 		t.Fatalf("ranged Read = %+v (err=%v)", ranged.File, ranged.IsError)
@@ -154,13 +170,70 @@ func TestCloudWriteStrictCAS(t *testing.T) {
 		t.Fatalf("new file should normalize to LF, got %q", got)
 	}
 
-	// Blind write of an existing file without a Witness fails with 0 GETs and 0 PUTs.
-	sp.seed("notes/existing.md", "orig\n")
-	gets0, puts0 := sp.gets.Load(), sp.puts.Load()
-	wantText(t, s.callNoWorld(t, app.ToolWriteFile, args("file_path", resourceuri.FormatSpace("notes/existing.md"), "content", "x")),
-		true, notRead)
-	if sp.gets.Load() != gets0 || sp.puts.Load() != puts0 {
-		t.Fatalf("blind Write did I/O: gets=%d puts=%d", sp.gets.Load()-gets0, sp.puts.Load()-puts0)
+	// Unread Write of an existing file preserves CRLF, guards with the current
+	// EntryToken (rejecting concurrent races), and returns a fresh FileState baseline.
+	sp.seed("notes/existing.md", "orig\r\nsecond\r\n")
+	puts0 := sp.puts.Load()
+	noopUnread := s.callNoWorld(t, app.ToolWriteFile, args("file_path", resourceuri.FormatSpace("notes/existing.md"), "content", "orig\nsecond\n"))
+	wantExact(t, noopUnread, false, "No changes: "+resourceuri.FormatSpace("notes/existing.md")+" already has the requested content.")
+	if sp.puts.Load() != puts0 || noopUnread.File == nil || noopUnread.File.Version == "" {
+		t.Fatalf("unread no-op puts=%d FileState=%+v", sp.puts.Load()-puts0, noopUnread.File)
+	}
+
+	sp.seed("notes/unread-write.md", "one\r\ntwo\r\n")
+	sp.beforePutExpected = func() {
+		sp.beforePutExpected = nil
+		sp.seed("notes/unread-write.md", "raced\r\ntwo\r\n")
+	}
+	wantText(t, s.callNoWorld(t, app.ToolWriteFile, args("file_path", resourceuri.FormatSpace("notes/unread-write.md"), "content", "loser\n")),
+		true, domain.ErrModifiedSinceRead.Error())
+	if got, _ := sp.contentOf("notes/unread-write.md"); got != "raced\r\ntwo\r\n" {
+		t.Fatalf("raced unread cloud Write overwrote winner: %q", got)
+	}
+	unreadOK := s.callNoWorld(t, app.ToolWriteFile, args("file_path", resourceuri.FormatSpace("notes/unread-write.md"), "content", "three\nfour\n"))
+	wantExact(t, unreadOK, false, "The file "+resourceuri.FormatSpace("notes/unread-write.md")+" has been updated successfully."+domain.FileStateCurrent)
+	if unreadOK.File == nil || unreadOK.File.Version != string(sp.tokens["notes/unread-write.md"]) {
+		t.Fatalf("unread cloud Write FileState = %+v", unreadOK.File)
+	}
+	if got, _ := sp.contentOf("notes/unread-write.md"); got != "three\r\nfour\r\n" {
+		t.Fatalf("unread cloud Write did not preserve CRLF: %q", got)
+	}
+
+	// Unread binary, UTF-16, and image files in File Space refuse blind Write.
+	for _, tc := range []struct{ rel, raw string }{
+		{"assets/raw.bin", "hdr\x00bytes"},
+		{"assets/utf16.txt", "\xff\xfeh\x00i\x00"},
+		{"assets/pic.png", "GIF89a..."},
+	} {
+		sp.seed(tc.rel, tc.raw)
+		wantText(t, s.callNoWorld(t, app.ToolWriteFile, args("file_path", resourceuri.FormatSpace(tc.rel), "content", "clobber")),
+			true, notRead)
+		if got, _ := sp.contentOf(tc.rel); got != tc.raw {
+			t.Fatalf("unread non-text cloud file %s modified: %q", tc.rel, got)
+		}
+	}
+
+	// When a cloud entry shrinks between Stat and Read, ValidateWrite observes
+	// OldSize matching the actual Read snapshot and CAS token.
+	sp.seed("notes/skew.md", strings.Repeat("x", 20_000))
+	sp.beforeRead = func() {
+		sp.beforeRead = nil
+		sp.seed("notes/skew.md", "compact\n")
+	}
+	var gotCloudEv toolrt.WriteValidation
+	invSkew := s.e.inv(app.ToolWriteFile, jsonArgs(args("file_path", resourceuri.FormatSpace("notes/skew.md"), "content", "updated\n")))
+	invSkew.World = nil
+	invSkew.Files = tool.Collect(s.results)
+	invSkew.PathPolicy = &toolrt.PathPolicy{
+		ValidateWrite: func(_ context.Context, ev toolrt.WriteValidation) (string, error) {
+			gotCloudEv = ev
+			return "", nil
+		},
+	}
+	wantText(t, s.e.exec(t, invSkew), false, "has been updated successfully.")
+	if !gotCloudEv.OldExists || gotCloudEv.OldSize != int64(len("compact\n")) || string(gotCloudEv.OldData) != "compact\n" {
+		t.Fatalf("cloud WriteValidation after Stat/Read skew = (%v, %d, %q), want (true, %d, %q)",
+			gotCloudEv.OldExists, gotCloudEv.OldSize, string(gotCloudEv.OldData), len("compact\n"), "compact\n")
 	}
 
 	// CRLF preservation & no-op detection on overwrite.
@@ -215,22 +288,43 @@ func TestCloudWriteStrictCAS(t *testing.T) {
 	if unc.File == nil || !unc.File.Invalid {
 		t.Fatalf("unconfirmed write FileState = %+v, want Invalid=true", unc.File)
 	}
+	wantText(t, s.callNoWorld(t, app.ToolWriteFile, args("file_path", resourceuri.FormatSpace("notes/unconfirmed.md"), "content", "v3\n")),
+		true, notRead)
 	wantText(t, s.callNoWorld(t, app.ToolEditFile, args("file_path", resourceuri.FormatSpace("notes/unconfirmed.md"), "old_string", "v2", "new_string", "v3")),
 		true, notRead)
 }
 
-// Cloud Edit works without a World, re-matches against external changes and
-// commits with Expected = latest_token, shows the external diff, refuses
-// concurrent races without overwriting, and serializes parallel edits in a run.
+// Cloud Edit works without a World, allows unread exact-match edits guarded by
+// CAS without bogus change notes, re-matches against external changes when a
+// baseline exists and shows the external diff, refuses concurrent races without
+// overwriting, and serializes parallel edits in a run.
 func TestCloudEditExternalChangeAndCAS(t *testing.T) {
 	sp := newMemSpace()
+	sp.seed("cards/unread.md", "alpha\r\nbeta\r\n")
 	sp.seed("cards/topic.md", "target\nother\n")
 	s := newCloudSession(t, sp)
+	pUnread := resourceuri.FormatSpace("cards/unread.md")
 	p := resourceuri.FormatSpace("cards/topic.md")
 
-	// Blind Edit fails.
-	wantText(t, s.callNoWorld(t, app.ToolEditFile, args("file_path", p, "old_string", "target", "new_string", "edited")),
-		true, notRead)
+	// Unread cloud Edit guards with v.Token (refusing concurrent races), preserves
+	// CRLF, omits ChangedNotice, and returns a fresh FileState baseline.
+	sp.beforePutExpected = func() {
+		sp.beforePutExpected = nil
+		sp.seed("cards/unread.md", "raced\r\nbeta\r\n")
+	}
+	wantText(t, s.callNoWorld(t, app.ToolEditFile, args("file_path", pUnread, "old_string", "alpha", "new_string", "ALPHA")),
+		true, domain.ErrModifiedSinceRead.Error())
+	if got, _ := sp.contentOf("cards/unread.md"); got != "raced\r\nbeta\r\n" {
+		t.Fatalf("raced unread cloud Edit overwrote winner: %q", got)
+	}
+	unreadEd := s.callNoWorld(t, app.ToolEditFile, args("file_path", pUnread, "old_string", "raced", "new_string", "ALPHA"))
+	wantExact(t, unreadEd, false, "The file "+pUnread+" has been updated successfully."+domain.FileStateCurrent)
+	if unreadEd.File == nil || unreadEd.File.Version != string(sp.tokens["cards/unread.md"]) {
+		t.Fatalf("unread cloud Edit FileState = %+v", unreadEd.File)
+	}
+	if got, _ := sp.contentOf("cards/unread.md"); got != "ALPHA\r\nbeta\r\n" {
+		t.Fatalf("unread cloud Edit content = %q", got)
+	}
 
 	// Read establishes Witness and seenFiles baseline.
 	s.callNoWorld(t, app.ToolReadFile, args("file_path", p))

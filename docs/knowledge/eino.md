@@ -46,6 +46,13 @@ eino 框架（`github.com/cloudwego/eino`，主要用 adk）和模型适配库 e
 - 我们的处理：不用 TurnLoop，在每次模型调用前的边界上处理新输入（`run/app/loop/loop.go` 的 `BeforeModelRewriteState`）。
 - 适用：eino v0.9.21 实测。
 
+### ChatModelAgentConfig.MaxIterations <= 0 静默退化为 20 轮
+
+- 事实：adk 的 `ChatModelAgent` 在构建运行循环时写的是 `maxIter := 20; if config.maxIterations > 0 { maxIter = config.maxIterations }`（adk `react.go`）。只要 `ChatModelAgentConfig.MaxIterations <= 0`（包括不填零值 `0`），循环都会在跑满 20 轮模型调用后静默返回 `adk.ErrExceedMaxIterations`，而不是“不限轮数”。
+- 后果：调用方若按 Go 习惯用 `0` 表示“不设最大轮数上限”，长任务会在第 20 轮被意外截断为 `budget_exhausted`。
+- 我们的处理：在构造 `adk.ChatModelAgentConfig` 的统一适配函数 `model/app/internal.go` 的 `ADKMaxIterations(limit)` 中，把 `<= 0` 映射为 `math.MaxInt`。会话运行循环保留可选的 `MaxRounds` 封顶能力但默认均不设上限（`MaxRounds = 0` -> `ADKMaxIterations(0)`），压缩摘要单次直调传 `ADKMaxIterations(1)`，独立于会话树的 `Router.RunInternal` 保留 `InternalMaxIterations = 200`。
+- 适用：eino v0.9.22 读源码核对。
+
 ### 取消与检查点
 
 - 事实：eino v0.9.21 的 `CancelAfterChatModel` 和 `CancelAfterToolCalls` 都会写检查点，恢复时不重新生成、不重放；取消会吸收委派中的中断。

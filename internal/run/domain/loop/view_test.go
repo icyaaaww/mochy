@@ -50,8 +50,8 @@ func TestFold(t *testing.T) {
 			if err != nil {
 				return
 			}
-			if v.Committed != tc.wantCommitted || v.Budget() != MaxRounds-tc.wantCommitted {
-				t.Fatalf("committed = %d budget = %d", v.Committed, v.Budget())
+			if v.Committed != tc.wantCommitted {
+				t.Fatalf("committed = %d, want %d", v.Committed, tc.wantCommitted)
 			}
 			if len(v.Open) != len(tc.wantOpen) {
 				t.Fatalf("open = %+v, want %v", v.Open, tc.wantOpen)
@@ -101,12 +101,6 @@ func TestApplyDoesNotAlias(t *testing.T) {
 	}
 	if len(v.Open) != 2 || v.Open[0].WireID != "x" {
 		t.Fatalf("Apply changed the original view: %+v", v.Open)
-	}
-}
-
-func TestBudgetFloor(t *testing.T) {
-	if b := (AttemptView{Committed: MaxRounds + 3}).Budget(); b != 0 {
-		t.Fatalf("budget = %d", b)
 	}
 }
 
@@ -164,5 +158,33 @@ func TestFoldContextMetadataNodesAreNeutral(t *testing.T) {
 	}
 	if _, err := Fold("r", []wire.Entry{user("u"), asst("a", "r", "x"), ep}); !errors.Is(err, ErrMalformedHistory) {
 		t.Fatalf("epoch after open call = %v, want ErrMalformedHistory", err)
+	}
+}
+
+func TestRemainingRounds(t *testing.T) {
+	v := AttemptView{Run: "r"}
+	if rem, bounded := v.RemainingRounds(); bounded || rem != 0 {
+		t.Fatalf("unbounded RemainingRounds = (%d, %v), want (0, false)", rem, bounded)
+	}
+	v, err := v.Apply(asst("a1", "r"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rem, bounded := v.RemainingRounds(); bounded || rem != 0 {
+		t.Fatalf("unbounded after Apply = (%d, %v), want (0, false)", rem, bounded)
+	}
+
+	capped := AttemptView{Run: "r", MaxRounds: 2}
+	if rem, bounded := capped.RemainingRounds(); !bounded || rem != 2 {
+		t.Fatalf("initial capped = (%d, %v), want (2, true)", rem, bounded)
+	}
+	for i, want := range []int{1, 0, 0} {
+		capped, err = capped.Apply(asst(kernel.NodeID("c"+string(rune('0'+i))), "r"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rem, bounded := capped.RemainingRounds(); !bounded || rem != want {
+			t.Fatalf("round %d RemainingRounds = (%d, %v), want (%d, true)", i+1, rem, bounded, want)
+		}
 	}
 }

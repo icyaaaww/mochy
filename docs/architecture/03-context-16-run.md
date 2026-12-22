@@ -250,7 +250,7 @@ AttemptView 是本次 attempt 眼中的当前状态。它由两样东西折叠�
 必须一直成立的规则：
 
 - 只读已提交的事实，不读内存里的残留。所以不管哪个进程接管，得到的结果都一样。
-- `CommittedRounds(runID)` 只数本 run 已提交的 round。剩余预算 `Budget = 200 - CommittedRounds`，这个值不单独存。
+- `CommittedRounds(runID)` 只数本 run 已提交的 round；默认不设固定轮数上限（`MaxRounds = 0`），仅在调用方显式指定 `MaxRounds > 0` 时计算剩余轮数 `RemainingRounds` 封顶。
 - `OpenCalls` 是已提交 round 里还没拿到结果的调用，用 `CallKey` 标识。同一个 `CallKey` 最多只有一条结果。
 - `Settled(key)` 判断调用是否已结算，只认已经存下来的结算。结算指停靠中的调用等到了外部给的结论。它有两个来源：
   - execution：`ReadResult` 给出的子执行结果槽，包括问题和审批子执行的结论（作答、超时、被顶替、中断，D-r4-6）、委派子执行结果和后台结果；
@@ -281,7 +281,7 @@ stateDiagram-v2
   Boundary --> Parked: "剩余都是已派发停靠类"
   Boundary --> Claiming: "OpenCalls 为空"
   Claiming --> BudgetCheck
-  BudgetCheck --> BudgetExhausted: "耗尽"
+  BudgetCheck --> BudgetExhausted: "有界运行耗尽"
   BudgetCheck --> Planning
   Planning --> Compacting: "ShouldCompact"
   Compacting --> Planning
@@ -377,7 +377,6 @@ InternalLoop 是内部 run 用的循环，全在内存里跑。状态为 `Callin
 |---|---|
 | AttemptRef | `{RunID, Lease kernel.LeaseRef}`，本次 attempt 的身份，由 `OpenStream` 返回 |
 | RoundIndex | 本 run 内的 round 序号，从 0 开始，只数已提交的 |
-| Budget | 剩余 round 数 = 200 减已提交数。app 用它设 MaxIterations |
 | RoundShape / CallShape | `{Calls, Stop}` / `{Ordinal, WireID, Name, Complete}`。domain 只看这个投影，不看 eino 类型 |
 | StopReason | end_turn、tool_use、length、cancelled、budget_exhausted、context_overflow、failed |
 | CallKey | `= tool.Pos{Node, Ordinal}`，调用的稳定身份 |
@@ -477,7 +476,7 @@ InternalLoop 是内部 run 用的循环，全在内存里跑。状态为 `Callin
    - 要写 End 的普通调用：先经 `AdoptExecs` 接管 exec 键，再由 `RecordResults` 写入。
    - Idempotent 的调用、没结算的停靠调用：经 Exec 重新执行。
 4. **重建消息。** 由 `ContextPlan` 决定发给模型的消息由哪些部分组成，压缩段换成摘要消息。
-5. **建 agent。** 先 `ModelBinder.Bind`，再构造 `adk.ChatModelAgent{MaxIterations: Budget, Handlers: [loop]}`，用不设 CheckPointStore 的 Runner 运行。
+5. **建 agent。** 先 `ModelBinder.Bind`，再按视图是否设上限构造 `adk.ChatModelAgent{MaxIterations: maxIter, Handlers: [loop]}`（默认 `MaxRounds = 0` 经 `modelapp.ADKMaxIterations(0)` 映射为 `math.MaxInt`，防止 eino ADK 退化为默认 20 轮；显式指定 `MaxRounds > 0` 时传剩余轮数 `RemainingRounds`），用不设 CheckPointStore 的 Runner 运行。
 6. **loop 钩子。** 钩子是 eino 在固定时机回调我们的函数。
    - `BeforeModelRewriteState`（Boundary，每次调模型前）：
      - parked 集合非空时，返回 ErrPark。
@@ -1021,7 +1020,7 @@ M59 第 4 步（D-r4-1 到 D-r4-24）之后，下面各条里的 Run、Delegatio
 
 - 选项：写 / 只写节点和流。
 - 选择：只写节点和流（偏离 D-int-21 的字面描述）。
-- 理由：预算和进度都从已提交的 round 数推算。写了反而让 run 多一个写者。
+- 理由：进度从已提交的 round 数推算。写了反而让 run 多一个写者。
 
 **D-alapp-26　exec 流的写入、取消观察和续租由谁提供**
 

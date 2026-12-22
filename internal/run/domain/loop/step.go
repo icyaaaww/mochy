@@ -71,11 +71,10 @@ type Step struct {
 // by its finish reason fails like a cut round, anchored on the last node
 // (code:chat persistRound). A request refused as too long compacts the
 // path and calls again, or, with nothing to compact, fails the run as a
-// context overflow (PlanOverflow); a refusal is no round and takes none of
-// the budget. The turn is finished when this run's own assistant node ends
-// the path or its last response was empty: no model call of the run is
-// left, so what is pending then waits for the wake run the end opens
-// (code:inbox#72).
+// context overflow (PlanOverflow); a refusal is no round. The turn is
+// finished when this run's own assistant node ends the path or its last
+// response was empty: no model call of the run is left, so what is pending
+// then waits for the wake run the end opens (code:inbox#72).
 func NextStep(v AttemptView, in StepInput) Step {
 	if in.StopRequested {
 		return Step{Kind: StepCancel}
@@ -106,11 +105,11 @@ func NextStep(v AttemptView, in StepInput) Step {
 	if in.EmptyTurn || v.LastRole == wire.RoleAssistant && v.LastRun == v.Run {
 		return Step{Kind: StepFinish, Outcome: AttemptOutcome{Kind: OutcomeDone, Stop: in.LastStop}}
 	}
-	if len(in.Pending) > 0 && v.Budget() > 0 {
-		return Step{Kind: StepClaim, Claim: PlanClaim(in.Pending)}
-	}
-	if v.Budget() == 0 {
+	if rem, bounded := v.RemainingRounds(); bounded && rem == 0 {
 		return Step{Kind: StepFinish, Outcome: BudgetExhausted(v)}
+	}
+	if len(in.Pending) > 0 {
+		return Step{Kind: StepClaim, Claim: PlanClaim(in.Pending)}
 	}
 	return Step{Kind: StepCall}
 }

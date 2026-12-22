@@ -8,9 +8,6 @@ import (
 	"github.com/mochyai/mochy/internal/tool"
 )
 
-// MaxRounds is the round budget of one run.
-const MaxRounds = 200
-
 // CallKey is the identity of a tool call: the assistant node that made it
 // and its ordinal among that node's calls. It is stable across gens and
 // runs and is the idempotency key of results, settlements and parking.

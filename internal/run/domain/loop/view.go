@@ -19,6 +19,8 @@ type OpenCall struct {
 // so every process that takes the branch over computes the same view.
 type AttemptView struct {
 	Run kernel.RunID
+	// MaxRounds bounds the run's model rounds when positive; <= 0 means unbounded.
+	MaxRounds int
 	// Committed counts the rounds of Run on the path.
 	Committed int
 	Open      []OpenCall
@@ -40,12 +42,18 @@ type AttemptView struct {
 // are never dispatched and the attempt ends there.
 func (v AttemptView) CutShort() bool { return v.Run != "" && v.CutRun == v.Run }
 
+// RemainingRounds returns the rounds left when v.MaxRounds > 0, or
+// (0, false) when the run has no round cap.
+func (v AttemptView) RemainingRounds() (int, bool) {
+	if v.MaxRounds <= 0 {
+		return 0, false
+	}
+	return max(0, v.MaxRounds-v.Committed), true
+}
+
 // First reports the run's first boundary: nothing but Run's admitted
 // input is on the path yet, whatever attempt reads it.
 func (v AttemptView) First() bool { return v.Run != "" && !v.Started }
-
-// Budget is the number of rounds Run may still commit.
-func (v AttemptView) Budget() int { return max(0, MaxRounds-v.Committed) }
 
 // Fold folds a path for run. Entries other than nodes and context entries
 // do not change the view.

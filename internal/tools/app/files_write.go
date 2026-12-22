@@ -67,12 +67,16 @@ func writeDesc(hasSpace bool) string {
 
 Usage:
 - This tool will overwrite the existing file if there is one at the provided path.
-- For an existing file, a Read, Edit or Write of it must remain in the current context. A partial Read is sufficient. If the file changed on disk since then, Write fails; Read it again first.
+- If the last Read of an existing file was truncated, or if the file changed on disk since your last baseline in context, Write fails; Read it again (or use Edit) first.
 - Prefer the Edit tool for modifying existing files — it only sends the diff. Only use this tool to create new files or for complete rewrites.
 - NEVER create documentation files (*.md) or README files unless explicitly requested by the User.
 - Only use emojis if the user explicitly requests it. Avoid writing emojis to files unless asked.`
 }
 
+// writeFile creates or overwrites a file. Because an unread overwrite binds to
+// the version observed during execution, replaying an adopted Write after a
+// crash whose result was not recorded could overwrite a later external edit, so
+// Write is not idempotent.
 func writeFile(cloud CloudSpace) toolrt.Tool {
 	hasSpace := cloud != nil
 	filePathDesc := "Absolute path in the active environment to the file to write."
@@ -84,7 +88,7 @@ func writeFile(cloud CloudSpace) toolrt.Tool {
 			"file_path": str(filePathDesc),
 			"content":   str("The content to write to the file"),
 		}, "file_path", "content"),
-		traits: pure(GroupFS, tool.No, tool.Needs{}),
+		traits: tool.Traits{Idempotent: tool.No, Yieldable: tool.No, ConcurrentSafe: tool.No, Group: GroupFS, Needs: tool.Needs{}},
 		run: textOnly(func(ctx context.Context, sc toolrt.Scope, args string) (string, *tool.FileState, error) {
 			var a writeArgs
 			if err := decode(args, &a); err != nil {
@@ -110,12 +114,12 @@ func writeFile(cloud CloudSpace) toolrt.Tool {
 			if !perms.AllowNativeFS {
 				return "", nil, errNativeFSDenied
 			}
-			f, _, _, unlock, err := openWritable(ctx, sc, ref.Path)
+			f, info, exists, unlock, err := openWritable(ctx, sc, ref.Path)
 			if err != nil {
 				return "", nil, err
 			}
 			defer unlock()
-			return f.write(ctx, sc, domain.NormalizeText(a.Content))
+			return f.write(ctx, sc, info, exists, domain.NormalizeText(a.Content))
 		}),
 	}
 }
@@ -144,14 +148,20 @@ func openWritable(ctx context.Context, sc toolrt.Scope, filePath string) (worldF
 // errModified refuses a write whose file moved past the model's baseline.
 var errModified = fmt.Errorf("%w %s", domain.ErrModifiedSinceRead, domain.ChangesNotShown)
 
+// isNonTextWriteTarget reports an existing file whose path or content requires
+// an explicit Read baseline before full-file Write may overwrite it (images,
+// UTF-16, or binary files).
+func isNonTextWriteTarget(p string, raw []byte) bool {
+	return isImagePath(p, raw) || domain.IsUTF16(raw) || domain.IsBinary(raw)
+}
+
 // write creates a missing file with LF endings, or replaces an existing one
-// the model has a baseline of, guarded by its version and keeping its CRLF.
-// Content that differs only in line endings is unchanged.
-func (f worldFile) write(ctx context.Context, sc toolrt.Scope, content string) (string, *tool.FileState, error) {
-	cur, v, exists, err := f.readRaw(ctx)
-	if err != nil {
-		return "", nil, err
-	}
+// guarded by its current version and keeping its CRLF. An existing baseline in
+// context must match the file's current version and must not come from a
+// truncated or unconfirmed state; without a baseline, only regular text files
+// within MaxFileBytes may be overwritten. Content that differs only in line
+// endings is unchanged.
+func (f worldFile) write(ctx context.Context, sc toolrt.Scope, info execenv.Info, exists bool, content string) (string, *tool.FileState, error) {
 	if !exists {
 		warn, err := f.validateWrite(ctx, false, 0, nil, []byte(content))
 		if err != nil {
@@ -166,21 +176,53 @@ func (f worldFile) write(ctx context.Context, sc toolrt.Scope, content string) (
 		}
 		return withNotice("File created successfully at: "+f.t.DisplayPath+domain.FileStateCurrent, warn), s, nil
 	}
-	w, err := f.witness(sc)
+	w, hasBaseline, err := domain.WriteWitness(sc.Files, f.world, f.t.Path)
 	switch {
 	case err != nil:
 		return "", nil, err
-	case w.Version != string(v):
+	case hasBaseline && w.Version != string(info.Version):
 		return "", nil, errModified
-	case domain.NormalizeText(string(cur)) == content:
-		return domain.NoChangesText(f.t.DisplayPath), nil, nil
+	case !hasBaseline && info.Size > domain.MaxFileBytes:
+		return "", nil, domain.ErrNotRead
 	}
-	data := domain.WithLineEndings(string(cur), content)
-	warn, err := f.validateWrite(ctx, true, int64(len(cur)), cur, []byte(data))
+	expected := info.Version
+	oldSize := info.Size
+	data := content
+	var cur []byte
+	if info.Size <= domain.MaxFileBytes {
+		var v execenv.Version
+		cur, v, exists, err = f.readRaw(ctx)
+		switch {
+		case err != nil:
+			return "", nil, err
+		case !exists:
+			return "", nil, errModified
+		case hasBaseline && w.Version != string(v):
+			return "", nil, errModified
+		case !hasBaseline && (int64(len(cur)) > domain.MaxFileBytes || isNonTextWriteTarget(f.t.Path, cur)):
+			return "", nil, domain.ErrNotRead
+		}
+		expected = v
+		oldSize = int64(len(cur))
+		if oldSize <= domain.MaxFileBytes {
+			if domain.NormalizeText(string(cur)) == content {
+				var st *tool.FileState
+				if !hasBaseline {
+					f.saw(v, content)
+					st = f.state(v)
+				}
+				return domain.NoChangesText(f.t.DisplayPath), st, nil
+			}
+			data = domain.WithLineEndings(string(cur), content)
+		} else {
+			cur = nil
+		}
+	}
+	warn, err := f.validateWrite(ctx, true, oldSize, cur, []byte(data))
 	if err != nil {
 		return "", nil, err
 	}
-	s, err := f.put(ctx, []byte(data), execenv.IfVersion(execenv.Version(w.Version)), false)
+	s, err := f.put(ctx, []byte(data), execenv.IfVersion(expected), false)
 	if conflict(err) {
 		return "", nil, errModified
 	}

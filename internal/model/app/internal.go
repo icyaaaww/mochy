@@ -4,15 +4,26 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/cloudwego/eino/adk"
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 )
 
-// InternalMaxIterations bounds an internal agent run's model rounds, the
-// chat run's old bound.
+// InternalMaxIterations bounds an internal agent run's model rounds so
+// background maintenance cannot loop forever.
 const InternalMaxIterations = 200
+
+// ADKMaxIterations maps a round limit (where <= 0 means unbounded) to eino
+// ADK's ChatModelAgentConfig.MaxIterations, which treats <= 0 as a silent 20-round
+// default.
+func ADKMaxIterations(limit int) int {
+	if limit <= 0 {
+		return math.MaxInt
+	}
+	return limit
+}
 
 // InternalRun is a model run outside any conversation: the system's own
 // work on an owner's behalf, with exactly the instruction, tools and
@@ -46,11 +57,13 @@ func (rt *Router) RunInternal(ctx context.Context, messages []*schema.Message, r
 	if b.Release != nil {
 		defer b.Release()
 	}
-	cfg := &adk.ChatModelAgentConfig{Name: r.Name, Description: r.Name, Instruction: r.Instruction, Model: b.Model,
-		ModelFailoverConfig: b.Failover, MaxIterations: InternalMaxIterations}
+	limit := InternalMaxIterations
 	if r.Direct {
-		cfg.MaxIterations = 1
-	} else {
+		limit = 1
+	}
+	cfg := &adk.ChatModelAgentConfig{Name: r.Name, Description: r.Name, Instruction: r.Instruction, Model: b.Model,
+		ModelFailoverConfig: b.Failover, MaxIterations: ADKMaxIterations(limit)}
+	if !r.Direct {
 		cfg.ToolsConfig.Tools = r.Tools
 	}
 	ag, err := adk.NewChatModelAgent(ctx, cfg)

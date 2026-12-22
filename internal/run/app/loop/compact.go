@@ -146,8 +146,8 @@ func overflowFailure(err error) (string, bool) {
 // the run would send up to there, with its own instructions and tools so
 // the upstream can reuse the cached prefix, then the compaction prompt
 // (old summarizer). It is an internal call (direct): its own Purpose on
-// the run's model, lease and round budget, no round, nothing streamed;
-// the tools are visible, not callable.
+// the run's model and lease, no round, nothing streamed; the tools are
+// visible, not callable.
 func (a *attempt) summarize(ctx context.Context, cut int) (string, error) {
 	b, err := a.d.p.Models.Bind(ctx, a.callSpec(PurposeCompaction))
 	if err != nil {
@@ -187,7 +187,6 @@ func (a *attempt) summarize(ctx context.Context, cut int) (string, error) {
 		}
 		msgs = append(base, msg.DeveloperMessage(domain.CompactionPrompt))
 	}
-	budget := a.view.Budget()
 	a.mu.Unlock()
 	if err != nil {
 		return "", fmt.Errorf("compile summary context: %w", err)
@@ -197,7 +196,7 @@ func (a *attempt) summarize(ctx context.Context, cut int) (string, error) {
 		return "", fmt.Errorf("compile summary tools: %w", err)
 	}
 	cfg := &adk.ChatModelAgentConfig{Name: ContextCompaction, Description: "summarize the context", Model: b.Model,
-		ModelFailoverConfig: b.Failover, MaxIterations: max(budget, 1), Handlers: []adk.ChatModelAgentMiddleware{direct{}}}
+		ModelFailoverConfig: b.Failover, MaxIterations: modelapp.ADKMaxIterations(1), Handlers: []adk.ChatModelAgentMiddleware{direct{}}}
 	cfg.ToolsConfig.Tools = tools
 	ag, err := adk.NewChatModelAgent(ctx, cfg)
 	if err != nil {

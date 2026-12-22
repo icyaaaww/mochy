@@ -20,6 +20,17 @@
 - 我们的处理：World 与云空间统一走流式 `ReadPage`，有意不沿用 Claude Code 对大于 256KB 文件无 `limit` 即拒读的门禁——流式读取已在所有后端上把单次输出与内存统一封顶在 120KB、原始扫描封顶在 16MB，超限时直接按整行截断并附带 `PARTIAL view` 警示与续读 `offset`，无需靠拒读来保护上下文或内存。单行超 120KB 报错，仅图片保留 16MB 大小上限，超 16MB 文本只读不签发写见证，详见 `tools/domain/page.go`、`tools/app/read.go`。
 - 适用：Claude Code 2026-10 版（从二进制里导出的字符串核对）。
 
+### Edit 与 Write 的未读文件门禁（preReadGuard）
+
+- 事实：Claude Code `2.1.322` 仅对硬编码的旧模型黑名单（Claude 3.5～4.5）启用 `preReadGuard`；对 Claude 4.6+ 以及所有新模型、第三方模型默认跳过未读文件强制拦截（`guardSkipped = true`）。与此同时，只要该文件最近一次读取是截断的部分视图（`holdsOnlyStartOf` / `isPartialView`），全量覆盖的 `Write` 仍然被拦截（防止把未读到的后半截内容冲掉）并引导改用 `Edit`，而基于精确字符串匹配的 `Edit` 直接放行。
+- 后果：继续对新一代模型强制执行“修改已有文件前必须在当前上下文保留 Read（压缩清空后也一律拒写）”，只会制造无谓的 `ErrNotRead` 往返。
+- 我们的处理：provider 与工具层只对齐最新一代模型（红线 12），World 与云空间的 `Edit`、`Write` 统一对齐该规则（`tools/domain/witness.go` 的 `EditWitness`、`WriteWitness`）：
+  1. 当前上下文尚无该路径的 `FileState`（从未 `Read`，或上下文压缩后记录已清空）时：`Edit` 与 `Write`（不超 `MaxFileBytes` = 16MB 的常规文本文件；图片、UTF-16 与二进制文件仍需先 `Read`）均不再以 `ErrNotRead` 拒绝，而是读取当前内容、版本与换行风格，`Edit` 靠精确唯一匹配 `domain.Replace` 保障定位，两者写回时都用读取到的版本做严格 CAS（`execenv.IfVersion(v)` / `v.Token`）挡住并发写，并返回新的 `*tool.FileState` 基线（此前无旧基线时不附带外部修改提示）。同时 `Write` 与 `Edit` 一样声明为非幂等（`Idempotent: No`），避免落盘成功但结果未记录就崩溃时，接管进程以最新磁盘版本重放覆盖崩溃后的外部修改。
+  2. 最新 `FileState` 为 `Truncated == true` 时：`Write` 继续以 `ErrTruncatedRead` 拒绝，`Edit` 放行并沿用该基线版本检测外部变更。
+  3. 最新 `FileState` 为 `Invalid == true`（上次写操作返回 `NotConfirmedError`，落盘状态未知，或文件刚被 `Delete`）时：`Write` 与 `Edit` 继续拒绝，直到模型用 `Read` 重新确认。
+  4. 上下文已有有效基线 `w` 且磁盘版本已变（`w.Version != v`）时：`Write` 继续以 `ErrModifiedSinceRead` 拒绝，`Edit` 在 `old_string` 仍匹配时继续附带 `ChangedNotice` 展示外部变更。`Delete` 仍走完整 `Witness`，必须持有有效读/写基线。
+- 适用：Claude Code 2.1.322，本机二进制与实测日志核对。
+
 ### max_tokens
 
 - 事实：每次请求都发 max_tokens：按内置模型表取默认值和上限（未知模型 32k/128k）；可以被远程配置、网关 `/v1/models` 返回的 max_tokens（≥ 4096）、环境变量 `CLAUDE_CODE_MAX_OUTPUT_TOKENS`（不超过上限）覆盖。`stop_reason=max_tokens` 时不提高上限，而是注入 “Output token limit hit. Resume directly…” 让模型接着写，最多 3 次。遇到 “input length and max_tokens exceed context limit” 的 400 时，把 max_tokens 设成 `上限 − 输入 − 1000` 重试，小于 3000 就报错。自动压缩预留 `min(最大输出, 20000)`。

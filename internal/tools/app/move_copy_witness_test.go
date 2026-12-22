@@ -3,6 +3,7 @@
 package app_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/execenv"
@@ -44,16 +45,29 @@ func TestMoveAndCopyPropagateWitness(t *testing.T) {
 		return o
 	}
 
-	// 1. World: Write -> Move -> Edit -> Delete succeeds without re-reading.
+	wantWitness := func(o toolrt.Outcome, wantSpace bool, wantPathSuffix string) {
+		t.Helper()
+		if o.File == nil || o.File.Invalid || o.File.Truncated || o.File.Version == "" {
+			t.Fatalf("missing or invalid propagated FileState for %s: %+v", wantPathSuffix, o.File)
+		}
+		isSpace := strings.HasPrefix(o.File.World, "space:")
+		if isSpace != wantSpace || !strings.HasSuffix(o.File.Path, wantPathSuffix) {
+			t.Fatalf("propagated FileState = %+v, want space=%v pathSuffix=%q", o.File, wantSpace, wantPathSuffix)
+		}
+	}
+
+	// 1. World: Write -> Move carries witness -> immediate Delete succeeds without re-reading.
 	wantText(t, call(app.ToolWriteFile, args("file_path", "w1.txt", "content", "one\n")), false, "created")
-	wantText(t, call(domain.ToolMove, args("source", "w1.txt", "dest", "w2.txt")), false, `"moved_files":1`)
-	wantText(t, call(app.ToolEditFile, args("file_path", "w2.txt", "old_string", "one", "new_string", "two")), false, "updated")
+	mvWorld := call(domain.ToolMove, args("source", "w1.txt", "dest", "w2.txt"))
+	wantText(t, mvWorld, false, `"moved_files":1`)
+	wantWitness(mvWorld, false, "w2.txt")
 	wantText(t, call(app.ToolDeleteFile, args("file_path", "w2.txt")), false, "deleted")
 
-	// 2. World: Write -> Copy -> Edit -> Delete succeeds; unread source -> Move/Copy still fails Delete.
+	// 2. World: Write -> Copy carries witness -> immediate Delete succeeds; unread source -> Move fabricates no witness.
 	wantText(t, call(app.ToolWriteFile, args("file_path", "c1.txt", "content", "foo\n")), false, "created")
-	wantText(t, call(domain.ToolCopy, args("source", "c1.txt", "dest", "c2.txt")), false, `"new":1`)
-	wantText(t, call(app.ToolEditFile, args("file_path", "c2.txt", "old_string", "foo", "new_string", "bar")), false, "updated")
+	cpWorld := call(domain.ToolCopy, args("source", "c1.txt", "dest", "c2.txt"))
+	wantText(t, cpWorld, false, `"new":1`)
+	wantWitness(cpWorld, false, "c2.txt")
 	wantText(t, call(app.ToolDeleteFile, args("file_path", "c2.txt")), false, "deleted")
 
 	tgt, err := e.world.FS().Resolve(testCtx(t), "unread_local.txt")
@@ -63,35 +77,59 @@ func TestMoveAndCopyPropagateWitness(t *testing.T) {
 	if _, err := e.world.FS().Write(testCtx(t), tgt, []byte("untouched\n"), execenv.Any()); err != nil {
 		t.Fatal(err)
 	}
-	wantText(t, call(domain.ToolMove, args("source", "unread_local.txt", "dest", "unread_moved.txt")), false, `"moved_files":1`)
+	mvUnreadWorld := call(domain.ToolMove, args("source", "unread_local.txt", "dest", "unread_moved.txt"))
+	wantText(t, mvUnreadWorld, false, `"moved_files":1`)
+	if mvUnreadWorld.File != nil {
+		t.Fatalf("Move of unread World file fabricated FileState: %+v", mvUnreadWorld.File)
+	}
 	wantText(t, call(app.ToolDeleteFile, args("file_path", "unread_moved.txt")), true, "not been read")
 
-	// 3. Space: Read -> Move -> Edit -> Delete; Read -> Copy -> Edit; unread Space -> Move still fails Delete.
+	// 3. Space: Read -> Move carries witness -> Copy carries witness -> Delete succeeds; unread Space -> Move fabricates no witness.
 	wantText(t, call(app.ToolReadFile, args("file_path", "space:/docs/read.txt")), false, "hello world")
-	wantText(t, call(domain.ToolMove, args("source", "space:/docs/read.txt", "dest", "space:/docs/moved.txt")), false, `"moved_files":1`)
-	wantText(t, call(app.ToolEditFile, args("file_path", "space:/docs/moved.txt", "old_string", "hello", "new_string", "hi")), false, "updated")
-	wantText(t, call(domain.ToolCopy, args("source", "space:/docs/moved.txt", "dest", "space:/docs/copied.txt")), false, `"new":1`)
+	mvSpace := call(domain.ToolMove, args("source", "space:/docs/read.txt", "dest", "space:/docs/moved.txt"))
+	wantText(t, mvSpace, false, `"moved_files":1`)
+	wantWitness(mvSpace, true, "docs/moved.txt")
+	cpSpace := call(domain.ToolCopy, args("source", "space:/docs/moved.txt", "dest", "space:/docs/copied.txt"))
+	wantText(t, cpSpace, false, `"new":1`)
+	wantWitness(cpSpace, true, "docs/copied.txt")
+	wantText(t, call(app.ToolDeleteFile, args("file_path", "space:/docs/moved.txt")), false, "deleted")
 	wantText(t, call(app.ToolDeleteFile, args("file_path", "space:/docs/copied.txt")), false, "deleted")
 
-	wantText(t, call(domain.ToolMove, args("source", "space:/docs/unread.txt", "dest", "space:/docs/unread_moved.txt")), false, `"moved_files":1`)
+	mvUnreadSpace := call(domain.ToolMove, args("source", "space:/docs/unread.txt", "dest", "space:/docs/unread_moved.txt"))
+	wantText(t, mvUnreadSpace, false, `"moved_files":1`)
+	if mvUnreadSpace.File != nil {
+		t.Fatalf("Move of unread Space file fabricated FileState: %+v", mvUnreadSpace.File)
+	}
 	wantText(t, call(app.ToolDeleteFile, args("file_path", "space:/docs/unread_moved.txt")), true, "not been read")
 
-	// 4. Cross-space and Attachment: Read attachment -> Copy to World & Space -> Edit succeeds; unread attachment -> Copy fails Edit.
+	// 4. Cross-space and Attachment: Read attachment -> Copy to World & Space carry witness; Space <-> World carry witness.
 	wantText(t, call(app.ToolReadFile, args("file_path", "attachment:/n1/0")), false, "alpha line")
-	wantText(t, call(domain.ToolCopy, args("source", "attachment:/n1/0", "dest", "from_att.txt")), false, `"new":1`)
-	wantText(t, call(app.ToolEditFile, args("file_path", "from_att.txt", "old_string", "alpha", "new_string", "gamma")), false, "updated")
-	wantText(t, call(domain.ToolCopy, args("source", "attachment:/n1/0", "dest", "space:/docs/from_att.txt")), false, `"new":1`)
-	wantText(t, call(app.ToolEditFile, args("file_path", "space:/docs/from_att.txt", "old_string", "alpha", "new_string", "delta")), false, "updated")
+	cpAttWorld := call(domain.ToolCopy, args("source", "attachment:/n1/0", "dest", "from_att.txt"))
+	wantText(t, cpAttWorld, false, `"new":1`)
+	wantWitness(cpAttWorld, false, "from_att.txt")
+	cpAttSpace := call(domain.ToolCopy, args("source", "attachment:/n1/0", "dest", "space:/docs/from_att.txt"))
+	wantText(t, cpAttSpace, false, `"new":1`)
+	wantWitness(cpAttSpace, true, "docs/from_att.txt")
 
-	// Space -> World and World -> Space carry witness.
-	wantText(t, call(domain.ToolCopy, args("source", "space:/docs/from_att.txt", "dest", "pulled_att.txt")), false, `"new":1`)
-	wantText(t, call(app.ToolEditFile, args("file_path", "pulled_att.txt", "old_string", "delta", "new_string", "omega")), false, "updated")
-	wantText(t, call(domain.ToolCopy, args("source", "pulled_att.txt", "dest", "space:/docs/pushed_att.txt")), false, `"new":1`)
+	cpSpaceToWorld := call(domain.ToolCopy, args("source", "space:/docs/from_att.txt", "dest", "pulled_att.txt"))
+	wantText(t, cpSpaceToWorld, false, `"new":1`)
+	wantWitness(cpSpaceToWorld, false, "pulled_att.txt")
+	cpWorldToSpace := call(domain.ToolCopy, args("source", "pulled_att.txt", "dest", "space:/docs/pushed_att.txt"))
+	wantText(t, cpWorldToSpace, false, `"new":1`)
+	wantWitness(cpWorldToSpace, true, "docs/pushed_att.txt")
+
+	wantText(t, call(app.ToolDeleteFile, args("file_path", "from_att.txt")), false, "deleted")
+	wantText(t, call(app.ToolDeleteFile, args("file_path", "space:/docs/from_att.txt")), false, "deleted")
+	wantText(t, call(app.ToolDeleteFile, args("file_path", "pulled_att.txt")), false, "deleted")
 	wantText(t, call(app.ToolDeleteFile, args("file_path", "space:/docs/pushed_att.txt")), false, "deleted")
 
-	// Unread attachment Copy must not authorize Edit.
-	wantText(t, call(domain.ToolCopy, args("source", "attachment:/n1/1", "dest", "unread_att.txt")), false, `"new":1`)
-	wantText(t, call(app.ToolEditFile, args("file_path", "unread_att.txt", "old_string", "beta", "new_string", "zeta")), true, "not been read")
+	// Unread attachment Copy must not fabricate a witness on the destination.
+	cpUnread := call(domain.ToolCopy, args("source", "attachment:/n1/1", "dest", "unread_att.txt"))
+	wantText(t, cpUnread, false, `"new":1`)
+	if cpUnread.File != nil {
+		t.Fatalf("Copy of unread attachment fabricated FileState: %+v", cpUnread.File)
+	}
+	wantText(t, call(app.ToolDeleteFile, args("file_path", "unread_att.txt")), true, "not been read")
 
 	// Stale witness must NOT be laundered when source changed externally before Move/Copy.
 	wantText(t, call(app.ToolWriteFile, args("file_path", "stale_src.txt", "content", "v1\n")), false, "created")

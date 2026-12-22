@@ -3,11 +3,13 @@ package app_test
 import (
 	"errors"
 	"io"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/blob"
 	"github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/files/domain"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 func TestCreateAttachmentIdempotent(t *testing.T) {
@@ -120,6 +122,58 @@ func TestCheckAttachments(t *testing.T) {
 					t.Errorf("%s: order %v", tt.name, got)
 				}
 			}
+		}
+	})
+}
+
+type conflictPendingStore struct {
+	app.Store
+	remaining *atomic.Int32
+}
+
+func (s conflictPendingStore) Apply(ch app.Changes) error {
+	if len(ch.Objects) == 1 && ch.Objects[0].Expected == 0 && s.remaining.Add(-1) >= 0 {
+		return domain.ErrVersionConflict
+	}
+	return s.Store.Apply(ch)
+}
+
+func TestAttachmentRetriesRepeatedVersionConflicts(t *testing.T) {
+	runStore(t, func(t *testing.T, f *fx) {
+		var conflicts atomic.Int32
+		conflicts.Store(6)
+		bind := app.Binder{
+			Rows: func(tx store.Tx) app.Store {
+				return conflictPendingStore{Store: f.bind.Rows(tx), remaining: &conflicts}
+			},
+			Work: f.work,
+		}
+		id, err := app.NewCreateAttachment(f.db, bind, f.blobs, f.clock, f.cfg).Do(f.ctx, user, "retry:create", []byte("png"), "image/png")
+		if err != nil {
+			t.Fatalf("CreateAttachment after 6 conflicts: %v", err)
+		}
+		if obj, _, ok := f.object(user.Owner, id); !ok || obj.State() != domain.Committed {
+			t.Fatalf("committed object = %+v, %v", obj.Snapshot(), ok)
+		}
+
+		f.mustWrite(user, "docs/src", "pixels", "")
+		conflicts.Store(6)
+		aid, err := app.NewAttachEntry(f.db, bind, f.blobs, f.clock, f.cfg).Do(f.ctx, user, path(t, "docs/src"))
+		if err != nil {
+			t.Fatalf("AttachEntry after 6 conflicts: %v", err)
+		}
+		if obj, _, ok := f.object(user.Owner, aid); !ok || obj.State() != domain.Committed {
+			t.Fatalf("attached entry object = %+v, %v", obj.Snapshot(), ok)
+		}
+
+		// Exhausting the bounded retry budget returns ErrVersionConflict.
+		conflicts.Store(32)
+		if _, err := app.NewCreateAttachment(f.db, bind, f.blobs, f.clock, f.cfg).Do(f.ctx, user, "retry:exhausted", []byte("png2"), "image/png"); !errors.Is(err, domain.ErrVersionConflict) {
+			t.Fatalf("CreateAttachment past retry budget = %v, want ErrVersionConflict", err)
+		}
+		conflicts.Store(32)
+		if _, err := app.NewAttachEntry(f.db, bind, f.blobs, f.clock, f.cfg).Do(f.ctx, user, path(t, "docs/src")); !errors.Is(err, domain.ErrVersionConflict) {
+			t.Fatalf("AttachEntry past retry budget = %v, want ErrVersionConflict", err)
 		}
 	})
 }

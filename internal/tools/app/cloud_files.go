@@ -216,7 +216,7 @@ func readCloudSpace(ctx context.Context, images ImageStore, space CloudSpace, sc
 }
 
 // writeCloud creates a new cloud file (Expected == "") or replaces an existing
-// one guarded strictly by the model's Witness token, preserving CRLF endings.
+// one guarded strictly by its current EntryToken, preserving CRLF endings.
 func writeCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, display string, ref resourceuri.Parsed, content string) (string, *tool.FileState, error) {
 	f, unlock, err := openCloudFile(ctx, space, sc, display, ref, false)
 	if err != nil {
@@ -241,13 +241,17 @@ func writeCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, display 
 		}
 		return withNotice("File created successfully at: "+f.display+domain.FileStateCurrent, warn), s, nil
 	}
-	w, err := f.witness(sc)
+	w, hasBaseline, err := domain.WriteWitness(sc.Files, f.world, f.path.String())
 	switch {
 	case err != nil:
 		return "", nil, err
-	case w.Version != string(st.Token):
+	case hasBaseline && w.Version != string(st.Token):
 		return "", nil, errModified
+	case !hasBaseline && st.Size > domain.MaxFileBytes:
+		return "", nil, domain.ErrNotRead
 	}
+	expected := st.Token
+	oldSize := st.Size
 	data := content
 	var cur []byte
 	if st.Size <= domain.MaxFileBytes {
@@ -256,23 +260,35 @@ func writeCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, display 
 		switch {
 		case err != nil:
 			return "", nil, err
-		case !exists || w.Version != string(v.Token):
+		case !exists:
 			return "", nil, errModified
+		case hasBaseline && w.Version != string(v.Token):
+			return "", nil, errModified
+		case !hasBaseline && (v.Size > domain.MaxFileBytes || int64(len(cur)) > domain.MaxFileBytes || isNonTextWriteTarget(f.path.String(), cur)):
+			return "", nil, domain.ErrNotRead
 		}
+		expected = v.Token
 		if v.Size <= domain.MaxFileBytes && int64(len(cur)) <= domain.MaxFileBytes {
+			oldSize = int64(len(cur))
 			if domain.NormalizeText(string(cur)) == content {
-				return domain.NoChangesText(f.display), nil, nil
+				var state *tool.FileState
+				if !hasBaseline {
+					f.saw(v.Token, content)
+					state = f.state(v.Token)
+				}
+				return domain.NoChangesText(f.display), state, nil
 			}
 			data = domain.WithLineEndings(string(cur), content)
 		} else {
+			oldSize = max(v.Size, int64(len(cur)))
 			cur = nil
 		}
 	}
-	warn, err := f.validateWrite(ctx, true, st.Size, cur, []byte(data))
+	warn, err := f.validateWrite(ctx, true, oldSize, cur, []byte(data))
 	if err != nil {
 		return "", nil, err
 	}
-	s, err := f.putExpected(ctx, []byte(data), filesdomain.EntryToken(w.Version), false)
+	s, err := f.putExpected(ctx, []byte(data), expected, false)
 	if errors.Is(err, filesdomain.ErrVersionConflict) {
 		return "", nil, errModified
 	}
@@ -332,12 +348,12 @@ func editCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, a editArg
 	if a.OldString == "" && strings.TrimSpace(content) != "" {
 		return "", nil, domain.ErrFileExists
 	}
-	w, err := f.witness(sc)
+	w, hasBaseline, err := domain.EditWitness(sc.Files, f.world, f.path.String())
 	if err != nil {
 		return "", nil, err
 	}
 	notice := ""
-	if w.Version != string(v.Token) {
+	if hasBaseline && w.Version != string(v.Token) {
 		notice = domain.ChangedNotice(f.seenAt(w.Version), content)
 	}
 	out := a.NewString
@@ -351,7 +367,12 @@ func editCloud(ctx context.Context, space CloudSpace, sc toolrt.Scope, a editArg
 			return "", nil, err
 		}
 		if out == content {
-			return withNotice(domain.NoChangesText(f.display), notice), nil, nil
+			var state *tool.FileState
+			if !hasBaseline {
+				f.saw(v.Token, content)
+				state = f.state(v.Token)
+			}
+			return withNotice(domain.NoChangesText(f.display), notice), state, nil
 		}
 		out = domain.WithLineEndings(string(raw), out)
 	}

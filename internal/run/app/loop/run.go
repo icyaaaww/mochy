@@ -31,11 +31,15 @@ func (a *attempt) runAgent(ctx context.Context, plan *domain.CompiledPlan) error
 		return fmt.Errorf("compile tools: %w", err)
 	}
 	a.mu.Lock()
-	budget := a.view.Budget()
 	msgs, _, err := a.materialize(plan, b.LinksImages)
+	rem, bounded := a.view.RemainingRounds()
 	a.mu.Unlock()
 	if err != nil {
 		return err
+	}
+	maxIter := modelapp.ADKMaxIterations(0)
+	if bounded {
+		maxIter = modelapp.ADKMaxIterations(max(rem, 1))
 	}
 	declared := make(map[string]bool, len(plan.Tools))
 	for _, snap := range plan.Tools {
@@ -46,7 +50,7 @@ func (a *attempt) runAgent(ctx context.Context, plan *domain.CompiledPlan) error
 		Description:         "one attempt of a run",
 		Model:               b.Model,
 		ModelFailoverConfig: b.Failover,
-		MaxIterations:       budget,
+		MaxIterations:       maxIter,
 		Handlers: []adk.ChatModelAgentMiddleware{&loop{
 			a:              a,
 			initial:        plan,

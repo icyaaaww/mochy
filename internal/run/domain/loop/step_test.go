@@ -40,7 +40,11 @@ func TestNextStep(t *testing.T) {
 		{"after user input call", afterUser, StepInput{}, StepCall, "", nil},
 		{"fresh boundary without pending calls directly", fresh, StepInput{}, StepCall, "", nil},
 		{"fresh boundary with pending claims", fresh, StepInput{Pending: pending}, StepClaim, "", nil},
-		{"budget exhausted", AttemptView{Run: "r", Committed: MaxRounds, LastRole: wire.RoleTool}, StepInput{Pending: pending}, StepFinish, OutcomeBudgetExhausted, nil},
+		{"continues calling past 200 committed rounds", AttemptView{Run: "r", Committed: 250, LastRole: wire.RoleTool, LastRun: "r", LastNode: "t", Started: true}, StepInput{}, StepCall, "", nil},
+		{"claims pending past 200 committed rounds", AttemptView{Run: "r", Committed: 250, LastRole: wire.RoleTool, LastRun: "r", LastNode: "t", Started: true}, StepInput{Pending: pending}, StepClaim, "", nil},
+		{"bounded run finishes on final assistant reply", AttemptView{Run: "r", MaxRounds: 200, Committed: 200, LastRole: wire.RoleAssistant, LastRun: "r", LastNode: "a", Started: true}, StepInput{LastStop: StopEndTurn}, StepFinish, OutcomeDone, nil},
+		{"bounded run exhausts budget after final tool round", AttemptView{Run: "r", MaxRounds: 200, Committed: 200, LastRole: wire.RoleTool, LastRun: "r", LastNode: "t", Started: true}, StepInput{}, StepFinish, OutcomeBudgetExhausted, nil},
+		{"bounded run exhausts budget instead of claiming pending input", AttemptView{Run: "r", MaxRounds: 200, Committed: 200, LastRole: wire.RoleTool, LastRun: "r", LastNode: "t", Started: true}, StepInput{Pending: pending}, StepFinish, OutcomeBudgetExhausted, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,7 +82,7 @@ func TestPlanClaimOrdersBySeq(t *testing.T) {
 	}
 }
 
-// StepClaim triggers only when pending inputs are waiting and budget remains.
+// StepClaim triggers only when pending inputs are waiting.
 func TestClaimOnlyWhenPending(t *testing.T) {
 	fresh := AttemptView{Run: "r", LastRole: wire.RoleUser, LastNode: "u"}
 	started := fresh
@@ -138,5 +142,12 @@ func TestCutRoundOutcome(t *testing.T) {
 				t.Fatalf("outcome = %+v", o)
 			}
 		})
+	}
+}
+
+func TestBudgetExhaustedOutcome(t *testing.T) {
+	o := BudgetExhausted(AttemptView{Run: "r", LastNode: "t"})
+	if o.Kind != OutcomeBudgetExhausted || o.Stop != StopBudgetExhausted || o.Failure != runevent.FailureBudgetExhausted || o.Anchor != "t" || o.Reason == "" {
+		t.Fatalf("outcome = %+v", o)
 	}
 }

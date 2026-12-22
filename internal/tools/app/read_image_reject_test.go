@@ -49,12 +49,20 @@ func TestReadImageWithoutFiles(t *testing.T) {
 	}
 }
 
-// Old TestReadImageWitnessesWrite: an image Read authorizes overwriting it.
+// An image Read records a versioned FileState baseline: overwriting or deleting
+// an unread image is refused before Read, external modifications after Read
+// block Write, and a fresh image Read authorizes overwriting it.
 func TestReadImageWitnessesWrite(t *testing.T) {
 	s, files := newImageSession(t)
 	s.put(t, "a.png", encodePNG(t, solid(8, 8)))
-	if o := s.call(t, app.ToolWriteFile, args("file_path", "a.png", "content", "x")); !o.IsError {
-		t.Fatal("an unread image was overwritten")
+	if o := s.call(t, app.ToolWriteFile, args("file_path", "a.png", "content", "x")); !o.IsError || !strings.Contains(text(o), notRead) {
+		t.Fatalf("an unread image was overwritten: %s", text(o))
+	}
+	wantText(t, s.call(t, app.ToolDeleteFile, args("file_path", "a.png")), true, notRead)
+	readImage(t, s, files, "a.png")
+	s.put(t, "a.png", encodePNG(t, solid(4, 4)))
+	if o := s.call(t, app.ToolWriteFile, args("file_path", "a.png", "content", "x")); !o.IsError || !strings.Contains(text(o), "modified since read") {
+		t.Fatalf("stale write after external image change: %s", text(o))
 	}
 	readImage(t, s, files, "a.png")
 	if o := s.call(t, app.ToolWriteFile, args("file_path", "a.png", "content", "x")); o.IsError {

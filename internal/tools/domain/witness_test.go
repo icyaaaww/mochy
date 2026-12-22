@@ -100,3 +100,49 @@ func TestRepeatRead(t *testing.T) {
 		t.Fatal("a truncated read is never repeated")
 	}
 }
+
+func TestWriteWitnessAndEditWitness(t *testing.T) {
+	full := tool.FileState{World: "w", Path: "/f", Version: "v1"}
+	newer := tool.FileState{World: "w", Path: "/f", Version: "v2"}
+	other := tool.FileState{World: "w2", Path: "/f", Version: "vx"}
+	truncated := tool.FileState{World: "w", Path: "/f", Version: "v3", Truncated: true}
+	invalid := tool.FileState{World: "w", Path: "/f", Invalid: true}
+	notice := tool.FileNotice{World: "w", Path: "/f", Baseline: "v0", Version: "v1", Text: "changed"}
+
+	tests := []struct {
+		name     string
+		files    *tool.FileContext
+		path     string
+		writeOK  bool
+		writeVer string
+		writeErr error
+		editOK   bool
+		editVer  string
+		editErr  error
+	}{
+		{"no context", nil, "/f", false, "", nil, false, "", nil},
+		{"no state", &tool.FileContext{}, "/f", false, "", nil, false, "", nil},
+		{"notice only", &tool.FileContext{Notices: []tool.FileNotice{notice}}, "/f", false, "", nil, false, "", nil},
+		{"other world", &tool.FileContext{States: []tool.FileState{other}}, "/f", false, "", nil, false, "", nil},
+		{"full read", &tool.FileContext{States: []tool.FileState{full}}, "/f", true, "v1", nil, true, "v1", nil},
+		{"path normalised", &tool.FileContext{States: []tool.FileState{full}}, "/x/../f", true, "v1", nil, true, "v1", nil},
+		{"newest wins", &tool.FileContext{States: []tool.FileState{full, newer}}, "/f", true, "v2", nil, true, "v2", nil},
+		{"truncated read", &tool.FileContext{States: []tool.FileState{truncated}}, "/f", false, "", ErrTruncatedRead, true, "v3", nil},
+		{"truncated after full", &tool.FileContext{States: []tool.FileState{full, truncated}}, "/f", false, "", ErrTruncatedRead, true, "v3", nil},
+		{"invalid blocks older read", &tool.FileContext{States: []tool.FileState{full, invalid}}, "/f", false, "", ErrNotRead, false, "", ErrNotRead},
+		{"read after invalid", &tool.FileContext{States: []tool.FileState{invalid, newer}}, "/f", true, "v2", nil, true, "v2", nil},
+		{"drive path case", &tool.FileContext{States: []tool.FileState{{World: "w", Path: "C:/a/b", Version: "d"}}}, `c:\a\b`, true, "d", nil, true, "d", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ws, wok, werr := WriteWitness(tt.files, "w", tt.path)
+			if !errors.Is(werr, tt.writeErr) || (werr == nil) != (tt.writeErr == nil) || wok != tt.writeOK || ws.Version != tt.writeVer {
+				t.Fatalf("WriteWitness = (%+v, %v, %v), want (ver=%q, ok=%v, err=%v)", ws, wok, werr, tt.writeVer, tt.writeOK, tt.writeErr)
+			}
+			es, eok, eerr := EditWitness(tt.files, "w", tt.path)
+			if !errors.Is(eerr, tt.editErr) || (eerr == nil) != (tt.editErr == nil) || eok != tt.editOK || es.Version != tt.editVer {
+				t.Fatalf("EditWitness = (%+v, %v, %v), want (ver=%q, ok=%v, err=%v)", es, eok, eerr, tt.editVer, tt.editOK, tt.editErr)
+			}
+		})
+	}
+}

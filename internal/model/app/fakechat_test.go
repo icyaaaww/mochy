@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 
@@ -51,6 +52,10 @@ type fakeChats struct {
 	// request and before any chunk, as a row that streams by generating
 	// first does.
 	streamOpenErr error
+	// toolCalls, when set, are attached to assistant replies up to
+	// toolCallLimit requests (all requests when toolCallLimit <= 0).
+	toolCalls     []schema.ToolCall
+	toolCallLimit int
 }
 
 func (f *fakeChats) New(_ context.Context, _ domain.Format, cfg ModelConfig, rt http.RoundTripper) (einomodel.ToolCallingChatModel, error) {
@@ -111,6 +116,15 @@ func (c *fakeClient) do(ctx context.Context, input []*schema.Message) (*http.Res
 	return resp, nil
 }
 
+func (c *fakeClient) activeToolCalls() []schema.ToolCall {
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	if c.f.toolCallLimit > 0 && len(c.f.inputs) > c.f.toolCallLimit {
+		return nil
+	}
+	return slices.Clone(c.f.toolCalls)
+}
+
 func (c *fakeClient) Generate(ctx context.Context, input []*schema.Message, _ ...einomodel.Option) (*schema.Message, error) {
 	resp, err := c.do(ctx, input)
 	if err != nil {
@@ -134,7 +148,7 @@ func (c *fakeClient) Generate(ctx context.Context, input []*schema.Message, _ ..
 	if n := len(c.f.frames); n > 0 {
 		u = c.f.frames[n-1]
 	}
-	out := &schema.Message{Role: schema.Assistant, Content: string(b), ResponseMeta: &schema.ResponseMeta{Usage: u}}
+	out := &schema.Message{Role: schema.Assistant, Content: string(b), ToolCalls: c.activeToolCalls(), ResponseMeta: &schema.ResponseMeta{Usage: u}}
 	if c.cfg.Search != nil {
 		f := c.f.found
 		if c.f.foundFor != nil {
@@ -171,6 +185,9 @@ func (c *fakeClient) Stream(ctx context.Context, input []*schema.Message, _ ...e
 				return
 			}
 			if errors.Is(err, io.EOF) {
+				if tc := c.activeToolCalls(); len(tc) > 0 {
+					w.Send(&schema.Message{Role: schema.Assistant, ToolCalls: tc}, nil)
+				}
 				for _, u := range c.f.frames {
 					w.Send(&schema.Message{Role: schema.Assistant, ResponseMeta: &schema.ResponseMeta{Usage: u}}, nil)
 				}
