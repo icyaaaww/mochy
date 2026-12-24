@@ -1,0 +1,10 @@
+{
+  "name": "mochy-brand",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "bun src/build.mjs" },
+  "dependencies": {
+    "canvaskit-wasm": "0.41.1",
+    "harfbuzzjs": "1.6.2"
+  }
+}
