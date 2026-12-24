@@ -14,6 +14,7 @@ const (
 // Each case is a module of production edges and the violation prefixes the
 // rules report on it.
 func TestRules(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		m     *module
@@ -58,6 +59,8 @@ func TestRules(t *testing.T) {
 			[]string{"rule 3: model/data/protocol imports " + eino + "-ext/components/model/gemini"}},
 		{"unnamed third party", graph("run/app -> github.com/x/y"), []string{"rule 3: run/app imports github.com/x/y"}},
 		{"provider picked outside cmd", graph("host/wire -> store/pg"), []string{"rule 4: host/wire imports store/pg"}},
+		{"localfs provider picked outside cmd", graph("host/wire -> blob/localfs"), []string{"rule 4: host/wire imports blob/localfs"}},
+		{"server and desktop may link localfs", graph("cmd/server -> blob/localfs", "cmd/desktop -> blob/localfs"), nil},
 		{"desktop links pg",
 			graph("cmd/desktop -> store/pg", "store/pg -> "+pgx),
 			[]string{"rule 4: cmd/desktop links " + pgx, "rule 4: cmd/desktop links store/pg"}},
@@ -117,6 +120,7 @@ func TestRules(t *testing.T) {
 // Test files may use eino and their package's drivers, never an assertion
 // or mocking library.
 func TestTestImports(t *testing.T) {
+	t.Parallel()
 	m := graph()
 	m.pkg("conversation/domain").test[ext(eino+"/schema")] = true
 	m.pkg("store/pg").test[ext(pgx)] = true
@@ -137,6 +141,7 @@ func TestTestImports(t *testing.T) {
 // */data): listed files pass, unlisted files fail, test-only packages pass,
 // and stale entries fail once their imports are removed.
 func TestE2EQueryRule(t *testing.T) {
+	t.Parallel()
 	allow := map[string]string{
 		"allowed_test.go": "named exception",
 		"stale_test.go":   "cleaned up",

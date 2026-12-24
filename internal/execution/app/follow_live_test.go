@@ -15,6 +15,7 @@ import (
 // read; a durable wake (here the flush and the Seal's commit) reads it
 // again, so the reader still ends at the durable Seal.
 func TestFollowLiveSkipsDurableReads(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	a := h.startRoot(t, "root")
 	h.batch.flush()

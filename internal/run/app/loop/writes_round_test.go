@@ -24,6 +24,7 @@ import (
 	"github.com/mochyai/mochy/internal/store/query"
 	"github.com/mochyai/mochy/internal/store/sqlite"
 	"github.com/mochyai/mochy/internal/store/storetest"
+	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 )
 
 // acquire takes the branch's WriterKey lease, as run.attempt's claim does.
@@ -31,6 +32,7 @@ import (
 // chunks reads the durable stream of w's root execution.
 // pending is the branch's claimable plan at at.
 func TestOpenStreamStaleGen(t *testing.T) {
+	t.Parallel()
 	both(t, func(t *testing.T, d fx) {
 		w := write(t, d, "1")
 		stale := w
@@ -54,6 +56,7 @@ func TestOpenStreamStaleGen(t *testing.T) {
 }
 
 func TestEmitNeedsOpenStream(t *testing.T) {
+	t.Parallel()
 	both(t, func(t *testing.T, d fx) {
 		w := write(t, d, "1")
 		c := writes(d)
@@ -87,6 +90,7 @@ func queued(t *testing.T, d fx, w loopapp.Write, key, text string) loopdomain.In
 }
 
 func TestClaimWithdrawn(t *testing.T) {
+	t.Parallel()
 	both(t, func(t *testing.T, d fx) {
 		w := write(t, d, "1")
 		open(t, d, w)
@@ -107,6 +111,7 @@ func TestClaimWithdrawn(t *testing.T) {
 // A run_end turn is not claimed at a round boundary: only a new run's
 // admission moves it; a next_call turn is, as its user node.
 func TestClaimQueuedTurnNotAtRoundBoundary(t *testing.T) {
+	t.Parallel()
 	both(t, func(t *testing.T, d fx) {
 		w := write(t, d, "1")
 		open(t, d, w)
@@ -151,6 +156,7 @@ func TestClaimQueuedTurnNotAtRoundBoundary(t *testing.T) {
 }
 
 func TestCommitRoundStaleExpected(t *testing.T) {
+	t.Parallel()
 	both(t, func(t *testing.T, d fx) {
 		w := write(t, d, "1")
 		open(t, d, w)
@@ -165,6 +171,7 @@ func TestCommitRoundStaleExpected(t *testing.T) {
 }
 
 func TestCommitRoundFlushesStream(t *testing.T) {
+	t.Parallel()
 	both(t, func(t *testing.T, d fx) {
 		w := write(t, d, "1")
 		open(t, d, w)
@@ -233,11 +240,12 @@ func (t faultStatementTx) Exec(sql string, args ...any) (query.Result, error) {
 // Retrying a round write before or after staging held stream events commits
 // exactly one inbox_delivered or ask_user_question frame.
 func TestRetryPreservesSingleHeldEvent(t *testing.T) {
+	t.Parallel()
 	openFaultDB := func(t *testing.T, match string, armed *atomic.Bool) fx {
 		t.Helper()
 		db, err := sqlite.OpenWrapped(nil, func(e storeapp.Engine) storeapp.Engine {
 			return faultStatementEngine{inner: e, match: match, armed: armed}
-		})(t.Context(), "sqlite:"+t.TempDir(), migrations)
+		})(t.Context(), matrix.Storage(t, store.EngineSQLite, migrations), migrations)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -250,6 +258,7 @@ func TestRetryPreservesSingleHeldEvent(t *testing.T) {
 	}
 	for _, match := range []string{"inbox_items", "conv_log"} {
 		t.Run("delivered/"+match, func(t *testing.T) {
+			t.Parallel()
 			var armed atomic.Bool
 			d := openFaultDB(t, match, &armed)
 			w := write(t, d, "1")
@@ -276,6 +285,7 @@ func TestRetryPreservesSingleHeldEvent(t *testing.T) {
 	}
 	for _, match := range []string{"inbox_questions", "activity_entries"} {
 		t.Run("question/"+match, func(t *testing.T) {
+			t.Parallel()
 			var armed atomic.Bool
 			d := openFaultDB(t, match, &armed)
 			w := write(t, d, "1")

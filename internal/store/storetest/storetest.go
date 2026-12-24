@@ -41,10 +41,20 @@ const logTable = "st_log"
 // closing the previous DB, reopens the same storage. A zero TTL uses the provider defaults.
 type Open func(t *testing.T, ttl time.Duration) store.DB
 
-// Run runs every contract case against the provider.
+// Run runs every contract case against the provider. Lease latency cases
+// (200ms blocked ceiling) and stress cases run serially so concurrent
+// subtests do not starve their timing assertions or SQLite write storm.
 func Run(t *testing.T, open Open) {
-	for _, c := range allCases() {
-		t.Run(c.name, func(t *testing.T) { c.run(t, open) })
+	for _, group := range [][]testCase{leaseCases, stressCases} {
+		for _, c := range group {
+			t.Run(c.name, func(t *testing.T) { c.run(t, open) })
+		}
+	}
+	for _, c := range parallelCases() {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			c.run(t, open)
+		})
 	}
 }
 
@@ -53,12 +63,18 @@ type testCase struct {
 	run  func(t *testing.T, open Open)
 }
 
-func allCases() []testCase {
+func parallelCases() []testCase {
 	var all []testCase
-	for _, group := range [][]testCase{txCases, hintCases, logCases, fenceCases, leaseCases, livenessCases, wakeCases, miscCases, stressCases} {
+	for _, group := range [][]testCase{txCases, hintCases, logCases, fenceCases, livenessCases, wakeCases, miscCases} {
 		all = append(all, group...)
 	}
 	return all
+}
+
+func allCases() []testCase {
+	all := parallelCases()
+	all = append(all, leaseCases...)
+	return append(all, stressCases...)
 }
 
 // withDB adapts a case that needs one fresh DB.

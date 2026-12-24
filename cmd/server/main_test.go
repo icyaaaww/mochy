@@ -256,6 +256,7 @@ func TestSmokeSearchCapability(t *testing.T) {
 func TestSmokeMemoryAndPairing(t *testing.T) {
 	t.Parallel()
 	t.Run("memory", func(t *testing.T) {
+		t.Parallel()
 		dir := t.TempDir()
 		conf := writeFile(t, "memories:\n  enabled: true\n")
 		smoke(t, "sqlite:"+filepath.Join(dir, "db"), dir, smokeRun{
@@ -268,6 +269,7 @@ func TestSmokeMemoryAndPairing(t *testing.T) {
 		})
 	})
 	t.Run("pairing", func(t *testing.T) {
+		t.Parallel()
 		dir := t.TempDir()
 		conf := writeFile(t, `server:
   base_url: http://127.0.0.1

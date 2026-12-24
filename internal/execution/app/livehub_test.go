@@ -21,6 +21,7 @@ func liveChunks(gen int64, from, to int64) []domain.Chunk {
 // the LiveHub; once chunks are durable it shrinks to its size again but
 // keeps the durable tail's own chunk, where a reader at that tail anchors.
 func TestLiveHubKeepsUnflushed(t *testing.T) {
+	t.Parallel()
 	hub := NewLiveHub(4)
 	hub.Publish("x", liveChunks(1, 1, 1))
 	hub.Durable("x", 1)
@@ -86,6 +87,7 @@ func TestEmitWatchersBounded(t *testing.T) {
 // its first Publish and on its Drop; once stopped it leaves nothing
 // behind and later Publishes do not reach it.
 func TestLiveHubWatchBeforeHeld(t *testing.T) {
+	t.Parallel()
 	hub := NewLiveHub(4)
 	wake, unwatch := hub.Watch("x")
 	select {

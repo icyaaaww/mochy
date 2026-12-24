@@ -64,7 +64,7 @@ func TestDesktopRestartsAfterCrashedHolder(t *testing.T) {
 		}
 		return
 	}
-	dir := shortDir(t)
+	dir := migratedShortDir(t)
 	useStubShell(t)
 	cfg := servingConfig(t, dir)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestDesktopRestartsAfterCrashedHolder$")

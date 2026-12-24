@@ -87,6 +87,7 @@ export function followLayout(
    */
   options: { afterPaint?: boolean; spring?: (distance: number) => Spring } = {}
 ) {
+  if (typeof element.animate !== 'function') return
   const previous = followers.get(element)
   if (!previous && Math.abs(moved) < 0.5) return
   const state = painted ?? { top: 0, speed: 0 }

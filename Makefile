@@ -3,8 +3,10 @@
 #
 #   make verify                       static checks, guard and unit tests, e2e
 #   make verify TEST_DATABASE_DSN=... the same with the PG side (it must run, not skip)
-#   make verify P=1                   test packages in parallel (default 4)
-#   make verify E2E_PARALLEL=2        parallel tests inside internal/e2e (default 2)
+#   make verify CORES=8               override detected CPU cores (auto, cgroup-aware)
+#   make verify P=1                   test packages in parallel (auto from CORES)
+#   make verify UNIT_PARALLEL=2       parallel tests inside each unit package (auto from CORES)
+#   make verify E2E_PARALLEL=2        parallel tests inside internal/e2e (auto from CORES)
 #   make verify MOCHY_REQUIRE_REDIS=1 the Redis hint bus's real-Redis case must run
 #   make verify MOCHY_REQUIRE_S3=1    blob/s3's MinIO cases must run
 #   make verify MOCHY_REQUIRE_DOCKER=1 the Docker sandbox's real-container cases must run
@@ -36,15 +38,24 @@ export GOFLAGS := -tags=purego
 # export data of go1.27 and fail on every package.
 STATICCHECK_PACKAGE := honnef.co/go/tools/cmd/staticcheck@v0.8.2
 
-# Parallel test packages. The pure-Go SQLite driver is slow under -race with
-# many packages at once; the limit keeps execution-environment contract cases
-# inside their per-case budget.
-P ?= 4
-
-# Parallel tests inside internal/e2e. Parallel-safe cases opt in via
-# t.Parallel(); capping concurrency keeps real server and container cases
-# within a 4c/8GB CI runner's memory and PostgreSQL connection budget.
-E2E_PARALLEL ?= 2
+# Adaptive concurrency defaults derived from detected logical cores (container
+# cgroup-quota aware via scripts/ci/cpu-cores.sh). P * UNIT_PARALLEL stays
+# within CORES so 4-core runners run 4 separate package processes (4x1, zero
+# intra-package PG template contention) while larger machines (8c/16c+) scale
+# both across-package P and intra-package UNIT_PARALLEL. Any variable can still
+# be overridden on the command line or via the environment.
+ifeq ($(origin CORES), undefined)
+CORES := $(shell sh scripts/ci/cpu-cores.sh)
+endif
+ifeq ($(origin UNIT_PARALLEL), undefined)
+UNIT_PARALLEL := $(shell awk -v c="$(CORES)" 'BEGIN { u = int(c / 4); if (u < 1) u = 1; if (u > 4) u = 4; print u }')
+endif
+ifeq ($(origin P), undefined)
+P := $(shell awk -v c="$(CORES)" -v u="$(UNIT_PARALLEL)" 'BEGIN { p = int(c / u); if (p < 1) p = 1; if (p > 8) p = 8; print p }')
+endif
+ifeq ($(origin E2E_PARALLEL), undefined)
+E2E_PARALLEL := $(shell awk -v c="$(CORES)" 'BEGIN { e = int((c + 2) / 2); if (e < 1) e = 1; if (e > 5) e = 5; print e }')
+endif
 
 # With a DSN the PG side has to run: a test that skips for a missing DSN fails
 # instead. Without one, MOCHY_REQUIRE_PG is left as the caller set it.
@@ -116,24 +127,24 @@ SKIPCHECK := $(SKIPCHECKMOD) run . -root ../../.. -env $(SKIP_RUN_ENV)
 # verify-test is split into verify-guard and verify-unit so CI can run the
 # database-free guard checks alongside the database-backed race suite while
 # local `make verify` / `make verify-test` still runs both sequentially.
-# TestGuard runs alone, before the race run: its deadcode pass holds about
-# 2.5 GB, which next to P race binaries and the test containers ran an 8 GB
-# CI runner out of memory. Plain go test ./... still runs it. TestArchitecture
-# runs with it and is skipped in the race run, which would only repeat it. Both
-# patterns are anchored on the same two names: an unanchored -run would also
-# take TestGuardScripts, which the race run runs, and it would run twice.
-# Start the long run/app suite and the otherwise late work/data stress tests
-# early so other packages can run while they finish. go test deduplicates the
-# package list. A hung test fails after 15 minutes, inside CI's 30-minute
-# job, and GOTRACEBACK=all prints every goroutine's stack, not only the test's.
+# Full ./internal/archtest runs in verify-guard (where TestGuard's ~2.5 GB
+# deadcode pass runs alone before the race run and static meta-tests like
+# TestGuardScripts and TestTypedRules do not drag down verify-unit under -race).
+# Plain `go test ./...` still runs all of ./internal/archtest.
+# Start the largest integration and stress suites early so other packages can
+# run while they finish. go test deduplicates the package list. A hung test
+# fails after 15 minutes, inside CI's 30-minute job, and GOTRACEBACK=all prints
+# every goroutine's stack, not only the test's.
 verify-guard:
-	go test -v -count=1 -timeout 15m -run '^(TestArchitecture|TestGuard)$$' ./internal/archtest
+	go test -v -count=1 -timeout 15m -run '^TestGuard$$' ./internal/archtest
+	$(SKIPCHECKMOD) run . -root ../../.. -env "" go test -race -count=1 -timeout 15m -skip '^TestGuard$$' ./internal/archtest
 	$(SINGLEIMPL) test -count=1 ./...
 	$(SKIPCHECKMOD) test -count=1 ./...
 
 verify-unit: export GOTRACEBACK := all
 verify-unit:
-	$(SKIPCHECK) go test -race -count=1 -timeout 15m -p $(P) -skip '^(TestGuard|TestArchitecture)$$' ./internal/run/app ./internal/work/data ./...
+	@pkgs=$$(go list -f '{{if ne .ImportPath "github.com/mochyai/mochy/internal/archtest"}}{{.ImportPath}}{{end}}' ./...) || exit $$?; \
+	$(SKIPCHECK) go test -race -count=1 -timeout 15m -p $(P) -parallel $(UNIT_PARALLEL) ./internal/run/app ./internal/host/wire ./internal/work/data $$pkgs
 
 verify-test: verify-guard verify-unit
 
@@ -178,6 +189,6 @@ verify-fuzz:
 IDLE_WINDOW ?= 60s
 verify-flake: export GOTRACEBACK := all
 verify-flake: verify-fuzz
-	$(SKIPCHECK) go test -race -count=20 -timeout 60m -p $(P) $(FLAKE_PKGS)
+	$(SKIPCHECK) go test -race -count=20 -timeout 60m -p $(P) -parallel $(UNIT_PARALLEL) $(FLAKE_PKGS)
 	$(SKIPCHECK) go test -race -count=2 -timeout 25m -p $(P) -parallel $(E2E_PARALLEL) -tags e2e ./internal/e2e/...
-	MOCHY_MACHINE_SOAK=1 MOCHY_ACTIVITY_SOAK=1 MOCHY_IDLE_WINDOW=$(IDLE_WINDOW) $(SKIPCHECKMOD) run . -root ../../.. -env $(SOAK_SKIP_ENV) go test -race -count=3 -shuffle=on -timeout 60m -p $(P) -skip '^(TestGuard|TestArchitecture)$$' ./...
+	MOCHY_MACHINE_SOAK=1 MOCHY_ACTIVITY_SOAK=1 MOCHY_IDLE_WINDOW=$(IDLE_WINDOW) $(SKIPCHECKMOD) run . -root ../../.. -env $(SOAK_SKIP_ENV) go test -race -count=3 -shuffle=on -timeout 60m -p $(P) -parallel $(UNIT_PARALLEL) -skip '^(TestGuard|TestArchitecture)$$' ./internal/run/app ./internal/host/wire ./internal/work/data ./...

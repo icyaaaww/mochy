@@ -36,6 +36,8 @@ const (
 
 type streamCancelKey struct{}
 
+var errHandlerClosed = errors.New("previewproxy: handler closed")
+
 // Config wires Handler.
 type Config struct {
 	Resolver         *OriginResolver
@@ -59,14 +61,15 @@ type Config struct {
 }
 
 type cachedGrant struct {
-	grant     domain.PreviewGrant
-	fetchedAt time.Time
-	lastTouch time.Time
-	localRef  execenv.Ref
-	ctx       context.Context
-	cancel    context.CancelFunc
-	transport *http.Transport
-	streams   map[*activeStream]struct{}
+	grant       domain.PreviewGrant
+	fetchedAt   time.Time
+	lastTouch   time.Time
+	localRef    execenv.Ref
+	ctx         context.Context
+	cancel      context.CancelFunc
+	transport   *http.Transport
+	streams     map[*activeStream]struct{}
+	invalidated bool
 }
 
 type activeStream struct {
@@ -90,8 +93,11 @@ type Handler struct {
 	log              *slog.Logger
 
 	mu         sync.Mutex
+	closed     bool
 	grants     map[string]*cachedGrant
+	inFlight   map[string]map[*bool]struct{}
 	sessions   map[string]time.Time // sessionID -> last confirmed alive time
+	allGen     uint64
 	sessionGen uint64
 }
 
@@ -130,6 +136,7 @@ func NewHandler(cfg Config) *Handler {
 		clock:        clk,
 		log:          log,
 		grants:       make(map[string]*cachedGrant),
+		inFlight:     make(map[string]map[*bool]struct{}),
 		sessions:     make(map[string]time.Time),
 	}
 }
@@ -161,119 +168,6 @@ func (h *Handler) WatchHints(ctx context.Context) {
 		case store.ResyncTopic:
 			h.InvalidateAll()
 		}
-	}
-}
-
-// InvalidatePreview evicts previewID from cache, closes its idle transport
-// connections, and cancels active streams immediately.
-func (h *Handler) InvalidatePreview(previewID string) {
-	h.mu.Lock()
-	cg := h.grants[previewID]
-	delete(h.grants, previewID)
-	var cancels []context.CancelFunc
-	var tr *http.Transport
-	if cg != nil {
-		tr = cg.transport
-		if cg.cancel != nil {
-			cancels = append(cancels, cg.cancel)
-		}
-		for st := range cg.streams {
-			cancels = append(cancels, st.cancel)
-		}
-	}
-	h.mu.Unlock()
-	for _, cancel := range cancels {
-		cancel()
-	}
-	if tr != nil {
-		tr.CloseIdleConnections()
-	}
-}
-
-// InvalidateSession evicts sessionID from the session liveness cache, cancels
-// all active streams belonging to sessionID, and closes idle connections across
-// cached transports.
-func (h *Handler) InvalidateSession(sessionID string) {
-	if sessionID == "" {
-		return
-	}
-	h.mu.Lock()
-	h.sessionGen++
-	delete(h.sessions, sessionID)
-	var cancels []context.CancelFunc
-	var transports []*http.Transport
-	for _, cg := range h.grants {
-		if cg.transport != nil {
-			transports = append(transports, cg.transport)
-		}
-		for st := range cg.streams {
-			if st.sessionID == sessionID {
-				cancels = append(cancels, st.cancel)
-			}
-		}
-	}
-	h.mu.Unlock()
-	for _, cancel := range cancels {
-		cancel()
-	}
-	for _, tr := range transports {
-		tr.CloseIdleConnections()
-	}
-}
-
-// InvalidateAll evicts all cached grants and session entries and closes all
-// idle transports.
-func (h *Handler) InvalidateAll() {
-	h.mu.Lock()
-	h.sessionGen++
-	old := h.grants
-	h.grants = make(map[string]*cachedGrant)
-	h.sessions = make(map[string]time.Time)
-	var cancels []context.CancelFunc
-	var transports []*http.Transport
-	for _, cg := range old {
-		if cg.cancel != nil {
-			cancels = append(cancels, cg.cancel)
-		}
-		if cg.transport != nil {
-			transports = append(transports, cg.transport)
-		}
-	}
-	h.mu.Unlock()
-	for _, cancel := range cancels {
-		cancel()
-	}
-	for _, tr := range transports {
-		tr.CloseIdleConnections()
-	}
-}
-
-// Close tears down all cached per-grant transports and active streams.
-func (h *Handler) Close() {
-	h.mu.Lock()
-	h.sessionGen++
-	old := h.grants
-	h.grants = make(map[string]*cachedGrant)
-	h.sessions = make(map[string]time.Time)
-	var cancels []context.CancelFunc
-	var transports []*http.Transport
-	for _, cg := range old {
-		if cg.cancel != nil {
-			cancels = append(cancels, cg.cancel)
-		}
-		for st := range cg.streams {
-			cancels = append(cancels, st.cancel)
-		}
-		if cg.transport != nil {
-			transports = append(transports, cg.transport)
-		}
-	}
-	h.mu.Unlock()
-	for _, cancel := range cancels {
-		cancel()
-	}
-	for _, tr := range transports {
-		tr.CloseIdleConnections()
 	}
 }
 
@@ -314,8 +208,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	grant, cg, err := h.lookupGrant(r.Context(), previewID, now)
+	grant, cg, now, err := h.lookupGrant(r.Context(), previewID, now)
 	if err != nil {
+		if errors.Is(err, errHandlerClosed) {
+			http.Error(w, "preview proxy closed", http.StatusServiceUnavailable)
+			return
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			http.NotFound(w, r)
 			return
@@ -324,7 +222,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "preview lookup failed", http.StatusBadGateway)
 		return
 	}
-	if !grant.Active(now) || string(grant.Owner) != claims.Owner {
+	if cg == nil || !grant.Active(now) || string(grant.Owner) != claims.Owner {
 		h.InvalidatePreview(previewID)
 		http.Error(w, "preview expired or revoked", http.StatusUnauthorized)
 		return
@@ -345,62 +243,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	h.maybeTouchActive(r.Context(), cg, grant, now)
 	h.proxyRequest(w, r, grant, cg, claims, expectedOrigin)
-}
-
-func (h *Handler) checkSessionAlive(ctx context.Context, sessionID string, now time.Time) (bool, error) {
-	h.mu.Lock()
-	if verifiedAt, ok := h.sessions[sessionID]; ok && now.Sub(verifiedAt) < sessionCacheTTL {
-		h.mu.Unlock()
-		return true, nil
-	}
-	gen := h.sessionGen
-	h.mu.Unlock()
-
-	alive, err := h.sessionAlive(ctx, sessionID)
-	if err != nil {
-		return false, err
-	}
-	h.mu.Lock()
-	if alive {
-		if h.sessionGen == gen {
-			h.evictExpiredSessionsLocked(now)
-			h.sessions[sessionID] = now
-		}
-	} else {
-		delete(h.sessions, sessionID)
-	}
-	h.mu.Unlock()
-	return alive, nil
-}
-
-func (h *Handler) evictExpiredSessionsLocked(now time.Time) {
-	for id, ts := range h.sessions {
-		if now.Sub(ts) >= sessionCacheTTL {
-			delete(h.sessions, id)
-		}
-	}
-}
-
-func (h *Handler) evictExpiredGrantsLocked(now time.Time) ([]context.CancelFunc, []*http.Transport) {
-	var (
-		cancels    []context.CancelFunc
-		transports []*http.Transport
-	)
-	for id, cg := range h.grants {
-		if len(cg.streams) > 0 {
-			continue
-		}
-		if !cg.grant.Active(now) || now.Sub(cg.fetchedAt) >= 10*grantCacheTTL {
-			delete(h.grants, id)
-			if cg.cancel != nil {
-				cancels = append(cancels, cg.cancel)
-			}
-			if cg.transport != nil {
-				transports = append(transports, cg.transport)
-			}
-		}
-	}
-	return cancels, transports
 }
 
 func (h *Handler) handleAuth(w http.ResponseWriter, r *http.Request, previewID string) {
@@ -440,52 +282,6 @@ func (h *Handler) handleAuth(w http.ResponseWriter, r *http.Request, previewID s
 	}
 	http.SetCookie(w, cookie)
 	http.Redirect(w, r, grant.InitialPath, http.StatusSeeOther)
-}
-
-func (h *Handler) lookupGrant(ctx context.Context, previewID string, now time.Time) (domain.PreviewGrant, *cachedGrant, error) {
-	h.mu.Lock()
-	cg := h.grants[previewID]
-	if cg != nil && now.Sub(cg.fetchedAt) < grantCacheTTL {
-		g := cg.grant
-		h.mu.Unlock()
-		return g, cg, nil
-	}
-	h.mu.Unlock()
-
-	g, err := h.previews.Get(ctx, previewID)
-	if err != nil {
-		return domain.PreviewGrant{}, nil, err
-	}
-	if !g.Active(now) {
-		h.InvalidatePreview(previewID)
-		return g, nil, nil
-	}
-	h.mu.Lock()
-	evictCancels, evictTransports := h.evictExpiredGrantsLocked(now)
-	cg = h.grants[previewID]
-	if cg == nil {
-		gCtx, gCancel := context.WithCancel(context.WithoutCancel(ctx))
-		cg = &cachedGrant{
-			grant:     g,
-			fetchedAt: now,
-			ctx:       gCtx,
-			cancel:    gCancel,
-			streams:   make(map[*activeStream]struct{}),
-		}
-		cg.transport = h.newGrantTransport(g, cg)
-		h.grants[previewID] = cg
-	} else {
-		cg.grant = g
-		cg.fetchedAt = now
-	}
-	h.mu.Unlock()
-	for _, fn := range evictCancels {
-		fn()
-	}
-	for _, tr := range evictTransports {
-		tr.CloseIdleConnections()
-	}
-	return g, cg, nil
 }
 
 func (h *Handler) newGrantTransport(g domain.PreviewGrant, cg *cachedGrant) *http.Transport {
@@ -604,6 +400,16 @@ func (h *Handler) proxyRequest(w http.ResponseWriter, r *http.Request, g domain.
 	// Register stream so revocation hints cancel it immediately.
 	st := &activeStream{sessionID: claims.SessionID, cancel: cancel}
 	h.mu.Lock()
+	if h.closed || cg.invalidated {
+		closed := h.closed
+		h.mu.Unlock()
+		if closed {
+			http.Error(w, "preview proxy closed", http.StatusServiceUnavailable)
+		} else {
+			http.Error(w, "preview expired or revoked", http.StatusUnauthorized)
+		}
+		return
+	}
 	cg.streams[st] = struct{}{}
 	tr := cg.transport
 	h.mu.Unlock()
@@ -652,7 +458,15 @@ func (h *Handler) proxyRequest(w http.ResponseWriter, r *http.Request, g domain.
 	// Monitor WatchSession + periodic 30s SessionAlive + grant expiry/revocation
 	// on every proxied response (including WS, SSE, and long non-SSE HTTP streams)
 	// so long-running responses terminate within <=30s even on lost hints.
-	go h.watchLongLived(reqCtx, cancel, g, claims)
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		h.watchLongLived(reqCtx, cancel, g, claims)
+	}()
+	defer func() {
+		cancel()
+		<-watchDone
+	}()
 
 	target := &url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", g.Port)}
 	rp := &httputil.ReverseProxy{

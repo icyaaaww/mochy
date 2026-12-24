@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { usePreviewRevocations } from '@/shared/stores/previewRevocations'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createWireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
 import type { StreamHandlerConfig } from '@/features/chat/composables/streamHandlerContract'
 import { keepsWaitingDots } from '@/features/chat/composables/runTroubleState'
@@ -59,6 +59,15 @@ function findAssistant(
 // Tests
 // ---------------------------------------------------------------------------
 
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
 describe('createAgUiStreamHandler', () => {
   it('invalidates a closed preview even when the chat card is off screen', () => {
     setActivePinia(createPinia())
@@ -74,11 +83,6 @@ describe('createAgUiStreamHandler', () => {
       })
       expect(Boolean(state.revokedPreviewIds['pv-live'])).toBe(tool === 'Preview')
     }
-  })
-
-  beforeEach(() => {
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
   })
 
   it('shows recovery after completed tools and clears it without adding another reply', () => {

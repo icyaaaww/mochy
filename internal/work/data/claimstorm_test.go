@@ -320,41 +320,74 @@ func verifyStorm(t *testing.T, s *storm, pr *stormProc, n int, killed, drained *
 	if len(ids) != n {
 		t.Fatalf("%d items, enqueued %d", len(ids), n)
 	}
+	type fetched struct {
+		id   domain.ItemID
+		it   domain.Item
+		recs []domain.AttemptRecord
+		err  error
+	}
+	results := make([]fetched, len(ids))
+	const workers = 8
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for {
+				idx := int(next.Add(1) - 1)
+				if idx >= len(ids) {
+					return
+				}
+				id := ids[idx]
+				it, recs, err := pr.st.Get(t.Context(), app.RefID(id))
+				if err != nil {
+					results[idx] = fetched{id: id, err: err}
+					continue
+				}
+				results[idx] = fetched{id: id, it: it, recs: recs}
+			}
+		}()
+	}
+	wg.Wait()
+
 	type keyGen struct {
 		key string
 		gen int64
 	}
-	gens := map[keyGen]domain.ItemID{}
+	gens := make(map[keyGen]domain.ItemID, len(ids))
 	abandonedBy, yieldedBy := map[domain.ItemID]domain.HolderID{}, map[domain.ItemID]domain.HolderID{}
-	for _, id := range ids {
-		it, recs, err := pr.st.Get(t.Context(), app.RefID(id))
-		if err != nil {
-			t.Fatalf("Get %s: %v", id, err)
+	for _, r := range results {
+		if r.err != nil {
+			t.Fatalf("Get %s: %v", r.id, r.err)
 		}
-		snap := it.Snapshot()
+		id, snap, recs := r.id, r.it.Snapshot(), r.recs
 		if snap.State != domain.Succeeded {
 			t.Fatalf("item %s is %v, want Succeeded", id, snap.State)
 		}
 		succeeded := 0
-		for i, r := range recs {
-			if r.No != domain.AttemptNo(i+1) {
-				t.Fatalf("item %s record %d has No %d: the attempt log is not contiguous: %+v", id, i, r.No, recs)
+		for i, rec := range recs {
+			if rec.No != domain.AttemptNo(i+1) {
+				t.Fatalf("item %s record %d has No %d: the attempt log is not contiguous: %+v", id, i, rec.No, recs)
 			}
-			k := keyGen{snap.FenceKey, r.LeaseGen}
+			k := keyGen{snap.FenceKey, rec.LeaseGen}
 			if other, dup := gens[k]; dup {
 				t.Fatalf("items %s and %s both ran under %s at gen %d", other, id, k.key, k.gen)
 			}
 			gens[k] = id
-			switch r.Outcome.Kind {
+			switch rec.Outcome.Kind {
 			case domain.OutcomeSucceeded:
 				succeeded++
 			case domain.OutcomeAbandoned:
-				abandonedBy[id] = r.Holder
+				abandonedBy[id] = rec.Holder
 			case domain.OutcomeYielded:
-				yieldedBy[id] = r.Holder
+				yieldedBy[id] = rec.Holder
 			default:
-				t.Fatalf("item %s attempt %d ended %v; no handler fails here", id, r.No, r.Outcome.Kind)
+				t.Fatalf("item %s attempt %d ended %v; no handler fails here", id, rec.No, rec.Outcome.Kind)
 			}
+		}
+		if len(recs) == 0 {
+			t.Fatalf("item %s has no attempt records", id)
 		}
 		if last := recs[len(recs)-1]; succeeded != 1 || last.Outcome.Kind != domain.OutcomeSucceeded {
 			t.Fatalf("item %s: %d Succeeded records, last %v; want exactly one, and last: %+v", id, succeeded, last.Outcome.Kind, recs)

@@ -57,8 +57,23 @@ const LargeSize = 21 << 20
 // Run runs every contract case, each against a Subject from newSubject.
 func Run(t *testing.T, newSubject func(t *testing.T) Subject) {
 	t.Helper()
+	runCases(t, newSubject, false)
+}
+
+// RunParallel runs every contract case concurrently via t.Parallel(). Callers
+// whose newSubject (or parent test) uses t.Setenv must use Run instead.
+func RunParallel(t *testing.T, newSubject func(t *testing.T) Subject) {
+	t.Helper()
+	runCases(t, newSubject, true)
+}
+
+func runCases(t *testing.T, newSubject func(t *testing.T) Subject, parallel bool) {
+	t.Helper()
 	for _, c := range cases() {
 		t.Run(c.name, func(t *testing.T) {
+			if parallel {
+				t.Parallel()
+			}
 			s := newSubject(t)
 			s.NotApplicable.Known(t, "OwnHandler", "CreateOnly")
 			c.fn(t, s)
@@ -98,7 +113,9 @@ func payload(n int, seed byte) []byte {
 	return b
 }
 
-func digest(b []byte) blob.SHA256 { return sha256.Sum256(b) }
+func digest(b []byte) blob.SHA256 {
+	return sha256.Sum256(b)
+}
 
 func declare(b []byte, contentType string) blob.PutOpts {
 	return blob.PutOpts{ContentType: contentType, Size: int64(len(b)), SHA256: digest(b)}
